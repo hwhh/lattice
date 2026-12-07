@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "findings", "challenges"],
+  "properties": {
+    "verdict": {"type": "string", "enum": ["pass", "fix", "replan"], "description": "Overall decision: pass means no P0/P1 findings; P2 findings and advisory challenges are allowed. fix requires at least one P0/P1 finding and a bounded correction within the current design. replan requires at least one P0/P1 finding or a material approach challenge, with evidence that the approach or scope must change. pass with P0/P1, fix without P0/P1, and replan without P0/P1 or a material challenge are contradictory; consumers must fail closed. A shape-valid response is not approval."},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sev", "where", "claim", "evidence", "fix", "quotes", "lines"],
+        "properties": {
+          "sev": { "type": "string", "enum": ["P0", "P1", "P2"] },
+          "where": { "type": "string", "description": "file:line for a diff, chunk or section id for a plan" },
+          "claim": { "type": "string" },
+          "evidence": { "type": "string", "description": "What you read or ran that shows the claim is true" },
+          "fix": { "type": "string" },
+          "quotes": { "type": "array", "items": { "type": "string" }, "description": "Exact passages of the reviewed text that show the claim, each 12 to 1000 characters. A P0/P1 finding quotes only the parts its where names." },
+          "lines": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["path", "line"], "properties": { "path": { "type": "string", "description": "repository-relative path; in a checkout of several members, <member>/<path>" }, "line": { "type": "integer" } } }, "description": "Lines of files at the reviewed commit that show the claim." }
+        }
+      }
+    },
+    "challenges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claim", "evidence", "better_alternative", "recommendation", "quotes", "lines"],
+        "properties": {
+          "claim": { "type": "string" },
+          "evidence": { "type": "string" },
+          "better_alternative": { "type": "string" },
+          "recommendation": { "type": "string" },
+          "quotes": { "type": "array", "items": { "type": "string" }, "description": "Exact passages of the reviewed text that show the claim, each 12 to 1000 characters. A P0/P1 finding quotes only the parts its where names." },
+          "lines": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["path", "line"], "properties": { "path": { "type": "string", "description": "repository-relative path; in a checkout of several members, <member>/<path>" }, "line": { "type": "integer" } } }, "description": "Lines of files at the reviewed commit that show the claim." }
+        }
+      }
+    }
+  }
+}

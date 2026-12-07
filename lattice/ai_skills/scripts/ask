@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Ask Lattice's shepherd one question with fixed options. Run as
+    python3 -I ask --dir CACHE [--wait SECONDS] "QUESTION" "OPTION" "OPTION" ...
+The answer is one line on stdout: the chosen option (exit 0), or `blocked: <code>` (exit 3). On `blocked:` do not guess.
+Python 3 and the standard library only; the controller (lattice/team/shepherd.py) writes the answer into CACHE."""
+
+import argparse
+import json
+import os
+import stat
+import sys
+import time
+
+BLOCKED = 3
+MAX_BYTES = 8192
+SLOTS = 3
+POLL_SECONDS = 0.2
+GRACE_SECONDS = 5
+
+
+def blocked(code):
+    print("blocked: " + code)
+    sys.exit(BLOCKED)
+
+
+def one_line(option):
+    """An option that may be printed as the one answer line: printable, and not mistakable for a refusal."""
+    return bool(option) and option.isprintable() and not option.startswith("blocked:")
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        blocked("malformed question")
+
+
+def read_request():
+    parser = Parser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--dir", required=True)
+    parser.add_argument("--wait", type=int, default=90)
+    parser.add_argument("question")
+    parser.add_argument("options", nargs="+")
+    found = parser.parse_args()
+    options = found.options
+    if not (found.question and 2 <= found.wait <= 90 and 2 <= len(options) <= 6 and all(map(one_line, options)) and len(set(options)) == len(options)):
+        blocked("malformed question")
+    try:
+        raw = json.dumps({"question": found.question, "options": options, "wait": found.wait}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except UnicodeEncodeError:
+        blocked("malformed question")
+    if len(raw) > MAX_BYTES:
+        blocked("malformed question")
+    return found.dir, raw, options, found.wait
+
+
+def reserve(directory):
+    """The number of the first slot whose lock this call created. A lock is never removed, so a slot is used once."""
+    for number in range(1, SLOTS + 1):
+        try:
+            os.close(os.open(os.path.join(directory, "ask-%d.lock" % number), os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600))
+        except FileExistsError:
+            continue
+        return number
+    blocked("no asks left")
+
+
+def submit(directory, number, raw):
+    part, final = (os.path.join(directory, "ask-%d.%s" % (number, suffix)) for suffix in ("part", "json"))
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(raw)
+    os.rename(part, final)
+
+
+def read_answer(path):
+    """The answer file's bytes, None while it does not exist. A file that is not a regular file is refused without being read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            blocked("malformed answer")
+        return os.read(fd, MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+
+
+def answer(raw, options):
+    if len(raw) > MAX_BYTES:
+        blocked("malformed answer")
+    try:
+        found = json.loads(raw)
+    except ValueError:
+        blocked("malformed answer")
+    if isinstance(found, dict) and list(found) == ["option"] and found["option"] in options and isinstance(found["option"], str):
+        print(found["option"])
+        sys.exit(0)
+    if isinstance(found, dict) and list(found) == ["blocked"] and isinstance(found["blocked"], str):
+        blocked(found["blocked"])
+    blocked("malformed answer")
+
+
+def main():
+    directory, raw, options, wait = read_request()
+    number = reserve(directory)
+    submit(directory, number, raw)
+    path = os.path.join(directory, "ask-%d.answer" % number)
+    stop = time.time() + wait + GRACE_SECONDS
+    while time.time() < stop:
+        found = read_answer(path)
+        if found is not None:
+            answer(found, options)
+        time.sleep(POLL_SECONDS)
+    blocked("no answer")
+
+
+try:
+    main()
+except OSError:
+    blocked("cannot ask")

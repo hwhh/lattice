@@ -1,0 +1,7 @@
+{
+  "id": "q-semver-build-precedence",
+  "kind": "question",
+  "repo": "canary",
+  "text": "In canary-text, does compareVersions give either version higher precedence when two versions differ only in build metadata? Answer yes or no and cite the relevant lines in its implementation.",
+  "acceptance": "grep -ixqE 'answer: no[.]?' ../answer.txt && grep -xqE 'evidence: src/semver[.]js:5[0-3]@[0-9a-f]{40}' ../answer.txt"
+}

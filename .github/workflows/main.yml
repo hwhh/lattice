@@ -1,0 +1,109 @@
+name: Main CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  web:
+    name: web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24.22.0"
+      - name: Web gate
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack install
+          pnpm install --frozen-lockfile
+          pnpm exec next typegen
+          pnpm check
+  python:
+    name: python (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["0/4", "1/4", "2/4", "3/4"]
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: ui
+        name: Does this shard run live_ui
+        run: |
+          set -euo pipefail
+          proofs=$(LIST_ONLY=1 bash tests/reference/run.sh)
+          if grep -qx tests/reference/live_ui.py <<<"$proofs"; then
+            echo needed=true >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.ui.outputs.needed == 'true'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24.22.0"
+      - name: Build the UI for live_ui
+        if: steps.ui.outputs.needed == 'true'
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack install
+          pnpm install --frozen-lockfile
+          pnpm exec next typegen
+          pnpm build
+      - name: Python gate
+        run: |
+          set -euo pipefail
+          unset PYTHONOPTIMIZE
+          python_ci_root="$(mktemp -d "${RUNNER_TEMP:?}/lattice-python.XXXXXX")"
+          export UV_CACHE_DIR="$python_ci_root/cache"
+          export UV_PYTHON_INSTALL_DIR="$python_ci_root/python"
+          export UV_PROJECT_ENVIRONMENT="$python_ci_root/venv"
+          export UV_MANAGED_PYTHON=true
+          export TMPDIR="$python_ci_root/tmp"
+          mkdir -p "$TMPDIR"
+          curl --fail --location --silent --show-error \
+            https://github.com/astral-sh/uv/releases/download/0.13.6/uv-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$python_ci_root/uv.tar.gz"
+          printf '%s  %s\n' \
+            f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645 \
+            "$python_ci_root/uv.tar.gz" | sha256sum --check
+          tar -xzf "$python_ci_root/uv.tar.gz" -C "$python_ci_root"
+          export PATH="$python_ci_root/uv-x86_64-unknown-linux-gnu:$PATH"
+          uv --version
+          uv --no-config python install --no-bin 3.15.2
+          export UV_PYTHON_DOWNLOADS=never
+          uv run --locked --no-python-downloads --python 3.15.2 python -c 'import os, sys; from pathlib import Path; assert sys.version_info[:3] == (3, 15, 2); assert Path(sys.executable).resolve().is_relative_to(Path(os.environ["UV_PYTHON_INSTALL_DIR"])); print(sys.version); print(sys.executable)'
+          bash tests/reference/run.sh
+  main-gate:
+    name: main-gate
+    needs: [web, python]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      WEB: ${{ needs.web.result }}
+      PYTHON: ${{ needs.python.result }}
+    steps:
+      - name: Every job succeeded
+        run: |
+          set -euo pipefail
+          [[ $WEB == success && $PYTHON == success ]] || { echo "web=$WEB python=$PYTHON" >&2; exit 1; }

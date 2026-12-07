@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "slug": "lat-1",
+  "tier": "T2",
+  "depth": 1,
+  "goal": "Show the worker's recent runs on an insights page.",
+  "done_when": ["GET /api/insights answers the recent runs and the insights page lists them"],
+  "out_of_scope": ["Charts"],
+  "repos": ["lattice"],
+  "red_flags": [],
+  "unknowns": [],
+  "sources": [{"id": "s1", "ref": "lattice/state/issue_runs.py"}],
+  "challenges": [],
+  "challenges_checked": "The runs are already stored; no cheaper path shows them.",
+  "decisions": [],
+  "criteria": [
+    {"id": "c1", "check": "The insights response model refuses an unknown key", "fails_at_base": "No model exists",
+     "bad_input": "A response with an extra key", "runtime": false},
+    {"id": "c2", "check": "GET /api/insights lists the ten latest runs", "fails_at_base": "The route answers 404",
+     "bad_input": "A window of zero days is refused", "runtime": true},
+    {"id": "c3", "check": "The insights page lists the runs", "fails_at_base": "No page exists",
+     "bad_input": "No runs shows the empty state", "runtime": true}
+  ],
+  "chunks": [
+    {"id": "api", "title": "Insights endpoint", "repo": "lattice", "demo": "curl /api/insights lists the runs",
+     "depends": ["contract"], "files": ["lattice/api/insights.py"], "est_loc": 300, "size": "M", "criteria": ["c2"],
+     "gate_cmd": "bash tests/reference/run.sh", "risk": []},
+    {"id": "contract", "title": "Insights response contract", "repo": "lattice",
+     "demo": "the model validates a recorded response", "depends": [], "files": ["lattice/api/insights_models.py"],
+     "est_loc": 150, "size": "S", "criteria": ["c1"], "gate_cmd": "bash tests/reference/run.sh", "risk": []},
+    {"id": "page", "title": "Insights page", "repo": "lattice", "demo": "the page lists the runs", "depends": [],
+     "files": ["src/app/insights/page.tsx", "src/components/insights/runs-panel.tsx"], "est_loc": 1200, "size": "XL",
+     "criteria": ["c3"], "gate_cmd": "pnpm check", "risk": [], "split": true}
+  ],
+  "critic": []
+}

@@ -1,0 +1,716 @@
+"""Prove cycle refusal, plan publication, discovered blockers, decisions, completion replay and rollback, and the
+owner's cross-project reads: machine calls through LocalQueue, the owner's through the installed API."""
+
+import asyncio
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+from secrets import token_hex
+import shutil
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import time
+
+from support.api_server import OWNER, args, available_port, request, serve, write_profiles
+from http_oracle import LOOPBACK, require
+from support.project_http import backup, install_wheel
+
+from lattice.api import app
+from lattice.auth.routes import SESSION_COOKIE
+from lattice.auth.store import AuthStore
+from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
+from lattice.cli.printable import TITLE_CHARS, printable_line
+from lattice.gate.local import _tail
+from lattice.state.assignments import NativeCompletion
+from lattice.state.database import open_db
+from lattice.stages.prerequisites import OWNERS
+from lattice.state.park import NEEDS_OWNER, PARKS, park_priority
+from lattice.state.queue import DispatchConfig, QueueScope
+from lattice.team.audit import Finding, filed_description, filed_title
+from lattice.worker.ladder import Evidence, run_cap_evidence
+from lattice.worker.wire import Fenced, HttpStatusError, Refused
+
+SCRIPT = Path(__file__).resolve()
+OAUTH = token_hex(32)
+TITLE = "Shared privacy title"
+EVIDENCE = [{"kind": "file", "path": "lattice/state/graph.py", "line": 12, "observation": "Prerequisite missing"}]
+FOLLOW_UP = {"kind": "follow-up", "title": "Synthetic follow-up", "done_when": "Filed once",
+             "evidence": [{"kind": "command", "command": "pytest -q", "result": "Missing coverage"}]}
+
+
+class Api:
+    def __init__(self, port, session, issue_db, scratch, queue):
+        self.port, self.issue_db, self.scratch, self.queue = port, issue_db, scratch, queue
+        authority = f"{LOOPBACK}:{port}"
+        self.owner = {"host": authority, "cookies": {SESSION_COOKIE: session}, "origin": f"https://{authority}"}
+
+    def owner_call(self, method, path, expected=200, body=None):
+        return json.loads(request(self.port, method, path, expected, **self.owner, body=body)[1])
+
+    def issue(self, project, title, stage, status="todo", description=""):
+        return self.owner_call("POST", "/api/issues", 201, {
+            "projectId": project, "title": title, "description": description, "status": status, "stage": stage,
+        })["issue"]
+
+    def claim(self, stage, request_id, expected_issue, project):
+        job = asyncio.run(self.queue.claim(stage, LOCAL_AGENT, 60, request_id, project_id=project, repo="alpha"))
+        require(job.job is not None and job.claim is not None and job.job.issue.id == expected_issue,
+                f"{stage} claim did not take the prepared issue")
+        return job.claim
+
+    def snapshot(self):
+        """The whole committed database as bytes, so any write by a refused call shows."""
+        copy = self.scratch / "snapshot.sqlite"
+        copy.unlink(missing_ok=True)
+        backup(self.issue_db, copy)
+        raw = copy.read_bytes()
+        copy.unlink()
+        return raw
+
+    def refused(self, expected_code, call):
+        before = self.snapshot()
+        error = call()["error"]
+        require(error["code"] == expected_code, f"refusal answered {error['code']!r}, not {expected_code!r}")
+        require(self.snapshot() == before, f"refused call ({expected_code}) changed the database")
+        return error
+
+    def fails(self, error_type, call):
+        """The queue call raises error_type and the database is byte for byte what it was."""
+        before = self.snapshot()
+        try:
+            asyncio.run(call())
+        except error_type as error:
+            require(self.snapshot() == before, f"refused {error_type.__name__} changed the database")
+            return error
+        raise AssertionError(f"the call raised no {error_type.__name__}")
+
+    def invalid(self, call):
+        """The queue's 400, caused by the state error that names invalid_request."""
+        error = self.fails(HttpStatusError, call)
+        require(error.status == 400 and getattr(error.__cause__, "code", None) == "invalid_request",
+                f"refused as {error!r} from {error.__cause__!r}, not invalid_request")
+
+    def rows(self, sql, params=()):
+        with closing(sqlite3.connect(self.issue_db.as_uri() + "?mode=ro", uri=True)) as db:
+            return db.execute(sql, params).fetchall()
+
+    def write(self, sql, params=()):
+        with closing(sqlite3.connect(self.issue_db)) as db, db:
+            db.execute(sql, params)
+
+
+def prove_cycle(api, project):
+    first, second, third = (api.issue(project, f"Cycle {name}", "build", "backlog") for name in "ABC")
+    api.owner_call("POST", f"/api/issues/{first['id']}/dependencies", 201, {"dependsOn": second["id"]})
+    api.owner_call("POST", f"/api/issues/{second['id']}/dependencies", 201, {"dependsOn": third["id"]})
+
+    # Bad input: C depends on A closes A -> B -> C -> A.
+    error = api.refused("dependency_cycle", lambda: api.owner_call(
+        "POST", f"/api/issues/{third['id']}/dependencies", 409, {"dependsOn": first["id"]}))
+    require(set(error["cycle"]) == {first["identifier"], second["identifier"], third["identifier"]},
+            f"cycle refusal did not name the cycle: {error}")
+    require(api.rows("SELECT issue_id, depends_on_id FROM dependencies WHERE issue_id = ?", (third["id"],)) == [],
+            "the refused dependency was written")
+    print("PASS a dependency closing a cycle is refused with dependency_cycle and the database is unchanged")
+
+
+def prove_publication(api, project):
+    parent = api.issue(project, "Plan parent", "plan")
+    claim = api.claim("plan", "publish", parent["id"], project)
+    children = [{"key": key, "title": f"Child {key}", "description": f"Leaf {key}", "stage": "build"}
+                for key in ("schema", "api", "ui")]
+    edges = [{"issue": "api", "dependsOn": "schema"}, {"issue": "ui", "dependsOn": "api"}]
+
+    def complete(edges):
+        return api.queue.complete(parent["id"], claim.token, "advanced", "plan ready", {"chunks": 3},
+                                  next_stage="close", publication={"children": children, "edges": edges})
+
+    # Bad input: edges that close a cycle among the children. Validation passes; the graph refuses it
+    # after the children were inserted, so the whole completion must roll back.
+    cyclic = edges + [{"issue": "schema", "dependsOn": "ui"}]
+    refusal = api.fails(Refused, lambda: complete(cyclic))
+    require(refusal.code == "dependency_cycle", f"cyclic plan refused as {refusal.code!r}, not dependency_cycle")
+    require(api.rows("SELECT state FROM claims WHERE id = ?", (claim.id,)) == [("active",)],
+            "refused publication settled the claim")
+
+    receipt = asyncio.run(complete(edges))
+    require(receipt.replayed is False and receipt.issue.stage == "close",
+            f"publication did not move the parent to close: {receipt}")
+    published = dict(api.rows("SELECT title, id FROM issues WHERE parent_id = ?", (parent["id"],)))
+    require(sorted(published) == ["Child api", "Child schema", "Child ui"], f"children not published: {published}")
+    found = set(api.rows("SELECT issue_id, depends_on_id FROM dependencies WHERE issue_id IN (?, ?, ?)",
+                         tuple(published.values())))
+    require(found == {(published["Child api"], published["Child schema"]), (published["Child ui"], published["Child api"])},
+            f"published dependencies differ: {found}")
+
+    before = api.snapshot()
+    replay = asyncio.run(complete(edges))
+    require(replay.replayed is True and api.snapshot() == before, "second publication changed the database")
+    print("PASS a plan publishes its children and edges together, a cyclic plan is refused as dependency_cycle and "
+          "writes nothing, and a second publication changes nothing")
+    return parent, published
+
+
+def prove_decision(api, project):
+    issue = api.issue(project, "Needs the owner", "answer")
+    claim = api.claim("answer", "decide", issue["id"], project)
+    question = {"q": "Which store?", "options": ["sqlite", "postgres"], "recommendation": "sqlite", "blocking": True}
+    asyncio.run(api.queue.release(issue["id"], claim.token, {
+        "kind": "owner", "code": "needs-owner", "reason": "owner decides", "questions": [question],
+    }))
+    path = f"/api/issues/{issue['id']}/answers"
+
+    # Bad input: an answer to a second question the run never asked.
+    api.refused("invalid_request", lambda: api.owner_call("POST", path, 400, {
+        "claimId": claim.id, "answers": [{"index": 0, "answer": "sqlite"}, {"index": 1, "answer": "extra"}],
+    }))
+    require(api.owner_call("GET", "/api/decisions")["decisions"] == [], "refused answer recorded a decision")
+
+    answered = api.owner_call("POST", path, body={"claimId": claim.id, "answers": [{"index": 0, "answer": "sqlite"}]})
+    require(answered["replayed"] is False and answered["issue"]["status"] == "todo", "answer did not requeue the issue")
+    decision, = api.owner_call("GET", "/api/decisions")["decisions"]
+    require({key: decision[key] for key in ("claimId", "issueId", "identifier", "stage", "questions", "answers",
+                                            "answeredBy")}
+            == {"claimId": claim.id, "issueId": issue["id"], "identifier": issue["identifier"], "stage": "answer",
+                "questions": [question], "answers": [{"index": 0, "answer": "sqlite"}], "answeredBy": "owner"},
+            f"decision read back differs: {decision}")
+    print("PASS a decision is recorded and read back; an answer to an unasked question writes nothing")
+
+
+def settle_pr(api, project, parent, title, number, github=None, result=None):
+    """Settle a part's plan and build; `github` binds both through the native completion path, None leaves the part unbound."""
+    child = api.owner_call("POST", "/api/issues", 201, {"projectId": project, "parentId": parent, "title": title, "description": "", "status": "todo", "stage": "plan"})["issue"]
+    queue = LocalQueue(api.issue_db, DispatchConfig(ONE_SLOT_EACH, {"TR": "alpha"}, "alpha"), QueueScope(LOCAL_AGENT, "alpha"), github=github)
+    native = NativeCompletion(github, project, title, "Part description", None) if github else None
+    claim = api.claim("plan", f"{title}-plan", child["id"], project)
+    asyncio.run(queue.complete(child["id"], claim.token, "advanced", "scoped", {"scope": {"goal": "Ship it", "criteria": []}},
+                               next_stage="build", native=native))
+    if native:
+        assignment = asyncio.run(queue.assignment(child["id"], "build", asyncio.run(queue.runs(child["id"]))))
+        require(assignment is not None, "the plan settled with the native binding left no assignment for the build")
+        native = NativeCompletion(github, project, title, "Part description", assignment.id)
+    claim = api.claim("build", f"{title}-build", child["id"], project)
+    asyncio.run(queue.complete(child["id"], claim.token, "advanced", "built", result or {"pr": number}, next_stage="verify", native=native))
+    return child["id"]
+
+
+def rework_pr(api, project, parent, title, old, new, github):
+    """One part: an unbound build names `old`, verify sends it back, then a natively bound build names `new`."""
+    child = api.owner_call("POST", "/api/issues", 201, {"projectId": project, "parentId": parent, "title": title, "description": "", "status": "todo", "stage": "plan"})["issue"]["id"]
+    roomy = dict.fromkeys(ONE_SLOT_EACH, 9)
+    queue = LocalQueue(api.issue_db, DispatchConfig(roomy, {"TR": "alpha"}, "alpha"), QueueScope(LOCAL_AGENT, "alpha"), github=github)
+    native = NativeCompletion(github, project, title, "Part description", None)
+
+    def claim(stage, name):
+        job = asyncio.run(queue.claim(stage, LOCAL_AGENT, 60, f"{title}-{name}", project_id=project, repo="alpha"))
+        require(job.claim is not None and job.job.issue.id == child, f"{stage} claim did not take the prepared issue")
+        return job.claim
+
+    scope = {"scope": {"goal": "Ship it", "criteria": []}}
+    asyncio.run(queue.complete(child, claim("plan", "plan").token, "advanced", "scoped", scope, next_stage="build", native=native))
+    asyncio.run(queue.complete(child, claim("build", "old").token, "advanced", "built", {"pr": old}, next_stage="verify"))
+    asyncio.run(queue.complete(child, claim("verify", "back").token, "advanced", "sent back", {}, next_stage="build"))
+    assignment = asyncio.run(queue.assignment(child, "build", asyncio.run(queue.runs(child))))
+    require(assignment is not None, "the reworked build has no assignment")
+    native = NativeCompletion(github, project, title, "Part description", assignment.id)
+    asyncio.run(queue.complete(child, claim("build", "new").token, "advanced", "built", {"pr": new}, next_stage="verify", native=native))
+    return child
+
+
+def merge_pr(api, project, child, number, github, verify_names=True):
+    """Verify the part through the native binding (github None: unbound), then settle its merge as the worker does: a done outcome naming the PR, with no native."""
+    roomy = dict.fromkeys(ONE_SLOT_EACH, 9)  # earlier proofs leave live claims that fill the one-slot stages
+    queue = LocalQueue(api.issue_db, DispatchConfig(roomy, {"TR": "alpha"}, "alpha"), QueueScope(LOCAL_AGENT, "alpha"), github=github)
+
+    def claim(stage):
+        job = asyncio.run(queue.claim(stage, LOCAL_AGENT, 60, f"{child}-{stage}", project_id=project, repo="alpha"))
+        require(job.claim is not None and job.job.issue.id == child, f"{stage} claim did not take the prepared issue")
+        return job.claim
+
+    native = None
+    if github:
+        assignment = asyncio.run(queue.assignment(child, "verify", asyncio.run(queue.runs(child))))
+        require(assignment is not None, "the build settled with the native binding left no assignment for the verify")
+        native = NativeCompletion(github, project, "Bound part", "Part description", assignment.id)
+    asyncio.run(queue.complete(child, claim("verify").token, "advanced", "verified", {"pr": number} if verify_names else {}, next_stage="merge", native=native))
+    asyncio.run(queue.complete(child, claim("merge").token, "done", "merged", {"pr": number, "head": "abc", "merge": "def"}))
+
+
+def trace_prs(api, issue):
+    return api.owner_call("GET", f"/api/issues/{issue}/trace")["prs"]
+
+
+def prove_pull_links(api, project):
+    def link(repo, number):
+        return f"https://github.com/{repo}/pull/{number}"
+
+    ask = api.issue(project, "Pull link ask", "plan", "backlog")["id"]
+    bound = settle_pr(api, project, ask, "Bound part", 7, "example-owner/alpha")
+    require(trace_prs(api, bound) == [{"number": 7, "url": link("example-owner/alpha", 7)}], f"a bound part's pull request did not link: {trace_prs(api, bound)}")
+
+    # A successful merge settles unbound and names the same number; the link stays.
+    merge_pr(api, project, bound, 7, "example-owner/alpha")
+    require(trace_prs(api, bound) == [{"number": 7, "url": link("example-owner/alpha", 7)}], f"a merged part's pull request lost its link: {trace_prs(api, bound)}")
+
+    # An older unbound run's number stays unlinked after the part is reworked and a bound build merges under a different number.
+    reworked = rework_pr(api, project, ask, "Reworked part", 11, 12, "example-owner/alpha")
+    merge_pr(api, project, reworked, 12, "example-owner/alpha")
+    require(trace_prs(api, reworked) == [{"number": 11, "url": None}, {"number": 12, "url": link("example-owner/alpha", 12)}],
+            f"an older unbound pull request linked to the later repository: {trace_prs(api, reworked)}")
+
+    # A part whose only run naming the number is an unbound merge, beside a bound part naming it.
+    ask2 = api.issue(project, "Merge link ask", "plan", "backlog")["id"]
+    quiet = settle_pr(api, project, ask2, "Quiet part", 0, result={})
+    merge_pr(api, project, quiet, 13, None, verify_names=False)
+    settle_pr(api, project, ask2, "Bound sibling", 13, "example-owner/alpha")
+    require(trace_prs(api, ask2) == [{"number": 13, "url": None}], f"an unbound merge's number linked: {trace_prs(api, ask2)}")
+    # Bad input: the same PR settled without the binding, and one whose result names another repository.
+    unbound = settle_pr(api, project, ask, "Unbound part", 8)
+    require(trace_prs(api, unbound) == [{"number": 8, "url": None}], f"an unbound part's pull request linked: {trace_prs(api, unbound)}")
+    named = settle_pr(api, project, ask, "Worker named part", 9, result={"pr": 9, "repo": "other-owner/other"})
+    require(trace_prs(api, named) == [{"number": 9, "url": None}], f"a worker-named repository made a link: {trace_prs(api, named)}")
+
+    # Bad input: two parts of one ask that name the same number under different repositories, and a bound part sharing a number with an unbound one.
+    former = settle_pr(api, project, ask, "Former part", 10, "example-owner/former")
+    current = settle_pr(api, project, ask, "Current part", 10, "example-owner/alpha")
+    loose = settle_pr(api, project, ask, "Loose part", 7)
+    require(trace_prs(api, former) == [{"number": 10, "url": link("example-owner/former", 10)}]
+            and trace_prs(api, current) == [{"number": 10, "url": link("example-owner/alpha", 10)}], "a part did not link to its own repository")
+    urls = {row["number"]: row["url"] for row in trace_prs(api, ask)}
+    require(urls[10] is None and urls[7] is None and urls[8] is None and urls[9] is None, f"the ask linked an ambiguous or unbound number: {urls}")
+    require(trace_prs(api, loose) == [{"number": 7, "url": None}], "an unbound part linked")
+    # Bad input: a build that names no pull request reads Built and carries its cleaned summary; the plan run, which stored none, carries none.
+    nameless = settle_pr(api, project, ask, "Nameless part", 0, result={"output": {"summary": "Did the work"}})
+    plan, build = api.owner_call("GET", f"/api/issues/{nameless}/trace")["runs"]
+    require((build["view"]["label"], build["said"], plan["said"]) == ("Built", "Did the work", None), f"a build with no pull request reads {build['view']} / {build['said']}")
+    print("PASS a part settled with the native binding links its pull request to the bound repository; an unbound run, a repository the worker named, "
+          "two repositories for one number, and a bound run beside an unbound one give no link")
+
+
+def decided_trace(api, issue):
+    return [event for event in api.owner_call("GET", f"/api/issues/{issue['id']}/trace")["story"] if event["kind"] == "answered"]
+
+
+def decide_park(api, project, stage, cites):
+    issue = api.issue(project, f"Decided {stage}", stage)
+    claim = api.claim(stage, f"decided-{stage}", issue["id"], project)
+    questions = [{"q": f"Question {index}?", "options": ["a", "b"], "recommendation": "a", "blocking": True} for index in range(2)]
+    oracle = {"verdict": "answered", "answers": [{"index": index, "answer": "a", "evidence": cites} for index in range(2)]}
+    asyncio.run(api.queue.release(issue["id"], claim.token, {"kind": "owner", "code": "decided", "reason": "decided", "questions": questions, "oracle": oracle}))
+    return issue, claim
+
+
+def prove_decided_trace(api, project):
+    why = "a is the smaller change"
+    def summary(issue):
+        return next(row["why"] for row in api.owner_call("GET", "/api/decisions")["summary"] if row["identifier"] == issue["identifier"])
+
+    issue, claim = decide_park(api, project, "answer", ["decide:0123456789ab", why])
+    event, = decided_trace(api, issue)
+    require([item["decided"] for item in event["items"]] == [{"why": why}] * 2 and summary(issue) == why, f"the decider's answers carry {event['items']}")
+
+    # Bad input: the owner changes one of the two answers.
+    api.owner_call("POST", f"/api/issues/{issue['id']}/answers", body={"claimId": claim.id, "answers": [{"index": 1, "answer": "b"}]})
+    event, = decided_trace(api, issue)
+    require([item["decided"] for item in event["items"]] == [{"why": why}, None], f"a changed answer kept its decision: {event['items']}")
+    require(summary(issue) == why, "the summary reason changed after a partial override")
+
+    # Bad input: a record that cites only the decide marker.
+    bare, _ = decide_park(api, project, "build", ["decide:abcdef012345"])
+    event, = decided_trace(api, bare)
+    require([item["decided"] for item in event["items"]] == [{"why": None}] * 2 and summary(bare) == "", f"a bare marker carries {event['items']}")
+
+    # Bad input: the marker is not the first citation, and the reason itself begins with `decide:`.
+    text = "decide: a, the smaller change"
+    later, _ = decide_park(api, project, "plan", [text, "decide:0123456789ab"])
+    event, = decided_trace(api, later)
+    require([item["decided"] for item in event["items"]] == [{"why": text}] * 2 and summary(later) == text, f"a trailing marker carries {event['items']}")
+
+    # Bad input: a park the owner answered.
+    owned = api.issue(project, "Owner answered", "merge")
+    claim = api.claim("merge", "owner-answered", owned["id"], project)
+    asyncio.run(api.queue.release(owned["id"], claim.token, {"kind": "owner", "code": "needs-owner", "reason": "owner decides", "questions": [
+        {"q": "Which?", "options": ["a", "b"], "recommendation": "a", "blocking": True}]}))
+    api.owner_call("POST", f"/api/issues/{owned['id']}/answers", body={"claimId": claim.id, "answers": [{"index": 0, "answer": "a"}]})
+    event, = decided_trace(api, owned)
+    require([item["decided"] for item in event["items"]] == [None], f"an owner's answer carries {event['items']}")
+    print("PASS the story marks each question the decider answered with its recorded reason, drops the mark on an owner-changed answer, "
+          "gives a null reason for a bare decide marker, and marks nothing on an owner-answered park; the decisions summary reason is unchanged")
+
+
+def park(api, project, stage, code, question="Which way?"):
+    """Park a new issue at `stage` with `code`, and answer it through the decider when it asks a question, citing a decide line."""
+    issue = api.issue(project, f"Park {code}", stage)
+    claim = api.claim(stage, f"park-{code}", issue["id"], project)
+    questions = [{"q": question, "options": ["a", "b"], "recommendation": "a", "blocking": True}]
+    release = {"kind": "owner", "code": code, "reason": f"{code} stopped it", "questions": questions}
+    if code == "decided":
+        release["oracle"] = {"verdict": "answered", "answers": [
+            {"index": 0, "answer": "a", "evidence": ["decide:0123456789ab", "a is the smaller change"]}]}
+    asyncio.run(api.queue.release(issue["id"], claim.token, release))
+    return issue
+
+
+TOKEN = "gh" + "p_" + "A1b2" * 9  # 40 characters, built here so no token-shaped literal is in the source
+
+
+def require_unstored(raw, what):
+    """No 8 characters of the token's body are in a stored byte of the database."""
+    body = TOKEN[4:]
+    leaked = [i for i in range(len(body) - 7) if body[i:i + 8].encode() in raw]
+    require(not leaked, f"{what}: {len(leaked)} 8-character slices of the token are stored")
+
+
+def prove_write_boundary(api, project):
+    """Every cut of worker text scrubs the whole text first, so a cut never leaves part of a token, and the queue scrubs whole tokens at
+    its write point: a token that a cut would keep 11, 20, 30 or 39 characters of, in an audit finding's title and description, a PM
+    proposal's description, a run-cap park's historical claim, or the gate's tail, has no 8 characters of its body in a stored byte."""
+    queue = api.queue
+    for chars in (11, 20, 30, 39):
+        claim = printable_line(("y" * (TITLE_CHARS - len("audit black-box: ") - chars)) + TOKEN)  # filed_title cuts at the token's `chars`th character
+        finding = Finding(part="black-box", correctness=True, claim=claim + " " + TOKEN, evidence=[])
+        description = filed_description(finding, "AL-1")
+        title = filed_title(finding.part, claim, TITLE_CHARS)
+        require("[hidden]" in title and TOKEN[:chars] not in title, f"the audit title is {title!r}")
+        audit_id = queue.file(project, stage="plan", status="backlog", title=title, description=description)
+        queue.comment(audit_id, f"Filed by milestone audit.\n\n{description}", author_role="auditor", author="auditor")
+        pm_id = queue.file(project, stage="plan", status="backlog", title="Proposal",
+                           description=f"{TOKEN}\n\nEvidence: a.py\n\nProposed by PM run pm-x.")
+        queue.triage(pm_id, "comment", f"why {TOKEN}")
+
+        issue = api.issue(project, f"Run cap {chars}", "build")
+        claim_ = api.claim("build", f"write-boundary-{chars}", issue["id"], project)
+        earlier = Evidence("sig", "z" * (299 - chars) + TOKEN)  # the 299-character cut would keep `chars` characters of the token
+        reason = run_cap_evidence(earlier, Evidence("sig", "again"))
+        asyncio.run(queue.release(issue["id"], claim_.token, {"kind": "owner", "code": "run-cap", "reason": f"parked:{reason}",
+                                  "questions": [{"q": "Which way?", "options": [], "recommendation": "", "blocking": True}]}))
+    # A completion result nested deeper than Python's recursion limit, with the token at the bottom, settles with the token hidden.
+    issue = api.issue(project, "Deep result", "build")
+    claim_ = api.claim("build", "write-boundary-deep", issue["id"], project)
+    deep = [TOKEN]
+    for _ in range(1100):
+        deep = [deep]
+    receipt = asyncio.run(queue.complete(issue["id"], claim_.token, "advanced", "deep", deep, next_stage="verify"))
+    require(receipt.issue.stage == "verify", f"the deep completion did not settle: {receipt}")
+    raw = api.snapshot()
+    require(b"[hidden]" in raw, "no token was stored hidden: the proof did not reach the queue")
+    require_unstored(raw, "write boundary")
+
+    class Gate:
+        """The gate's output as two chunks, the second starting inside the token."""
+        def __init__(self, chunks):
+            self.chunks = list(chunks)
+
+        async def read_chunk(self):
+            return self.chunks.pop(0) if self.chunks else b""
+
+    # The last 2,000 raw characters keep the token's last 39, and the first chunk ends inside the token.
+    output = ("w" * 500 + TOKEN + " " + "q" * 1960).encode()
+    tail = asyncio.run(_tail(Gate([output[:520], output[520:]])))
+    require_unstored(tail.encode(), "gate tail")
+    require(len(tail) <= 2000 and tail.endswith("q" * 1960) and tail.startswith("w"), f"gate tail: {tail[:60]!r}")
+    # A cut after three characters of the marker keeps its end, which is dropped with it: no fragment of the token's replacement is left.
+    output = ("w" * 500 + TOKEN + " " + "q" * 1994).encode()
+    tail = asyncio.run(_tail(Gate([output[:700], output[700:]])))
+    require(tail == " " + "q" * 1994, f"gate tail after a cut inside the marker: {tail[:20]!r}")
+    # A window edge inside a token, with 63 more tokens after it, with and without more word characters before the first space: the
+    # leading run can be longer than any token, and scrubbing shrinks the window.
+    for kept, more in ((kept, more) for kept in (20, 30, 39) for more in ("", "q" * 100)):
+        window = TOKEN[-kept:] + more + (" " + TOKEN) * 63 + " " + "q" * (4000 - kept - len(more) - 63 * 41 - 1)
+        tail = asyncio.run(_tail(Gate([("w" * 100 + TOKEN[:-kept]).encode(), window.encode()])))
+        require_unstored(tail.encode(), f"gate tail with a window edge keeping {kept} token characters and {len(more)} more")
+        require(tail.count("[hidden]") >= 50 and tail.endswith("q"), f"gate tail with a window edge keeping {kept}: {tail[:40]!r}")
+    # A token-shaped run longer than any real token, cut by the window's edge 50 characters in, leaves nothing of itself; a long token
+    # after it shrinks the window enough that the tail starts at the edge.
+    long = "ghp_" + ("A1b2C3d4" * 25)[:196]
+    window = long[50:] + " github_pat_" + "x" * 2200 + " " + "q" * 1637
+    tail = asyncio.run(_tail(Gate([("w" * 100 + long[:50]).encode(), window.encode()])))
+    survived = [i for i in range(4, len(long) - 7) if long[i:i + 8] in tail]
+    require(not survived and tail == " [hidden] " + "q" * 1637, f"gate tail after a long run at the edge: {tail[:70]!r}")
+    # No separators: the whole window is the edge's run, so the tail is empty.
+    tail = asyncio.run(_tail(Gate([("w" * 5000 + TOKEN + "q" * 1981).encode()])))
+    require(tail == "", f"gate tail of one unbroken run: {tail[:30]!r}")
+    print("PASS a token that a cut would keep 11 to 39 characters of, in an audit finding, a PM proposal, a run-cap reason or the gate's tail, "
+          "has no 8 characters of its body in a stored byte")
+
+
+def prove_summary(api, project):
+    stopped, merge, decided = park(api, project, "build", "run-cap"), park(api, project, "merge", "approve-merge"), park(api, project, "answer", "decided")
+    summary = api.owner_call("GET", "/api/decisions")["summary"]
+    rows = {row["identifier"]: row for row in summary}
+    require([rows[issue["identifier"]]["priority"] for issue in (merge, stopped, decided)] == ["P0", "P1", "P2"],
+            f"the summary holds {summary}")
+    require(rows[decided["identifier"]]["decision"] == "a" and rows[decided["identifier"]]["why"] == "a is the smaller change",
+            "the decider's answer and reason are not in the summary")
+    order = [row["priority"] for row in summary]
+    require(order == sorted(order) and summary[0]["identifier"] == merge["identifier"], f"the summary is not in priority order: {order}")
+    desk = {item["identifier"]: item["priority"] for group in api.owner_call("GET", "/api/work")["desk"] for item in group["items"]}
+    require(desk[merge["identifier"]] == "P0" and desk[stopped["identifier"]] == "P1", f"the desk holds {desk}")
+    print("PASS a run-cap park is P1, an approve-merge park is P0 and first, a decider-answered park is P2 with the decider's reason, and the desk carries each park's priority")
+
+
+def prove_park_priority():
+    # A per-case code is a deliberate change here; a general mechanism parks under an existing one (`prerequisites` names its facts).
+    require(set(PARKS) == {"needs-input", "blocked", "unanswered", "run-cap", "over-budget", "turn-ceiling", "pr-identity", "pr-closed", "head-moved",
+                           "merged-unverified", "not-ready", "approve-merge", "preverify-ci", "preverify-head", "full-ci-not-green", "prerequisites"},
+            f"the park codes changed: {sorted(PARKS)}")
+    require(all(park_priority(code, "build") in ("P0", "P1", "P3") for code in PARKS), "a park code has no priority")
+    require(park_priority("stale-base", "build") == "P0" and park_priority(None, None) == "P0", "an unknown code is not P0")
+    require((park_priority("blocked", "merge"), park_priority("blocked", "build")) == ("P0", "P1"), "blocked ignores its stage")
+    require(park_priority("full-ci-not-green", "merge") == "P3", "a CI wait is not P3")
+    prerequisites = {reason: park_priority("prerequisites", "merge", f"parked:prerequisites:{reason}")
+                     for reason in ("main-green", "ruleset", "workflow-push", "main-green,ruleset", "main-green,workflow-push", "bogus", "main-green,bogus", "", "main-green?", "ruleset?", "main-green?,ruleset", "main-green,workflow-push?", "bogus?")}
+    require(prerequisites == {"main-green": "P3", "ruleset": "P0", "workflow-push": "P0", "main-green,ruleset": "P0", "main-green,workflow-push": "P0",
+                              "bogus": "P0", "main-green,bogus": "P0", "": "P0", "main-green?": "P0", "ruleset?": "P0", "main-green?,ruleset": "P0",
+                              "main-green,workflow-push?": "P0", "bogus?": "P0"}, f"prerequisites priorities: {prerequisites}")
+    require(park_priority("prerequisites", "merge") == "P0" and set(OWNERS) == set(NEEDS_OWNER), "a reasonless park, or a fact with no declared owner need, is not P0")
+    print("PASS every park code has a priority, an unknown code is P0, a blocked merge is P0, and a prerequisites park is P3 only when every fact it names is missing and waits on CI (one it could not read is P0)")
+
+
+def prove_discovered_blocker(api, project):
+    bystander = api.issue(project, "Unrelated verify work", "verify", "backlog")
+    issue = api.issue(project, "Verify needs a prerequisite", "verify")
+    claim = api.claim("verify", "discover", issue["id"], project)
+    blocker = {"kind": "blocker", "title": "Add the missing prerequisite", "done_when": "The prerequisite exists",
+               "evidence": EVIDENCE}
+    release = {"kind": "blocked", "reason": "blocked on a prerequisite",
+               "blocked": {"discovered": [blocker], "result": {"summary": "needs a prerequisite"}}}
+
+    # Bad input: evidence that points outside the repository.
+    outside = [EVIDENCE[0] | {"path": "../outside.py"}]
+    api.invalid(lambda: api.queue.release(issue["id"], claim.token, release | {
+        "blocked": release["blocked"] | {"discovered": [blocker | {"evidence": outside}]}}))
+    require(api.rows("SELECT state FROM claims WHERE id = ?", (claim.id,)) == [("active",)],
+            "refused discovery settled the claim")
+
+    receipt = asyncio.run(api.queue.release(issue["id"], claim.token, release))
+    target, = receipt.targets
+    require(target.kind == "blocker" and target.created is True, f"blocker was not filed: {receipt}")
+    require(api.rows("SELECT issue_id FROM dependencies WHERE depends_on_id = ?", (target.targetIssueId,))
+            == [(issue["id"],)], "the filed blocker does not block the claimed issue alone")
+    require(api.rows("SELECT count(*) FROM dependencies WHERE issue_id = ?", (bystander["id"],)) == [(0,)],
+            "the filed blocker reached another issue")
+    filed = api.owner_call("GET", f"/api/issues/{issue['id']}")
+    require([item["id"] for item in filed["blockers"]] == [target.targetIssueId]
+            and filed["issue"]["readiness"]["state"] == "blocked", "the claimed issue is not blocked by its discovery")
+    print("PASS discovered work filed against a claim blocks that issue; evidence outside the repo writes nothing")
+
+
+def prove_parent_repair_source(api, project, publication):
+    parent, children = publication
+    for child in children.values():
+        api.owner_call("PATCH", f"/api/issues/{child}", body={"status": "done"})
+    claim = api.claim("verify", "discovered-repair", parent["id"], project)
+    blocker = {"kind": "blocker", "title": "A discovered repair", "done_when": "Repair is verified",
+               "evidence": [{"kind": "command", "command": "check-parent", "result": "Repair missing"}]}
+    released = asyncio.run(api.queue.release(parent["id"], claim.token, {
+        "kind": "blocked", "reason": "repair needed", "blocked": {"discovered": [blocker], "result": {}},
+    }))
+    target, = released.targets
+    issue = api.owner_call("GET", f"/api/issues/{target.targetIssueId}")["issue"]
+    require(target.created and issue["origin"] == "publication" and issue["stage"] == "build" and issue["discovery"]["sourceIssueId"] == parent["id"],
+            "expected the parent's discovered build-stage repair, with a publication origin")
+    require(asyncio.run(api.queue.assignment(issue["id"], "build", [])) is None,
+            "a discovered repair acquired a plan assignment from its publication origin")
+    print("PASS a discovered repair filed by parent verification cannot impersonate a published plan chunk")
+
+
+def prove_owner_reads(api, alpha, beta):
+    blocker = api.issue(beta, TITLE, "plan", description="beta-private-description")
+    lookalike = api.issue(beta, TITLE, "plan", description="beta-private-description")
+    # Timestamps are milliseconds and a lookalike must be strictly older than the issue read, so do not leave it to the clock.
+    api.write("UPDATE issues SET created_at = '2000-01-01T00:00:00.000Z' WHERE id = ?", (lookalike["id"],))
+    dependent = api.issue(beta, "Beta dependent canary", "plan", description="beta-private-description")
+    blocked = api.issue(alpha, TITLE, "plan")
+    api.owner_call("POST", f"/api/issues/{blocked['id']}/dependencies", 201, {"dependsOn": blocker["id"]})
+    api.owner_call("POST", f"/api/issues/{dependent['id']}/dependencies", 201, {"dependsOn": blocked["id"]})
+
+    seen = api.owner_call("GET", f"/api/issues/{blocked['id']}")
+    require([item["id"] for item in seen["blockers"]] == [blocker["id"]], "owner lost the foreign blocker")
+    require([item["id"] for item in seen["dependents"]] == [dependent["id"]], "owner lost the foreign dependent")
+    require(lookalike["id"] in [item["id"] for item in seen["similar"]], "owner lost the foreign lookalike")
+    require(seen["issue"]["readiness"]["blockerIds"] == [blocker["id"]], "owner readiness lost the blocker")
+    print("PASS the owner sees another repo's blocker, dependent and lookalike on an issue, and its readiness blocker")
+
+
+def prove_completion(api, project, sibling, beta):
+    issue = api.issue(project, "Completion subject", "build")
+    claim = api.claim("build", "complete", issue["id"], project)
+    result = {"normal": True}
+
+    def complete(next_stage="verify", outcome="advanced", discovered=(FOLLOW_UP,)):
+        return api.queue.complete(issue["id"], claim.token, outcome, "synthetic completion", result,
+                                  next_stage=next_stage, publication={"discovered": list(discovered)} if discovered else None)
+
+    # Bad input: a completion that is done and also names a next stage.
+    api.invalid(lambda: complete(outcome="done", discovered=()))
+    require(api.rows("SELECT state FROM claims WHERE id = ?", (claim.id,)) == [("active",)],
+            "malformed completion settled the claim")
+    print("PASS a malformed completion is refused as invalid_request and writes nothing")
+
+    # Bad input: the outbox write that ends the settlement fails, after the follow-up was filed and the claim,
+    # the issue and the span changed; the follow-up and its discovery report must roll back with them.
+    api.write("INSERT INTO run_spans (claim_id, span_id, kind, name, start_ms, status) "
+              "VALUES (?, 'completion-open', 'run', 'Completion rollback', 0, 'open')", (claim.id,))
+    api.write(f"""
+        CREATE TRIGGER late_completion_abort BEFORE INSERT ON outbox
+        WHEN new.type = 'job.ready' AND new.key = '{issue["id"]}'
+            AND (SELECT state FROM claims WHERE id = '{claim.id}') = 'completed'
+            AND (SELECT status FROM run_spans WHERE span_id = 'completion-open') = 'interrupted'
+            AND (SELECT status = 'todo' AND stage = 'verify' FROM issues WHERE id = '{issue["id"]}')
+            AND EXISTS (SELECT 1 FROM outbox WHERE key = '{issue["id"]}' AND type = 'job.completed')
+            AND EXISTS (SELECT 1 FROM discovery_reports WHERE source_claim_id = '{claim.id}')
+        BEGIN SELECT RAISE(ABORT, 'synthetic late completion failure'); END""")
+    aborted = api.fails(sqlite3.IntegrityError, complete)
+    require("synthetic late completion failure" in str(aborted), f"the abort was {aborted!r}, not the trigger's")
+    api.write("DROP TRIGGER late_completion_abort")
+    require(api.rows("SELECT state FROM claims WHERE id = ?", (claim.id,)) == [("active",)],
+            "the rolled-back completion left the claim settled")
+    require(api.rows("SELECT count(*) FROM issues WHERE title = ?", (FOLLOW_UP["title"],)) == [(0,)]
+            and api.rows("SELECT count(*) FROM discovery_reports WHERE source_claim_id = ?", (claim.id,)) == [(0,)],
+            "the rolled-back completion kept its follow-up or discovery report")
+
+    settled = asyncio.run(complete())
+    require(settled.replayed is False and settled.issue.stage == "verify", f"retry did not settle: {settled}")
+    target, = settled.targets
+    require(target.kind == "follow-up" and target.created is True, f"the follow-up was not filed once: {settled}")
+    require(api.rows("SELECT title, project_id FROM issues WHERE id = ?", (target.targetIssueId,))
+            == [(FOLLOW_UP["title"], project)], "the filed follow-up is not an issue of the claimed project")
+    require(api.rows("SELECT count(*) FROM issues WHERE title = ?", (FOLLOW_UP["title"],)) == [(1,)],
+            "the retry filed the follow-up more than once")
+    require(api.rows("SELECT count(*) FROM outbox WHERE key = ? AND type = 'job.completed'", (issue["id"],)) == [(1,)],
+            "the retry did not settle exactly once")
+    require(api.rows("SELECT status FROM run_spans WHERE span_id = 'completion-open'") == [("interrupted",)],
+            "the retry did not close the span")
+    stored, = api.rows("SELECT state, end_reason, next_stage, result FROM claims WHERE id = ?", (claim.id,))
+    require(stored[:3] == ("completed", "synthetic completion", "verify") and json.loads(stored[3]) == result,
+            f"completion stored the wrong claim: {stored}")
+    print("PASS a failure at the last outbox write rolls back the completion and its follow-up, and the identical retry settles and files once")
+
+    before = api.snapshot()
+    replay = asyncio.run(complete())
+    require(replay.model_dump(exclude_unset=True) == settled.model_dump(exclude_unset=True) | {"replayed": True}
+            and api.snapshot() == before, "the replay differed from the settlement or wrote rows")
+    print("PASS the same completion again replays the receipt and writes nothing")
+
+    # The stored target lives in another project mapped to the same repo as the completion subject.
+    peer = api.issue(sibling, "Same-repo target", "build", "backlog")
+    foreign = api.issue(beta, "Other-repo target", "build", "backlog")
+    report = "INSERT OR REPLACE INTO discovery_reports VALUES (?, 0, ?, ?, ?, ?, 'follow-up', 0, '[]', '[]')"
+    for target, identifier in ((peer["id"], peer["identifier"]), (foreign["id"], foreign["identifier"]),
+                               ("deleted-target", "AL-9999")):
+        api.write(report, (claim.id, issue["id"], issue["identifier"], target, identifier))
+        if target == peer["id"]:
+            before = api.snapshot()
+            replayed = asyncio.run(complete())
+            require(replayed.replayed is True and [item.model_dump() for item in replayed.targets] == [{
+                "ordinal": 0, "targetIssueId": target, "targetIdentifier": identifier, "kind": "follow-up",
+                "created": False,
+            }] and api.snapshot() == before, "a same-repo stored target was not replayed")
+            continue
+        fenced = api.fails(Fenced, complete)
+        require(str(fenced) == "queue claim fenced" and getattr(fenced.__cause__, "code", None) == "claim_unknown",
+                f"replay with target {identifier} was fenced as {fenced!r} from {fenced.__cause__!r}")
+    print("PASS a replay whose stored target is in another repo or was deleted is fenced as claim_unknown and writes nothing")
+
+
+def prove_waits(api, project, beta):
+    own = api.issue(project, "Own wait", "merge", "backlog")
+    other = api.issue(project, "Other agent's wait", "merge", "backlog")
+    foreign = api.issue(beta, "Other repo's wait", "merge", "backlog")
+    for name, agent, issue in (("local", LOCAL_AGENT, own), ("other", "other", other), ("foreign", LOCAL_AGENT, foreign)):
+        api.write("""INSERT INTO claims (id, issue_id, agent, token, request_id, state, end_reason, kind, stage, claimed_at,
+                                           lease_expires_at, lease_seconds)
+                     VALUES (?, ?, ?, ?, ?, 'released', 'Waiting', 'wait', 'merge', '2026-10-01T23:00:00.000Z',
+                             '2026-10-01T23:01:00.000Z', 60)""",
+                  (f"wait-{name}", issue["id"], agent, f"token-{name}", f"wait-{name}"))
+    # The claim selects from the graph as it was before it consumed the waits, so it answers no job.
+    taken = asyncio.run(api.queue.claim("merge", LOCAL_AGENT, 60, "after-waits", repo="alpha"))
+    require(taken.job is None, "the claim took work before the waits were consumed")
+    require(api.rows("SELECT requeued_at IS NOT NULL, (SELECT status FROM issues WHERE id = ?) FROM claims "
+                     "WHERE id = 'wait-local'", (own["id"],)) == [(1, "todo")],
+            "the claim did not consume the worker's own wait")
+    require(api.rows("SELECT requeued_at, (SELECT status FROM issues WHERE id = ?) FROM claims WHERE id = 'wait-foreign'",
+                     (foreign["id"],)) == [(None, "backlog")], "the claim consumed the worker's wait in another repo")
+    require(api.rows("SELECT requeued_at, (SELECT status FROM issues WHERE id = ?) FROM claims WHERE id = 'wait-other'",
+                     (other["id"],)) == [(None, "backlog")], "the claim consumed another agent's historical wait")
+    print("PASS a claim consumes the worker's own wait and leaves another agent's and another repo's waits untouched")
+
+
+def prove_claim_identity(api, project, config):
+    issue = api.issue(project, "Claim identity subject", "verify")
+    claim = api.claim("verify", "identity", issue["id"], project)
+
+    def reclaim(stage="verify"):
+        return asyncio.run(api.queue.claim(stage, LOCAL_AGENT, 60, "identity", project_id=project, repo="alpha"))
+
+    # A worker that crashed before journaling its claim asks again with the same request id.
+    before = api.snapshot()
+    require(reclaim().claim == claim and api.snapshot() == before, "the same request id did not replay the claim")
+    # Bad input: the same request id for another stage.
+    api.invalid(lambda: api.queue.claim("build", LOCAL_AGENT, 60, "identity", project_id=project, repo="alpha"))
+
+    # A live claim cannot be completed through another repo's queue; production builds one queue per repo.
+    other = LocalQueue(api.issue_db, config, QueueScope(LOCAL_AGENT, "beta"))
+    fenced = api.fails(Fenced, lambda: other.complete(issue["id"], claim.token, "advanced", "foreign", None, next_stage="merge"))
+    require(str(fenced) == "queue claim fenced" and getattr(fenced.__cause__, "code", None) == "claim_unknown",
+            f"another repo's completion was fenced as {fenced!r} from {fenced.__cause__!r}")
+    require(api.rows("SELECT state FROM claims WHERE id = ?", (claim.id,)) == [("active",)], "the foreign completion settled the claim")
+    print("PASS a repeated request id replays its claim, another stage is refused, and another repo cannot complete it")
+
+
+def installed(scratch):
+    require(Path(app.__file__).is_relative_to(sys.prefix), "API did not import from the installed wheel")
+    auth, issue_db, secret = (scratch / name for name in ("auth.sqlite", "issue.sqlite", "oauth"))
+    store = AuthStore(auth)
+    require(store.bootstrap_owner(OWNER) is not None, "create owner fixture")
+    auth.chmod(0o600)
+    session = store.create_session(OWNER, now=int(time()), ttl=300)
+    require(session is not None, "create owner session")
+    issue_db.touch(mode=0o600)
+    with closing(open_db(issue_db)):
+        pass
+    secret.touch(mode=0o600)
+    secret.write_text(OAUTH)
+    repos = write_profiles(scratch, {"AL": "alpha"})
+    port = available_port()
+    launch = [sys.executable, "-I", "-B", "-m", "lattice.api",
+              *args(auth, issue_db, secret, port, origin=f"https://{LOOPBACK}:{port}", repos_dir=repos)]
+    env = {"PATH": str(Path(sys.executable).parent), "HOME": str(scratch), "TMPDIR": str(scratch)}
+    with serve(launch, scratch, env, port, [session, OAUTH]):
+        config = DispatchConfig(ONE_SLOT_EACH, {"AL": "alpha", "WK": "alpha", "SM": "alpha", "TR": "alpha", "TD": "alpha", "WB": "alpha", "BETA": "beta"}, "alpha")
+        queue = LocalQueue(issue_db, config, QueueScope(LOCAL_AGENT, "alpha"), github="fixture/alpha")
+        api = Api(port, session, issue_db, scratch, queue)
+        project = api.owner_call("POST", "/api/projects", 201, {"key": "AL", "name": "Alpha fixture"})["project"]["id"]
+        work = api.owner_call("POST", "/api/projects", 201, {"key": "WK", "name": "Alpha completion fixture"})["project"]["id"]
+        beta = api.owner_call("POST", "/api/projects", 201, {"key": "BETA", "name": "Foreign fixture"})["project"]["id"]
+        # Each proof claims its own stage, or its own project within a stage, so no proof's ready issues reach another's claim.
+        prove_cycle(api, project)
+        prove_decision(api, project)
+        publication = prove_publication(api, project)
+        prove_discovered_blocker(api, project)
+        prove_parent_repair_source(api, project, publication)
+        prove_owner_reads(api, project, beta)
+        prove_completion(api, work, project, beta)
+        prove_waits(api, work, beta)
+        prove_claim_identity(api, project, config)
+        prove_park_priority()
+        prove_pull_links(api, api.owner_call("POST", "/api/projects", 201, {"key": "TR", "name": "Pull link fixture"})["project"]["id"])
+        prove_decided_trace(api, api.owner_call("POST", "/api/projects", 201, {"key": "TD", "name": "Decided trace fixture"})["project"]["id"])
+        prove_write_boundary(api, api.owner_call("POST", "/api/projects", 201, {"key": "WB", "name": "Write boundary fixture"})["project"]["id"])
+        prove_summary(api, api.owner_call("POST", "/api/projects", 201, {"key": "SM", "name": "Summary fixture"})["project"]["id"])
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--installed":
+        installed(Path(sys.argv[2]))
+    else:
+        uv = shutil.which("uv")
+        require(uv is not None, "uv is required to build the wheel proof")
+        with TemporaryDirectory(prefix="lattice-queue-graph-") as directory:
+            scratch = Path(directory)
+            python = install_wheel(uv, scratch)
+            env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
+            subprocess.run([python, "-B", SCRIPT, "--installed", scratch], cwd=scratch, env=env, check=True)

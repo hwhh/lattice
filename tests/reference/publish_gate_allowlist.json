@@ -1,0 +1,290 @@
+[
+  {
+    "path": "docs/agent-user.md",
+    "rule": "token",
+    "sha256": "ee008d739d1cb43dc8597e55ce98fcc61dc6724be048640727acd8d585264724",
+    "reason": "a regex in a setup snippet that checks the shape of a Claude OAuth token; it holds no token"
+  },
+  {
+    "path": "docs/python-mvp.md",
+    "rule": "email",
+    "sha256": "4ccb79531efb20ac65263b43ae92fc61f79ae095d50ff537a3742c0b2e6fc333",
+    "reason": "documents the SSH clone-URL form of github.com, not a person's address"
+  },
+  {
+    "path": "lattice/domain/scrub.py",
+    "rule": "token",
+    "sha256": "ff55790969ed3804f1133c5ff792560ae4bdfbb55b4545742c724c856a44026c",
+    "reason": "the scrubber's own GitHub token-detection regex, not a token"
+  },
+  {
+    "path": "lattice/runner/session.py",
+    "rule": "email",
+    "sha256": "16c90745d48f554f35dfe9d207fb3314ebd6821425397cd0a4b3ef032d71d541",
+    "reason": "git config rewriting to the SSH clone-URL form of github.com, not a person's address"
+  },
+  {
+    "path": "lattice/runner/session.py",
+    "rule": "email",
+    "sha256": "a48116a6a7b93cadc401678c09ae4bc0d271d8ee856f9216e3ba85daaa4866fc",
+    "reason": "git config rewriting to the SSH clone-URL form of github.com, not a person's address"
+  },
+  {
+    "path": "lattice/worker/discovery.py",
+    "rule": "email",
+    "sha256": "4c8b767049b594a36ce35d42bb512306d351cc28d4e5b6f21ce5b017fa7cbfcb",
+    "reason": "comment naming the SSH clone-URL form of github.com, not a person's address"
+  },
+  {
+    "path": "scripts/publish_gate.py",
+    "rule": "self-hosted",
+    "sha256": "9fd8e234acca1316b8b9ba1a8a7b7878bf07bf2595a70819f373da12deee136b",
+    "reason": "the gate's own self-hosted detection rule, not a runner label"
+  },
+  {
+    "path": "scripts/publish_gate.py",
+    "rule": "token",
+    "sha256": "d5a387754c6ffaba19b2ad68cc136a98489944b2db0f9146a5846532e31f6daa",
+    "reason": "the gate's own token-detection patterns, not tokens"
+  },
+  {
+    "path": "src/app/favicon.ico",
+    "rule": "binary",
+    "sha256": "c28fdd2a4f31e2dc64f653962286da5c82a4cdfc518b242d32812c624e9a19a4",
+    "reason": "the site favicon image, reviewed"
+  },
+  {
+    "path": "tests/reference/agent_phase.py",
+    "rule": "email",
+    "sha256": "afe4a8177c355b1b3f4340f357baf2fdc92265f4f33b961c9f13d69de3bb4c3c",
+    "reason": "test git config using the SSH clone-URL form of github.com, not a person's address"
+  },
+  {
+    "path": "tests/reference/onboard_facts.py",
+    "rule": "self-hosted",
+    "sha256": "157de16aa7d41677925ab01ee41ed2b0cc951007eeec41bd2a935e6f0a6fa50c",
+    "reason": "synthetic workflow fixture proving the onboarding report detects self-hosted runs-on labels"
+  },
+  {
+    "path": "tests/reference/onboard_facts.py",
+    "rule": "self-hosted",
+    "sha256": "363dd1fdbea1dfd8d7ac9e18a511e55560f972d3e3f2fe8d443e83b5dc6e2738",
+    "reason": "synthetic workflow fixture proving the onboarding report detects self-hosted runs-on labels"
+  },
+  {
+    "path": "tests/reference/onboard_facts.py",
+    "rule": "self-hosted",
+    "sha256": "3765c2418df6b62ba8197f8f94188f28af64d69ba50b386385b848dfd65a9aae",
+    "reason": "synthetic workflow fixture proving the onboarding report detects self-hosted runs-on labels"
+  },
+  {
+    "path": "tests/reference/onboard_facts.py",
+    "rule": "self-hosted",
+    "sha256": "54c8fb13230e178fbce2f7dd081a21810fe4b7c866cbb8fadbf8f49c687fbf4e",
+    "reason": "synthetic workflow fixture proving the onboarding report detects self-hosted runs-on labels"
+  },
+  {
+    "path": "tests/reference/onboard_facts.py",
+    "rule": "self-hosted",
+    "sha256": "7a072a077f0b1cfcfd61c7b172b8e3d6bed118b5199b3e06537ddeaf87132055",
+    "reason": "synthetic workflow fixture proving the onboarding report detects self-hosted runs-on labels"
+  },
+  {
+    "path": "tests/reference/onboard_facts.py",
+    "rule": "self-hosted",
+    "sha256": "87130b26f983e041efc17bee5393b47859b8c63db2fb97d0a4097988bd72ab31",
+    "reason": "synthetic workflow fixture proving the onboarding report detects self-hosted runs-on labels"
+  },
+  {
+    "path": "tests/reference/onboard_facts.py",
+    "rule": "self-hosted",
+    "sha256": "8abcf3bd56e0bad693d10313e0bfd7e4aec807c49b56482a48d76647d1168784",
+    "reason": "synthetic workflow fixture proving the onboarding report detects self-hosted runs-on labels"
+  },
+  {
+    "path": "tests/reference/onboard_facts.py",
+    "rule": "self-hosted",
+    "sha256": "94e1bfd62675a596b6fa8c7e0c0c34c0c5ffe1aaa0fe1a25a31d3845f5585c62",
+    "reason": "synthetic workflow fixture proving the onboarding report detects self-hosted runs-on labels"
+  },
+  {
+    "path": "tests/reference/onboard_facts.py",
+    "rule": "self-hosted",
+    "sha256": "cbb11390142628c374c1a927524fe56fcbb78aaf0f6b6d2205df107fac9c06b9",
+    "reason": "synthetic workflow fixture proving the onboarding report detects self-hosted runs-on labels"
+  },
+  {
+    "path": "tests/reference/onboard_facts.py",
+    "rule": "self-hosted",
+    "sha256": "d7f3b9b882b24069f8e858f92ebffe1ce5ccb9d9485de70f2fe1db57f2f49605",
+    "reason": "synthetic workflow fixture proving the onboarding report detects self-hosted runs-on labels"
+  },
+  {
+    "path": "tests/reference/onboard_facts.py",
+    "rule": "self-hosted",
+    "sha256": "d8a1bd6737952bf3748e02550c008a9a7ea6a241e4e6cf4a94b592198f623045",
+    "reason": "synthetic workflow fixture proving the onboarding report detects self-hosted runs-on labels"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "email",
+    "sha256": "003c15f52ee71afa4f1baf604d8bc055265adda9437cac2b35997b5bab7716c5",
+    "reason": "synthetic address in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "email",
+    "sha256": "50a9e87fabd86073ea0a8009519d85a2484466d16aed84c42a9b29761a4a6c94",
+    "reason": "synthetic address in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "email",
+    "sha256": "6c47af0e184c59eadadfa4b7e8583d98fb925f6c6aa8a69eb40cce3592c3b8e6",
+    "reason": "synthetic address in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "email",
+    "sha256": "99fa8cf93dda1889e61d36fbd2b26d4d6e2c7cd0f773c1395318491a8a111b7a",
+    "reason": "synthetic address in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "email",
+    "sha256": "a573423f467d719c5e968b931e7ba846d4a1d727caa037e3324329f95be604fc",
+    "reason": "synthetic address in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "email",
+    "sha256": "b109db3840a612538b67272345be910b1507095dc528cedd1e4a479151c801b7",
+    "reason": "synthetic address in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "home-path",
+    "sha256": "101b75924450d2b1331a6c667c4f8985c53a38849f7a701aab73f422f432e580",
+    "reason": "synthetic home path in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "linear",
+    "sha256": "72b6812c061e837300ab8eb94a9483f83371bcebd3cec642786d2612b8bcfa9e",
+    "reason": "synthetic Linear URL in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "linear",
+    "sha256": "b109db3840a612538b67272345be910b1507095dc528cedd1e4a479151c801b7",
+    "reason": "synthetic Linear URL in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "linear",
+    "sha256": "bd0bb17dd12b0658204d7c18a4ef8812328c3b261ee56e788ffdbaf80ac07447",
+    "reason": "synthetic Linear URL in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "private-ip",
+    "sha256": "5d10b64f0d92f83007102dc7913c4eb8dd0c222c56c4fc5843432d5cce0ff584",
+    "reason": "RFC 1918 or CGNAT sample address in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "private-ip",
+    "sha256": "a8a8a246131484b27a0e99230346576fe79214b94b43ecd8d2152d6640bed1cd",
+    "reason": "RFC 1918 or CGNAT sample address in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "private-ip",
+    "sha256": "b109db3840a612538b67272345be910b1507095dc528cedd1e4a479151c801b7",
+    "reason": "RFC 1918 or CGNAT sample address in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "self-hosted",
+    "sha256": "444932e4bf4138cc2b760c2dc6bb94320c0ad65ae8fd0e9b6fa9171ed540f26f",
+    "reason": "synthetic workflow fixture proving self-hosted detection"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "self-hosted",
+    "sha256": "604324932986a9c11885f0f13eb0a15d2639d3201f80a3ff6781d007c5c7a339",
+    "reason": "synthetic workflow fixture proving self-hosted detection"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "self-hosted",
+    "sha256": "b2de04322fdcb6490cbd0aef877fddc62b84b3a7bf88c6b6dfe97db01f1393d9",
+    "reason": "synthetic workflow fixture proving self-hosted detection"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "self-hosted",
+    "sha256": "bb3adb4e64aa9a1fd679b289da19c8f515dc68c7a60c042ad523bdc130df3fb3",
+    "reason": "synthetic workflow fixture proving self-hosted detection"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "self-hosted",
+    "sha256": "d83d2fc3357411e8817c788e46a11e4570c0c9c319556ded2adab11b79f3e4e4",
+    "reason": "synthetic workflow fixture proving self-hosted detection"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "ticket",
+    "sha256": "2f77ec0433f0f1bb58133df5760e1262d544e5d93c3c9c5a666536a05241f645",
+    "reason": "synthetic ticket id in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "ticket",
+    "sha256": "686850536bdf0f7544ff829f8bddaf0106df9206c5c18d7976186b5ec69b0c70",
+    "reason": "synthetic ticket id in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "ticket",
+    "sha256": "a8a8a246131484b27a0e99230346576fe79214b94b43ecd8d2152d6640bed1cd",
+    "reason": "synthetic ticket id in a gate fixture"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "ticket",
+    "sha256": "b109db3840a612538b67272345be910b1507095dc528cedd1e4a479151c801b7",
+    "reason": "synthetic ticket id in a gate fixture"
+  },
+  {
+    "path": "tests/reference/queue_graph.py",
+    "rule": "token",
+    "sha256": "e02d186a4b92bab39c37c91777cda9703f5ed1ff2119778cc56b2898908ee96a",
+    "reason": "synthetic scrub input: a token prefix followed by filler characters, not a token"
+  },
+  {
+    "path": "tests/reference/worker_merge_app.py",
+    "rule": "token",
+    "sha256": "de4e6aad0816511ad6dbf7ba2f7f0541779d05a97b61ee63a730e76dd66d68be",
+    "reason": "fixture of a malformed PEM (header and a non-key body) that the key check must refuse"
+  },
+  {
+    "path": "tests/reference/worker_plan.py",
+    "rule": "token",
+    "sha256": "4f68b995db81f1ee34a16436a11142f765eb19f859b6d6ccc457dca1928fe8aa",
+    "reason": "test text naming a rotation setting, which must not be mistaken for a token"
+  },
+  {
+    "path": "tests/reference/worker_plan.py",
+    "rule": "token",
+    "sha256": "5cc05ffed2a007463244d45f54922717781ddf7e59390a903a0500c2ea6b1cd7",
+    "reason": "test text naming a rotation setting, which must not be mistaken for a token"
+  },
+  {
+    "path": "tests/reference/workflow_policy.py",
+    "rule": "self-hosted",
+    "sha256": "ba65d68b1b49c92aed16ac78bedf83b4b4654bad05617818d718f524d3ed8735",
+    "reason": "synthetic workflow fixture proving the policy rejects self-hosted runners (from the hosted-CI cutover)"
+  }
+]

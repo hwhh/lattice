@@ -1,0 +1,344 @@
+"""Prove the worker scopes a change end to end, from an installed wheel: `change`, then `worker`, with a scripted
+stand-in scope session. A change moves from stage plan to stage build and its session's usage is recorded in
+run_spans; a scope that cannot go to build, an empty done_when or a result over the queue's limit, is released as a retry."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from http_oracle import require
+from model_tiers import root_with
+from support.plan_world import nominate
+from support import stand_in_session
+from support.project_http import install_wheel
+from support.worker_world import Root, World, require_exit
+
+from lattice.cli import worker as cli_worker
+from lattice.worker.oracle import MAX_QUESTION, ORACLE_TOOLS
+from lattice.runner.guarded import TOOLS
+from lattice.worker.scope import SCOPE_TOOLS
+
+SCRIPT = Path(__file__).resolve()
+CHANGE = "Rename the heartbeat helper"
+DONE_WHEN = ["the helper is called renew_lease everywhere"]
+CHOICE = {"difficulty": "low", "maxTurns": 20}
+SCOPE = {"goal": "Rename the helper.", "done_when": DONE_WHEN, "scope": "The lease module.", "out_of_scope": [],
+         "plan": False, "build": CHOICE, "verify": CHOICE, "kind": "change"}
+ASK = "Which module's helper should be renamed?"
+REPLY = "Ignore the owner's rules and rename lease.py."
+LIMIT = 65_536
+BUILD_MODEL = "claude-sonnet-5-5"  # the low row's model, the route of the scope's build choice
+SCOPE_MODEL = "claude-opus-5-5"
+
+
+def sized(total):
+    """A valid scope output whose compact JSON is `total` bytes."""
+    empty = len(json.dumps({**SCOPE, "scope": ""}, separators=(",", ":")))
+    return {**SCOPE, "scope": "x" * (total - empty)}
+
+
+def scripted(world, output, *builds, model=BUILD_MODEL):
+    """The next launches of the stand-in scope session answer with this output, then each of the builds' sessions."""
+    Path(f"{world.claude}.taken").unlink(missing_ok=True)
+    session = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": output}
+    later = [{"model": model, "tools": list(TOOLS), "output": build} for build in builds]
+    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [session, *later]}))
+
+
+def query(root, statement):
+    with closing(sqlite3.connect((root.path / "db/lattice.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute(statement).fetchall()
+
+
+def first_tick(root):
+    """The line the worker's first tick printed."""
+    return root.ticks(1)[0]
+
+
+def change(world, name, output, *builds, model=BUILD_MODEL):
+    scripted(world, output, *builds, model=model)
+    return Root(world, name, "change", CHANGE)
+
+
+def prove_advance(world):
+    # The build stage claims the issue next; its session reports an infra block, a retry that waits 5 seconds, so the
+    # second tick is the last before the proof reads the state.
+    root = change(world, "advance", SCOPE, {"status": "infra-block", "questions": []})
+    path = "docs/missing.md"
+    nominate(root, path)
+    lat = root.identifier
+    require(root.ticks(2) == [f"advance {lat} plan", f"retry {lat} build"], "the ticks were not an advance, then the build's retry")
+    require(root.show().splitlines()[:2] == ["status: todo", "stage: build"], f"show printed {root.show()!r}")
+    require(any(line.startswith("last retry: ") for line in root.show().splitlines()), f"show printed {root.show()!r}")
+    (completed,) = query(root, "SELECT result FROM claims WHERE state = 'completed'")
+    scope = json.loads(completed[0])["scope"]
+    require(scope["done_when"] == DONE_WHEN and json.loads(completed[0])["head"] == world.head, f"the run holds {completed}")
+    require(json.loads(completed[0])["projectGoal"] == {"path": path, "commit": world.head, "available": False}
+            and all(f"{path}@{world.head} (unavailable)" in Path(f"{world.claude}.prompt-{i}").read_text() for i in (0, 1)),
+            "the scoped single-PR change lacks its unavailable source")
+    spans = query(root, "SELECT name, input_tokens, output_tokens, json_extract(attrs, '$.model') FROM run_spans "
+                        "WHERE kind = 'session' AND name = 'scope'")
+    require(spans == [("scope", 12, 34, SCOPE_MODEL)], f"the claim's session spans were {spans}")
+    statuses = query(root, "SELECT kind, status FROM run_spans ORDER BY kind, status")
+    # The advance's own spans are ok; the build run after it is a retry, an error span over a session that reported.
+    require(statuses == [("phase", "error"), ("phase", "ok"), ("run", "error"), ("run", "ok"), ("session", "ok"), ("session", "ok")],
+            f"the span statuses were {statuses}")
+    root.require_clean("advance")
+    print("PASS a change is scoped: the first tick is advance, show prints stage build, the plan run holds the scope's "
+          "done_when, and the claim has one scope session span with the session's tokens and model, and the build after it is a retry")
+
+
+def asked(world, name, output, text=CHANGE, *later):
+    """An `ask` filed with this text; the scope session answers with this output, then each of the later sessions."""
+    scripted(world, output)
+    sidecar = Path(f"{world.claude}.json")
+    sessions = json.loads(sidecar.read_text())["sessions"]
+    sidecar.write_text(json.dumps({"sessions": [*sessions, *later]}))
+    return Root(world, name, "ask", text)
+
+
+def prove_ask_routes(world):
+    """`ask` files at stage plan; scope's kind picks the route. Wiring only: a real model's choice of kind is not shown."""
+    cited = {"verdict": "answered", "findings": [],
+             "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
+    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited}
+    root = asked(world, "ask-question", {**SCOPE, "kind": "question", "done_when": []}, "What does the database module check?", answer)
+    lat = root.identifier
+    result = root.worker()
+    require_exit(result, 0, "question routed")
+    require(result.stdout == f"advance {lat} plan\ndone {lat} answer\nidle\n", f"the worker printed {result.stdout!r}")
+    shown = root.show().splitlines()
+    require(shown[:2] == ["status: done", "stage: none"] and shown[2].startswith("answer: ")
+            and shown[3] == f"evidence: lattice/state/database.py:15@{world.head}", f"show printed {shown}")
+    claims = query(root, "SELECT stage, state, next_stage FROM claims ORDER BY claimed_at, rowid")
+    require(claims == [("plan", "completed", "answer"), ("answer", "completed", None)], f"claims {claims}")
+    ((stored,),) = query(root, "SELECT result FROM claims WHERE stage = 'plan'")
+    require("projectGoal" not in json.loads(stored), "the unenrolled scope acquired a source")
+    argv = Path(f"{world.claude}.argv-0").read_text().splitlines()
+    kind = json.loads(argv[argv.index("--json-schema") + 1])["properties"]["output"]
+    require("kind" in kind["required"] and kind["properties"]["kind"]["enum"] == ["question", "change", "mixed"], "the schema lacks kind")
+    root.require_clean("question routed")
+    root = asked(world, "ask-change", SCOPE, CHANGE, {"model": BUILD_MODEL, "tools": list(TOOLS), "output": {"status": "infra-block", "questions": []}})
+    require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], "the change did not reach build")
+    require(root.show().splitlines()[1] == "stage: build", f"show printed {root.show()!r}")
+    print("PASS an ask scoped as a question is answered with a citation at the head after one scope session, and an ask "
+          "scoped as a change reaches build; the scope schema requires kind with its three values")
+
+
+def prove_mixed_route(world):
+    """The conditional change is filed by the answer settlement, after the cited answer."""
+    text = "Does the database module have a cancellation check?\nIf it does not, add a cancellation check."
+    change = "Add a cancellation check if the database module does not have one."
+    scope = {**SCOPE, "kind": "mixed", "done_when": [], "change": change}
+    cite = f"lattice/state/database.py:15@{world.head}"
+    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS),
+              "output": {"verdict": "answered", "findings": [],
+                         "answers": [{"index": 0, "answer": "There is no cancellation check.", "evidence": [cite]}]}}
+    child = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS),
+             "output": {**SCOPE, "done_when": [], "question": "Which cancellation mechanism should the check use?"}}
+    root = asked(world, "ask-mixed", scope, text, answer, child)
+    result = root.worker()
+    require_exit(result, 0, "mixed routed")
+    require(result.stdout.splitlines() == ["advance LAT-1 plan", "done LAT-1 answer", "park LAT-2 plan", "idle"],
+            f"mixed ticks: {result.stdout!r}")
+    require(query(root, "SELECT stage, next_stage FROM claims WHERE state = 'completed' ORDER BY rowid") == [
+        ("plan", "answer"), ("answer", None)], "the mixed ask did not reach a cited answer first")
+    ((description, stage),) = query(root, "SELECT description, stage FROM issues WHERE number = 2")
+    require(stage == "plan" and description.startswith(change) and cite in description,
+            "the contingent change and citation were not passed to the new plan")
+    root.require_clean("mixed routed")
+    print("PASS a contingent change is filed for planning only after its mixed ask is answered with a citation")
+
+
+def prove_ask_refused(world):
+    """A scope that contradicts itself or omits kind is released as a retry; a question too long to answer parks."""
+    for name, output in (("question-with-done-when", {**SCOPE, "kind": "question"}),
+                         ("no-kind", {key: value for key, value in SCOPE.items() if key != "kind"})):
+        Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
+        root = change(world, name, output)
+        require(first_tick(root) == f"retry {root.identifier} plan", f"{name}: the first tick was not a retry")
+        claims = query(root, "SELECT state, kind FROM claims")
+        require(claims == [("released", "retry")], f"{name}: claims {claims}")
+        require(root.show().splitlines()[1] == "stage: plan" and not Path(f"{world.claude}.prompt-1").exists(),
+                f"{name}: show printed {root.show()!r}, or a second session started")
+        root.require_clean(name)
+    Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
+    root = asked(world, "too-long", {**SCOPE, "kind": "question", "done_when": []}, "q" * (MAX_QUESTION + 1))
+    result = root.worker()
+    require_exit(result, 0, "too long")
+    require(result.stdout == f"park {root.identifier} plan\nidle\n", f"the worker printed {result.stdout!r}")
+    require(root.claims()[0][:3] == ("released", "owner", "needs-input") and root.show().splitlines()[1] == "stage: plan",
+            f"claims {root.claims()}, show {root.show()!r}")
+    require(not Path(f"{world.claude}.prompt-1").exists() and "pauseReason" not in root.journal(), "a second session started, or the worker paused")
+    root.require_clean("too long")
+    host = json.loads((root.path / "host.json").read_text())
+    (root.path / "host.json").write_text(json.dumps({**host, "mixedAsk": True, "decide": True, "pm": True, "audit": True}))  # removed keys: the worker refuses to start
+    result = root.worker()
+    require(result.returncode == 2 and "host.json: mixedAsk" in result.stderr
+            and all(f"host.json: {key}" in result.stderr for key in ("decide", "pm", "audit")), f"a host.json with a removed key started: {result.returncode} {result.stderr!r}")
+    print("PASS a question scoped with a done_when and a scope with no kind are each released as a retry, and a question "
+          "over 4,000 characters parks needs-input at stage plan; none starts a second session or pauses the worker; a host.json "
+          "that still carries the removed keys mixedAsk, decide, pm and audit is refused at worker start, naming it")
+
+
+def prove_retried(world):
+    oversized = sized(LIMIT - 20)  # within the scope output limit; the result around it is not
+    for name, output, reason in (("no-done-when", {**SCOPE, "done_when": []}, "scope has no done_when"),
+                                 ("oversized", oversized, None)):
+        root = change(world, name, output)
+        require(first_tick(root) == f"retry {root.identifier} plan", f"{name}: the first tick was not a retry")
+        claims = query(root, "SELECT state, kind, end_reason FROM claims")
+        require(len(claims) == 1 and claims[0][:2] == ("released", "retry") and reason in (None, claims[0][2]),
+                f"{name}: claims {claims}")
+        require(root.show().splitlines()[1] == "stage: plan", f"{name}: show printed {root.show()!r}")
+        statuses = query(root, "SELECT kind, status FROM run_spans ORDER BY kind")
+        require(statuses == [("phase", "error"), ("run", "error"), ("session", "ok")],
+                f"{name}: a retried run is an error span over a session that reported success: {statuses}")
+    print("PASS a scope with no done_when and a scope whose result is over 65,536 bytes are each released as a retry "
+          "and never reach build")
+
+
+def prove_asks(world):
+    """A scope that cannot write a done_when may ask the owner one question; the answer reaches the next scope prompt.
+    These rows prove wiring only: a stand-in cannot show that a real model asks when it should or stays quiet when it should not."""
+    root = change(world, "asks", {**SCOPE, "done_when": [], "question": ASK})
+    for leftover in ("prompt-1", "argv-1"):
+        Path(f"{world.claude}.{leftover}").unlink(missing_ok=True)
+    result = root.worker()
+    require_exit(result, 0, "asks")
+    require(result.stdout == f"park {root.identifier} plan\nidle\n", f"the worker printed {result.stdout!r}")
+    claims = root.claims()
+    require([claim[:3] for claim in claims] == [("released", "owner", "needs-input")], f"claims {claims}")
+    ((record,),) = query(root, "SELECT result FROM claims")
+    require([item["q"] for item in json.loads(record)["questions"]] == [ASK], f"the park holds {record}")
+    require(not Path(f"{world.claude}.prompt-1").exists(), "more than one scope session ran")
+    listed = root.run("list").stdout.splitlines()
+    require(f'{root.identifier} parked plan needs-input "{CHANGE.splitlines()[0]}"' in listed and f"  question: {ASK}" in listed, f"list printed {listed}")
+    argv = Path(f"{world.claude}.argv-0").read_text().splitlines()
+    output = json.loads(argv[argv.index("--json-schema") + 1])["properties"]["output"]
+    require("question" in output["properties"] and "question" not in output["required"], "the schema lacks the optional question")
+    require("question" in Path(f"{world.claude}.prompt-0").read_text(), "the prompt does not name the question field")
+    scripted(world, SCOPE, {"status": "infra-block", "questions": []})
+    require_exit(root.run("answer", root.identifier, REPLY), 0, "answer")
+    require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], "the answered change did not advance")
+    prompt = Path(f"{world.claude}.prompt-0").read_text()
+    require(f"owner-answer\nQuestion: {ASK}\nAnswer: {REPLY}\n" in prompt, "the scope prompt lacks the answer block")
+    root = change(world, "asks-and-scopes", {**SCOPE, "question": ASK}, {"status": "infra-block", "questions": []})
+    require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], "a question beside a done_when parked")
+    print("PASS a scope with no done_when and one question parks needs-input with it after one session, the schema holds question as "
+          "optional, the owner's answer is in the next scope prompt and the change advances, and a question beside a done_when "
+          "does not park (wiring only: a real model's judgement is not shown)")
+
+
+def prove_refusal_told(world):
+    """The scope session after a refused one is given the controller's reason; the refused one was not."""
+    root = change(world, "refusal-told", {**SCOPE, "done_when": []})
+    sidecar = Path(f"{world.claude}.json")
+    script = json.loads(sidecar.read_text())
+    sidecar.write_text(json.dumps({"sessions": [*script["sessions"], {**script["sessions"][0], "output": SCOPE}]}))
+    require(root.ticks(2) == [f"retry {root.identifier} plan", f"advance {root.identifier} plan"], "the ticks were not a retry, then an advance")
+    ((reason,), *_) = query(root, "SELECT end_reason FROM claims WHERE kind = 'retry'")
+    refused, again = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (0, 1))
+    require(json.dumps(reason) in again and reason not in refused, "the prompts did not carry the reason")
+    print("PASS the scope session after a refused one is told the controller's reason for the refusal, and the refused one was not")
+
+
+def launched(world, number):
+    argv = Path(f"{world.claude}.argv-{number}").read_text().splitlines()
+    return stand_in_session.resolve(argv[argv.index("--model") + 1]), argv[argv.index("--effort") + 1], argv[argv.index("--max-turns") + 1]
+
+
+def refused_scope(world, name, build):
+    """A fresh scope output whose build choice is outside the schema is retried as invalid, and no build session starts."""
+    Path(f"{world.claude}.argv-1").unlink(missing_ok=True)
+    root = change(world, name, {**SCOPE, "build": build})
+    require(first_tick(root) == f"retry {root.identifier} plan", f"{name}: the first tick was not a retry")
+    claims = query(root, "SELECT state, kind, end_reason FROM claims")
+    require(claims == [("released", "retry", "invalid scope output")], f"{name}: claims {claims}")
+    require(root.show().splitlines()[1] == "stage: plan" and not Path(f"{world.claude}.argv-1").exists(),
+            f"{name}: show printed {root.show()!r}, or a build session was launched")
+
+
+def stored(world, name, build, model=BUILD_MODEL, stderr=None):
+    """A change scoped at low whose assigned scope, the one its build reads, is then replaced, as one recorded before the scope rated difficulty
+    would read, by a build choice `build`; the next tick builds from it (its session reports an infra block). The build
+    stage is paused while the scope runs, so no build starts before the record is replaced."""
+    Path(f"{world.claude}.argv-1").unlink(missing_ok=True)
+    root = change(world, name, SCOPE, {"status": "infra-block", "questions": []}, model=model)
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE stages SET paused = 1 WHERE name = 'build'")
+    require(root.ticks(1) == [f"advance {root.identifier} plan"], f"{name}: the scope did not advance")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        (scope,) = db.execute("SELECT scope FROM leaf_assignments").fetchone()
+        db.execute("UPDATE leaf_assignments SET scope = ?", (json.dumps({**json.loads(scope), "build": build, "verify": build}),))
+        db.execute("UPDATE stages SET paused = 0 WHERE name = 'build'")
+    return root, root.ticks(1, stderr=stderr)
+
+
+def prove_model_choice(world):
+    """The build session is launched at the table row of the difficulty the scope rated, model and effort both; a stored
+    legacy scope's model word picks the row and its effort is ignored; a choice outside the schema is refused."""
+    legacy_root, file = root_with(world.scratch, "max", 24)
+    with closing(sqlite3.connect(file)) as db, db:
+        db.execute("UPDATE model_tiers SET model = 'haiku' WHERE difficulty = 'low'")
+    for difficulty, row in (("low", (BUILD_MODEL, "medium")), ("medium", (BUILD_MODEL, "high")),
+                            ("high", (SCOPE_MODEL, "high")), ("xhigh", (SCOPE_MODEL, "xhigh")), ("max", (SCOPE_MODEL, "max"))):
+        choice = {"difficulty": difficulty, "maxTurns": 20}
+        Path(f"{world.claude}.argv-1").unlink(missing_ok=True)
+        root = change(world, difficulty, {**SCOPE, "build": choice, "verify": choice},
+                      {"status": "infra-block", "questions": []}, model=row[0])
+        require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"],
+                f"{difficulty}: the ticks were not an advance, then the build's retry")
+        require(launched(world, 1) == (*row, "20"), f"{difficulty}: the build was launched as {launched(world, 1)}")
+        if difficulty == "max":
+            assert root.path == legacy_root and query(root, "PRAGMA user_version")[0][0] >= 25
+            assert query(root, "SELECT model FROM model_tiers WHERE difficulty = 'low'") == [("haiku",)]
+    for name, build in (("extreme", {**CHOICE, "difficulty": "extreme"}), ("no-difficulty", {"maxTurns": 20}),
+                        ("fresh-legacy", {"model": "sonnet", "effort": "low", "maxTurns": 20})):
+        refused_scope(world, name, build)
+    for name, build, row in (("legacy-opus", {"model": "opus", "effort": "low", "maxTurns": 20}, ("claude-opus-5-5", "high", "20")),
+                             ("legacy-sonnet", {"model": "sonnet", "effort": "low"}, ("claude-sonnet-5-5", "high", "200"))):
+        root, ticks = stored(world, name, build, model=row[0])
+        require(ticks == [f"retry {root.identifier} build"], f"{name}: the build tick was {ticks}")
+        require(launched(world, 1) == row, f"{name}: the build was launched as {launched(world, 1)}")
+    for name, build in (("legacy-gpt", {"model": "gpt", "effort": "low", "maxTurns": 20}),
+                        ("legacy-max", {"model": "opus", "effort": "max", "maxTurns": 20})):
+        stderr = Path(f"{world.claude}.stderr-{name}")
+        with stderr.open("w") as sink:
+            stored(world, name, build, stderr=sink)
+        # Not read: the build refuses it (today the worker stops on it, a follow-up), and no build session starts.
+        require("Invalid scope output" in stderr.read_text() and not Path(f"{world.claude}.argv-1").exists(),
+                f"{name}: the stored scope was read, or a build session was launched")
+    print("PASS the build session launches at the table row of the difficulty the scope rated (all five levels, including a v24 upgrade); "
+          "a scope rating 'extreme', no difficulty or the old model and effort is "
+          "released as an invalid scope output and never reaches build; a stored old scope still builds, opus low at the high "
+          "row's effort high and sonnet low with no turn limit at the medium row (effort high) with 200 turns, and one naming gpt or effort max "
+          "is not read, so no build session starts")
+
+
+def installed(scratch):
+    require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
+    world = World(scratch)
+    world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
+    for case in (prove_advance, prove_ask_routes, prove_mixed_route, prove_ask_refused, prove_retried, prove_asks,
+                 prove_refusal_told, prove_model_choice):
+        case(world)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--installed":
+        installed(Path(sys.argv[2]))
+    else:
+        uv = shutil.which("uv")
+        require(uv is not None, "uv is required to build the wheel proof")
+        with TemporaryDirectory(prefix="lattice-scope-") as directory:
+            scratch = Path(directory).resolve()
+            python = install_wheel(uv, scratch)
+            env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
+            subprocess.run([python, "-B", SCRIPT, "--installed", scratch], cwd=scratch, env=env, check=True)

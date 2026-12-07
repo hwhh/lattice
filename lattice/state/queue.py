@@ -1,0 +1,375 @@
+"""Queue readiness, claim acquisition, replay and heartbeat on the SQLite workflow."""
+
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, timedelta
+import json
+import secrets
+import sqlite3
+import sys
+from typing import NamedTuple
+from uuid import uuid4
+
+from lattice.domain.graph import WorkGraph
+from lattice.domain.merged import is_merge
+
+from .errors import DomainError, conflict, invalid_request
+from .events import QUEUE_TOPIC, emit, iso_timestamp
+from .file_rule import RULED_STAGES, declared_files, overlaps, snapshot, stored_files
+from .projects import get_project
+from .rows import get_issue, load_graph
+from .workflow import (
+    Context, emit_issue_updated, return_to_todo, sweep_expired_claims, write,
+)
+
+DEFAULT_REPO = "lattice"
+DEFAULT_LEASE_SECONDS = 900
+_ANSWER_INFRA_CODE = "infra-streak"
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchConfig:
+    capacity: Mapping[str, int]
+    repos: Mapping[str, str]
+    # None: a project with no mapped repo belongs to no scope, so no worker can claim it.
+    default_repo: str | None = DEFAULT_REPO
+    # Several slots claim at once: keep issues that share a file from holding build, verify or merge together.
+    file_rule: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class QueueScope:
+    agent: str
+    repo: str
+
+
+def _project_repos(tx: Context, config: DispatchConfig) -> dict[str, str | None]:
+    repos = {key.upper(): repo for key, repo in config.repos.items()}
+    return {project: repos.get(key.upper(), config.default_repo)
+            for project, key in tx.db.execute("SELECT id, key FROM projects")}
+
+
+def _claim_unknown() -> DomainError:
+    return conflict("claim_unknown", "Claim is unknown", {"reason": "unknown"})
+
+
+def _scoped_lookup(lookup: Callable[[sqlite3.Connection, str], dict], db: sqlite3.Connection, ref: str) -> dict:
+    try:
+        return lookup(db, ref)
+    except DomainError as error:
+        if error.code != "not_found":
+            raise
+        raise _claim_unknown() from None
+
+
+def _scoped_project(db: sqlite3.Connection, project_repos: Mapping[str, str], scope: QueueScope, ref: str | None) -> str | None:
+    if ref is None:
+        return None
+    project = _scoped_lookup(get_project, db, ref)["id"]
+    if project_repos.get(project) != scope.repo:
+        raise _claim_unknown()
+    return project
+
+
+def _assert_scoped_live(tx: Context, claim: sqlite3.Row) -> None:
+    try:
+        assert_live(tx, claim)
+    except DomainError as error:
+        state = error.code.removeprefix("claim_")
+        raise conflict(error.code, f"This claim is {state}", {"reason": state}) from None
+
+
+def _claimable_by(issue: sqlite3.Row, agent: str) -> bool:
+    return not issue["assignee"] or issue["assignee"] == agent
+
+
+def _rank(graph: WorkGraph, issue: sqlite3.Row) -> tuple:
+    # Lexical order is chronological for canonical dates and timestamps; the number and UUID break ties.
+    return (
+        issue["priority"] or 5, -graph.unblock_count(issue["id"]),
+        issue["due_date"] is None, issue["due_date"], issue["created_at"],
+        issue["number"], issue["id"],
+    )
+
+
+def _summarize(graph: WorkGraph, issues: Iterable[sqlite3.Row], agent: str) -> dict:
+    counts = dict.fromkeys(("ready", "blocked", "waiting_on_children", "claimed", "active", "unplanned", "resolved"), 0)
+    assigned = 0
+    next_expiry = None
+    for issue in issues:
+        state = graph.readiness(issue["id"]).state
+        if state == "ready" and not _claimable_by(issue, agent):
+            assigned += 1
+        else:
+            counts[state] += 1
+        expiry = issue["lease_expires_at"]
+        if expiry and (next_expiry is None or expiry < next_expiry):
+            next_expiry = expiry
+    return {**counts, "readyAssignedToOthers": assigned, "nextLeaseExpiry": next_expiry}
+
+
+def _requeue_waits(tx: Context, scope: QueueScope, project_repos: Mapping[str, str]) -> None:
+    waits = tx.db.execute(
+        """SELECT c.id, c.issue_id, i.project_id FROM claims c JOIN issues i ON i.id = c.issue_id
+           WHERE c.agent = ? AND c.kind = 'wait' AND c.requeued_at IS NULL
+             AND (c.stage IS NOT 'answer' OR c.code IS NOT ?)
+             AND c.rowid = (SELECT rowid FROM claims WHERE issue_id = c.issue_id
+                            ORDER BY claimed_at DESC, rowid DESC LIMIT 1)""",
+        (scope.agent, _ANSWER_INFRA_CODE),
+    ).fetchall()
+    for claim_id, issue_id, project_id in waits:
+        if project_repos.get(project_id) != scope.repo:
+            continue
+        tx.db.execute("UPDATE claims SET requeued_at = ? WHERE id = ?", (iso_timestamp(tx.now()), claim_id))
+        return_to_todo(tx, issue_id, "backlog")
+
+
+def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str, str]) -> dict:
+    issue_id = claim["issue_id"]
+    graph, issues = load_graph(tx.db)
+    project_id = issues[issue_id]["project_id"]
+    ancestors = list(reversed(graph.ancestors(issue_id)))
+    children = graph.children(issue_id)
+    if any(issues[related]["project_id"] != project_id for related in (*ancestors, *children)):
+        raise _claim_unknown()
+
+    issue = _scoped_lookup(get_issue, tx.db, graph.label(issue_id))
+    if issue["id"] != issue_id:
+        raise _claim_unknown()
+    projected = {key: issue[key] for key in (
+        "id", "identifier", "title", "description", "projectId", "origin", "discoveryDepth", "stage",
+    )}
+    discovery = issue.get("discovery")
+    if discovery:
+        source = issues.get(discovery["sourceIssueId"])
+        if source is not None and project_repos[source["project_id"]] == project_repos[project_id]:
+            projected["discovery"] = discovery
+    return {
+        "job": {
+            "issue": projected,
+            "ancestors": [{"id": related, "identifier": graph.label(related), "stage": issues[related]["stage"]}
+                          for related in ancestors],
+            "children": [{"id": related, "identifier": graph.label(related), "status": issues[related]["status"]}
+                         for related in children],
+        },
+        "claim": {"id": claim["id"], "agent": claim["agent"], "token": claim["token"],
+                  "leaseExpiresAt": claim["lease_expires_at"]},
+        "summary": None,
+    }
+
+
+def _claim_row(db: sqlite3.Connection) -> sqlite3.Cursor:
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    return cursor
+
+
+def _select(
+    tx: Context, config: DispatchConfig, scope: QueueScope, project_repos: Mapping[str, str],
+    stage: str, project: str | None,
+) -> tuple[WorkGraph, list[sqlite3.Row], sqlite3.Row | None, bool]:
+    db = tx.db
+    graph, issues = load_graph(db)
+    paused, = db.execute("SELECT paused FROM stages WHERE name = ?", (stage,)).fetchone()
+    in_use = sum(project_repos.get(claim_project) == scope.repo for claim_project, in db.execute(
+        """SELECT i.project_id FROM claims c JOIN issues i ON i.id = c.issue_id
+           WHERE c.state = 'active' AND c.stage = ? AND c.lease_expires_at > ?""", (stage, iso_timestamp(tx.now())),
+    ))
+    matching = [issue for issue in issues.values() if issue["stage"] == stage
+                and project_repos[issue["project_id"]] == scope.repo
+                and (project is None or issue["project_id"] == project)]
+    available = not paused and in_use < config.capacity[stage]
+    selected = None
+    if available:
+        held = _held_files(tx, graph, project_repos, scope) if config.file_rule and stage in RULED_STAGES else {}
+        selected = min(
+            (issue for issue in matching if _claimable_by(issue, scope.agent)
+             and graph.readiness(issue["id"]).state == "ready" and not _clashes(db, issue["id"], held)),
+            key=lambda issue: _rank(graph, issue), default=None,
+        )
+    return graph, matching, selected, available
+
+
+class _Hold(NamedTuple):
+    files: frozenset[str] | None  # None is undeclared
+    active: bool
+
+
+def _held_files(tx: Context, graph: WorkGraph, project_repos: Mapping[str, str], scope: QueueScope) -> dict[str, _Hold]:
+    """What each in-flight issue of this scope holds, by issue: the files of its latest build, verify or merge claim (the
+    snapshot, not the description, which the owner may have edited since). An issue holds them while it has an active claim at
+    one of those stages, whatever its history, or when it has no active claim, a build claim on record, a stage among them and
+    is ready for its next claim. A waiting issue holds nothing."""
+    held = {}
+    for issue_id, project, claim_stage, files in tx.db.execute(
+        """SELECT i.id, i.project_id, c.stage, c.files FROM claims c JOIN issues i ON i.id = c.issue_id
+           WHERE c.state = 'active'"""
+    ):
+        if claim_stage in RULED_STAGES and project_repos.get(project) == scope.repo and not landed(tx.db, issue_id):
+            held[issue_id] = _Hold(stored_files(files), True)
+    ruled = json.dumps(RULED_STAGES)
+    for issue_id, project, files in tx.db.execute(
+        """SELECT i.id, i.project_id,
+                  (SELECT c.files FROM claims c
+                   WHERE c.issue_id = i.id AND c.stage IN (SELECT value FROM json_each(?))
+                   ORDER BY c.rowid DESC LIMIT 1)
+           FROM issues i
+           WHERE i.stage IN (SELECT value FROM json_each(?))
+             AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.issue_id = i.id AND c.state = 'active')
+             AND EXISTS (SELECT 1 FROM claims c WHERE c.issue_id = i.id AND c.stage = 'build')""",
+        (ruled, ruled),
+    ):
+        if project_repos.get(project) == scope.repo and graph.readiness(issue_id).state == "ready" and not landed(tx.db, issue_id):
+            held[issue_id] = _Hold(stored_files(files), False)
+    return held
+
+
+def landed(db: sqlite3.Connection, issue_id: str) -> bool:
+    """Whether the issue's latest completed merge claim landed the change (its result holds the merge commit): its live check is
+    due or running, and a live check changes no file, so it holds none and is held off by none."""
+    row = db.execute(
+        "SELECT result FROM claims WHERE issue_id = ? AND stage = 'merge' AND state = 'completed' ORDER BY rowid DESC LIMIT 1",
+        (issue_id,),
+    ).fetchone()
+    return row is not None and is_merge("merge", "completed", json.loads(row[0]) if row[0] else None)
+
+
+def _started(db: sqlite3.Connection, issue_id: str) -> int:
+    """When an issue first started building, as its first build claim's rowid (insertion order, which a wall clock stepping
+    back cannot reorder); after every claim if it never has."""
+    row = db.execute(
+        "SELECT rowid FROM claims WHERE issue_id = ? AND stage = 'build' ORDER BY rowid LIMIT 1", (issue_id,),
+    ).fetchone()
+    return sys.maxsize if row is None else row[0]
+
+
+def _clashes(db: sqlite3.Connection, issue_id: str, held: Mapping[str, _Hold]) -> bool:
+    """Whether another issue's hold keeps this one off: an active hold whenever its files overlap what this one declares now
+    (that read becomes its claim's snapshot), an idle hold only when its issue started building before this one. That order
+    is total, so of two idle holders that overlap the earlier is never held off by the later, and none wait on each other for
+    ever."""
+    others = {other: hold for other, hold in held.items() if other != issue_id}
+    if not others or landed(db, issue_id):
+        return False
+    description, = db.execute("SELECT description FROM issues WHERE id = ?", (issue_id,)).fetchone()
+    mine = declared_files(description)
+    started = _started(db, issue_id)
+    for other, hold in others.items():
+        if not overlaps(mine, hold.files):
+            continue
+        if hold.active or _started(db, other) < started:
+            return True
+    return False
+
+
+def claim_next(
+    ctx: Context, config: DispatchConfig, scope: QueueScope, *, stage: str, project_id: str | None = None,
+    lease_seconds: int | None = None, request_id: str | None = None,
+) -> dict:
+    """Claim using trusted scope and contract-validated dispatch inputs."""
+    if scope.repo != config.default_repo and scope.repo not in config.repos.values():
+        raise invalid_request("unknown repo")
+
+    def claim(tx: Context) -> dict:
+        project_repos = _project_repos(tx, config)
+        project = _scoped_project(tx.db, project_repos, scope, project_id)  # ty: ignore[invalid-argument-type]
+        if request_id:
+            previous = _claim_row(tx.db).execute(
+                """SELECT c.*, i.project_id AS claim_project FROM claims c
+                   LEFT JOIN issues i ON i.id = c.issue_id WHERE c.agent = ? AND c.request_id = ?""",
+                (scope.agent, request_id),
+            ).fetchone()
+            if previous is not None:
+                actual_project = previous["claim_project"]
+                if project_repos.get(actual_project) != scope.repo or (project is not None and project != actual_project):
+                    raise _claim_unknown()
+                if previous["stage"] != stage:
+                    raise invalid_request("requestId was already used for a different stage")
+                _assert_scoped_live(tx, previous)
+                return _claim_response(tx, previous, project_repos)  # ty: ignore[invalid-argument-type]
+
+        sweep_expired_claims(tx)
+        graph, matching, selected, _ = _select(tx, config, scope, project_repos, stage, project)  # ty: ignore[invalid-argument-type]
+
+        # The current selection and summary use the graph from before own waits are consumed.
+        _requeue_waits(tx, scope, project_repos)  # ty: ignore[invalid-argument-type]
+        if selected is None:
+            return {"job": None, "claim": None, "summary": _summarize(graph, matching, scope.agent)}
+
+        issue_id = selected["id"]
+        now = iso_timestamp(tx.now())
+        duration = DEFAULT_LEASE_SECONDS if lease_seconds is None else lease_seconds
+        expiry = _lease_expiry(tx, duration)
+        claim_id, token = str(uuid4()), secrets.token_urlsafe(24)
+        description, = tx.db.execute("SELECT description FROM issues WHERE id = ?", (issue_id,)).fetchone()
+        row = _claim_row(tx.db).execute(
+            """INSERT INTO claims (id, issue_id, agent, token, request_id, state, claimed_at,
+                                   lease_seconds, lease_expires_at, stage, files)
+               VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?) RETURNING *""",
+            (claim_id, issue_id, scope.agent, token, request_id, now, duration, expiry, stage,
+             snapshot(declared_files(description))),
+        ).fetchone()
+        tx.db.execute("UPDATE issues SET status = 'in_progress', updated_at = ? WHERE id = ?", (now, issue_id))
+        emit_issue_updated(tx, issue_id, ["status"])
+        emit(tx, QUEUE_TOPIC, issue_id, "job.claimed", {
+            "issueId": issue_id, "identifier": graph.label(issue_id), "agent": scope.agent,
+            "claimId": claim_id, "leaseExpiresAt": expiry, "stage": stage,
+        })
+        return _claim_response(tx, row, project_repos)  # ty: ignore[invalid-argument-type]
+
+    return write(ctx, claim)
+
+
+def find_claim(tx: Context, issue_ref: str, token: str) -> sqlite3.Row:
+    issue = get_issue(tx.db, issue_ref)
+    claim = _claim_row(tx.db).execute("SELECT * FROM claims WHERE token = ?", (token,)).fetchone()
+    if claim is None or claim["issue_id"] != issue["id"]:
+        raise conflict("claim_unknown", f'No claim with this token exists for {issue["identifier"]}', {"reason": "unknown"})
+    return claim
+
+
+def find_scoped_claim(
+    tx: Context, config: DispatchConfig, scope: QueueScope, issue_ref: str, token: str,
+) -> tuple[sqlite3.Row, dict[str, str]]:
+    """Resolve the current issue and claim scope inside the caller's write transaction."""
+    issue = _scoped_lookup(get_issue, tx.db, issue_ref)
+    project_repos = _project_repos(tx, config)
+    if project_repos.get(issue["projectId"]) != scope.repo:
+        raise _claim_unknown()
+    claim = _claim_row(tx.db).execute(
+        "SELECT * FROM claims WHERE issue_id = ? AND token = ? AND agent = ?",
+        (issue["id"], token, scope.agent),
+    ).fetchone()
+    if claim is None:
+        raise _claim_unknown()
+    return claim, project_repos  # ty: ignore[invalid-explicit-return]
+
+
+def assert_live(tx: Context, claim: sqlite3.Row) -> None:
+    state, detail = claim["state"], claim["end_reason"]
+    if state == "active":
+        if claim["lease_expires_at"] <= iso_timestamp(tx.now()):
+            state, detail = "expired", "Lease expired without a heartbeat"
+        else:
+            return
+    message = f"This claim is {state}" + (f": {detail}" if detail else "")
+    raise conflict(f"claim_{state}", message, {"reason": state, "detail": detail})
+
+
+def _lease_expiry(tx: Context, duration: int) -> str:
+    return iso_timestamp(tx.now().astimezone(UTC) + timedelta(seconds=duration))
+
+
+def heartbeat(
+    ctx: Context, config: DispatchConfig, scope: QueueScope, issue_ref: str, token: str,
+    lease_seconds: int | None = None,
+) -> dict:
+    def renew(tx: Context) -> dict:
+        claim, _ = find_scoped_claim(tx, config, scope, issue_ref, token)
+        _assert_scoped_live(tx, claim)
+        duration = claim["lease_seconds"] if lease_seconds is None else lease_seconds
+        expiry = _lease_expiry(tx, duration)
+        tx.db.execute("UPDATE claims SET lease_expires_at = ? WHERE id = ?", (expiry, claim["id"]))
+        return {"claimId": claim["id"], "leaseExpiresAt": expiry}
+
+    return write(ctx, renew)

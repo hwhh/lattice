@@ -1,0 +1,253 @@
+"""Prove the process adapter leaves no process and no run record after any way a run can end."""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+import resource
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+from http_oracle import require
+
+from lattice.runner.claude import OracleStream
+from lattice.worker.oracle_process import (
+    OracleCleanupError, OracleProcessError, cleanup_oracle_process, run_readonly_process, supervised_process,
+)
+from lattice.worker.processes import ProcessError, run_bounded
+
+SOURCE = Path(__file__).resolve()
+ENV = {"PATH": os.defpath}
+CAP = 4 * 1024 * 1024
+# Every fake leaves a grandchild in its group that ignores TERM, so only a group SIGKILL ends it.
+FAKE = """
+import os, signal, subprocess, sys, time
+mode, root, name = sys.argv[1:]
+if mode == "done":
+    sys.exit(0)
+quiet = None if mode == "pipe-holder" else subprocess.DEVNULL
+grandchild = subprocess.Popen(
+    [sys.executable, "-I", "-B", "-c",
+     "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"],
+    stdin=subprocess.DEVNULL, stdout=quiet, stderr=quiet,
+)
+with open(os.path.join(root, name + ".started"), "w") as marker:
+    marker.write(str(os.getpgrp()))
+if mode == "flood":
+    while True:
+        os.write(1, b"x" * 65536)
+if mode == "hold":
+    time.sleep(60)
+"""
+
+
+def fake(mode, root, name):
+    return sys.executable, "-I", "-B", "-c", FAKE, mode, str(root), name
+
+
+def record(root, name):
+    return root / f"oracle-process-{name}.json"
+
+
+def group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    rows = subprocess.run(("/bin/ps", "-ax", "-o", "pgid=,stat="), env=ENV, capture_output=True, text=True,
+                          timeout=5, check=True).stdout
+    # Orphaned zombies can linger in a group on Linux. They execute no code.
+    return any(int(row.split()[0]) == pgid and not row.split()[1].startswith("Z") for row in rows.splitlines())
+
+
+async def started(root, name):
+    async with asyncio.timeout(10):
+        while True:
+            try:
+                return int((root / f"{name}.started").read_text())
+            except (FileNotFoundError, ValueError):
+                await asyncio.sleep(0.02)
+
+
+async def assert_clean(root, name, case):
+    """SIGKILL is asynchronous: allow the group a moment to vanish, never a minute."""
+    pgid = await started(root, name)
+    deadline = monotonic() + 2
+    while group_alive(pgid):
+        require(monotonic() < deadline, f"{case}: a process of the group outlived the run")
+        await asyncio.sleep(0.02)
+    require(not record(root, name).exists(), f"{case}: a run record was left")
+    print(f"PASS {case}: no process of the group is alive and no run record is left")
+
+
+async def run(root, name, mode, deadline_ms):
+    return await run_readonly_process(
+        root, name, argv=fake(mode, root, name), cwd=root, env=ENV, prompt="prompt",
+        deadline_ms=deadline_ms, stream=OracleStream("claude-fake"),
+    )
+
+
+async def prove_deadline(root):
+    try:
+        # Long enough on a loaded host for the fake to be started and to write its marker: a run killed before the marker
+        # leaves no group to check.
+        await run(root, "deadline", "hold", 5000)
+    except OracleProcessError as error:
+        require(str(error) == "Native process exceeded its deadline", f"deadline: failed with {error}")
+    else:
+        raise AssertionError("deadline: a held run returned")
+    await assert_clean(root, "deadline", "deadline kill")
+
+
+async def prove_cancel(root):
+    task = asyncio.create_task(run(root, "cancel", "hold", 30_000))
+    await started(root, "cancel")
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    else:
+        raise AssertionError("cancel: the caller's cancellation did not propagate")
+    await assert_clean(root, "cancel", "cancel")
+
+
+async def prove_term_ignoring_grandchild(root):
+    # The helper exits at once; its grandchild ignores TERM and keeps the output pipe open.
+    began = monotonic()
+    result = await asyncio.to_thread(
+        run_bounded, fake("pipe-holder", root, "grandchild"), cwd=root, env=ENV, deadline_ms=1000,
+        max_output_bytes=CAP,
+    )
+    require(result.timed_out and monotonic() - began < 3, f"grandchild: run ended as {result}")
+    await assert_clean(root, "grandchild", "a grandchild that ignores TERM")
+
+
+async def prove_agent_kill_after_owner_refused(root):
+    # On a real host the group holds only another user's processes: the owner's killpg is refused and `also_kill` must still run.
+    real, called = os.killpg, []
+
+    def refused(pgid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    def also_kill(pgid):
+        called.append(pgid)
+        real(pgid, signal.SIGKILL)
+
+    os.killpg = refused
+    try:
+        result = await asyncio.to_thread(run_bounded, fake("hold", root, "refused"), cwd=root, env=ENV, deadline_ms=500, max_output_bytes=CAP,
+                                         also_kill=also_kill)
+    finally:
+        os.killpg = real
+    require(result.timed_out and len(called) == 1, f"refused: the owner's refused kill skipped the agent kill ({called}, {result})")
+    await assert_clean(root, "refused", "an owner kill the group's other user refuses")
+
+
+async def prove_worker_dies(root):
+    controller = subprocess.Popen(
+        (sys.executable, "-B", str(SOURCE), "--controller", str(root)), cwd=root, env=ENV,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        await started(root, "worker")
+        require(record(root, "worker").exists(), "worker: the run was not recorded before the agent started")
+    finally:
+        controller.kill()
+        controller.wait(timeout=5)
+    await cleanup_oracle_process(root, "worker")
+    await assert_clean(root, "worker", "the worker dying")
+
+
+def flood(root):
+    """Measure in a fresh process so the peak memory is the flood's own."""
+    scale = 1 if sys.platform == "darwin" else 1024
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * scale
+    began = monotonic()
+    try:
+        result = run_bounded(fake("flood", root, "flood"), cwd=root, env=ENV, deadline_ms=1500, max_output_bytes=CAP)
+        outcome = f"returned {len(result.stdout)} bytes"
+    except ProcessError as error:
+        outcome = str(error)
+    growth = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * scale - before
+    print(json.dumps({"outcome": outcome, "seconds": monotonic() - began, "growth": growth}))
+
+
+async def prove_flood(root):
+    # Bad input: a helper that prints without end.
+    proof = subprocess.run((sys.executable, "-B", str(SOURCE), "--flood", str(root)), cwd=root, env=ENV,
+                           capture_output=True, text=True, timeout=30, check=True)
+    report = json.loads(proof.stdout)
+    require(report["outcome"] == f"helper output exceeded its cap of {CAP} bytes",
+            f"output flood: the run {report['outcome']}")
+    require(report["seconds"] < 1.5, f"output flood: ended after {report['seconds']:.2f}s, past its deadline")
+    require(report["growth"] < CAP + 16 * 1024 * 1024, f"output flood: memory grew {report['growth']} bytes")
+    await assert_clean(root, "flood", "an output flood")
+
+
+async def prove_killed_guardian(root):
+    task = asyncio.create_task(run(root, "guardian", "hold", 3000))
+    guardian = await started(root, "guardian")
+    require(json.loads(record(root, "guardian").read_text())["pid"] == guardian, "guardian: record names another group")
+    os.kill(guardian, signal.SIGKILL)
+    try:
+        await task
+    except OracleProcessError as error:
+        require(type(error) is OracleProcessError, f"guardian: cleanup failed with {error}")
+    else:
+        raise AssertionError("guardian: a run whose guardian was killed returned")
+    await assert_clean(root, "guardian", "a killed guardian")
+    await cleanup_oracle_process(root, "guardian")
+    async with supervised_process(root, "guardian", argv=fake("done", root, "guardian"), cwd=root, env=ENV,
+                                  deadline_ms=5000) as child:
+        require(await child.exit_code() == 0, "guardian: the next run did not finish")
+    require(not record(root, "guardian").exists(), "guardian: the next run left its record")
+    print("PASS the next run in the same slot starts after a killed guardian")
+
+
+async def prove_unproven_group_refused(root):
+    # Bad input: a record naming a live group this worker did not start.
+    foreign = subprocess.Popen((sys.executable, "-I", "-B", "-c", "import time; time.sleep(60)"),
+                               start_new_session=True, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        start = "darwin:1:0" if sys.platform == "darwin" else "linux:00000000-0000-0000-0000-000000000000:1"
+        path = record(root, "foreign")
+        path.write_text(json.dumps({"pid": foreign.pid, "uid": os.geteuid(), "start": start}))
+        path.chmod(0o600)
+        try:
+            await cleanup_oracle_process(root, "foreign")
+        except OracleCleanupError:
+            require(path.exists() and foreign.poll() is None, "foreign: an unproven group was signalled or forgotten")
+        else:
+            raise AssertionError("foreign: recovery accepted a group with a different leader")
+    finally:
+        foreign.kill()
+        foreign.wait(timeout=5)
+    print("PASS recovery refuses, and does not signal, a group whose recorded identity it cannot prove")
+
+
+async def main():
+    with TemporaryDirectory(prefix="lattice-process-adapter-") as directory:
+        root = Path(directory).resolve()
+        root.chmod(0o700)
+        await prove_flood(root)
+        await prove_killed_guardian(root)
+        await prove_deadline(root)
+        await prove_cancel(root)
+        await prove_term_ignoring_grandchild(root)
+        await prove_agent_kill_after_owner_refused(root)
+        await prove_worker_dies(root)
+        await prove_unproven_group_refused(root)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--controller":
+        asyncio.run(run(Path(sys.argv[2]), "worker", "hold", 30_000))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--flood":
+        flood(Path(sys.argv[2]))
+    else:
+        asyncio.run(main())

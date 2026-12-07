@@ -1,0 +1,127 @@
+"""The scope stage: a read-only session scopes a plan-stage issue, which is then built."""
+
+import asyncio
+from dataclasses import replace
+from pathlib import Path
+
+from lattice.state.completion_inputs import MAX_DESCRIPTION
+from lattice.state.result_json import MAX_RESULT_BYTES, result_size
+from lattice.team.decide import Decider
+from lattice.worker.oracle import MAX_QUESTION
+from lattice.worker.scope import InvalidScopeOutput, Scope, parse_scope_output, scope_prompt
+
+from . import mixed
+from .bounds import questions as bounded
+from .consult import consulted
+from .critic import PlanQuestion, PlanRefused
+from .handoff import redirected
+from .outcome import Advance, Attempt, Outcome, Park, Retry
+from .plan import Parent, PlanStage, resumable, split_parent
+from .publication import published
+from .readonly import ReadOnlyBase, ReadOnlySession
+from .resume import Kept
+from .results import displayed, owner_park, summarized
+
+RESUME_HEADROOM = 16_384  # the owner's answers are stored beside the kept candidate
+
+
+def _undeliverable(base: ReadOnlyBase) -> Park:
+    """The remedy comes first and the members last, so the park's clip only ever loses the tail of the member list."""
+    return owner_park("needs-input", "This asks for a change, and no member of this project can deliver one yet. Add the missing settings to each member "
+                                     "in the project file (init --repo <key> lists them), restart the worker so it reads them (pause, then resume once it has "
+                                     "stopped; a worker started by hand: run its command again), then answer here, or file the ask again as a question. "
+                                     f"Members: {'; '.join(base.read_only)}.")
+
+
+class ScopeStage:
+    stage = "plan"
+
+    def __init__(self, session: ReadOnlySession, protocol: str, planner: PlanStage, repo: str):
+        self._session, self._protocol, self._planner, self._repo = session, protocol, planner, repo
+
+    def check(self) -> None:
+        self._session.check()
+        self._planner.check()
+
+    async def _planned(
+        self, attempt: Attempt, base: ReadOnlyBase, parent: Parent | None = None,
+    ) -> Outcome:
+        """The scope run's directory goes first: the planner's sessions reuse the claim's request id."""
+        if not base.can_deliver:
+            return _undeliverable(base)
+        await self._session.cleanup(attempt.state, attempt.request_id)
+        try:
+            planned = await self._planner.run(
+                attempt, repo=self._repo, ask=attempt.job.issue.description, base=base,
+                policy=attempt.scope_policy, parent=parent,
+            )
+            record = {key: value for key, value in base.with_record(planned.plan).items() if key != "resumed"}  # only the controller says
+            if planned.resumed:
+                record["resumed"] = planned.resumed
+            result = displayed(summarized(record, planned.summary), planned.prose, planned.rounds)
+            if planned.citation_history and "rounds" not in result:
+                result = displayed(record, planned.prose, planned.rounds)
+            outcome = published(result, f"planned@{base.head}: {planned.review}", dict(parent.siblings) if parent else None)
+            children = outcome.publication["children"] if isinstance(outcome, Advance) and outcome.publication else []
+            over = [child["key"] for child in children if len(child["description"]) > MAX_DESCRIPTION]
+            if planned.parked and (result_size(result) > MAX_RESULT_BYTES or over):
+                raise PlanQuestion(planned.parked, resume=planned.resume)  # a cut-out that cannot be stored is asked as the still-open finding it is
+            if over:
+                raise PlanRefused(*(f"chunk {key}'s child description is over {MAX_DESCRIPTION} characters" for key in over))
+            if planned.citation_history and "rounds" not in result:
+                raise PlanQuestion({
+                    "q": f"The corrected review record does not fit in the {MAX_RESULT_BYTES}-byte plan result. "
+                         f"{planned.citation_history}How should the plan be shortened?",
+                    "recommendation": "Shorten the plan so its review record fits.",
+                })
+        except PlanRefused as refused:
+            return Retry("; ".join(refused.args))
+        except PlanQuestion as asked:
+            try:
+                questions = bounded([{"options": [], **question, "blocking": True} for question in asked.args])  # as settlement stores them
+            except UnicodeEncodeError:
+                return Retry("agent text is not valid unicode")
+            kept = asked.resume is not None and result_size({"questions": questions, "resume": asked.resume}) + RESUME_HEADROOM <= MAX_RESULT_BYTES
+            park = Park("needs-input", "parked:needs-input:plan", questions, record={"resume": asked.resume} if kept else None)
+            return await consulted(Decider(self._session.root, self._session.runner), attempt, park)
+        return outcome
+
+    async def run(self, attempt: Attempt) -> Outcome:
+        issue = attempt.job.issue
+        base = await asyncio.to_thread(self._session.capture_base)
+        if (parent := split_parent(issue.description)) is not None:
+            return await self._planned(attempt, base, replace(parent, redirected=redirected(attempt.runs)))
+        if isinstance(resumable(attempt, base, issue.description, attempt.scope_policy, None), Kept):
+            return await self._planned(attempt, base)  # scope chose to plan before the park; a fresh scope session must not overrule it
+        _, head, artifact = await self._session.run(attempt, lambda head: scope_prompt(
+            protocol=self._protocol, title=issue.title, description=issue.description,
+        ), base=base)
+        try:
+            scope, said = parse_scope_output(artifact.output)
+        except InvalidScopeOutput:
+            return Retry("invalid scope output")
+        carried = base.with_record({"scope": scope.as_wire(), "head": head})
+        if scope.kind == "question" and (scope.done_when or scope.plan):
+            return Retry("a question has no done_when and no plan: scope a change with kind change")
+        if scope.kind == "question" and len(issue.description) > MAX_QUESTION:
+            return owner_park("needs-input", f"This reads as a question and is over {MAX_QUESTION} characters, too long to answer. File it again shorter "
+                                             "with the question command, or answer here that it is a change to make.")
+        if scope.kind == "question":
+            return Advance("answer", f"scoped@{head}", summarized(carried, said))
+        if scope.kind == "mixed":
+            return mixed.scoped(scope, issue, carried, head, said)
+        if scope.kind != "change":
+            return Retry("scope did not say whether the ask is a question or a change")
+        return await self._change(attempt, base, scope, carried, head, said)
+
+    async def _change(self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, carried: dict, head: str, said: str | None) -> Outcome:
+        if not base.can_deliver:  # before the done_when check: an empty done_when or a question must not slip past it
+            return _undeliverable(base)
+        if not scope.done_when and (scope.question or not scope.plan):
+            return owner_park("needs-input", scope.question) if scope.question else Retry("scope has no done_when")
+        if scope.plan or not base.solo:  # a project of several members plans every change: only a plan names the member
+            return await self._planned(attempt, base)
+        return Advance("build", f"scoped@{head}", summarized(carried, said))
+
+    async def cleanup(self, state: Path, request_id: str) -> None:
+        await self._session.cleanup(state, request_id)

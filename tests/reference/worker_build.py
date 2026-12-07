@@ -1,0 +1,554 @@
+"""Prove the worker builds a scoped change end to end, from an installed wheel: `change`, then `worker`, with scripted
+stand-in sessions, a fake `gh` and a local origin standing in for GitHub. The session
+commits and writes a bundle; the controller checks it, pushes the profile's branch as its own login, leased on the
+branch's commit when the build started, opens the PR and only then moves the issue to stage verify. A bundle that is not the claim, a thread
+that is not open, a branch that moved or a head that does not descend from the branch's commit is retried, and refused three
+times parks run-cap; GitHub refusing the push, or an open PR another login made or into another base, parks; a build that
+cannot proceed parks naming its blocker."""
+
+import json
+import os
+import re
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from http_oracle import require
+from support import fake_gh, stand_in_session
+from support.park import set_gh
+from support.project_http import install_wheel
+from support.worker_world import GITHUB, Root, World, git, project_file, require_exit
+from worker_scope import BUILD_MODEL as SONNET, CHANGE, SCOPE, SCOPE_MODEL, query
+
+from lattice.cli import worker as cli_worker
+from lattice.runner.guarded import TOOLS
+from lattice.runner.rundir import PushRefused, refusal_text
+from lattice.stages.prerequisites import Fact, park as park_prerequisites, workflow_refusal
+from lattice.state.executors import write_quota_cache
+from lattice.worker.journal import write_journal
+from lattice.worker.scope import SCOPE_TOOLS
+
+SCRIPT = Path(__file__).resolve()
+BRANCH = "work/lat-1"
+COMMIT = "git -c user.name=agent -c user.email=agent@example.test commit -q -m change"
+# The base head is the one the prompt names in its freshness rule.
+BASE = "@PROMPT(git merge --no-edit ([0-9a-f]{40}))@"
+BUNDLE = [f"git merge -q --no-edit {BASE}", f"git bundle create -q ../brief/change.bundle {BASE}..HEAD"]
+FIRST = ["printf 'one\\n' > change.txt", "git add -- change.txt", COMMIT, *BUNDLE]
+# A retry continues the pushed branch.
+AGAIN = ["printf 'two\\n' >> change.txt", "git add -- change.txt", COMMIT, *BUNDLE]
+CLONE = "test -d .git"  # build and verify keep a full clone: .git is a directory, never a read-only run's worktree gitfile
+OPENED = {"status": "pr-opened", "head": "@HEAD", "questions": []}
+
+
+INFRA = {"verdict": "infra-block", "reason": "held", "head": "@HEAD", "tier": "T1", "xreview": "not-run", "evidence": [],
+         "findings": [], "questions": [], "gate": {"exit": None, "tree_clean_before": True, "tree_clean_after": True}}
+
+
+def case(scratch, name, builds, login="worker-bot", prs=None, scoped=SCOPE, merged_at_view=None, moved_at_view=None, merge=None, filed=True):
+    """A world and a root with one change filed (none when not `filed`), whose sessions are the scope, then each of the builds."""
+    (scratch / name).mkdir()
+    world = World(scratch / name)
+    world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
+    world.gh.write_text(f"#!{sys.executable}\n{Path(fake_gh.__file__).read_text()}")
+    fake_gh.seed(world.gh, world.origin, login, prs, merged_at_view, moved_at_view, merge)
+    scope = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": scoped}
+    sessions = [scope, *({"model": SONNET, "tools": list(TOOLS), **build} for build in builds)]
+    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": sessions}))
+    return world, Root(world, "root", "change" if filed else None, CHANGE)
+
+
+def branch_head(world):
+    return git(world.home, world.origin, "rev-parse", f"refs/heads/{BRANCH}")
+
+
+def stage(root):
+    return root.show().splitlines()[1]
+
+
+def prove_built(scratch):
+    # Verify claims next; its session reports an infra block, a retry that waits 5 seconds, so the third tick is the last read.
+    world, root = case(scratch, "built", [{"commands": FIRST, "output": OPENED, "effort": "medium", "observe": CLONE}, {"output": INFRA, "effort": "medium", "observe": CLONE}],  # the low row's effort, the scope having rated build and verify low
+                      login="Worker-Bot")
+    lat = root.identifier
+    require(root.ticks(3) == [f"advance {lat} plan", f"advance {lat} build", f"retry {lat} verify"], "the ticks were not scope, build, then verify's retry")
+    head = branch_head(world)
+    require(root.show().splitlines()[:4] == ["status: todo", "stage: verify", "pr: 1", f"head: {head}"], f"show printed {root.show()!r}")
+    (built,) = query(root, "SELECT result FROM claims WHERE stage = 'build' AND state = 'completed'")
+    result = json.loads(built[0])
+    require(result["pr"] == 1 and result["head"] == head and result["output"] == {**OPENED, "head": head}, f"the build run holds {result}")
+    spans = query(root, "SELECT name, input_tokens, json_extract(attrs, '$.model') FROM run_spans WHERE kind = 'session'")
+    require(sorted(spans) == sorted([("scope", 12, SCOPE_MODEL), ("worker", 12, SONNET), ("worker", 12, SONNET)]),
+            f"the session spans were {spans}")
+    argv = Path(f"{world.claude}.argv-1").read_text().splitlines()
+    opened = next(branch["required"] for branch in json.loads(argv[argv.index("--json-schema") + 1])["properties"]["output"]["oneOf"]
+                  if branch["properties"]["status"]["const"] == "pr-opened")
+    require("pr" not in opened and "head" in opened, f"a GitHub build's transport schema requires {opened}")
+    prompt = Path(f"{world.claude}.prompt-1").read_text()
+    told = [text for text in ("git push", "pr create", "mutation") if text in prompt]
+    require(not told and "git bundle create ../brief/change.bundle" in prompt, f"the build prompt tells the session {told} or no bundle")
+    verify = Path(f"{world.claude}.prompt-2").read_text()
+    require(f"git log {world.head}..{head}" not in verify, "a GitHub verify prompt carries the local commit-message override")
+    modes = query(root, "SELECT c.stage, json_extract(s.attrs, '$.mode') FROM run_spans s JOIN claims c ON c.id = s.claim_id "
+                        "WHERE s.kind = 'session' ORDER BY c.claimed_at, c.rowid")
+    require(modes == [("plan", None), ("build", None), ("verify", "fallback")],
+            f"the session modes were {modes}: only the verify of a build's PR falls back to the writer's provider")
+    state = json.loads(Path(f"{world.gh}.json").read_text())
+    for call in ("pr create", "pr view", "api"):
+        ran = {used for name, used in state["calls"] if name == call}
+        require(ran == {str(world.host / "controller-gh")}, f"{call} ran under {ran}, not controller-gh")
+    require([pr["login"] for pr in state["prs"]] == ["controller-bot"], f"the PRs are {state['prs']}")
+    root.require_clean("built")
+    print("PASS a scoped change is built: the session writes a bundle and is told of no push, PR or mutation; the controller "
+          "pushes the profile's branch and opens PR 1 as its own login, the build run holds the PR and head, show prints stage verify and the PR")
+
+
+def first_attempt_on_claude(root):
+    # Only Claude has measured headroom. Codex can still take over when the Claude stand-in returns its 429.
+    write_quota_cache(root.path, [{"provider": "claude", "state": "connected",
+                                  "windows": [{"window": "weekly", "usedPercent": 10}]}])
+
+
+def local_codex_build(scratch, name, blocker_first=False):
+    """A local-folder change whose routed Claude process hits quota, so its builds run on a stand-in Codex that answers like the
+    real one (strict schema only, every key present). With `blocker_first` its first answer opens no PR yet reports a blocker."""
+    world, root = case(scratch, name, [{"usage_limit": True}], filed=False)
+    local = world.scratch / "lattice"
+    (world.scratch / "work").rename(local)
+    profile = root.path / "repos/lattice.json"
+    profile.write_text(json.dumps(project_file({"local": str(local), "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []})))
+    root.identifier = root.run("change", "--repo", "lattice", CHANGE).stdout.strip()
+    require(bool(root.identifier), "the change was not filed")
+    sandbox = world.host / "sandbox-exec"
+    sandbox.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+    sandbox.chmod(0o700)
+    codex = world.host / "codex"
+    codex.write_text(
+        f"#!{sys.executable}\n"
+        f"import json, pathlib, subprocess, sys\nsys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+        "from support.strict_schema import violations\n"
+        "assert 'ask --dir' in sys.stdin.read()\n"
+        # The real Codex refuses a schema outside its strict subset with an error event, turn.failed and exit 1.
+        "schema = json.loads(pathlib.Path(sys.argv[sys.argv.index('--output-schema') + 1]).read_text())\n"
+        "if violations(schema):\n"
+        "    print(json.dumps({'type': 'thread.started', 'thread_id': 'x'}), json.dumps({'type': 'error', 'message': 'invalid_json_schema'}), "
+        "json.dumps({'type': 'turn.failed', 'error': {'message': 'invalid_json_schema'}}), sep='\\n', flush=True)\n"
+        "    sys.exit(1)\n"
+        "runs = pathlib.Path(__file__).with_name('runs')\n"
+        "first = not runs.exists()\n"
+        "runs.touch()\n"
+        "pathlib.Path('change.txt').write_text('local change' if first else 'local change again')\n"
+        "subprocess.run(['git', 'add', 'change.txt'], check=True)\n"
+        f"subprocess.run({COMMIT.split()!r}, check=True)\n"
+        f"subprocess.run(['git', 'bundle', 'create', '../brief/change.bundle', '{world.head}..HEAD'], check=True)\n"
+        "head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        'output = {"status": "pr-opened", "head": head, "questions": [], "pr": None, "summary": None, "tests": None}\n'
+        f"if first and {blocker_first!r}:\n"
+        "    output['discovered'] = [{'kind': 'blocker', 'title': 'needs a tool', 'done_when': 'it is installed', 'evidence': "
+        "[{'kind': 'command', 'command': 'which tool', 'result': 'none', 'path': None, 'line': None, 'observation': None}]}]\n"
+        'for event in ({"type": "thread.started", "thread_id": "local-build"}, '
+        '{"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(output)}}, '
+        '{"type": "turn.completed", "usage": {"input_tokens": 2, "output_tokens": 1}}):\n'
+        "    print(json.dumps(event), flush=True)\n"
+    )
+    codex.chmod(0o700)
+    host_file = root.path / "host.json"
+    host = json.loads(host_file.read_text())
+    host_file.write_text(json.dumps({**host, "codexBin": str(codex), "sandboxExecBin": str(sandbox)}))
+    first_attempt_on_claude(root)
+    return world, root
+
+
+def prove_local_quota_fallback(scratch):
+    """A local build whose routed Claude process hits quota advances on Codex with a real bundle."""
+    world, root = local_codex_build(scratch, "local-fallback")
+    lat = root.identifier
+    ticks = root.ticks(2)
+    require(ticks == [f"advance {lat} plan", f"advance {lat} build"], f"local quota fallback failed: {ticks}, {root.claims()}")
+    argv = Path(f"{world.claude}.argv-1").read_text().splitlines()
+    require("--no-session-persistence" in argv and not {"--session-id", "--resume"} & set(argv),
+            "the local Claude build was bound to a session")
+    require(not (root.state / "builder-resume").exists(), "the local build wrote a resume record")
+    (build,) = query(root, "SELECT result FROM claims WHERE stage = 'build' AND state = 'completed'")
+    result = json.loads(build[0])
+    require("pr" not in result and result["head"] != world.head, f"the local build handoff was {result}")
+    require(None not in result["output"].values(), f"the Codex build's null keys reached the handoff: {result['output']}")
+    print("PASS a local build reaches verify on Codex after Claude hits quota, with no Claude session or resume state")
+
+
+def prove_stripped_cache_fails_the_session(scratch):
+    """A session that strips the permissions of its run's cache folder (an agent may) makes the next session's arming in that run
+    that run's failure, never a Lattice defect: the worker is not paused and no Traceback appears. The first (Claude) session hits
+    quota after doing so, and the fallback (Codex) session in the same run is the one that is armed."""
+    world, root = local_codex_build(scratch, "stripped-cache")
+    sidecar = Path(f"{world.claude}.json")
+    sessions = json.loads(sidecar.read_text())
+    sessions["sessions"][1]["observe"] = "chmod 000 ../cache"
+    sidecar.write_text(json.dumps(sessions))
+    try:
+        ticks = root.ticks(2)
+        require(ticks[0] == f"advance {root.identifier} plan" and ticks[1] == f"retry {root.identifier} build", f"the stripped cache folder did not make a plain retry: {ticks}")
+        require(not root.journal().get("paused"), f"the journal holds a pause: {root.journal()}")
+        require(not (world.host / "runs").exists(), "Codex ran in a run whose cache the owner could not open")
+    finally:
+        for cache in root.runs.glob("*/cache"):
+            cache.chmod(0o700)
+    print("PASS a cache folder a session stripped of permissions fails the next session in that run, and the worker is not paused")
+
+
+def prove_local_contradictory_answer(scratch):
+    """A Codex build answer that opens a PR and reports a blocker breaks the build schema, which Codex does not enforce: the
+    session is retried, nothing advances to verify and no worker pause starts; the honest answer after it proceeds."""
+    world, root = local_codex_build(scratch, "local-contradiction", blocker_first=True)
+    lat = root.identifier
+    ticks = root.ticks(3)
+    require(ticks == [f"advance {lat} plan", f"retry {lat} build", f"advance {lat} build"], f"the contradictory answer was not retried: {ticks}, {root.claims()}")
+    require(("released", "retry", None, "invalid oracle output") in root.claims(), f"the refused answer was not a plain retry: {root.claims()}")
+    (build,) = query(root, "SELECT result FROM claims WHERE stage = 'build' AND state = 'completed'")
+    require("discovered" not in json.loads(build[0])["output"], f"the build handoff was {build[0]}")
+    require(Path(world.host / "runs").exists(), "the stand-in Codex never ran")
+    root.require_clean("contradictory answer")
+    print("PASS a Codex build answer that opens a PR and reports a blocker is refused against the build schema and retried, "
+          "and the honest answer after it reaches verify")
+
+
+def prove_init_refusals(scratch):
+    world, root = case(scratch, "init-refusals", [{"commands": FIRST, "output": OPENED}])
+    bad = root.path / "repos/lattice.json"
+    bad.write_text(bad.read_text().replace('"pathPrepend": []', '"pathPrepend": [], "installDomains": ["registry.example.test"]'))
+    result = root.run("init", "--repo", "lattice")
+    require(result.returncode == 2 and "installDomains: unknown key" in result.stderr, f"a removed installDomains key was accepted: {result.stderr!r}")
+    print("PASS a profile that still carries installDomains is refused at init, naming it")
+    world, root = case(scratch, "removed-key", [{"commands": FIRST, "output": OPENED}])
+    host = json.loads((root.path / "host.json").read_text())
+    (root.path / "host.json").write_text(json.dumps({**host, "agentGithubConfigDir": str(world.host / "controller-gh")}))
+    result = root.worker()
+    require(result.returncode == 2 and "agentGithubConfigDir" in result.stderr and not Path(f"{world.claude}.settings-1").exists(),
+            f"a host.json naming the removed agentGithubConfigDir was accepted: {result.stderr!r}")
+    print("PASS a host.json that still names agentGithubConfigDir is refused at worker start, naming the key")
+
+
+def blocked(count):
+    """A blocked result with `count` non-blocking questions and a follow-up, then a blocker, among what it discovered."""
+    questions = [{"q": f"note {number}", "options": [], "recommendation": "", "blocking": False} for number in range(count)]
+    discovered = [{"kind": "follow-up", "title": "tidy"}, {"kind": "blocker", "title": "no network"}]
+    return {"status": "blocked", "pr": None, "head": None, "questions": questions, "discovered": discovered}
+
+
+def prove_blocked(scratch):
+    world, root = case(scratch, "blocked", [{"commands": [], "output": blocked(1)}])
+    result = root.worker()
+    require_exit(result, 0, "blocked")
+    require(result.stdout == f"advance {root.identifier} plan\npark {root.identifier} build\nidle\n", f"the worker printed {result.stdout!r}")
+    require(stage(root) == "stage: build" and "pr:" not in root.show(), f"show printed {root.show()!r}")
+    (stored,) = query(root, "SELECT result FROM claims WHERE state = 'released' AND kind = 'owner'")
+    asked = json.loads(stored[0])["questions"]
+    require(asked[0]["blocking"] and "no network" in asked[0]["q"], f"the first question is {asked[0]}")
+    require(Path(f"{world.claude}.taken").read_text() == "2", "blocked: a question with no options started a decider session")
+    root.require_clean("blocked")
+    print("PASS a blocked build parks naming its blocker first and never reaches verify or retries")
+
+
+def prove_decided(scratch):
+    """No `decide` key in host.json: a park whose one blocking question offers options goes to the decider's tool-free session.
+    A token in an option, straddling the option's 300-character cut, reaches neither the decider nor the stored park."""
+    token = "gh" + "p_" + "A1b2" * 9
+    leaking = "c" * 264 + " " + token
+    asked = {"status": "needs-input", "pr": None, "head": None, "discovered": [],
+             "questions": [{"q": "Use A or B?", "options": ["A", "B", leaking], "recommendation": "A", "blocking": True}]}
+    first_try = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": [], "usage_limit": True}
+    unanswerable = {**asked, "questions": [{**asked["questions"][0], "options": []}]}  # the rebuild asks again, with no options to choose from
+    world, root = case(scratch, "decided", [{"commands": [], "output": asked}, first_try, {"commands": [], "output": unanswerable}])
+    codex = world.host / "codex"
+    codex.write_text(
+        f"#!{sys.executable}\nimport json, sys\n"
+        f'prompt = sys.stdin.read()\nassert "Use A or B?" in prompt and {token[:30]!r} not in prompt\n'
+        'assert "--skip-git-repo-check" in sys.argv and "shell_tool" in sys.argv and "code_mode_host" in sys.argv\n'
+        'assert "agents.max_depth=0" in sys.argv and "permissions.lattice.network={enabled=false}" in sys.argv\n'
+        'answer = {"option": "B", "confidence": 0.9, "reason": "B is what the repo uses"}\n'
+        'print(json.dumps({"type": "thread.started"}))\n'
+        'print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(answer)}}))\n'
+        'print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 7, "output_tokens": 3}}))\n'
+    )
+    codex.chmod(0o700)
+    host_file = root.path / "host.json"
+    host_file.write_text(json.dumps({**json.loads(host_file.read_text()), "codexBin": str(codex)}))
+    first_attempt_on_claude(root)
+    require(root.ticks(2) == [f"advance {root.identifier} plan", f"park {root.identifier} build"],
+            f"the parked build's consultation did not complete: {root.claims()}")
+    spans = query(root, "SELECT status, input_tokens FROM run_spans WHERE kind = 'session'")
+    require(("error", 0) in spans and ("ok", 7) in spans, f"decided: the attempted sessions' usage was {spans}")
+    result = root.worker()
+    require_exit(result, 0, "decided")
+    require(Path(f"{world.claude}.taken").read_text() == "4", "decided: not scope, build, rate-limited Claude decision and the rebuild")
+    first, second = query(root, "SELECT result FROM claims WHERE state = 'released' AND kind = 'owner' ORDER BY rowid")
+    decided, asked_again = json.loads(first[0]), json.loads(second[0])
+    require(token[:30] not in repr(root.claims()) + first[0], f"decided: the park stored the token: {first[0]}")
+    require("answeredBy" not in asked_again, f"decided: a question with no options was answered: {asked_again}")
+    require("Answer: B" in Path(f"{world.claude}.prompt-3").read_text(), "decided: the rebuild's prompt lacks the decided answer")
+    require(decided["answeredBy"] == "oracle" and decided["answers"] == [{"index": 0, "answer": "B"}], f"decided: the park holds {decided}")
+    (record,) = [json.loads(line) for line in (root.state / "team.jsonl").read_text().splitlines()]
+    require(record["kind"] == "decide" and record["verdict"]["option"] == "B" and f"decide:{record['id']}" in decided["evidence"][0]["cites"], f"decided: the log holds {record}")
+    root.require_clean("decided")
+    print("PASS a rate-limited Claude consultation falls back to restricted Codex, records both sessions, and logs the accepted option; "
+          "a question with no options starts no session")
+
+
+def gh_state(world):
+    return json.loads(Path(f"{world.gh}.json").read_text())
+
+
+def pushed(world):
+    """The branch's commit on the origin, or "" when it has none."""
+    return subprocess.run(["git", "--git-dir", str(world.origin), "rev-parse", "--verify", "--quiet", f"refs/heads/{BRANCH}"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def prove_refusals_count_to_the_issue(scratch):
+    # A bundle whose head is not the claim, refused twice in a row, is the issue's own failure: it parks run-cap and the slot stays open.
+    other = {"commands": FIRST, "output": {**OPENED, "head": "0" * 40}}
+    world, root = case(scratch, "refused", [other] * 2)
+    result = root.worker()
+    require_exit(result, 0, "two refusals")
+    lat = root.identifier
+    require(result.stdout.splitlines() == [f"advance {lat} plan", f"retry {lat} build", f"park {lat} build", "idle"],
+            f"the worker printed {result.stdout!r}")
+    require([claim[3] for claim in root.claims()[1:2]] == ["build check failed: head"], f"claims {root.claims()}")
+    require(root.journal()["infraStreak"] == 0 and not root.journal().get("paused"), f"journal {root.journal()}")
+    require(root.claims()[-1][:3] == ("released", "owner", "run-cap"), f"claims {root.claims()}")
+    require(pushed(world) == "" and gh_state(world)["prs"] == [], "a refused bundle was pushed or opened")
+    # Only a session's infra-block report earns a named question: any other refusal keeps the generic one.
+    require("question: This issue has failed repeatedly, last as `build check failed: head`. How should it proceed?" in root.show(), f"show printed {root.show()!r}")
+    root.require_clean("two refusals")
+    print("PASS a bundle whose head is not the claimed head is retried as `build check failed: head`, never pushed; two such "
+          "refusals count toward the issue's run cap only: it parks run-cap on the second and the slot never pauses")
+
+
+def prove_threads_refused(scratch):
+    """A build that names a thread that is not open on its PR is refused before anything is pushed or posted."""
+    world, root = case(scratch, "thread-refused", [{"commands": FIRST, "output": {**OPENED, "threads": [{"id": "T9", "resolve": True}]}}])
+    lat = root.identifier
+    require(root.ticks(2) == [f"advance {lat} plan", f"retry {lat} build"], f"thread-refused: claims {root.claims()}")
+    require(root.claims()[-1][3] == "build check failed: threads", f"thread-refused: claims {root.claims()}")
+    state = gh_state(world)
+    require(pushed(world) == "" and state["prs"] == [] and "thread_calls" not in state, f"thread-refused: pushed or posted: {state}")
+    root.require_clean("thread-refused")
+    print("PASS a build naming thread T9, which is not open on its PR, is retried as `build check failed: threads`, with nothing pushed or posted")
+
+
+def prove_lease(scratch):
+    """The branch appears on GitHub after the controller captured it absent, then moves after it captured that commit: each time
+    the leased push is refused and the build retried, the other commit kept; the next build, with no one else pushing, lands.
+    A second refusal for the same reason would be the same failure twice, and park."""
+    # git drops its config environment for a local remote, so the stand-in's foreign owner would refuse this push to the local origin; GitHub is not local
+    behind = ["git -c user.name=agent -c user.email=agent@example.test commit -q --allow-empty -m elsewhere", f"GIT_TEST_ASSUME_DIFFERENT_OWNER=0 git push -q origin HEAD:{BRANCH}", "git reset -q --hard HEAD~1"]
+    world, root = case(scratch, "lease", [{"commands": [*FIRST, *behind], "output": OPENED},
+                                          {"commands": AGAIN, "output": OPENED}, {"output": INFRA}])
+    lat = root.identifier
+    seen = []
+    require(root.ticks(2)[-1] == f"retry {lat} build", f"lease: claims {root.claims()}")
+    seen.append(pushed(world))
+    require(all(git(world.home, world.origin, "log", "-1", "--format=%s", head) == "elsewhere" for head in seen),
+            f"lease: the other push was overwritten: {seen}")
+    require([claim[3] for claim in root.claims()[1:2]] == ["build check failed: branch moved"], f"lease: claims {root.claims()}")
+    require(root.ticks(1) == [f"advance {lat} build"], f"lease: the next build did not land: {root.claims()}")
+    head = pushed(world)
+    require(git(world.home, world.origin, "merge-base", "--is-ancestor", seen[-1], head) == "" and stage(root) == "stage: verify",
+            f"lease: {head} does not build on {seen[-1]}")
+    require([pr["login"] for pr in gh_state(world)["prs"]] == ["controller-bot"], f"lease: PRs {gh_state(world)['prs']}")
+    root.require_clean("lease")
+    print("PASS a branch that appears after the controller captured it absent is refused by the lease "
+          "(`build check failed: branch moved`, the other commit kept), and the next build, on top of it, is pushed and opened")
+
+
+def prove_diverged(scratch):
+    """A branch already on GitHub with a commit of its own and no PR: the first build, from the base, does not descend from it, so it
+    is retried as diverged, never pushed over that commit; the next build continues the branch and lands on top of it."""
+    world, root = case(scratch, "diverged", [{"commands": FIRST, "output": OPENED}, {"commands": AGAIN, "output": OPENED}, {"output": INFRA}])
+    work = world.scratch / "work"
+    git(world.home, work, "commit", "-q", "--allow-empty", "-m", "unpublished")
+    git(world.home, work, "push", "-q", "origin", f"HEAD:{BRANCH}")
+    git(world.home, work, "reset", "-q", "--hard", "HEAD~1")
+    stale = pushed(world)
+    lat = root.identifier
+    require(root.ticks(2) == [f"advance {lat} plan", f"retry {lat} build"], f"diverged: claims {root.claims()}")
+    require(root.claims()[-1][3] == "build check failed: branch diverged" and pushed(world) == stale and gh_state(world)["prs"] == [],
+            f"diverged: claims {root.claims()}, the branch is {pushed(world)}, not {stale}")
+    require(root.ticks(1) == [f"advance {lat} build"], f"diverged: the next build did not land: {root.claims()}")
+    require(git(world.home, world.origin, "merge-base", "--is-ancestor", stale, pushed(world)) == "", f"diverged: {pushed(world)} dropped {stale}")
+    root.require_clean("diverged")
+    print("PASS a branch on GitHub with an unpublished commit and no PR is never pushed over: the first build, from the base, is retried "
+          "as `build check failed: branch diverged` with the commit kept, and the next build lands on top of it")
+
+
+WORKFLOW = ["mkdir -p .github/workflows", "printf 'on: push\\n' > .github/workflows/ci.yml", "git add -- .github/workflows/ci.yml", COMMIT, *BUNDLE]
+LONG_NAME = "w" * 230 + ".yml"  # a valid filename: the scope phrase of the refusal lies past the 300 characters a display shows
+WORKFLOW_LONG = [command.replace("ci.yml", LONG_NAME) for command in WORKFLOW]
+WORKFLOW_AGAIN = [command.replace("on: push", "on: pull_request") for command in WORKFLOW]  # the retry builds again from the base, with other content
+PAT_REFUSAL = ("#!/bin/sh\necho 'refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` "
+               "without `workflow` scope' >&2\nexit 1\n")
+PAT_REFUSAL_LONG = PAT_REFUSAL.replace("ci.yml", LONG_NAME)
+RULE_REFUSAL = ("#!/bin/sh\necho 'GH013: Repository rule violations found for refs/heads/work/lat-1. - Changes to .github/workflows/ci.yml "
+                "must be made through a pull request.' >&2\nexit 1\n")
+
+
+def prove_push_refused(scratch):
+    """A bundle that changes a workflow file meets GitHub's refusal of a login without the right to push one: it parks
+    `prerequisites` naming workflow-push. A classic login's park clears only when its token reads the `workflow` scope; the
+    App's, only when a fresh token of the installation carries `workflows: write`. Any other refusal, even one naming a workflow
+    file, is a plain retry with GitHub's words."""
+    world, root = case(scratch, "push-refused", [{"commands": WORKFLOW_LONG, "output": OPENED}, {"commands": [], "output": blocked(0)}], merge={"scopes": "repo"})
+    (world.origin / "hooks/pre-receive").write_text(PAT_REFUSAL_LONG)
+    lat = root.identifier
+    require(root.ticks(2) == [f"advance {lat} plan", f"park {lat} build"], f"push-refused: claims {root.claims()}")
+    require(root.claims()[-1][:4] == ("released", "owner", "prerequisites", "parked:prerequisites:workflow-push"), f"push-refused: claims {root.claims()}")
+    shown = root.show()
+    require("refusing to allow a Personal Access Token to create or update workflow `.github/workflows/www" in shown
+            and f"GH_CONFIG_DIR={world.host / 'controller-gh'} {world.gh} auth refresh -h github.com -s workflow --insecure-storage" in shown
+            and f"{GITHUB} main: GitHub refused the push of {BRANCH}" in shown,
+            f"push-refused: show printed {shown!r}")
+    require(pushed(world) == "" and gh_state(world)["prs"] == [], "push-refused: the branch was pushed or a PR opened")
+    for scopes, reading in ((None, "no header: unknown"), ("repo, read:org", "no workflow scope: missing")):
+        set_gh(world, scopes=scopes)
+        result = root.worker()
+        require_exit(result, 0, "push-refused")
+        require("requeued" not in result.stdout and root.claims()[-1][:3] == ("released", "owner", "prerequisites"), f"push-refused: {reading} requeued: {result.stdout!r}")
+    set_gh(world, scopes="repo, workflow, read:org")
+    result = root.worker()
+    require_exit(result, 0, "push-refused")
+    require(result.stdout == f"requeued {lat} build\npark {lat} build\nidle\n" and root.claims()[-1][2] == "blocked",
+            f"push-refused: the workflow scope did not requeue the park for a second build: {result.stdout!r}, claims {root.claims()}")
+    root.require_clean("push-refused")
+    # The App's installation token has no scope header: its fact is the `workflows` permission a fresh token of the installation carries.
+    world, root = case(scratch, "push-refused-app", [{"commands": WORKFLOW, "output": OPENED}, {"commands": WORKFLOW_AGAIN, "output": OPENED}], merge={"scopes": "repo, workflow"})
+    endpoint = root.enable_app()
+    try:
+        lat = root.identifier
+        require(root.ticks(2) == [f"advance {lat} plan", f"park {lat} build"], f"push-refused-app: claims {root.claims()}")
+        require(root.claims()[-1][:4] == ("released", "owner", "prerequisites", "parked:prerequisites:workflow-push")
+                and "grant the GitHub App Workflows: write" in root.show() and "gh auth refresh" not in root.show(), f"push-refused-app: show {root.show()!r}")
+        for permissions in ({"contents": "write"}, {"contents": "write", "workflows": "read"}):
+            endpoint.permissions = permissions
+            result = root.worker()
+            require_exit(result, 0, "push-refused-app")
+            require("requeued" not in result.stdout and root.claims()[-1][:3] == ("released", "owner", "prerequisites"),
+                    f"push-refused-app: {permissions} requeued: {result.stdout!r}")
+        endpoint.permissions = {"contents": "write", "workflows": "write"}  # the owner grants it after the park: the next probe sees it
+        # The push of the retried build must go with a token minted after the grant: the one cached before it keeps the old permissions for its hour.
+        require(root.ticks(2) == [f"requeued {lat} build", f"advance {lat} build"] and branch_head(world) != "" and len(gh_state(world)["prs"]) == 1,
+                f"push-refused-app: the retried push did not land with the granted token: claims {root.claims()}, minted {endpoint.minted}")
+    finally:
+        endpoint.close()
+    root.require_clean("push-refused-app")
+    for name, hook, words in (("push-other", "#!/bin/sh\necho 'policy: branch name is reserved' >&2\nexit 1\n", "policy: branch name is reserved"),
+                              ("push-rule", RULE_REFUSAL, "Changes to .github/workflows/ci.yml must be made through a pull request")):
+        world, root = case(scratch, name, [{"commands": FIRST if name == "push-other" else WORKFLOW, "output": OPENED}], merge={"scopes": "repo"})
+        (world.origin / "hooks/pre-receive").write_text(hook)
+        lat = root.identifier
+        require(root.ticks(2) == [f"advance {lat} plan", f"retry {lat} build"], f"{name}: claims {root.claims()}")
+        require(root.claims()[-1][2] is None and words in root.claims()[-1][3] and root.claims()[-1][3].startswith("GitHub refused the push"),
+                f"{name}: claims {root.claims()}")
+        require(pushed(world) == "" and gh_state(world)["prs"] == [], f"{name}: the branch was pushed or a PR opened")
+        root.require_clean(name)
+    scoped = " ".join(("[remote rejected] (refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` without `workflow` scope)",))
+    require(workflow_refusal(refusal_text(scoped, "remote: error: GH013: Repository rule violations found\nremote: - see the rules")),
+            "a remote: line beside the bracketed workflow-scope reason hid the scope refusal")
+    spaced = SimpleNamespace(app=None, gh_config=Path("/tmp/owner gh"), gh_bin=Path("/opt/the gh/gh"))  # a remedy the owner pastes survives a directory with a space
+    remedy = re.search(r"`(.*auth refresh.*)`", park_prerequisites([Fact("workflow-push", "missing")], spaced).questions[0]["q"])
+    require(remedy is not None and shlex.split(remedy[1])[:2] == ["GH_CONFIG_DIR=/tmp/owner gh", "/opt/the gh/gh"], f"the remedy does not quote its paths: {remedy}")
+    deep = scoped.replace(".github/workflows/ci.yml", ".github/workflows/" + "d" * 170 + ".yml")  # the scope phrase lies past the 300 characters a display shows
+    require(len(deep) > 300 and workflow_refusal(refusal_text(deep, "")) and len(str(PushRefused(refusal_text(deep, "")))) <= 300,
+            "a long workflow path pushed the scope phrase past the cut that classifies the refusal")
+    print("PASS a bundle changing .github/workflows/ci.yml is refused with GitHub's workflow words and parks prerequisites naming workflow-push, "
+          "nothing opened; a classic login stays parked without the workflow scope and is requeued with it, naming its own gh config in the remedy; "
+          "an App login stays parked until a fresh token carries workflows: write; a refusal that is not about the scope, even one naming a workflow file, "
+          "is a plain retry with GitHub's words, and a remote: line does not hide the bracketed scope reason")
+
+
+def parks_pr_identity(scratch, name, pr, words, app=False, own_first=False):
+    """An open PR from the branch, `pr`, that is not Lattice's own into the base (after Lattice's own PR 1 when `own_first`): it
+    parks pr-identity naming `words`, nothing pushed."""
+    own = [{"base": "main", "login": "controller-bot"}] if own_first else []
+    prs = [{"number": number, "state": "OPEN", "head": BRANCH, **item} for number, item in enumerate([*own, pr], 1)]
+    world, root = case(scratch, name, [{"commands": FIRST, "output": OPENED}], prs=prs)
+    endpoint = root.enable_app() if app else None
+    try:
+        lat = root.identifier
+        require(root.ticks(2) == [f"advance {lat} plan", f"park {lat} build"], f"{name}: claims {root.claims()}")
+    finally:
+        if endpoint is not None:
+            endpoint.close()
+    require(root.claims()[-1][:3] == ("released", "owner", "pr-identity"), f"{name}: claims {root.claims()}")
+    require(words in root.show() and pushed(world) == "", f"{name}: show {root.show()!r}, pushed {pushed(world)}")
+    root.require_clean(name)
+
+
+def prove_pr_identity(scratch):
+    """An open PR from the branch that another login made, that a user named as the App's slug made while the controller is the
+    App, or that targets another base, even beside Lattice's own PR from the same branch, parks pr-identity at once, never pushed to, never a retry loop. The App's own PR is reused."""
+    parks_pr_identity(scratch, "pr-identity", {"base": "main", "login": "someone-else"}, "by someone-else")
+    parks_pr_identity(scratch, "pr-slug-user", {"base": "main", "login": "hwhh-lattice"}, "by hwhh-lattice into main", app=True)
+    parks_pr_identity(scratch, "pr-other-base", {"base": "release", "login": "controller-bot"}, "into release")
+    parks_pr_identity(scratch, "pr-shared-branch", {"base": "release", "login": "maintainer"}, "PR 2 from work/lat-1 is by maintainer", own_first=True)
+    prs = [{"number": 1, "state": "OPEN", "head": BRANCH, "base": "main", "login": "hwhh-lattice[bot]"}]
+    world, root = case(scratch, "pr-app-own", [{"commands": FIRST, "output": OPENED}, {"output": INFRA}], prs=prs)
+    endpoint = root.enable_app()
+    try:
+        require(root.ticks(2)[-1] == f"advance {root.identifier} build", f"pr-app-own: claims {root.claims()}")
+    finally:
+        endpoint.close()
+    require(pushed(world) == branch_head(world) and len(gh_state(world)["prs"]) == 1 and root.show().splitlines()[2] == "pr: 1",
+            f"pr-app-own: PRs {gh_state(world)['prs']}, show {root.show()!r}")
+    root.require_clean("pr-app-own")
+    print("PASS an open PR from the branch by another login, by a user whose login is the App's slug while the controller is the App, "
+          "or into another base, even beside Lattice's own PR from the branch, parks pr-identity naming it, with nothing pushed and no retry; the App's own open PR (`<slug>[bot]` to REST) is pushed to and kept")
+
+
+def prove_build_infra_park(scratch):
+    """Two build reports of an infra block park nothing; the third, in different words, parks run-cap with the named question and a
+    dismiss command that runs as printed (the worker's streak cleared by hand, as a success between would)."""
+    said = ("registry unreachable", "registry still unreachable", "registry down", "registry is down", "registry offline", "registry gone")
+    blocks = [{"commands": [], "output": {"status": "infra-block", "questions": [{"q": words, "options": [], "recommendation": "", "blocking": True}]}}
+              for words in said]
+    world, root = case(scratch, "build-infra", blocks)
+    require(len(root.ticks(3)) == 3, "the plan and first two build reports did not run")
+    require(not query(root, "SELECT 1 FROM claims WHERE code = 'run-cap'"), "two reports parked the issue")
+    write_journal(root.state / "journal.json", {**root.journal(), "infraStreak": 0})
+    require(root.ticks(1) == [f"park {root.identifier} build"], f"build-infra: the third report did not park: {root.claims()}")
+    (park,) = [json.loads(result) for (result,) in query(root, "SELECT result FROM claims WHERE code = 'run-cap'")]
+    text = park["questions"][0]["q"]
+    for part in ("The latest build attempts could not run", "It said: registry down.", "Reported by: claude (the reporter"):
+        require(part in text, f"build-infra: {part!r} is not in {text!r}")
+    require("switch" not in text, f"build-infra: a switch step in {text!r}")
+    require(root.claims()[-1][3].endswith("; the claude session said: registry down"), f"build-infra: reason {root.claims()[-1]}")
+    printed = re.findall(r"`([^`]+)`", text)[-1]
+    done = root.run_printed(printed)
+    require_exit(done, 0, f"the printed command {printed!r}")
+    require(root.show().splitlines()[0] == "status: canceled", f"build-infra: show printed {root.show()!r}")
+    root.require_clean("build-infra")
+    print("PASS the third build infra-block report in different words parks run-cap (two do not) with a question that names the words and the provider, and "
+          "its dismiss command runs as printed")
+
+
+def installed(scratch):
+    require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
+    for prove in (prove_built, prove_local_quota_fallback, prove_stripped_cache_fails_the_session, prove_local_contradictory_answer, prove_init_refusals, prove_blocked, prove_decided, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
+                  prove_pr_identity, prove_build_infra_park):
+        prove(scratch)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--installed":
+        installed(Path(sys.argv[2]))
+    else:
+        uv = shutil.which("uv")
+        require(uv is not None, "uv is required to build the wheel proof")
+        with TemporaryDirectory(prefix="lattice-build-") as directory:
+            scratch = Path(directory).resolve()
+            python = install_wheel(uv, scratch)
+            env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
+            subprocess.run([python, "-B", SCRIPT, "--installed", scratch], cwd=scratch, env=env, check=True)

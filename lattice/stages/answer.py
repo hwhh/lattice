@@ -1,0 +1,165 @@
+"""The answer stage: a read-only session's answer, with every citation re-checked."""
+
+import asyncio
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import partial
+from pathlib import Path
+from typing import Any, Protocol
+
+from lattice.runner.github import GithubError, pull_request, workflow_run_commit
+from lattice.runner.rundir import clone_path, history, in_history, is_folder
+from lattice.runner.session import Controller
+from lattice.worker.oracle import OracleProtocolError
+from lattice.worker.oracle import (
+    AnswerDecision, Checkout, InvalidOracleOutput, Records, ResearchReceipt, _parse, judge_oracle, oracle_prompt,
+)
+from lattice.worker.queue_models import Issue
+from lattice.worker.routing import provider_of
+
+from . import mixed
+from .handoff import last_refusal
+from .outcome import Attempt, Outcome, Park, Retry
+from .readonly import MemberBase, ReadOnlyBase, ReadOnlySession
+
+
+@dataclass(frozen=True)
+class AnswerAttempt:
+    head: str  # the commit of a project of one member, else the composite head over the members' commits
+    checkouts: Mapping[str | None, Checkout]  # the one repo (key None) of a project of one member, else each member by key
+    structured: bytes
+    receipts: tuple[ResearchReceipt, ...] = ()
+
+
+class AnswerActor(Protocol):
+    def check(self) -> None:
+        """Raise OracleProtocolError now if the root or host paths are ones every run would be refused."""
+
+    async def answer(self, attempt: Attempt) -> AnswerAttempt:
+        """Run one model session. Raise OracleProcessError or OracleProtocolError when it fails."""
+        ...
+
+    async def cleanup(self, state: Path, request_id: str) -> None:
+        """Stop and remove this attempt's resources idempotently. Raise if ownership is uncertain."""
+
+
+@dataclass(frozen=True)
+class ReadOnlyAnswerActor:
+    """One read-only agent session at the base branch's head."""
+
+    session: ReadOnlySession
+    protocol: str
+
+    def check(self) -> None:
+        self.session.check()
+
+    async def answer(self, attempt: Attempt) -> AnswerAttempt:
+        issue = attempt.job.issue
+        session = self.session
+        base = await asyncio.to_thread(session.capture_base)
+        run, head, artifact = await session.run(attempt, lambda head: oracle_prompt(
+            protocol=self.protocol, ask=issue.title, questions=[issue.description], decisions=[], head=head,
+            date=datetime.now(UTC).date().isoformat(), history=self._history(base),
+            members=None if base.solo else {key: member.head for member in base.members if (key := member.target.key) is not None},
+        ), base=base)
+        try:  # the stream no longer checks the output, so a session off the answer schema is still a failed run
+            _parse(artifact.output)
+        except InvalidOracleOutput:
+            error = OracleProtocolError("Oracle CLI structured result was malformed or oversized")
+            error.provider = provider_of(artifact.model)
+            raise error from None
+        runs = frozenset(run["id"] for run in attempt.runs if run["state"] != "active")  # the active claim is this attempt
+        checkouts = {member.target.key: self._checkout(member, run.repo, runs) for member in base.members}
+        return AnswerAttempt(head, checkouts, artifact.output, artifact.receipts)
+
+    def _history(self, base: ReadOnlyBase) -> tuple[str, ...]:
+        """Each member's latest commits at its own head, a project of several labelled by key."""
+        session = self.session
+        return tuple(
+            line if member.target.key is None else f"{member.target.key}: {line}" for member in base.members
+            for line in history(clone_path(session.root, member.target.origin), session.controller, member.head)
+        )
+
+    def _checkout(self, member: MemberBase, repo: Path, runs: frozenset[str]) -> Checkout:
+        session, origin = self.session, member.target.origin
+        clone = clone_path(session.root, origin)
+        records = Records(
+            in_history=partial(in_history, clone, session.controller, member.head),
+            pull_exists=partial(_pull_exists, session.controller, origin),
+            run_commit=partial(_run_commit, session.controller, origin),
+            runs=runs,
+        )
+        return Checkout(member.head, repo if member.target.key is None else repo / member.target.key, records)
+
+    async def cleanup(self, state: Path, request_id: str) -> None:
+        await self.session.cleanup(state, request_id)
+
+
+def _pull_exists(controller: Controller, github: str, number: int) -> bool:
+    if is_folder(github):  # a folder has no pull requests: a cited one does not exist
+        return False
+    try:
+        pull_request(controller, github, number)
+    except GithubError:
+        return False
+    return True
+
+
+def _run_commit(controller: Controller, github: str, run_id: int) -> str | None:
+    if is_folder(github):
+        return None
+    try:
+        return workflow_run_commit(controller, github, run_id)
+    except GithubError:
+        return None
+
+
+def _answered(issue: Issue, runs: Sequence[Mapping[str, Any]], head: str, decision: AnswerDecision) -> Outcome:
+    result = {
+        "verdict": "answered",
+        "answers": [{"index": answer.index, "answer": answer.answer, "evidence": list(answer.evidence)}
+                    for answer in decision.answers],
+        "head": head,
+    }
+    return mixed.answered(issue, runs, f"answered@{head}", result, decision.summary)
+
+
+def _unanswered(issue: Issue, decision: AnswerDecision) -> Outcome:
+    diagnostic = decision.adjudication_reason
+    recommendation = diagnostic or "; ".join(decision.findings) or "No answer."
+    reason = f"parked:unanswered:{decision.verdict}"
+    if diagnostic:
+        reason = f"{reason}: {diagnostic}"
+    question = {"q": issue.title, "options": [], "recommendation": recommendation, "blocking": True}
+    return Park("unanswered", reason, [question])
+
+
+REFUSED = "answer refused: "  # the reason of a retry after the controller refused what a session returned
+
+
+class AnswerStage:
+    stage = "answer"
+
+    def __init__(self, actor: AnswerActor):
+        self._actor = actor
+
+    def check(self) -> None:
+        self._actor.check()
+
+    async def run(self, attempt: Attempt) -> Outcome:
+        issue = attempt.job.issue
+        answered = await self._actor.answer(attempt)
+        decision = await asyncio.to_thread(
+            judge_oracle, answered.structured, checkouts=answered.checkouts, question_indexes=(0,), receipts=answered.receipts,
+        )
+        if decision.verdict == "answered":
+            return _answered(issue, attempt.runs, answered.head, decision)
+        # A refusal (a citation in the wrong format) can be one session's slip: the next session is told why, once.
+        # The session's own `unknown`, and a second refusal in a row, park for the owner.
+        if decision.adjudication_reason and not (last_refusal(attempt.runs, attempt.claim_id) or "").startswith(REFUSED):
+            return Retry(f"{REFUSED}{decision.adjudication_reason}", detail=decision.reason or "")
+        return _unanswered(issue, decision)
+
+    async def cleanup(self, state: Path, request_id: str) -> None:
+        await self._actor.cleanup(state, request_id)

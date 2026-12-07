@@ -1,0 +1,707 @@
+"""The run directory of one phase: a throwaway clone, an empty GitHub config directory and room for settings."""
+
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from enum import Enum
+import errno
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+import tempfile
+
+from lattice.domain.scrub import cut
+from lattice.worker.agent_user import AgentUser
+from lattice.worker.journal import REQUEST_ID, request_slot
+from lattice.worker.oracle_process import OracleCleanupError, cleanup_oracle_process
+from lattice.worker.processes import ProcessError, run_bounded
+from lattice.worker.profile import NAME
+from lattice.worker.project import clone_name
+
+from .app_token import AppTokenError
+from .inrun import make_dir, open_dir, write_file
+from .session import Controller, controller_env
+
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+_BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
+_REPOSITORY = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)")
+_GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+_RECEIVE = "git -c receive.denyCurrentBranch=refuse receive-pack"
+_GIT_DEADLINE_MS = 120_000
+_GIT_OUTPUT_BYTES = 1024 * 1024
+_BUNDLE_BYTES = 64 * 1024 * 1024
+PM_PREFIX = "pm-"  # the PM names its run directory this; no slot owns one
+_REGULAR = {"100644", "100755"}
+_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
+
+
+class RunDirError(RuntimeError):
+    """Controller git failed, or an input was not one the run directory accepts."""
+
+
+class PushRefused(RunDirError):
+    """GitHub's receive refused a push: an App without the `workflows` permission is refused a change to a workflow file. `text` is
+    GitHub's whole refusal, for classifying it; the message is its first 300 characters, for showing."""
+
+    def __init__(self, text: str):
+        super().__init__(cut(text, 300))
+        self.text = text
+
+
+class PushResult(Enum):
+    UPDATED = "updated"
+    UP_TO_DATE = "up-to-date"
+    STALE = "stale"
+
+
+@dataclass(frozen=True, slots=True)
+class Run:
+    path: Path
+    root: Path  # the private root, where the run's conversation bindings are kept
+    empty: bool = False  # controller-created decision directory, with no checkout
+
+    @property
+    def repo(self) -> Path:
+        return self.path / "repo"
+
+    @property
+    def gh(self) -> Path:
+        return self.path / "gh"
+
+    @property
+    def cache(self) -> Path:
+        return self.path / "cache"
+
+    @property
+    def settings(self) -> Path:
+        return self.path / "settings.json"
+
+    @property
+    def pictures(self) -> Path:
+        return self.path / "pictures"
+
+
+def run_at(root: Path, runs: Path, request_id: str, *, empty: bool = False) -> Run:
+    return Run(runs / request_id, root, empty)
+
+
+def _identity(path: Path) -> str:
+    info = path.lstat()
+    return f"{info.st_dev}:{info.st_ino}"
+
+
+def _make(run: Run) -> None:
+    """Make the run directory and the root's note that it made this very one: the note holds the directory's device and
+    inode, and `remove` deletes only a directory that matches. runsDir may hold anything else, and a note left by an
+    older runsDir names no directory of this one. A crash before the identity is written leaves an empty note: a leaked
+    directory, never a deleted foreign one."""
+    notes = run.root / "state" / "runs"
+    notes.mkdir(mode=0o700, parents=True, exist_ok=True)
+    note = notes / run.path.name
+    try:
+        note.touch(exist_ok=False)
+    except FileExistsError:
+        raise RunDirError(f"run {run.path.name} is still pending cleanup") from None
+    try:
+        run.path.mkdir(mode=0o700)
+    except FileExistsError:
+        note.unlink()
+        raise RunDirError(f"run {run.path.name} already exists in the runs directory") from None
+    note.write_text(_identity(run.path))
+
+
+def empty_run(root: Path, runs: Path, name: str) -> Run:
+    """Create the empty work directory for a decision or provider probe."""
+    run = run_at(root, runs, name, empty=True)
+    _make(run)
+    make_dir(run.path, run.repo)
+    return run
+
+
+def picture_paths(run: Run, pictures: Sequence[tuple[str, bytes]]) -> list[Path]:
+    """`1.png`, `2.jpg`, ...: numbered, the extension from the stored type. The uploaded name is never used."""
+    return [run.pictures / f"{number}.{_EXTENSIONS[kind]}" for number, (kind, _) in enumerate(pictures, 1)]
+
+
+def write_pictures(run: Run, pictures: Sequence[tuple[str, bytes]]) -> None:
+    """Beside the clone, never inside it: a private directory made with an exclusive mkdir, each file read-only."""
+    if not pictures:
+        return
+    make_dir(run.path, run.pictures)
+    for path, (_, data) in zip(picture_paths(run, pictures), pictures, strict=True):
+        write_file(run.path, path, data, 0o400)
+
+
+def _owner_name(github: str) -> tuple[str, str]:
+    match = _REPOSITORY.fullmatch(github)
+    if not match:
+        raise RunDirError("repository must be owner/name")
+    return match[1], match[2]
+
+
+def github_url(github: str) -> str:
+    _owner_name(github)
+    return f"https://github.com/{github}.git"
+
+
+def _git(
+    controller: Controller, cwd: Path, verb: str, *args: str, git_dir: Path | None = None, work_tree: Path | None = None,
+    config: Sequence[str] = (), strip: bool = True,
+) -> str:
+    """Controller git with its own fixed environment. Given a repository, git is told which and never searches for one.
+    `strip` False keeps the output byte for byte."""
+    where = tuple(part for entry in config for part in ("-c", entry))
+    where += () if git_dir is None else (f"--git-dir={git_dir}",)
+    where += () if work_tree is None else (f"--work-tree={work_tree}",)
+    try:
+        result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env=controller_env(controller),
+                             deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
+    except (ProcessError, AppTokenError) as error:
+        raise RunDirError(f"git {verb} could not run: {error}") from error
+    if result.timed_out or result.status != 0:
+        raise RunDirError(f"git {verb} failed: {cut(result.stderr.strip(), 300)}")
+    return result.stdout.strip() if strip else result.stdout
+
+
+def is_folder(origin: str) -> bool:
+    """Whether an origin is a local folder's absolute path, not GitHub's owner/name."""
+    return origin.startswith("/")
+
+
+def _location(root: Path, origin: str) -> tuple[str, Path]:
+    """Where an origin is fetched from and where the controller keeps its bare clone."""
+    if is_folder(origin):
+        return origin, root / "clones" / clone_name(origin)
+    _owner_name(origin)  # refuses what is not owner/name
+    return github_url(origin), root / "clones" / clone_name(origin)
+
+
+def clone_path(root: Path, origin: str) -> Path:
+    return _location(root, origin)[1]
+
+
+@contextmanager
+def _clones_locked(folder: Path) -> Generator[None]:
+    """A lock on the `clones` folder itself, so nothing is left on disk: slots share the controller clones, and a fetch
+    (a refresh or a session's bundle) must not run beside another fetch or a clone from it. One lock serves every repo."""
+    folder.mkdir(mode=0o700, exist_ok=True)
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def refresh_clone(root: Path, controller: Controller, origin: str) -> Path:
+    """The controller's own bare clone of the branches: clone it when absent, else fetch."""
+    url, clone = _location(root, origin)
+    with _clones_locked(clone.parent):
+        if not clone.exists():
+            _git(controller, clone.parent, "clone", "--bare", url, clone.name)
+            return clone
+        remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone)
+        if remote != url:
+            raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
+        _git(controller, clone, "fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone)
+    return clone
+
+
+def base_head(clone: Path, controller: Controller, branch: str) -> str:
+    ref = f"refs/heads/{branch}"
+    if not _git(controller, clone, "for-each-ref", f"--format=%(if:equals={ref})%(refname)%(then)x%(end)", ref, git_dir=clone):
+        raise RunDirError(f"base branch {branch} not found")
+    head = _git(controller, clone, "rev-parse", "--verify", f"{ref}^{{commit}}", git_dir=clone)
+    if not _COMMIT.fullmatch(head):
+        raise RunDirError("base branch head is not a commit")
+    return head
+
+
+def _entry(clone: Path, controller: Controller, head: str, path: str) -> tuple[str, str]:
+    """The mode and size of the entry at this commit; a missing one is ("", "")."""
+    listed = _git(controller, clone, "ls-tree", "--format=%(objectmode) %(objectsize)", head, "--", path, git_dir=clone)
+    mode, _, size = listed.partition(" ")
+    return mode, size
+
+
+def regular_file(clone: Path, controller: Controller, head: str, path: str) -> bool:
+    """Ask Git for the literal entry at this commit. A tree, symlink, gitlink or missing entry supplies no document."""
+    return _entry(clone, controller, head, path)[0] in _REGULAR
+
+
+def blob_lines(clone: Path, controller: Controller, head: str, path: str) -> int | None:
+    """The number of lines of the regular file at `path` in commit `head`; None when there is none, or it is too large to
+    read. The caller passes only a plain repository path (anchors.plain), which git can read only as itself."""
+    mode, size = _entry(clone, controller, head, path)
+    if mode not in _REGULAR or int(size) >= _GIT_OUTPUT_BYTES:
+        return None
+    body = _git(controller, clone, "cat-file", "blob", f"{head}:{path}", git_dir=clone, strip=False)
+    return body.count("\n") + int(bool(body) and not body.endswith("\n"))
+
+
+@dataclass(frozen=True, slots=True)
+class UiFile:
+    """A changed file at the head, as text, and its text at the merge-base (None: it was added, or had no regular file there)."""
+
+    path: str
+    head: str
+    base: str | None
+
+
+def _blob_text(clone: Path, controller: Controller, sha: str, limit: int) -> str | None:
+    """The text of the blob `sha`; None past `limit` bytes or when it is not valid UTF-8 (git's output is decoded with replacement)."""
+    if int(_git(controller, clone, "cat-file", "-s", sha, git_dir=clone)) > limit:
+        return None
+    text = _git(controller, clone, "cat-file", "blob", sha, git_dir=clone, strip=False)
+    return None if "\N{REPLACEMENT CHARACTER}" in text else text
+
+
+def ui_changes(
+    clone: Path, controller: Controller, base: str, head: str, suffixes: Sequence[str], *, limit: int, max_files: int,
+) -> tuple[list[UiFile], list[str]]:
+    """The files with one of `suffixes` that `head` adds, edits or renames since its merge-base with `base`, read from the controller's
+    clone, and `path: reason` for each such file that is not read: a mode other than a plain file (a symlink or gitlink), a blob over
+    `limit` bytes or not UTF-8 text (at the head, or at the merge-base when it had a regular file there), or one past `max_files`. A pure rename (the same blob) is no change."""
+    fork = _git(controller, clone, "merge-base", base, head, git_dir=clone)
+    raw = _git(controller, clone, "diff", "--raw", "-z", "-M", "--no-abbrev", "--diff-filter=AMRT", "--no-ext-diff", "--no-textconv",
+               fork, head, "--", *(f"*{suffix}" for suffix in suffixes), git_dir=clone, strip=False)
+    tokens = raw.split("\0")
+    files, skipped = [], []
+    at = 0
+    while at + 1 < len(tokens):
+        old_mode, new_mode, old_sha, new_sha, status = tokens[at].removeprefix(":").split(" ")
+        step = 3 if status[0] == "R" else 2  # a rename names two paths, the new one last
+        path = tokens[at + step - 1]
+        at += step
+        if old_sha == new_sha:
+            continue
+        if new_mode not in _REGULAR:
+            skipped.append(f"{path}: not a regular file")
+        elif len(files) >= max_files:
+            skipped.append(f"{path}: past the first {max_files} files")
+        elif (text := _blob_text(clone, controller, new_sha, limit)) is None:
+            skipped.append(f"{path}: over {limit // 1024} KiB or not UTF-8 text")
+        elif old_mode in _REGULAR and (before := _blob_text(clone, controller, old_sha, limit)) is None:
+            skipped.append(f"{path}: its merge-base version is over {limit // 1024} KiB or not UTF-8 text")
+        else:
+            files.append(UiFile(path, text, before if old_mode in _REGULAR else None))
+    return files, skipped
+
+
+def diff_text(clone: Path, controller: Controller, base: str, head: str) -> str | None:
+    """`git diff base head` of the controller's clone, as plain text with no diff driver run; None when git cannot give it
+    (a commit is missing, or the diff is past the output bound), so the caller treats the text as unavailable."""
+    try:
+        return _git(controller, clone, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", base, head,
+                    git_dir=clone, strip=False)
+    except RunDirError:
+        return None
+
+
+def history(clone: Path, controller: Controller, head: str) -> tuple[str, ...]:
+    """The last 20 first-parent commits of `head`, one `sha date subject` line each, for the answer session's brief."""
+    log = _git(controller, clone, "log", "--first-parent", "--max-count=20", "--format=%H %cs %s", head, git_dir=clone)
+    return tuple(line[:200] for line in log.split("\n"))
+
+
+def in_history(clone: Path, controller: Controller, head: str, commit: str) -> bool:
+    """Whether `commit` is `head` or an ancestor of it, asked of the controller's clone."""
+    # A missing sha, or an object that is not a commit, prints nothing and exits 0.
+    if _git(controller, clone, "rev-list", "--ignore-missing", "--no-walk", commit, git_dir=clone) != commit:
+        return False
+    return _git(controller, clone, "rev-list", "--count", f"{head}..{commit}", git_dir=clone) == "0"
+
+
+def tag_head(root: Path, controller: Controller, github: str, tag: str) -> tuple[Path, str]:
+    """The controller clone, freshly fetched, and the commit `tag` names on GitHub."""
+    clone = refresh_clone(root, controller, github)
+    _git(controller, clone, "fetch", "--force", "origin", f"+refs/tags/{tag}:refs/tags/{tag}", git_dir=clone)
+    return clone, _git(controller, clone, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}", git_dir=clone)
+
+
+def force_branch(controller: Controller, clone: Path, branch: str, commit: str) -> None:
+    """Force the existing GitHub branch to `commit`, which the clone has."""
+    base_head(clone, controller, branch)
+    _git(controller, clone, "push", "--force", "origin", f"{commit}:refs/heads/{branch}", git_dir=clone)
+
+
+def prune_branches(controller: Controller, clone: Path, prefix: str, base: str) -> list[str]:
+    """Delete remote branches starting with `prefix` (never `base`) on an eval fixture so stale commits cannot leak."""
+    if not prefix:
+        return []
+    refs = _git(controller, clone, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{prefix}*", git_dir=clone)
+    names = [name for name in refs.splitlines() if name and name != base and name.startswith(prefix)]
+    if names:
+        _git(controller, clone, "push", "origin", *(f":refs/heads/{name}" for name in names), git_dir=clone)
+        _git(controller, clone, "branch", "-D", *names, git_dir=clone)
+    return names
+
+
+def push_fast_forward(controller: Controller, clone: Path, folder: str, head: str, base: str) -> None:
+    """Move the folder's `base` branch to `head` with a plain push: never forced, so git refuses a head that is not a
+    fast-forward. The receiving git is told to refuse a base checked out there, whatever the folder's own
+    `receive.denyCurrentBranch` says: an owner who checks the base out as the push arrives keeps their index and files."""
+    if not _COMMIT.fullmatch(head) or not _BRANCH.fullmatch(base):
+        raise RunDirError("commit or branch is not valid")
+    _git(controller, clone, "push", f"--receive-pack={_RECEIVE}", folder, f"{head}:refs/heads/{base}", git_dir=clone)
+
+
+def checked_out(controller: Controller, clone: Path, folder: str, base: str) -> bool:
+    """Whether the folder, or a linked work tree of it, has `base` checked out. Asked of the folder's own git directory only."""
+    listing = _git(controller, clone, "worktree", "list", "--porcelain", git_dir=Path(folder) / ".git")
+    return f"branch refs/heads/{base}" in listing.splitlines()
+
+
+def _run_dir(root: Path, controller: Controller, request_id: str) -> Run:
+    if not REQUEST_ID.fullmatch(request_id):
+        raise RunDirError("request id is not valid")
+    run = run_at(root, controller.runs, request_id)
+    _make(run)
+    make_dir(run.path, run.gh)
+    return run
+
+
+def _clone_to(root: Path, controller: Controller, origin: str, where: Path) -> None:
+    """The session's own clone of the controller clone, origin set to GitHub, nothing checked out."""
+    url, source = _location(root, origin)
+    with _clones_locked(source.parent):
+        _git(controller, where.parent, "clone", "--no-hardlinks", "--no-checkout", str(source), where.name)
+    _git(controller, where, "remote", "set-url", "origin", url, git_dir=where / ".git")
+
+
+def _clone(root: Path, controller: Controller, origin: str, request_id: str) -> Run:
+    """A fresh run: its own clone of the controller clone, origin set to GitHub, nothing checked out."""
+    _location(root, origin)  # a refused repository makes no path
+    run = _run_dir(root, controller, request_id)
+    _clone_to(root, controller, origin, run.repo)
+    return run
+
+
+def prepare(root: Path, controller: Controller, origin: str, request_id: str, commit: str) -> Run:
+    """A fresh run detached at the commit."""
+    if not _COMMIT.fullmatch(commit):
+        raise RunDirError("commit is not valid")
+    run = _clone(root, controller, origin, request_id)
+    _git(controller, run.repo, "checkout", "--detach", commit, git_dir=run.repo / ".git")
+    return run
+
+
+def composite_head(heads: Mapping[str | None, str]) -> str:
+    """One head for a checkout of several members: the first 40 hex of the SHA-256 of the sorted `key@sha` lines, the shape of a commit."""
+    return hashlib.sha256("".join(sorted(f"{key}@{head}\n" for key, head in heads.items())).encode()).hexdigest()[:40]
+
+
+def prepare_members(
+    root: Path, controller: Controller, request_id: str, checkouts: Sequence[tuple[str | None, str, str]],
+) -> Run:
+    """A fresh run of a project: a clone of each `(key, origin, commit)` detached at run.repo for the key None (a project of
+    one member), else at run.repo/<key>. Each is the session's own plain clone: it holds its own objects and reads nothing
+    of the controller's directories."""
+    if not checkouts or any(not _COMMIT.fullmatch(commit) or (key is not None and not NAME.fullmatch(key)) for key, _, commit in checkouts):
+        raise RunDirError("commit or member key is not valid")
+    for _, origin, _ in checkouts:
+        _location(root, origin)  # a refused repository makes no path
+    run = _run_dir(root, controller, request_id)
+    if checkouts[0][0] is not None:
+        make_dir(run.path, run.repo)
+    for key, origin, commit in checkouts:
+        where = run.repo if key is None else run.repo / key
+        _clone_to(root, controller, origin, where)
+        _git(controller, where, "checkout", "--detach", commit, git_dir=where / ".git")
+    return run
+
+
+def prepare_branch(
+    root: Path, controller: Controller, origin: str, request_id: str, branch: str, base: str, *, resume_pushed: bool = True,
+) -> Run:
+    """A fresh run on `branch`, started from the controller clone's own `branch` when `resume_pushed` is True and it has one
+    (a folder's is `refs/lattice/<branch>`, the last bundle accepted), else from `base`: a first build of a fresh issue never
+    inherits a stale remote branch from an earlier reset or root."""
+    if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(base):
+        raise RunDirError("branch or commit is not valid")
+    clone = clone_path(root, origin)
+    ref = f"refs/lattice/{branch}" if is_folder(origin) else f"refs/heads/{branch}"
+    pushed = _tip(controller, clone, ref) if resume_pushed else ""
+    run = _clone(root, controller, origin, request_id)
+    _git(controller, run.repo, "checkout", "-B", branch, pushed or base, git_dir=run.repo / ".git")
+    return run
+
+
+def _tip(controller: Controller, clone: Path, ref: str) -> str:
+    """The commit `ref` names in the clone, or "" when it has none."""
+    # for-each-ref matches a pattern by path prefix; the `if:equals` keeps only the ref named exactly.
+    return _git(controller, clone, "for-each-ref", f"--format=%(if:equals={ref})%(refname)%(then)%(objectname)%(end)", ref, git_dir=clone)
+
+
+def branch_tip(controller: Controller, clone: Path, branch: str) -> str:
+    """The GitHub branch's commit as the clone's last fetch saw it, or "" when GitHub had no such branch."""
+    if not _BRANCH.fullmatch(branch):
+        raise RunDirError("branch is not valid")
+    return _tip(controller, clone, f"refs/heads/{branch}")
+
+
+def refusal_text(outcome: str, stderr: str) -> str:
+    """GitHub's whole refusal, uncut: the bracketed reason of the porcelain row, then every `remote:` line, since either may carry the cause."""
+    remote = " ".join(line.removeprefix("remote:").strip() for line in stderr.splitlines() if line.startswith("remote:"))
+    return f"{outcome} {remote}".strip()
+
+
+def push_branch(controller: Controller, clone: Path, branch: str, head: str, expected: str) -> PushResult:
+    """Push `head`, which the clone has, to the GitHub branch, leased on `expected` (its `branch_tip` when the build started).
+    Report whether the branch changed, was already current or failed its lease. GitHub's own refusal raises PushRefused."""
+    if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(head) or not (expected == "" or _COMMIT.fullmatch(expected)):
+        raise RunDirError("branch or commit is not valid")
+    ref = f"refs/heads/{branch}"
+    argv = (*_GIT, f"--git-dir={clone}", "push", "--porcelain", f"--force-with-lease={ref}:{expected}", "origin", f"{head}:{ref}")
+    try:
+        result = run_bounded(argv, cwd=clone, env=controller_env(controller), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
+    except (ProcessError, AppTokenError) as error:
+        raise RunDirError(f"git push could not run: {error}") from error
+    # Porcelain reports `<flag>\t<from>:<to>\t<summary>` for each ref. `=` succeeds even if the lease's old head differs.
+    rows = (line.split("\t", 2) for line in result.stdout.splitlines())
+    flag, _, outcome = next((row for row in rows if len(row) == 3 and row[1].partition(":")[2] == ref), ("", "", ""))
+    if not result.timed_out and result.status == 0:
+        if flag in {" ", "+", "*"}:
+            return PushResult.UPDATED
+        if flag == "=":
+            return PushResult.UP_TO_DATE
+        raise RunDirError("git push did not report the branch outcome")
+    if flag == "!" and outcome == "[rejected] (stale info)":
+        return PushResult.STALE
+    if flag == "!" and outcome.startswith("[remote rejected]"):
+        raise PushRefused(refusal_text(outcome, result.stderr))
+    raise RunDirError(f"git push failed: {cut(result.stderr.strip(), 300)}")
+
+
+def _bundle_bytes(path: Path) -> bytes | None:
+    """The bundle a session left, or None for a link, a missing or oversized file or one that is not a regular file. The
+    open never blocks on a FIFO and never follows a link, and the type is read from the descriptor that is then read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as file:
+            data = file.read(_BUNDLE_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return data if len(data) <= _BUNDLE_BYTES else None
+
+
+def take_bundle(controller: Controller, clone: Path, path: Path, branch: str, claimed_head: str, base: str) -> str | None:
+    """Publish the bundle a session wrote as `refs/lattice/<branch>` in the controller's clone, or name why not: `bundle`
+    (not a readable bundle that passes fsck), `head` (its tip is not the claimed head) or `baseCommit` (the base is not in
+    its history). The session's bytes are copied first and fetched without tags into a temporary ref, which is deleted on
+    every path, so a refused bundle leaves every other ref as it was."""
+    data = _bundle_bytes(path)
+    if data is None:
+        return "bundle"
+    incoming = f"refs/lattice-incoming/{branch}"
+    with tempfile.NamedTemporaryFile(dir=clone.parent, suffix=".bundle") as copy:
+        copy.write(data)
+        copy.flush()
+        with _clones_locked(clone.parent):
+            try:
+                return _publish(controller, clone, copy.name, incoming, branch, claimed_head, base)
+            finally:
+                _git(controller, clone, "update-ref", "-d", incoming, git_dir=clone)
+
+
+def _publish(controller: Controller, clone: Path, bundle: str, incoming: str, branch: str, claimed_head: str, base: str) -> str | None:
+    try:
+        _git(controller, clone, "fetch", "--no-tags", bundle, f"+HEAD:{incoming}", git_dir=clone, config=("fetch.fsckObjects=true",))
+    except RunDirError:
+        return "bundle"
+    try:
+        tip = _git(controller, clone, "rev-parse", "--verify", f"{incoming}^{{commit}}", git_dir=clone)
+    except RunDirError:
+        return "bundle"
+    if tip != claimed_head:
+        return "head"
+    if not in_history(clone, controller, tip, base):
+        return "baseCommit"
+    _git(controller, clone, "update-ref", f"refs/lattice/{branch}", tip, git_dir=clone)
+    return None
+
+
+def tree_changes(controller: Controller, clone: Path, run: Run, head: str, key: str | None = None) -> list[str]:
+    """The paths whose mode or content in the run's work tree differ from the commit `head` of the controller's clone.
+
+    The session's own `.git` (index, `info/exclude`, `info/attributes`, config, hooks) is never read: the work tree is
+    staged through a fresh bare git directory the controller makes now, whose index starts as `head`'s tree (its objects
+    come from the controller's clone by `alternates`, which git only reads), so a file `.gitignore` matches or a CRLF
+    file that `text=auto` would normalise, both committed, are not changes. That directory reads only the controller's
+    private HOME for config, runs no hook and no fsmonitor, and defines no filter. It lives in the controller's own `clones`
+    folder, never in the run, where every new entry is open to an agent and a concurrent session could write its config
+    (a filter command would run as the controller). Git reaches the work tree by path, so a swapped `run.repo` link can
+    make it list path names elsewhere, names only. `diff-index --name-status` with `--no-ext-diff --no-textconv` only names
+    paths: it never opens a diff driver, and `--no-renames` lists a moved file as both paths. A member of a project of
+    several (`key`) is the clone at run.repo/<key>, checked through its own fresh git directory, and its paths are named `<key>/path`."""
+    tree = run.repo if key is None else run.repo / key
+    _open_work_tree(run, tree)
+    with tempfile.TemporaryDirectory(dir=clone.parent, prefix="check-") as scratch:
+        check = Path(scratch) / "check.git"
+        _git(controller, clone.parent, "init", "--bare", "--quiet", str(check))
+        (check / "objects/info/alternates").write_text(f"{clone / 'objects'}\n")
+        _git(controller, run.path, "read-tree", head, git_dir=check)
+        # The tree may belong to another user: git is told this one path is safe, and no other.
+        _git(controller, run.path, "add", "-A", git_dir=check, work_tree=tree, config=(f"safe.directory={tree}",))
+        changed = _git(controller, run.path, "diff-index", "--cached", "--name-status", "--no-renames", "--no-ext-diff",
+                       "--no-textconv", "-z", head, git_dir=check)
+    return sorted(path if key is None else f"{key}/{path}" for path in changed.split("\0")[1::2])
+
+
+def _open_work_tree(run: Run, tree: Path) -> None:
+    """`add -A` skips, without failing, a directory the session made unreadable, so open them first. The session controls
+    this directory: one it deleted, replaced by a link or a file (a link above it, `run.repo` of a member, included), or
+    nested too deep is a retry, not a worker defect. It is reached from `run.path` through descriptors, so no link is followed."""
+    try:
+        with open_dir(run.path, tree) as fd:
+            os.fchmod(fd, stat.S_IRWXU)
+            _open_children(fd)
+    except (OSError, NotImplementedError, RecursionError) as error:
+        raise RunDirError(f"the work tree cannot be opened: {type(error).__name__}") from error
+
+
+_SWAPPED = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+
+
+def _open_up(name: str, parent: int | None = None) -> None:
+    """Give each real directory under this one mode 0700, so rmtree can list and unlink what a session locked. Each is
+    reached through a descriptor of its parent and a link is never followed: a process that outlives the session can swap
+    a directory for a link after the listing, and that name is then skipped, as a link always was."""
+    os.chmod(name, stat.S_IRWXU, dir_fd=parent, follow_symlinks=False)
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        _open_children(fd)
+    finally:
+        os.close(fd)
+
+
+def _open_children(fd: int) -> None:
+    with os.scandir(fd) as entries:
+        children = [entry.name for entry in entries if entry.is_dir(follow_symlinks=False)]
+    for child in children:
+        try:
+            _open_up(child, fd)
+        except OSError as error:
+            if error.errno not in _SWAPPED:
+                raise
+        except ValueError:  # chmod of a link by descriptor and name, where the platform cannot do it (Linux)
+            pass
+
+
+def _open_top(runs_fd: int, name: str, expected: str) -> bool:
+    """Whether the entry at `name` is the directory the note names; if so, give it mode 0700 so it can be opened. Anything
+    else is never opened, so a foreign directory the worker cannot read is left alone. The open that follows is still the
+    check that authorises deletion."""
+    info = os.stat(name, dir_fd=runs_fd, follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode) or expected != f"{info.st_dev}:{info.st_ino}":
+        return False
+    try:
+        os.chmod(name, stat.S_IRWXU, dir_fd=runs_fd, follow_symlinks=False)
+    except ValueError:  # chmod by descriptor and name without following links, where the platform cannot do it (Linux)
+        os.chmod(name, stat.S_IRWXU, dir_fd=runs_fd)
+    return True
+
+
+def _empty(fd: int) -> None:
+    """Delete everything in the directory `fd`: a real directory with its contents, anything else (a link included) by
+    unlinking it, so nothing a link names is touched."""
+    with os.scandir(fd) as entries:
+        children = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+    for child, is_dir in children:
+        if is_dir:
+            shutil.rmtree(child, dir_fd=fd)
+        else:
+            os.unlink(child, dir_fd=fd)
+
+
+def _delete_noted(runs_fd: int, name: str, expected: str) -> None:
+    """Delete `name` in the runs directory only if it is the directory whose identity the note holds. One open descriptor
+    is what makes the check and the delete the same directory: a process that swaps the name for another directory
+    afterwards changes what the name means, not what the descriptor holds, so the contents deleted are the checked
+    directory's and the final rmdir of the name fails on a swapped one that is not empty."""
+    if not _open_top(runs_fd, name, expected):
+        return
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=runs_fd)
+    try:
+        info = os.fstat(fd)
+        if expected != f"{info.st_dev}:{info.st_ino}":
+            return
+        os.fchmod(fd, stat.S_IRWXU)
+        _open_children(fd)
+        _empty(fd)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=runs_fd)
+
+
+def remove(run: Run) -> None:
+    """Delete the run directory only if the root's note holds its identity, so only a directory this root made; anything
+    else at that name is left, a leak and never a deletion. A run directory already gone is removed."""
+    if REQUEST_ID.fullmatch(run.path.name):
+        bindings = run.root / "state" / "conversations" / run.path.name
+        if bindings.exists():
+            shutil.rmtree(bindings)
+    note = run.root / "state" / "runs" / run.path.name
+    try:
+        expected = note.read_text()
+        runs_fd = os.open(run.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            _delete_noted(runs_fd, run.path.name, expected)
+        finally:
+            os.close(runs_fd)
+    except PermissionError as error:  # a directory a hostile session made undeletable: reported and kept with its note, never a crash
+        print(f"run {run.path.name} kept: it cannot be removed ({error.strerror}); remove it by hand", file=sys.stderr)
+        return
+    except OSError as error:
+        if error.errno not in (*_SWAPPED, errno.ENOTEMPTY):
+            raise
+    note.unlink(missing_ok=True)
+
+
+def _made(root: Path, owned: Callable[[str], bool]) -> list[str]:
+    """The names of the runs this root made, by its notes, that `owned` accepts."""
+    notes = root / "state" / "runs"
+    if not notes.is_dir():
+        return []
+    return [name for name in sorted(path.name for path in notes.iterdir()) if REQUEST_ID.fullmatch(name) and owned(name)]
+
+
+async def _remove_owned(root: Path, runs: Path, agent: AgentUser, state_dir: Path, owned: Callable[[str], bool]) -> None:
+    try:
+        info = runs.lstat()
+    except OSError as error:
+        raise RunDirError(f"{runs} cannot be read: {error.strerror}") from error
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise RunDirError(f"{runs} must be a directory of this user, closed to group and others")
+    for name in _made(root, owned):
+        entry = runs / name
+        try:
+            await cleanup_oracle_process(state_dir, name, agent)
+        except OracleCleanupError as error:
+            raise OracleCleanupError(f"leftover run directory {entry} kept: {error}") from error
+        remove(Run(entry, root))
+
+
+async def sweep(root: Path, runs: Path, agent: AgentUser, state_dir: Path, keep: str | None, slot: int) -> None:
+    """Remove every run of `slot` but the one to keep, each only after its process group is proven gone. Another slot's
+    run is not this slot's to remove: its process record is in that slot's state directory. The PM's run is no slot's:
+    the PM removes it itself, and `sweep_pm` removes one a crash left."""
+    await _remove_owned(root, runs, agent, state_dir, lambda name: name != keep and request_slot(name) == slot and not name.startswith(PM_PREFIX))
+
+
+async def sweep_pm(root: Path, runs: Path, agent: AgentUser, state_dir: Path) -> None:
+    """Remove every PM run directory, for the worker's startup phase, when no PM session can be running: each only after its
+    process group is proven gone, by the record in `state_dir`, the slot-0 directory the PM runs with."""
+    await _remove_owned(root, runs, agent, state_dir, lambda name: name.startswith(PM_PREFIX))

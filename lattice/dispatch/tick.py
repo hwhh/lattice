@@ -1,0 +1,197 @@
+"""One tick for every stage: sweep, recover, pause, claim, run under the lease, settle."""
+
+from collections.abc import Iterable, Mapping
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from time import monotonic
+from typing import NamedTuple
+
+from lattice.domain.scrub import one_line
+from lattice.localqueue.queue import LocalQueue
+from lattice.runner.rundir import RunDirError, sweep
+from lattice.runner.service import NoConfiguredExecutor
+from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Outcome, Park, Retry, Stage, TurnLimit, Usage
+from lattice.state.assignments import NativeCompletion, origins_of
+from lattice.stages.results import owner_park, turn_limit
+from lattice.worker.oracle import OracleProtocolError, OracleUsageLimit
+from lattice.worker.control import require_current
+from lattice.worker.journal import Journal, RunRecord, read_journal, take_pause_request, update
+from lattice.worker.ladder import OVER_BUDGET
+from lattice.worker.lease import WorkerLeaseError, claim_stage, recover_stage, run_with_lease
+from lattice.worker.oracle import InvalidOracleOutput
+from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError
+from lattice.worker.queue_models import Job
+from lattice.worker.wire import Fenced
+
+from .awake import keep_awake
+from .budget import over
+from .probe import ProviderProbe, whose
+from .settle import admitted, commit_run, failed_run, settle
+from .telemetry import record_sessions, with_live_telemetry
+from .worker import Worker
+
+CLAIM_ORDER = ("merge", "verify", "build", "plan", "answer")
+READERS = {"plan": "planner", "build": "builder", "verify": "verifier"}  # the role each stage's session reads context entries as
+WORKER_DEFECT = "worker-defect"
+INTERRUPTED = "interrupted"
+
+
+class Tick(NamedTuple):
+    """What one step did: the word, and the run it acted on when it acted on one."""
+
+    word: str
+    run: RunRecord | None = None
+
+
+async def recover(
+    private_root: Path, state: Path, *, worker: Worker, slot: int, queue: LocalQueue, agent: str, repo: str, stages: Iterable[Stage],
+) -> Tick | None:
+    """Sweep the runs `slot` owns and recover the run its journal names, for the slot whose lock the caller holds: the
+    recovered tick, or None when the journal names no run."""
+    require_current()
+    path = state / "journal.json"
+    journal = read_journal(path)
+    # A leftover that cannot be proven dead stops the step here: nothing is claimed.
+    await sweep(private_root, worker.runs, worker.agent, state, journal.get("run", {}).get("requestId"), slot)
+    if "run" not in journal:
+        return None
+    registered = {stage.stage: stage for stage in stages}
+    return await _recover(path, worker, journal, queue, registered, agent, repo)  # ty: ignore[invalid-argument-type]
+
+
+def may_claim(worker: Worker) -> bool:
+    """The one check before every claim: no stop recorded, no pause request (which this writes as the pause), and no pause
+    on the worker journal as it is now, so a pause a peer's settle just wrote stops this claim too."""
+    return worker.admitting and not take_pause_request(worker.journal) and not read_journal(worker.journal).get("paused")
+
+
+async def step(
+    private_root: Path, state: Path, *, worker: Worker, slot: int, queue: LocalQueue, agent: str, repo: str, stages: Iterable[Stage],
+) -> Tick:
+    """Do at most one step for the slot whose lock the caller holds and say which: recovered, paused, idle, or how the claim settled."""
+    stages = list(stages)
+    recovered = await recover(private_root, state, worker=worker, slot=slot, queue=queue, agent=agent, repo=repo, stages=stages)
+    if recovered is not None:
+        return recovered
+    registered = {stage.stage: stage for stage in stages}
+    path = state / "journal.json"
+    for stage in (registered[name] for name in CLAIM_ORDER if name in registered):
+        # Before every claim, so a pause that landed during the sweep or an empty claim is not left to a whole run. A stop
+        # the loop recorded is the loop's to report: this slot has nothing to say.
+        async with worker.settling:  # the check and the claim as one unit: no claim lands between a stopping settle's release and its stop
+            if not may_claim(worker):
+                return Tick("paused" if worker.admitting else "idle")
+            claimed = await claim_stage(path, queue, stage=stage.stage, agent=agent, repo=repo, slot=slot)
+        if claimed is not None:
+            with keep_awake():
+                return await _run(worker, path, queue, stage, claimed, state)
+    return Tick("idle")
+
+
+async def _recover(
+    path: Path, worker: Worker, journal: Journal, queue: LocalQueue, registered: Mapping[str, Stage], agent: str, repo: str,
+) -> Tick:
+    run = journal["run"]
+    stage = registered.get(run.get("stage"))
+    if stage is None:
+        raise WorkerLeaseError("No registered stage owns the recorded run")
+    async with worker.settling:
+        # A run that held no claim ran nothing: its replay's claim is released without a failure.
+        changes, release = {}, {"kind": "retry", "reason": INTERRUPTED}
+        if "token" in run:
+            changes, release = await failed_run(queue, worker, run, INTERRUPTED, INFRA_STREAK)
+        released = await recover_stage(path, journal, queue, stage=stage.stage, agent=agent, repo=repo, cleanup=stage.cleanup,
+                                       release=release)
+        # A fenced claim counts nothing.
+        commit_run(worker, path, changes if released else {})
+    return Tick("recovered", run)
+
+
+async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, claimed: tuple[RunRecord, Job], state: Path) -> Tick:
+    run, job = claimed
+    del run["unlaunched"]
+    update(path, run=run)
+    try:
+        if (parked := await _over_budget(queue, stage, run)) is not None:
+            return Tick(await settle(queue, worker, path, run, admitted(parked, run["token"])), run)
+        role = READERS.get(stage.stage)
+        context = tuple(await queue.brief(run["issueId"], role)) if role else ()
+        # Merge launches no session, so it is handed no pictures.
+        pictures = () if stage.stage == "merge" else await queue.pictures([*(ancestor.id for ancestor in job.ancestors), job.issue.id])
+        runs = tuple(await queue.runs(run["issueId"]))
+        assignment = await queue.assignment(job.issue.id, stage.stage, runs)
+        landed = await queue.landed(job.issue.id) if stage.stage == "verify" and job.children else ()
+        policy = await queue.scope_policy(job.issue.id)
+        attempt = Attempt(
+            job, run["requestId"], state, run["claimId"], runs, context, pictures,
+            assignment=assignment, landed=landed, scope_policy=policy,
+            convergence_admission=partial(queue.convergence_admission, run["token"]),
+        )
+        started = monotonic()
+        outcome = await run_with_lease(
+            queue, run, work=lambda: with_live_telemetry(queue, run, attempt, started, lambda: _work(stage, attempt, worker)),
+            cleanup=lambda: stage.cleanup(state, run["requestId"]),
+        )
+        if isinstance(outcome, Advance) and origins_of(queue.github, queue.members):
+            outcome = replace(outcome, native=NativeCompletion(queue.github, job.issue.projectId, job.issue.title,
+                                                               job.issue.description, assignment.id if assignment else None, queue.members))
+        outcome = admitted(outcome, run["token"])
+        await record_sessions(queue, run, attempt, outcome, started)
+        return Tick(await settle(queue, worker, path, run, outcome), run)
+    except Fenced:
+        update(path, run=None)
+        return Tick("fenced", run)
+
+
+async def _over_budget(queue: LocalQueue, stage: Stage, run: RunRecord) -> Park | None:
+    """The park for a claim whose ask has spent more than it is allowed, before any session starts. Merge starts none, so it is never held."""
+    budget = queue.ask_token_budget
+    if budget is None or stage.stage == "merge":
+        return None
+    spend, answered = await queue.ask_spend(run["issueId"])
+    if not over(spend, budget, answered):
+        return None
+    return owner_park(OVER_BUDGET, f"This ask has spent {spend} tokens and is allowed {budget * (1 + answered)}. How should it proceed?")
+
+
+async def _work(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
+    """A defect anywhere in the stage or in mapping its exception pauses the worker."""
+    try:
+        return await _outcome(stage, attempt, worker.provider)
+    except (Fenced, OracleCleanupError):
+        raise
+    except Exception:
+        update(worker.journal, paused=True, pauseReason=WORKER_DEFECT)
+        raise
+
+
+def _line(error: Exception) -> str:
+    """One line, cut well under the queue's 1000-character reason limit. The message is the same for every run of one
+    cause, so the ladder still keys three of them as one failure."""
+    return one_line(str(error), 300)
+
+
+async def _outcome(stage: Stage, attempt: Attempt, provider: ProviderProbe | None) -> Outcome:
+    """The same exception means the same outcome for every stage."""
+    try:
+        outcome = await stage.run(attempt)
+        if not isinstance(outcome, Outcome.__value__):
+            raise TypeError(f"stage {stage.stage} returned {type(outcome).__name__}, not an Outcome")
+        return outcome
+    except OracleCleanupError:
+        raise
+    except OracleUsageLimit:
+        return Usage()
+    except TurnLimit as hit:
+        return turn_limit(attempt.runs, attempt.claim_id, stage.stage, hit.limit)
+    except NoConfiguredExecutor as error:
+        return owner_park("needs-input", f"{error}. Configure an eligible executor, then resume this issue.")
+    except InvalidOracleOutput:
+        return Retry("invalid oracle output")
+    except OracleProtocolError as error:
+        return await whose(provider, attempt, Retry(f"oracle protocol error: {_line(error)}", INFRA_STREAK), error.provider)
+    except OracleProcessError as error:
+        return await whose(provider, attempt, Retry("oracle process failed", INFRA_STREAK), error.provider)
+    except RunDirError as error:
+        return Retry(f"controller git failed: {_line(error)}", INFRA_STREAK)

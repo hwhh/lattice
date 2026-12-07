@@ -1,0 +1,430 @@
+"""Prove durable pre-verify CI waits, exact-head receipt validation, red CI rework handoff, and local-folder verify from an installed wheel."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep, time
+
+from http_oracle import require
+from support.park import set_gh
+from support.project_http import install_wheel
+from support.worker_world import git, project_file, require_exit
+from worker_build import BRANCH, BUNDLE, branch_head, stage
+from worker_merge import drop_ci
+from worker_scope import query
+from worker_verify import HONEST, TWO, built, case, completed
+
+from lattice.cli import worker as cli_worker
+
+SCRIPT = Path(__file__).resolve()
+CI_GATE = "ci / gate"
+REVIEW_CHECK = "ci / review"
+ABSENT_GATE = {"merge_states": ["HAS_HOOKS"], "checks": [REVIEW_CHECK]}
+
+
+def verify_wait(root, code="preverify-ci"):
+    rows = query(root, f"SELECT id, result FROM claims WHERE stage = 'verify' AND state = 'released' AND code = '{code}' ORDER BY rowid")
+    require(rows and stage(root) == "stage: verify", f"no durable {code} wait: {root.claims()}")
+    claim, record = rows[-1]
+    require(not query(root, "SELECT id FROM claims WHERE state = 'active'"), "a preverification wait kept an active claim")
+    root.require_clean(code)
+    return claim, json.loads(record) if record else None
+
+
+def predecessor_case(scratch, name, *, branch=True):
+    prs = [{"number": 1, "state": "OPEN", "head": BRANCH, "base": "main", "login": "controller-bot"}] if branch else None
+    world, root = case(scratch, name, [built(2), HONEST], scoped=TWO, prs=prs)
+    if branch:
+        git(world.home, world.origin, "update-ref", f"refs/heads/{BRANCH}", world.head)
+    set_gh(world, view_head=world.head)
+    return world, root
+
+
+def prove_head_convergence(scratch):
+    world, root = predecessor_case(scratch, "head-convergence")
+    started = monotonic()
+    first = root.worker()
+    require_exit(first, 0, "predecessor read")
+    released = monotonic() - started
+    wait, receipt = verify_wait(root, "preverify-head")
+    ((build, assignment, issue, raw),) = query(root, "SELECT id, assignment_id, issue_id, result FROM claims WHERE stage = 'build'")
+    result = json.loads(raw)
+    push = result["push"]
+    require((receipt["handoff"], receipt["assignment"], receipt["issue"], receipt["origin"], receipt["pr"], receipt["head"],
+             receipt["observedHead"], receipt["push"]) == (build, assignment, issue, "example-owner/lattice", 1, branch_head(world), world.head, push)
+            and receipt["head"] != world.head and push["predecessor"] == world.head and push["login"] == "controller-bot"
+            and push["deadline"] - push["pushedAt"] == 120, f"unbound convergence wait: {receipt}")
+    taken = Path(f"{world.claude}.taken")
+    require(taken.read_text() == "2", "the predecessor launched a verifier")
+
+    # A receipt for another origin or a differently typed deadline cannot replay this wait.
+    set_gh(world, view_head=receipt["head"])
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db:
+        for damaged in ({**receipt, "origin": "other/repo"}, {**receipt, "push": {**push, "deadline": float(push["deadline"])}}):
+            with db:
+                db.execute("UPDATE claims SET result = ? WHERE id = ?", (json.dumps(damaged), wait))
+            require_exit(root.worker(), 0, "wrong convergence receipt")
+            require(taken.read_text() == "2" and verify_wait(root, "preverify-head")[0] == wait, "a damaged receipt released the wait")
+        with db:
+            db.execute("UPDATE claims SET result = ? WHERE id = ?", (json.dumps(receipt), wait))
+
+    set_gh(world, view_head=receipt["head"])
+    resumed = root.worker()
+    require_exit(resumed, 0, "expected head after restart")
+    require(resumed.stdout.count(f"requeued {root.identifier} verify") == 1 and taken.read_text() == "3",
+            f"the expected head did not admit one independent verifier: {resumed.stdout}")
+    (_, _, verified), = [run for run in completed(root) if run[:2] == ("verify", "merge")]
+    (probe,) = [json.loads(path.read_text()) for path in root.path.glob("eval/evidence/parks/probe-*")]
+    require((probe["waitClaim"], probe["observedHead"], verified["head"]) == (wait, receipt["head"], receipt["head"]),
+            f"the verifier or probe named the wrong publication: {probe}")
+    later = root.worker()
+    require_exit(later, 0, "already verified expected head")
+    require(later.stdout == "idle\n" and taken.read_text() == "3", "the expected head was verified again")
+    print(f"PASS head convergence released in {released:.3f}s and admitted one verifier after restart. "
+          f"Initial observation {receipt['observedHead']}, push {push}, expected {receipt['head']}, probe {probe['observedAt']}.")
+
+
+def prove_unwitnessed_head(scratch):
+    world, root = predecessor_case(scratch, "unwitnessed-head")
+    sidecar = Path(f"{world.claude}.json")
+    fixture = json.loads(sidecar.read_text())
+    fixture["sessions"][1]["hold"] = True
+    sidecar.write_text(json.dumps(fixture))
+    held = Path(f"{world.claude}.held-1-0")
+    release = Path(f"{world.claude}.release-1-0")
+    hook = world.origin / "hooks/post-receive"
+    hook.write_text('#!/bin/sh\n/bin/cat >>updates.log\n')
+    hook.chmod(0o700)
+    updates = world.origin / "updates.log"
+
+    # A separate Git writer installs the identical bundle head before the controller tries its leased push.
+    with subprocess.Popen(root.command("worker", "--repo", "lattice", "--until-idle"), cwd=world.scratch, env=root.env(),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+        try:
+            deadline = monotonic() + 12
+            while not held.exists():
+                require(monotonic() < deadline and worker.poll() is None, "builder did not leave its bundle")
+                sleep(0.05)
+            require(branch_head(world) == world.head and not updates.exists(), "the branch moved before the other writer pushed")
+            (bundle,) = root.runs.rglob("change.bundle")
+            work = world.scratch / "work"
+            git(world.home, work, "fetch", str(bundle), "HEAD")
+            expected = git(world.home, work, "rev-parse", "FETCH_HEAD")
+            require(expected != world.head, "the bundle did not propose a new head")
+            git(world.home, work, "push", "origin", f"{expected}:refs/heads/{BRANCH}")
+            update = f"{world.head} {expected} refs/heads/{BRANCH}\n"
+            require(updates.read_text() == update, "the other writer did not update the branch")
+            release.touch()
+            stdout, stderr = worker.communicate(timeout=30)
+            require_exit(subprocess.CompletedProcess(worker.args, worker.returncode, stdout, stderr), 0, "already pushed head")
+        finally:
+            if worker.poll() is None:
+                release.touch()
+                worker.terminate()
+                worker.wait(timeout=10)
+
+    require(updates.read_text() == update and branch_head(world) == expected, "the controller updated the ref")
+    (_, _, handoff), = [run for run in completed(root) if run[:2] == ("build", "verify")]
+    require(handoff["head"] == expected and "push" not in handoff, f"a no-op push recorded a controller witness: {handoff}")
+    claims = root.claims()
+    taken = Path(f"{world.claude}.taken")
+    require(claims[-1][:3] == ("released", "owner", "head-moved") and taken.read_text() == "2",
+            f"the unwitnessed predecessor kept automatic eligibility: {claims}")
+    set_gh(world, view_head=expected)
+    later = root.worker()
+    require_exit(later, 0, "exact head after unwitnessed push")
+    require(later.stdout == "idle\n" and root.claims() == claims and taken.read_text() == "2", "the owner park requeued")
+    root.require_clean("unwitnessed head")
+    print(f"PASS the separate writer alone updated {update.strip()}. The no-op build advanced to verify without a push witness, "
+          "parked owner/head-moved with 2 sessions, and stayed idle at the exact head.")
+
+
+def age_convergence(root, wait, receipt):
+    # Age the durable history as a whole, preserving relative times and any existing admission.
+    elapsed = receipt["push"]["deadline"] - int(time()) + 1
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute(
+            """UPDATE claims SET result = json_replace(result,
+                        '$.push.pushedAt', json_extract(result, '$.push.pushedAt') - ?,
+                        '$.push.deadline', json_extract(result, '$.push.deadline') - ?,
+                        '$.admission.at', json_extract(result, '$.admission.at') - ?)
+               WHERE id IN (?, ?)""",
+            (elapsed, elapsed, elapsed, wait, receipt["handoff"]),
+        )
+
+
+def prove_convergence_retry(scratch):
+    world, root = predecessor_case(scratch, "convergence-retry")
+    sidecar = Path(f"{world.claude}.json")
+    fixture = json.loads(sidecar.read_text())
+    honest = fixture["sessions"][2]
+    bad = {**honest, "hold": True, "output": {**honest["output"], "gate": {**honest["output"]["gate"], "exit": 1}}}
+    fixture["sessions"][2:] = [bad, honest]
+    sidecar.write_text(json.dumps(fixture))
+    require_exit(root.worker(), 0, "first witnessed predecessor")
+    wait, receipt = verify_wait(root, "preverify-head")
+    set_gh(world, view_head=receipt["head"])
+
+    held = Path(f"{world.claude}.held-2-0")
+    release = Path(f"{world.claude}.release-2-0")
+    taken = Path(f"{world.claude}.taken")
+    with subprocess.Popen(root.command("worker", "--repo", "lattice", "--until-idle"), cwd=world.scratch, env=root.env(),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+        try:
+            until = monotonic() + 25
+            while not held.exists():
+                require(monotonic() < until and worker.poll() is None, "the first verifier did not start")
+                sleep(0.05)
+            age_convergence(root, wait, receipt)
+            set_gh(world, checks=[REVIEW_CHECK])
+            release.touch()
+            stdout, stderr = worker.communicate(timeout=30)
+            require_exit(subprocess.CompletedProcess(worker.args, worker.returncode, stdout, stderr), 0, "expired convergence retry")
+        finally:
+            if worker.poll() is None:
+                release.touch()
+                worker.terminate()
+                worker.wait(timeout=10)
+
+    require(any(claim[:2] == ("released", "retry") for claim in root.claims()), "the first verifier did not retry")
+    verify_wait(root)
+    require(taken.read_text() == "3", "a retry launched without the configured gate")
+    set_gh(world, checks=[CI_GATE])
+    require_exit(root.worker(), 0, "retry with the exact green gate")
+    (_, _, verified), = [run for run in completed(root) if run[:2] == ("verify", "merge")]
+    require(verified["head"] == receipt["head"] and taken.read_text() == "4", "the timely admission did not survive retry")
+    root.require_clean("convergence retry")
+    print("PASS the timely convergence admission survived a verifier retry past expiry, which independently checked the exact gate")
+
+
+def prove_head_convergence_blocks(scratch):
+    cases = (("persistent", "head-moved"), ("expired-exact", "head-moved"), ("foreign-pr", "pr-identity"),
+             ("changed-after-probe", "head-moved"), ("no-push-receipt", "head-moved"))
+    for name, code in cases:
+        world, root = predecessor_case(scratch, name, branch=name != "no-push-receipt")
+        first = root.worker()
+        require_exit(first, 0, name)
+        if name != "no-push-receipt":
+            wait, receipt = verify_wait(root, "preverify-head")
+            if name in ("persistent", "expired-exact"):
+                age_convergence(root, wait, receipt)
+                if name == "expired-exact":
+                    set_gh(world, view_head=receipt["head"])
+            elif name == "foreign-pr":
+                path = Path(f"{world.gh}.json")
+                state = json.loads(path.read_text())
+                state["prs"][0]["fork"] = True
+                path.write_text(json.dumps(state))
+            else:
+                set_gh(world, view_head_once=receipt["head"], view_head="f" * 40)
+            require_exit(root.worker(), 0, name)
+        require(root.claims()[-1][:3] == ("released", "owner", code) and Path(f"{world.claude}.taken").read_text() == "2",
+                f"{name} launched verification or stayed eligible: {root.claims()}")
+        set_gh(world, view_head=branch_head(world))
+        later = root.worker()
+        require_exit(later, 0, name)
+        require(later.stdout == "idle\n" and root.claims()[-1][:3] == ("released", "owner", code),
+                f"{name}: an owner-only park was requeued")
+        if name == "expired-exact":
+            require(not list(root.path.glob("eval/evidence/parks/probe-*")), "an expired probe recorded success")
+            require_exit(root.run("answer", root.identifier, "Verify the built head."), 0, "owner answer after expiry")
+            require_exit(root.worker(), 0, "verify after owner answer")
+            require(Path(f"{world.claude}.taken").read_text() == "3", "the owner's answer did not admit verification")
+        root.require_clean(name)
+    print("PASS expiry at predecessor or expected head, foreign PR, unrelated head at fresh preflight and predecessor without a push "
+          "receipt all require the owner. An owner answer after expiry admits verification at the exact head.")
+
+
+def prove_ci_wait(scratch):
+    world, root = case(scratch, "ci-wait", [built(2), HONEST], scoped=TWO, merge=ABSENT_GATE)
+    started = monotonic()
+    result = root.worker()
+    released_after = monotonic() - started
+    require_exit(result, 0, "absent gate")
+    original, receipt = verify_wait(root)
+    (build,) = query(root, "SELECT id, assignment_id, issue_id, result FROM claims WHERE stage = 'build' AND state = 'completed'")
+    require((receipt["handoff"], receipt["assignment"], receipt["issue"], receipt["origin"], receipt["pr"], receipt["head"])
+            == (*build[:3], "example-owner/lattice", 1, json.loads(build[3])["head"]), f"unbound CI wait: {receipt}")
+    taken = Path(f"{world.claude}.taken")
+    for names, fields in (
+        ([CI_GATE], {"head_sha": world.head}),
+        ([CI_GATE, CI_GATE], {}),
+        ([CI_GATE], {"conclusion": None}),
+        ([CI_GATE], {"conclusion": "neutral"}),
+        ([CI_GATE], {"conclusion": "skipped"}),
+        ([CI_GATE], {"conclusion": "unknown-future-conclusion"}),
+        ([CI_GATE], {"status": "in_progress", "conclusion": None}),
+    ):
+        set_gh(world, checks=names, check_fields={CI_GATE: fields})
+        require_exit(root.worker(), 0, "gate not green")
+        require(verify_wait(root)[0] == original and taken.read_text() == "2", f"non-green check woke the park: {names} {fields}")
+
+    # Missing, superseded, copied or mistyped receipts cannot wake a wait, even with a green gate.
+    set_gh(world, checks=[CI_GATE], check_fields={})
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db:
+        def write_receipt(value):
+            with db:
+                db.execute("UPDATE claims SET result = ? WHERE id = ?", (json.dumps(value) if value else None, original))
+
+        for label, broken in (
+            ("missing", None),
+            ("superseded handoff", {**receipt, "handoff": "superseded"}),
+            ("other issue", {**receipt, "issue": "other-issue"}),
+            ("other origin", {**receipt, "origin": "other/repo"}),
+            ("boolean PR", {**receipt, "pr": True}),
+            ("float PR", {**receipt, "pr": float(receipt["pr"])}),
+            ("boolean assignment", {**receipt, "assignment": True}),
+            ("float assignment", {**receipt, "assignment": float(receipt["assignment"])}),
+        ):
+            write_receipt(broken)
+            require_exit(root.worker(), 0, "bad CI wait receipt")
+            require(taken.read_text() == "2" and verify_wait(root)[0] == original, f"a bad CI wait receipt was requeued: {label}")
+        write_receipt(receipt)
+
+    # The probe sees green once. The newly claimed preflight must see the gate again to launch.
+    set_gh(world, check_fields={CI_GATE: {"status": "queued", "conclusion": None}},
+           check_overrides_once={CI_GATE: {"status": "completed", "conclusion": "success"}})
+    started = monotonic()
+    require_exit(root.worker(), 0, "gate changed before preflight")
+    pending_released_after = monotonic() - started
+    replacement, _ = verify_wait(root)
+    require(replacement != original and taken.read_text() == "2" and pending_released_after < 60,
+            "a stale probe observation authorised a verifier or held its slot through the old deadline")
+
+    started = monotonic()
+    set_gh(world, checks=[CI_GATE], check_fields={}, gate_pending_until=started + 60.1)
+    log = world.scratch / "worker-clock.log"
+    with log.open("w") as output:
+        worker = subprocess.Popen(root.command("worker", "--repo", "lattice"), cwd=world.scratch, env=root.env(),
+                                  stdout=output, stderr=subprocess.STDOUT)
+    try:
+        deadline = started + 85
+        while f"advance {root.identifier} verify" not in log.read_text():
+            require(monotonic() < deadline and worker.poll() is None, f"clock did not admit terminal CI: {log.read_text()}")
+            sleep(0.2)
+        elapsed = monotonic() - started
+        require(elapsed > 60 and log.read_text().count(f"requeued {root.identifier} verify") == 1
+                and taken.read_text() == "3", f"clock did not admit one verifier after the held gate: {log.read_text()}")
+        (_, _, verified), = [run for run in completed(root) if run[:2] == ("verify", "merge")]
+        require(verified["head"] == receipt["head"], "the verifier used a different published head")
+    finally:
+        worker.terminate()
+        worker.wait(timeout=10)
+    print(f"PASS absent gate released in {released_after:.3f}s, pending recheck released in {pending_released_after:.3f}s, "
+          f"and the clock admitted one verifier after {elapsed:.3f}s")
+
+
+def prove_ci_after_wait(scratch):
+    for name in ("ci-replacement-head", "ci-confirmed-red"):
+        world, root = case(scratch, name, [built(3), built(2), built(4)], scoped=TWO, merge=ABSENT_GATE)
+        require_exit(root.worker(), 0, name)
+        taken = Path(f"{world.claude}.taken")
+        if name == "ci-replacement-head":
+            verify_wait(root)
+            git(world.home, world.origin, "update-ref", f"refs/heads/{BRANCH}", world.head)
+            set_gh(world, checks=[CI_GATE])
+            require_exit(root.worker(), 0, name)
+            require(root.claims()[-1][:3] == ("released", "owner", "head-moved") and taken.read_text() == "2", "a replacement head launched verify")
+            continue
+        url = "https://ci.example/runs/42/job/44"
+        for count in range(1, 3):
+            _, receipt = verify_wait(root)
+            set_gh(world, checks=[CI_GATE], check_fields={CI_GATE: {"conclusion": "failure", "details_url": url, "head_sha": receipt["head"]}})
+            require_exit(root.worker(), 0, name)
+            reworks = [value for step, then, value in completed(root) if (step, then) == ("verify", "build")]
+            require(len(reworks) == count and reworks[-1]["head"] == receipt["head"]
+                    and reworks[-1]["output"]["findings"][0]["evidence"] == url, "red CI did not record the builder rework with the job URL")
+            if count < 2:
+                require(url in Path(f"{world.claude}.prompt-{count + 1}").read_text() and int(taken.read_text()) == count + 2,
+                        "red CI should only launch the builder with the job URL")
+        require(root.claims()[-1][:3] == ("released", "owner", "run-cap") and taken.read_text() == "3",
+                "waiting for CI reset the same-reason cap")
+    print("PASS replacement head parks, red CI sends the builder its job URL, and a second red for the same check after a wait parks run-cap before a second builder")
+
+
+def prove_no_ci(scratch):
+    """A base that declares no CI has no gate check to wait for: verify starts at once. A base whose tree cannot be read is not that: the
+    read is retried, no verifier starts, and no wait for a gate check is recorded; the wait stays when the base holds CI."""
+    for knob in ("contents_fail", "ref_404"):  # a file read that fails, and a ref GitHub will not resolve (as for a repo it will not show): neither is a 404 of the file
+        world, root = case(scratch, f"unreadable-{knob}", [built(2), HONEST], scoped=TWO, merge={"checks": [], knob: True})
+        drop_ci(world)
+        require_exit(root.worker(), 0, knob)
+        require(Path(f"{world.claude}.taken").read_text() == "2" and not any(claim[2] == "preverify-ci" for claim in root.claims())
+                and "GitHub call failed" in json.dumps(root.claims()), f"{knob}: an unreadable base tree counted as no CI or as a wait: {root.claims()}")
+    world, root = case(scratch, "no-ci", [built(2), HONEST], scoped=TWO, merge={"checks": []})
+    drop_ci(world)
+    taken = Path(f"{world.claude}.taken")
+    require(root.ticks(3)[-1] == f"advance {root.identifier} verify" and taken.read_text() == "3" and not any(claim[2] == "preverify-ci" for claim in root.claims()),
+            f"verify waited for a gate check no CI will ever run: {root.claims()}")
+    root.require_clean("no-ci")
+    print("PASS a base that declares no CI starts verify with no gate check and no wait, and a base tree that cannot be read starts no verifier")
+
+
+def local_case(scratch, name):
+    """A local-folder change (no GitHub, so no leaf assignment is ever recorded) whose folder has main checked out, so a verified
+    leaf's merge parks `blocked`."""
+    world, root = case(scratch, name, [built(2), HONEST], scoped=TWO, filed=False)
+    local = world.scratch / "local"
+    (world.scratch / "work").rename(local)
+    (root.path / "repos/lattice.json").write_text(json.dumps(project_file(
+        {"local": str(local), "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []})))
+    sandbox = world.host / "sandbox-exec"
+    sandbox.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+    sandbox.chmod(0o700)
+    host = root.path / "host.json"
+    host.write_text(json.dumps({**json.loads(host.read_text()), "sandboxExecBin": str(sandbox)}))
+    root.identifier = root.run("change", "--repo", "lattice", "Double an integer and check the package imports").stdout.strip()
+    return world, root
+
+
+def prove_local_verify(scratch):
+    world, root = local_case(scratch, "ci-local-folder")
+    require(root.ticks(3)[-1] == f"advance {root.identifier} verify", f"local verify did not advance: {root.claims()}")
+    (_, _, verified), = [run for run in completed(root) if run[:2] == ("verify", "merge")]
+    require("pr" not in verified and Path(f"{world.claude}.taken").read_text() == "3", "local verification did not run on its own build")
+    print("PASS local folder verifies its own build without a GitHub gate")
+
+
+def prove_local_redirect(scratch):
+    """A local leaf records no assignment, so the redirect boundary alone keeps a verification from before it from being reused:
+    verified, parked `blocked` at merge, redirected, and rebuilt with no new commit, it is verified again by a session."""
+    world, root = local_case(scratch, "ci-local-redirect")
+    lat = root.identifier
+    require(root.ticks(3)[-1] == f"advance {lat} verify", f"local verify did not advance: {root.claims()}")
+    require(root.worker().stdout == f"park {lat} merge\nidle\n" and root.claims()[-1][2] == "blocked", f"claims {root.claims()}")
+    sidecar = Path(f"{world.claude}.json")
+    scope, build, verify = json.loads(sidecar.read_text())["sessions"]
+    fresh = {**scope, "output": {**TWO, "goal": "Double numbers, as the owner redirected"}}
+    sidecar.write_text(json.dumps({"sessions": [scope, build, verify, fresh, {**build, "commands": BUNDLE}, verify]}))  # the rebuild commits nothing
+    require_exit(root.run("redirect", lat, "Double numbers instead."), 0, "redirect")
+    require(root.ticks(3) == [f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify"],
+            f"the redirected leaf did not replan, rebuild and verify: {root.claims()}")
+    require(Path(f"{world.claude}.taken").read_text() == "6", "the verify reused the verification from before the redirect")
+    root.require_clean("local-redirect")
+    print("PASS a local leaf redirected after a verified merge park is verified again by a session at the unmoved head")
+
+
+def installed(scratch):
+    require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
+    for prove in (prove_unwitnessed_head, prove_head_convergence_blocks, prove_head_convergence, prove_convergence_retry,
+                  prove_ci_wait, prove_ci_after_wait, prove_no_ci, prove_local_verify, prove_local_redirect):
+        prove(scratch)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--installed":
+        installed(Path(sys.argv[2]))
+    else:
+        uv = shutil.which("uv")
+        require(uv is not None, "uv is required to build the wheel proof")
+        with TemporaryDirectory(prefix="lattice-verify-ci-wait-") as directory:
+            scratch = Path(directory).resolve()
+            python = install_wheel(uv, scratch)
+            env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
+            subprocess.run([python, "-B", SCRIPT, "--installed", scratch], cwd=scratch, env=env, check=True)

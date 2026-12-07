@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+usage:
+  agent-wait command -- <command> [args...]
+  agent-wait ci <run-id>
+  agent-wait pr-checks <pr-number-or-url>
+
+Runs one blocking operation to its terminal result. It never retries or polls from the model.
+EOF
+  exit 2
+}
+
+case "${1:-}" in
+  command)
+    shift
+    [ "${1:-}" = -- ] || usage
+    shift
+    [ "$#" -gt 0 ] || usage
+    exec "$@"
+    ;;
+  ci)
+    [ "$#" -eq 2 ] || usage
+    command -v gh >/dev/null 2>&1 || { echo "agent-wait ci requires gh" >&2; exit 127; }
+    set +e
+    gh run watch "$2" --exit-status --interval 60 >/dev/null
+    status=$?
+    set -e
+    gh run view "$2" --json name,status,conclusion,url \
+      --jq '{name,status,conclusion,url}' || true
+    exit "$status"
+    ;;
+  pr-checks)
+    [ "$#" -eq 2 ] || usage
+    command -v gh >/dev/null 2>&1 || { echo "agent-wait pr-checks requires gh" >&2; exit 127; }
+    set +e
+    gh pr checks "$2" --watch --fail-fast --interval 60 >/dev/null
+    status=$?
+    set -e
+    gh pr checks "$2" || true
+    exit "$status"
+    ;;
+  *) usage ;;
+esac

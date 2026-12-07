@@ -1,0 +1,84 @@
+import type { IssueStage } from "@/contract/dispatch";
+
+export const STATUSES = ["backlog", "todo", "in_progress", "in_review", "done", "canceled"] as const;
+export type Status = (typeof STATUSES)[number];
+
+const RESOLVED_STATUSES: readonly Status[] = ["done", "canceled"];
+export const isResolvedStatus = (status: Status) => RESOLVED_STATUSES.includes(status);
+
+export const STATUS_LABELS: Record<Status, string> = {
+  backlog: "Backlog",
+  todo: "Todo",
+  in_progress: "In Progress",
+  in_review: "In Review",
+  done: "Done",
+  canceled: "Canceled",
+};
+
+// Linear's convention: 0 = no priority, 1 = urgent … 4 = low.
+export const PRIORITIES = [0, 1, 2, 3, 4] as const;
+export type Priority = (typeof PRIORITIES)[number];
+
+export interface Project {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  color: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface Claim {
+  id: string;
+  agent: string;
+  claimedAt: string;
+  leaseExpiresAt: string;
+}
+
+export interface Issue {
+  id: string;
+  projectId: string;
+  parentId: string | null;
+  number: number;
+  identifier: string;
+  title: string;
+  description: string;
+  status: Status;
+  priority: Priority;
+  assignee: string | null;
+  estimateDays: number | null;
+  startDate: string | null;
+  dueDate: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  claim: Claim | null;
+  stage: IssueStage | null;
+  /** Immutable server-owned creation origin; absent on older projections. */
+  origin?: "ordinary" | "publication" | null;
+  /** Who filed it: the owner via the New request box, else an agent. Absent on older projections. */
+  filedBy?: "owner" | "agent";
+  /** Server-owned, nondecreasing discovery chain bound; absent on older projections. */
+  discoveryDepth?: number;
+  /** Trusted creation receipt; reused ordinary targets have no discovery badge. */
+  discovery?: { sourceIssueId: string; sourceIdentifier: string; kind: "blocker" | "follow-up" };
+}
+
+export interface Dependency {
+  issueId: string;
+  dependsOnId: string;
+}
+
+type ReadinessState = "ready" | "blocked" | "waiting_on_children" | "claimed" | "active" | "unplanned" | "resolved";
+
+interface Readiness {
+  state: ReadinessState;
+  reasons: string[];
+  /** Unresolved issues (direct or inherited from an ancestor) that block this one. */
+  blockerIds: string[];
+}
+
+export interface IssueView extends Issue {
+  readiness: Readiness;
+}

@@ -1,0 +1,1 @@
+"""Isolated worker queue client."""

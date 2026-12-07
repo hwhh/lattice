@@ -1,0 +1,235 @@
+"""Issue comments, PM notification queue, and SWE-team backlog triage mutations."""
+
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+import sqlite3
+from typing import Literal
+from uuid import uuid4
+
+from lattice.domain.graph import RESOLVED_STATUSES
+
+from .board import history_by_issue, parked_at
+from .errors import invalid_request
+from .events import ISSUES_TOPIC, emit, iso_timestamp
+from .issues import update_issue_in_transaction
+from .rows import get_issue, load_graph
+from .workflow import Context, write
+
+AUTHOR_ROLES = ("owner", "pm", "auditor", "planner", "builder", "verifier", "system")
+COMMENT_KINDS = ("comment", "triage", "closure", "rebuttal")
+TRIAGE_ACTIONS = ("promote", "comment", "defer", "close")
+RESOLUTIONS = ("completed", "duplicate", "superseded", "stale", "wontfix")
+MAX_COMMENT_CHARS = 16_000
+
+
+def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
+    """Return all comments on `issue_id_or_ref`, oldest first."""
+    issue = get_issue(db, issue_id_or_ref)
+    rows = db.execute(
+        """SELECT id, issue_id, author_role, author, kind, body, notify_pm, pm_reviewed_at, created_at
+           FROM issue_comments WHERE issue_id = ? ORDER BY created_at ASC, rowid ASC""",
+        (issue["id"],),
+    ).fetchall()
+    return [
+        {
+            "id": cid, "issueId": iid, "authorRole": role, "author": author, "kind": kind, "body": body,
+            "notifyPm": bool(notify), "pmReviewedAt": reviewed, "createdAt": created,
+        }
+        for cid, iid, role, author, kind, body, notify, reviewed, created in rows
+    ]
+
+
+def insert_comment(
+    tx: Context, ref: str, *, author_role: str, author: str, body: str, kind: str = "comment", notify_pm: bool = True,
+) -> dict:
+    if author_role not in AUTHOR_ROLES:
+        raise invalid_request("Invalid authorRole")
+    if kind not in COMMENT_KINDS:
+        raise invalid_request("Invalid comment kind")
+    clean_body = body.strip() if isinstance(body, str) else ""
+    if not 1 <= len(clean_body) <= MAX_COMMENT_CHARS:
+        raise invalid_request(f"Expected comment body of 1 to {MAX_COMMENT_CHARS} characters")
+    clean_author = (author.strip() if isinstance(author, str) else "")[:64] or author_role
+    issue = get_issue(tx.db, ref)
+    comment_id = str(uuid4())
+    now = iso_timestamp(tx.now())
+    tx.db.execute(
+        """INSERT INTO issue_comments (id, issue_id, author_role, author, kind, body, notify_pm, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (comment_id, issue["id"], author_role, clean_author, kind, clean_body, 1 if notify_pm else 0, now),
+    )
+    record = {
+        "id": comment_id, "issueId": issue["id"], "identifier": issue["identifier"], "authorRole": author_role,
+        "author": clean_author, "kind": kind, "body": clean_body, "notifyPm": notify_pm, "pmReviewedAt": None,
+        "createdAt": now,
+    }
+    emit(tx, ISSUES_TOPIC, issue["id"], "issue.commented", {"comment": record})
+    return record
+
+
+def add_comment(
+    ctx: Context, ref: str, *, author_role: str, author: str, body: str, kind: str = "comment", notify_pm: bool = True,
+) -> dict:
+    return write(
+        ctx,
+        lambda tx: insert_comment(tx, ref, author_role=author_role, author=author, body=body, kind=kind, notify_pm=notify_pm),
+    )
+
+
+def backlog_due_for_pm(db: sqlite3.Connection, now: datetime, *, project_key: str | None = None, limit: int = 8) -> list[dict]:
+    """Open unparked backlog issues (or commented backlog issues) due for PM review: notified comments first, then stale/due."""
+    now_iso = iso_timestamp(now)
+    stale_cutoff = iso_timestamp(now - timedelta(hours=12))
+    _, rows = load_graph(db)
+    candidates = [
+        id_ for id_, row in rows.items()
+        if row["status"] == "backlog" and (project_key is None or row["project_key"].upper() == project_key.upper())
+    ]
+    if not candidates:
+        return []
+    histories = history_by_issue(db, candidates)
+    due: list[dict] = []
+    for issue_id in candidates:
+        row = rows[issue_id]
+        unreviewed = db.execute(
+            "SELECT COUNT(*) FROM issue_comments WHERE issue_id = ? AND notify_pm = 1 AND pm_reviewed_at IS NULL",
+            (issue_id,),
+        ).fetchone()[0]
+        if parked_at(row, next(iter(histories.get(issue_id, ())), None)) and not unreviewed:
+            continue
+        meta = db.execute(
+            "SELECT title, description, priority, created_at, updated_at, review_after FROM issues WHERE id = ?",
+            (issue_id,),
+        ).fetchone()
+        if meta is None:
+            continue
+        title, desc, priority, created_at, updated_at, review_after = meta
+        is_audit = title.startswith("audit ")
+        review_ready = (
+            unreviewed > 0
+            or (review_after is not None and review_after <= now_iso)
+            or (review_after is None and (is_audit or created_at <= stale_cutoff))
+        )
+        if not review_ready:
+            continue
+        identifier = f"{row['project_key']}-{row['number']}"
+        comments = list_comments(db, issue_id)[-5:]
+        due.append({
+            "identifier": identifier,
+            "title": title,
+            "description": desc[:1500],
+            "priority": priority,
+            "createdAt": created_at,
+            "updatedAt": updated_at,
+            "unreviewedComments": unreviewed,
+            "comments": [{"authorRole": c["authorRole"], "kind": c["kind"], "body": c["body"][:400]} for c in comments],
+        })
+        if len(due) >= limit:
+            break
+    return due
+
+
+def claim_backlog_for_pm(
+    ctx: Context, *, project_key: str | None = None, limit: int = 8, backoff_hours: float = 6.0,
+) -> list[dict]:
+    """Atomically select due backlog items and stamp a retry backoff + comment review mark before launching PM."""
+    def mutate(tx: Context) -> list[dict]:
+        now = tx.now()
+        due = backlog_due_for_pm(tx.db, now, project_key=project_key, limit=limit)
+        if not due:
+            return []
+        now_iso = iso_timestamp(now)
+        retry_after = iso_timestamp(now + timedelta(hours=backoff_hours))
+        for item in due:
+            issue = get_issue(tx.db, item["identifier"])
+            tx.db.execute("UPDATE issues SET review_after = ? WHERE id = ?", (retry_after, issue["id"]))
+            tx.db.execute(
+                "UPDATE issue_comments SET pm_reviewed_at = ? WHERE issue_id = ? AND notify_pm = 1 AND pm_reviewed_at IS NULL",
+                (now_iso, issue["id"]),
+            )
+        return due
+
+    return write(ctx, mutate)
+
+
+def apply_triage(
+    ctx: Context, ref: str, *, action: Literal["promote", "comment", "defer", "close"], reason: str,
+    author: str = "pm", author_role: str = "pm", priority: int | None = None,
+    resolution: str | None = None, defer_hours: float = 24.0, expected_updated_at: str | None = None,
+) -> dict:
+    """Apply a SWE-team triage action (`promote`, `comment`, `defer`, `close`) atomically with optimistic concurrency."""
+    if action not in TRIAGE_ACTIONS:
+        raise invalid_request(f"Invalid triage action: {action}")
+    if resolution is not None and resolution not in RESOLUTIONS:
+        raise invalid_request(f"Invalid resolution: {resolution}")
+
+    def mutate(tx: Context) -> dict:
+        issue = get_issue(tx.db, ref)
+        if expected_updated_at is not None and (issue["status"] != "backlog" or issue["updatedAt"] != expected_updated_at):
+            return {"issue": issue, "action": "stale", "comment": None, "promoted": False}
+        now = tx.now()
+        now_iso = iso_timestamp(now)
+        next_review = iso_timestamp(now + timedelta(hours=defer_hours))
+        kind = "closure" if action == "close" else "triage"
+        if action == "promote":
+            patch: dict = {"status": "todo"}
+            if priority in (0, 1, 2, 3, 4):
+                patch["priority"] = priority
+            issue = update_issue_in_transaction(tx, issue["id"], patch)  # ty: ignore[invalid-argument-type]
+            tx.db.execute("UPDATE issues SET review_after = NULL, resolution = NULL WHERE id = ?", (issue["id"],))
+        elif action == "close":
+            chosen = resolution or "stale"
+            if issue["status"] not in RESOLVED_STATUSES:
+                issue = update_issue_in_transaction(tx, issue["id"], {"status": "canceled"})
+            tx.db.execute("UPDATE issues SET resolution = ?, review_after = NULL WHERE id = ?", (chosen, issue["id"]))
+        else:
+            tx.db.execute("UPDATE issues SET review_after = ? WHERE id = ?", (next_review, issue["id"]))
+        tx.db.execute(
+            "UPDATE issue_comments SET pm_reviewed_at = ? WHERE issue_id = ? AND notify_pm = 1 AND pm_reviewed_at IS NULL",
+            (now_iso, issue["id"]),
+        )
+        comment = insert_comment(tx, issue["id"], author_role=author_role, author=author, body=reason, kind=kind, notify_pm=False)
+        updated = get_issue(tx.db, issue["id"])
+        return {"issue": updated, "action": action, "comment": comment, "promoted": action == "promote" and updated["status"] == "todo"}
+
+    return write(ctx, mutate)
+
+
+def notify_backlog_overlap_in_tx(
+    tx: Context, project_key: str, changed_paths: Sequence[str], merge_label: str, *, merge_key: str | None = None,
+) -> list[str]:
+    """Post idempotent system comments (`notify_pm=1`) inside `tx` on open backlog issues citing files modified by a merge."""
+    cleaned = [p.strip() for p in changed_paths if isinstance(p, str) and p.strip()]
+    if not cleaned:
+        return []
+    author = (merge_key or "merge-watcher")[:64]
+    rows = tx.db.execute(
+        """SELECT i.id, p.key || '-' || i.number, i.description
+           FROM issues i JOIN projects p ON p.id = i.project_id
+           WHERE UPPER(p.key) = UPPER(?) AND i.status = 'backlog'""",
+        (project_key,),
+    ).fetchall()
+    notified: list[str] = []
+    for issue_id, identifier, desc in rows:
+        matched = [path for path in cleaned if path in desc]
+        if not matched:
+            continue
+        if merge_key and tx.db.execute(
+            "SELECT 1 FROM issue_comments WHERE issue_id = ? AND author = ? LIMIT 1", (issue_id, author),
+        ).fetchone():
+            continue
+        body = (
+            f"Automated update: {merge_label} modified {', '.join(matched[:4])}. "
+            "PM should verify whether this backlog item is now resolved, superseded, or ready to promote."
+        )
+        tx.db.execute("UPDATE issues SET review_after = NULL WHERE id = ?", (issue_id,))
+        insert_comment(tx, issue_id, author_role="system", author=author, body=body, kind="comment", notify_pm=True)
+        notified.append(identifier)
+    return notified
+
+
+def notify_backlog_overlap(
+    ctx: Context, project_key: str, changed_paths: Sequence[str], merge_label: str, *, merge_key: str | None = None,
+) -> list[str]:
+    """Post automated system comments (`notify_pm=1`) on open backlog issues that cite files modified by a newly merged PR."""
+    return write(ctx, lambda tx: notify_backlog_overlap_in_tx(tx, project_key, changed_paths, merge_label, merge_key=merge_key))

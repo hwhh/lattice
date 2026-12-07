@@ -1,0 +1,67 @@
+{
+  "additions": 9,
+  "author": {
+    "id": "synthetic-id-1",
+    "is_bot": false,
+    "login": "agent-user",
+    "name": "synthetic-name"
+  },
+  "baseRefName": "main",
+  "body": "synthetic-body",
+  "commits": [
+    {
+      "authoredDate": "2026-11-01T12:00:00Z",
+      "authors": [
+        {
+          "email": "synthetic-email",
+          "id": "synthetic-id-2",
+          "login": "agent-user",
+          "name": "synthetic-name"
+        },
+        {
+          "email": "synthetic-email",
+          "id": "synthetic-id-3",
+          "login": "agent-user",
+          "name": "synthetic-name"
+        }
+      ],
+      "committedDate": "2026-11-01T12:00:00Z",
+      "messageBody": "synthetic-messageBody",
+      "messageHeadline": "synthetic-messageHeadline",
+      "oid": "0123456789abcdef0123456789abcdef01234567"
+    },
+    {
+      "authoredDate": "2026-11-01T12:00:00Z",
+      "authors": [
+        {
+          "email": "synthetic-email",
+          "id": "synthetic-id-4",
+          "login": "agent-user",
+          "name": "synthetic-name"
+        },
+        {
+          "email": "synthetic-email",
+          "id": "synthetic-id-5",
+          "login": "agent-user",
+          "name": "synthetic-name"
+        }
+      ],
+      "committedDate": "2026-11-01T12:00:00Z",
+      "messageBody": "synthetic-messageBody",
+      "messageHeadline": "synthetic-messageHeadline",
+      "oid": "0123456789abcdef0123456789abcdef01234567"
+    }
+  ],
+  "deletions": 1578,
+  "headRefName": "synthetic-headRefName",
+  "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+  "isDraft": false,
+  "latestReviews": [],
+  "mergeStateStatus": "UNKNOWN",
+  "mergedAt": "2026-11-01T12:00:00Z",
+  "number": 459,
+  "reviewDecision": "",
+  "state": "MERGED",
+  "title": "synthetic-title",
+  "url": "https://github.com/example/repo/url"
+}

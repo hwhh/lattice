@@ -1,0 +1,237 @@
+"""Load and validate the project files of a root: `repos/<name>.json`, one project of one or more members, and what holds across
+the files. `{project, branchPrefix, askTokenBudget?, members: {<key>: {github, baseBranch, ...}}}`; every repo field belongs to a member. A file may give `paths`
+beside `members`: the members are the work trees found there (lattice/worker/discovery.py), and `members` then holds only what to set on
+each, keyed by the folder's key."""
+
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+import json
+from pathlib import Path
+import posixpath
+import re
+
+from lattice.state.input_text import TRIM
+from lattice.worker.discovery import discover
+from lattice.worker.profile import (
+    BRANCH_PREFIX, MEMBER_FIELDS, NAME, NAME_RULE, ProfileError, RepoProfile, member_problems, member_profile, read_private_file)
+
+# A file's stem is the queue's repo name, so NAME follows REPO_NAME in lattice/state/queue_inputs.py; a member key follows it too.
+_PROJECT_KEY = re.compile(r"[A-Za-z][A-Za-z0-9]{1,9}")
+_TOP = {"project", "name", "branchPrefix", "askTokenBudget", "members", "paths"}
+# What discovery decides for a member under `paths`, so an override may not set it.
+_IDENTITY = {"github", "baseBranch", "local"}
+# What a member needs for the worker to deliver a change to it: every setting the worker uses, which a local folder takes from
+# `gateCmd` where a GitHub repo takes the checks and workflow. `reviewerCheck` is not one: a repo with no CI review has none.
+_HUB_DELIVERY = ("installCmd", "gateCheck", "mainWorkflow", "mainJob", "pathPrepend")
+_LOCAL_DELIVERY = ("installCmd", "gateCmd", "pathPrepend")
+
+
+@dataclass(frozen=True)
+class Member:
+    """What every member has: its repo (owner/name, or a local folder's path) and base branch."""
+
+    origin: str
+    base_branch: str
+    local: bool
+    undeliverable: str | None  # why the worker cannot deliver to it; none for a member it can
+    profile: RepoProfile | None  # what delivering to it uses; none exactly when it is undeliverable
+    goal_file: str | None = None  # the member's own goalFile: a read-only member keeps it, though it has no profile
+    reading: RepoProfile | None = None  # a GitHub member as `onboard` reads it: the delivery settings it lacks are empty text
+
+
+@dataclass(frozen=True)
+class Project:
+    name: str  # the file's stem
+    title: str | None  # the `name` the file gives, which init writes as the project's name; none leaves a name set elsewhere alone
+    key: str
+    path: Path
+    members: dict[str, Member]
+    discovered: bool  # its members come from `paths`
+    skipped: tuple[str, ...]  # what was left out of the members, each with its reason
+    ask_token_budget: int | None  # the file's top-level askTokenBudget, which a project with no member that can deliver has no profile to carry
+
+    @property
+    def served(self) -> RepoProfile | None:
+        """The profile of the one member when the project has just that one and it can deliver: what a command on one repo works on."""
+        return next(iter(self.members.values())).profile if len(self.members) == 1 else None
+
+    @property
+    def unserved(self) -> str | None:
+        """Why a worker does not serve the project: no member of it can deliver; none when one can."""
+        if self.profiles:
+            return None
+        return f"no member can deliver ({'; '.join(f'{key}: {member.undeliverable}' for key, member in self.members.items())})"
+
+    @property
+    def profiles(self) -> list[RepoProfile]:
+        """The profile of each member that can deliver, which is what a worker serves."""
+        return [member.profile for member in self.members.values() if member.profile is not None]
+
+    @property
+    def profile(self) -> RepoProfile:
+        """The one member a command on one repo works on."""
+        if self.served is None:
+            why = self.unserved or f"{len(self.members)} members ({', '.join(self.members)}); this command works on one repo"
+            raise ProfileError(f"project {self.name} needs one member that can deliver for this command: {why}")
+        return self.served
+
+
+def _reject_constant(_value: str) -> None:
+    raise ValueError
+
+
+def _member_problems(key: str, member: object) -> list[str]:
+    at = f"members.{key}"
+    if not NAME.fullmatch(key):
+        return [f"{at}: the member key must match {NAME_RULE}"]
+    if not isinstance(member, dict):
+        return [f"{at}: must be an object"]
+    unknown = [f"{at}.{field}: unknown key" for field in sorted(member.keys() - MEMBER_FIELDS)]
+    return [f"{at}.{problem}" for problem in member_problems(member)] + unknown
+
+
+_UNSET = {"installCmd": "", "gateCheck": "", "mainWorkflow": "", "mainJob": "", "pathPrepend": []}
+
+
+def _member(member: dict, many: bool, profile: Callable[[dict], RepoProfile]) -> Member:
+    local = "local" in member
+    missing = [field for field in (_LOCAL_DELIVERY if local else _HUB_DELIVERY) if field not in member]
+    why = f"missing {', '.join(missing)}" if missing else "local member in a multi-member project" if local and many else None
+    return Member(member.get("local") or member["github"], member["baseBranch"], local, why, None if why else profile(member), member.get("goalFile"),
+                  None if local else profile({**_UNSET, **member}))
+
+
+def _override_problems(key: str, override: object) -> list[str]:
+    at = f"members.{key}"
+    if not NAME.fullmatch(key):
+        return [f"{at}: the member key must match {NAME_RULE}"]
+    if not isinstance(override, dict):
+        return [f"{at}: must be an object"]
+    problems = [f"{at}.{field}: comes from discovery, not an override" for field in sorted(override.keys() & _IDENTITY)]
+    return problems + [f"{at}.{field}: unknown key" for field in sorted(override.keys() - MEMBER_FIELDS)]
+
+
+def _paths_problems(data: dict) -> list[str]:
+    paths, overrides = data["paths"], data.get("members", {})
+    if not isinstance(paths, list) or not paths:
+        return ["paths: must be an array of at least one folder"]
+    problems = [f"paths.{index}: must be an absolute folder path" for index, entry in enumerate(paths)
+                if not isinstance(entry, str) or not entry.startswith("/")]
+    if not isinstance(overrides, dict):
+        return [*problems, "members: must be an object of overrides keyed by member"]
+    for key, override in overrides.items():
+        problems += _override_problems(key, override)
+    return problems
+
+
+def _problems(data: dict) -> list[str]:
+    key, prefix, members = data.get("project"), data.get("branchPrefix"), data.get("members")
+    problems = []
+    if not isinstance(key, str) or not _PROJECT_KEY.fullmatch(key):
+        problems.append("project: must be a project key of 2-10 letters and digits starting with a letter")
+    if "name" in data and (not isinstance(data["name"], str) or not 1 <= len(data["name"].strip(TRIM)) <= 100):
+        problems.append("name: must be text of 1 to 100 characters")
+    if not isinstance(prefix, str) or not BRANCH_PREFIX.fullmatch(prefix):
+        problems.append("branchPrefix: must be a branch-name prefix")
+    if "askTokenBudget" in data and (type(data["askTokenBudget"]) is not int or data["askTokenBudget"] < 1):
+        problems.append("askTokenBudget: must be an integer of 1 or more")
+    if "paths" in data:
+        return problems + _paths_problems(data)
+    if not isinstance(members, dict) or not members:
+        return [*problems, "members: must be an object of at least one member"]
+    for member_key, member in members.items():
+        problems += _member_problems(member_key, member)
+    return problems
+
+
+def _discovered(paths: list[str], overrides: dict[str, dict], label: str) -> tuple[dict[str, dict], list[str]]:
+    """The members found under `paths` with their overrides on, each as valid as a member the file gives (one the worker cannot
+    serve), and what was left out."""
+    try:
+        found, skipped = discover(paths)
+    except ProfileError as error:
+        raise ProfileError(f"{label}: {error}") from None
+    skipped += [f"members.{key}: no member with this key was found under paths" for key in sorted(overrides.keys() - found.keys())]
+    merged = {key: {**member, **overrides.get(key, {})} for key, member in found.items()}
+    if problems := [problem for key, member in merged.items() for problem in _member_problems(key, member)]:
+        raise ProfileError(f"{label}: {'; '.join(problems)}")
+    return merged, skipped
+
+
+def _load(path: Path) -> Project:
+    name = path.stem
+    if not NAME.fullmatch(name):
+        raise ProfileError(f"project file {path} must be named {NAME_RULE}.json")
+    label = f"project {name} at {path}"
+    raw = read_private_file(path, f"project {name}")
+    try:
+        data = json.loads(raw, parse_constant=_reject_constant)
+    except (ValueError, RecursionError):
+        raise ProfileError(f"{label} is not valid JSON") from None
+    if not isinstance(data, dict):
+        raise ProfileError(f"{label}: <root> must be an object")
+    if old := sorted(data.keys() & MEMBER_FIELDS):
+        raise ProfileError(f"{path.name}: old form: move the repo fields under members.<key>, at {path}: {', '.join(old)}")
+    if data.keys() - _TOP:
+        raise ProfileError(f"{label}: <root>: unknown key")
+    if problems := _problems(data):
+        raise ProfileError(f"{label}: {'; '.join(problems)}")
+    discovered = "paths" in data
+    raw, skipped = _discovered(data["paths"], data.get("members", {}), label) if discovered else (data["members"], [])
+
+    def profile(member: dict) -> RepoProfile:
+        return member_profile(member, name, data["project"], data["branchPrefix"], data.get("askTokenBudget"))
+
+    members = {key: _member(member, len(raw) > 1, profile) for key, member in raw.items()}
+    title = data["name"].strip(TRIM) if "name" in data else None
+    return Project(name, title, data["project"], path, members, discovered, tuple(skipped), data.get("askTokenBudget"))
+
+
+def clone_name(origin: str) -> str:
+    """The folder under `clones/` that holds the controller's bare clone of an origin: a local folder's by its name alone."""
+    if origin.startswith("/"):
+        return f"local-{posixpath.basename(origin)}"
+    return origin.replace("/", "@", 1)
+
+
+def _without_named(project: Project, named: set[str]) -> Project:
+    """A discovered project without the members another file names itself: that file's membership wins."""
+    taken = {key: member for key, member in project.members.items() if project.discovered and clone_name(member.origin).casefold() in named}
+    if not taken:
+        return project
+    members = {key: member for key, member in project.members.items() if key not in taken}
+    skipped = [f"members.{key}: {member.origin} is a member of another project file" for key, member in taken.items()]
+    return replace(project, members=members, skipped=(*project.skipped, *skipped))
+
+
+def load_projects(repos_dir: str | Path) -> list[Project]:
+    """Every project file in the directory, each valid. A project key may belong to one file, and a clone to one member, so one repo
+    is in one member and two folders of one name are not mixed in one clone (letter case aside, as on the Mac's disk). A repeat
+    names both files before their directory: a message is cut at 300 characters, and the cut must leave the cause."""
+    projects = [_load(path) for path in sorted(Path(repos_dir).glob("*.json"))]
+    named = {clone_name(member.origin).casefold() for project in projects if not project.discovered for member in project.members.values()}
+    projects = [_without_named(project, named) for project in projects]
+    for project in projects:
+        if not project.members:
+            raise ProfileError(f"{project.path.name}: paths: no member is left (each was left out or is a member of another project file), at {project.path.parent}")
+    keys: dict[str, Project] = {}
+    repos: dict[str, tuple[Project, str]] = {}
+    for project in projects:
+        file = project.path.name
+        if (other := keys.setdefault(project.key.upper(), project)) is not project:
+            raise ProfileError(f"{file}: project: the key is also in {other.path.name}, at {project.path.parent}")
+        for key, member in project.members.items():
+            clone = clone_name(member.origin)
+            first_project, first_key = repos.setdefault(clone.casefold(), (project, key))
+            if (first_project, first_key) != (project, key):
+                raise ProfileError(f"{file}: members.{key}: {member.origin} shares the clone {clone} with members.{first_key} in "
+                                   f"{first_project.path.name}, at {project.path.parent}")
+    return projects
+
+
+def project_named(name: str, repos_dir: str | Path) -> Project:
+    """The named project of a directory whose every project file is valid."""
+    found = next((project for project in load_projects(repos_dir) if project.name == name), None)
+    if found is None:
+        raise ProfileError(f"project {name} is missing at {Path(repos_dir) / f'{name}.json'}")
+    return found

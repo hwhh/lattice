@@ -1,0 +1,1 @@
+"""Pure Lattice domain rules."""

@@ -1,0 +1,29 @@
+{
+  "sha256": {
+    "schemas/build-brief.json": "95f79d3df6aa7e9164a8904e5dc3660aef1233f95272ad31f6b3e3ee705ecfad",
+    "schemas/build-result.json": "2db33ae48d40c0f4d57c5d8f35844c4071e7e612c62637a305f0e72df5a18fbe",
+    "schemas/verify-result.json": "1666a17cb98246e81ed9514fb03ff4c2e7041b31b4aba58e414ae1b8850ddf96",
+    "schemas/plan-result.json": "e76c5180e0778d0d276be55640e5f46ba7663dd608b5baf5bdeb2fd17ee91059",
+    "schemas/xreview.json": "7f1c5e4252d50631a4c6333011f4c6759acdc9c10e6e99dbda761e2fa8f14758",
+    "stage/verify-result.json": "78cc127f8622cf7bc309fdfc9f801a70d8218ab2637d9b8a0fc0b9c0629f9d2b",
+    "skills/answer/SKILL.md": "4ba7ed2b5a2bfcc64646cd301ac0e5aa0e3beca72538b32595e1403411b07793",
+    "skills/audit/SKILL.md": "90ae8cce2c0f87544dc6db62e0c73023101496f1e9f8411905c1c0b212ea9d1e",
+    "skills/orchestrate/SKILL.md": "a0ff4def8f011a2e6d6d4771479ffdca968714ae7e521bb8a53130030bded8f3",
+    "skills/verify/SKILL.md": "4387ab7228f7fa9ef9e424adbdd4178862f6a4bf6e2fa1ad378b2a2a2718d002",
+    "skills/build/SKILL.md": "45a7fd4d49e4139215389142038e23a517446c24ba9944e5824025c445a63dfa",
+    "skills/build/references/brief.md": "90c1efd4538ae65827140eaab67d6e2744b43087bc2b404b486f90fb6b60fdca",
+    "skills/build/references/evidence-tiers.md": "dd9769e66524650aba8d1391cbc68b37549fcbb81ea3b4660446e992d6ca8515",
+    "skills/build/references/isolation.md": "7876a480b69b5d62e5f14d03d75508d8fe86bc6c476d7d8bd9f56bac400abe2f",
+    "skills/plan-work/template.md": "fb85d5bf8fcce18dc49b33f05d1df769778f4f74f8bd2a2fbc78e6d57ece142b",
+    "skills/plan-work/critic-plan.md": "00c8f1ad790f947b6b1054daf7549dbf772c36582c350680dbe39cac2106fc2d",
+    "skills/plan-work/references/headless.md": "2f29eb55353c4b6cb7cb98d1324e18a129bda96f2107a5a6add9f2df10aff25e",
+    "skills/execution-protocol/SKILL.md": "93f1ce54b72b02b4ba075434d0b594fa226563015de727296c9d602be3922cf6",
+    "skills/code-rules/SKILL.md": "1ecf4537c9b92593ec777485a09d947aff63f9b84af4318bd42421dddb2126af",
+    "scripts/plan-check": "c134f0066cb458bd699fcdd382a7a761fe32c0a44310a7567591d7c904565fe5",
+    "scripts/agent-wait": "129a7558ff471d6124d6688a75aae4a81d5b63b3fe13d2c28d6b0c99efc24f3c",
+    "scripts/ask": "808a68c4cdabb6ebf64b4f4d6fb090a1af04b04940682e19a3cc39ca0afc18b7",
+    "scripts/pr-ready": "322f62a060fc61373ddd489393396ef155596f308b4220b2056f5f13c778b68c",
+    "scripts/xreview-prompts/rubric.md": "92b6cd6ab36954256d19762ef7829b0db436230ba4d14a50a32d7bd17f1190fe",
+    "scripts/xreview-prompts/diff.md": "4dcc82a045600f1b3bc52fa8fe7d3854c005459102575372a2969d82a616cced"
+  }
+}

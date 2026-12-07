@@ -1,0 +1,51 @@
+[
+  {
+    "bucket": "fail",
+    "link": "https://github.com/example/repo/actions/runs/1001/job/2001",
+    "name": "check-2",
+    "state": "FAILURE",
+    "workflow": "synthetic-workflow"
+  },
+  {
+    "bucket": "pass",
+    "link": "https://github.com/example/repo/actions/runs/1003/job/2003",
+    "name": "check-4",
+    "state": "SUCCESS",
+    "workflow": "synthetic-workflow"
+  },
+  {
+    "bucket": "pass",
+    "link": "https://github.com/example/repo/actions/runs/1005/job/2005",
+    "name": "check-6",
+    "state": "SUCCESS",
+    "workflow": "synthetic-workflow"
+  },
+  {
+    "bucket": "pass",
+    "link": "https://github.com/example/repo/actions/runs/1007/job/2007",
+    "name": "check-8",
+    "state": "SUCCESS",
+    "workflow": "synthetic-workflow"
+  },
+  {
+    "bucket": "pass",
+    "link": "https://github.com/example/repo/actions/runs/1009/job/2009",
+    "name": "check-10",
+    "state": "SUCCESS",
+    "workflow": "synthetic-workflow"
+  },
+  {
+    "bucket": "pass",
+    "link": "https://github.com/example/repo/actions/runs/1011/job/2011",
+    "name": "check-12",
+    "state": "SUCCESS",
+    "workflow": "synthetic-workflow"
+  },
+  {
+    "bucket": "pass",
+    "link": "https://github.com/example/repo/actions/runs/1013/job/2013",
+    "name": "check-14",
+    "state": "SUCCESS",
+    "workflow": "synthetic-workflow"
+  }
+]

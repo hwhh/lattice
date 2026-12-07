@@ -1,0 +1,769 @@
+"""The controller's own reads of GitHub, as its own identity: what a build session claims is checked against these."""
+
+from datetime import datetime
+from pathlib import Path, PurePosixPath
+import re
+from collections.abc import Sequence
+from typing import Annotated, Literal, NamedTuple, Self
+from urllib.parse import quote
+
+from pydantic import AliasPath, BaseModel, Field, RootModel, TypeAdapter, ValidationError, model_validator
+
+from lattice.domain.scrub import cut, one_line, scrub
+from lattice.worker.processes import ProcessError, run_bounded
+
+from .app_token import AppTokenError
+from .session import Controller, controller_env
+
+_DEADLINE_MS = 60_000
+_OUTPUT_BYTES = 1024 * 1024
+EVIDENCE = "evidence/verified"
+_SHA = re.compile(r"[0-9a-f]{40}")
+_LOGIN = re.compile(r"[A-Za-z0-9-]+(?:\[bot\])?")  # a user's or an App's
+_STATUS_LINE = re.compile(r"HTTP/[0-9.]+ ([0-9]{3})(?: .*)?")
+FILES_CAP = 3000  # GitHub stops listing a PR's files here, so a list this long may be cut short
+MAX_THREADS = 10
+SHIPYARD_BOT = "github-actions"
+SHIPYARD_FINDING = "<!-- shipyard-finding:"
+SHIPYARD_EVIDENCE = "## Shipyard evidence"
+_SHIPYARD_RETIREMENT = ("\n\n✅ **Resolved by the latest completed Shipyard review.**",
+                       "\n\n↪️ **Superseded by a newer Shipyard finding.**")
+# One trust policy with `trusted_actor` in lattice/ai_skills/scripts/pr-ready: a User counts by association (or as the controller itself,
+# when that is a user), a Bot only when it is GitHub Actions or the controller itself as an App (its login with or without `[bot]`, as
+# the viewer and a comment's author spell them), a deleted (null) author never.
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+ACTIONS_BOTS = frozenset({"github-actions", "github-actions[bot]"})
+Association = Literal["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE"]
+THREADS_QUERY = """query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+    author { login __typename }
+    reviewThreads(first: 100, after: $endCursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id isResolved path line
+        comments(first: 100) { pageInfo { hasNextPage endCursor } nodes { id url authorAssociation author { login __typename } } }
+      }
+    }
+  } }
+}"""
+THREAD_COMMENTS_QUERY = """query($id: ID!, $endCursor: String) {
+  node(id: $id) { ... on PullRequestReviewThread {
+    comments(first: 100, after: $endCursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id url authorAssociation author { login __typename } }
+    }
+  } }
+}"""
+# Bodies are asked for one trusted comment at a time: a stranger's long replies must not be able to push a read over the output cap.
+COMMENT_BODY_QUERY = "query($id: ID!) { node(id: $id) { ... on PullRequestReviewComment { body } } }"
+
+
+class GithubError(RuntimeError):
+    """`gh` failed, timed out, could not run, or answered with something that is not the pull request asked for."""
+
+
+class Author(BaseModel):
+    login: str = Field(min_length=1)
+    typename: str = Field("", alias="__typename")  # the actor type: a Bot may share a User's bare login
+
+
+class Commit(BaseModel):
+    oid: str = Field(pattern=r"^[0-9a-f]{40}$")
+
+
+class PullRequest(BaseModel):
+    state: str
+    headRefName: str
+    headRefOid: str
+    baseRefName: str
+    author: Author
+    isCrossRepository: bool
+    mergeCommit: Commit | None
+
+
+def _run(gh_bin: Path, env: dict[str, str], cwd: Path, *args: str) -> str:
+    call = " ".join(args[:2] if args[0] == "pr" else args[:1])  # the subcommand words only: never a path, a token or a body
+    try:
+        result = run_bounded((str(gh_bin), *args), cwd=cwd, env=env, deadline_ms=_DEADLINE_MS, max_output_bytes=_OUTPUT_BYTES)
+    except ProcessError as error:
+        raise GithubError(f"gh {call} could not run: {error}") from error
+    if result.timed_out or result.status != 0:
+        raise GithubError(f"gh {call} failed: {one_line(result.stderr, 300)}")
+    return result.stdout
+
+
+def _gh(controller: Controller, *args: str) -> str:
+    try:
+        env = controller_env(controller)
+    except AppTokenError as error:
+        raise GithubError(f"gh {args[0]} could not run: {error}") from error
+    return _run(controller.gh_bin, env, controller.home, *args)
+
+
+_VIEWER = ("api", "graphql", "-f", "query={ viewer { login } }", "--jq", ".data.viewer.login")
+
+
+def _viewer(reply: str) -> str:
+    if not _LOGIN.fullmatch(reply := reply.strip()):
+        raise GithubError("gh api answered with an unexpected shape")
+    return reply
+
+
+def login(gh_bin: Path, env: dict[str, str], cwd: Path) -> str:
+    """The GitHub login the `gh` login in `env` is, as GraphQL's `viewer` reports it: `GET /user` is refused to an App's token."""
+    return _viewer(_run(gh_bin, env, cwd, *_VIEWER))
+
+
+def controller_login(controller: Controller) -> str:
+    """The controller's own login (see `login`)."""
+    return _viewer(_gh(controller, *_VIEWER))
+
+
+def same_login(author: str, viewer: str) -> bool:
+    """Whether a PR's author, as `gh` spells it, is the `viewer` login: `gh` names an App author `app/<slug>` where the viewer is
+    `<slug>[bot]`, so a user whose login is the bare slug is never the App."""
+    if author.startswith("app/"):
+        author = f"{author.removeprefix('app/')}[bot]"
+    return author.casefold() == viewer.casefold()
+
+
+class MergeAnswer(BaseModel):
+    message: str = ""
+
+
+def merge_as(gh_bin: Path, env: dict[str, str], cwd: Path, github: str, number: int, head: str) -> tuple[int | None, str]:
+    """Ask GitHub's REST endpoint to squash-merge pinned to `head` as the login in `env`, and give the HTTP status it answered with (None when
+    no status line was read: a timeout, a `gh` that failed before any response, output that is not a response) and the `message` of its JSON
+    body (empty when there is none). `gh api` exits 1 on an HTTP error and still prints the response, so the exit status decides nothing: the
+    caller wants the outcome of an attempt that may be refused, so only a `gh` that could not start is an error here, and a 403 or 429 that
+    GitHub's rate limit gave (a `retry-after` header, `x-ratelimit-remaining: 0`, or a message that names a rate limit; the message only ever rules
+    a refusal out): that answer says nothing about the login's authority."""
+    argv = (str(gh_bin), "api", "-i", "-X", "PUT", f"repos/{github}/pulls/{number}/merge", "-f", f"sha={_sha(head)}", "-f", "merge_method=squash")
+    try:
+        result = run_bounded(argv, cwd=cwd, env=env, deadline_ms=_DEADLINE_MS, max_output_bytes=_OUTPUT_BYTES)
+    except ProcessError as error:
+        raise GithubError(f"gh api could not run: {error}") from error
+    if result.timed_out:
+        return None, ""
+    first, _, rest = result.stdout.partition("\n")
+    if not (line := _STATUS_LINE.fullmatch(first.rstrip("\r"))) or not 100 <= (status := int(line[1])) <= 599:
+        return None, ""
+    head_lines, separator, body = rest.replace("\r\n", "\n").partition("\n\n")
+    headers = {name.strip().casefold(): value.strip() for name, _, value in (line.partition(":") for line in head_lines.split("\n"))}
+    try:
+        message = MergeAnswer.model_validate_json(body if separator else "").message
+    except ValidationError:
+        message = ""
+    if status in (403, 429) and ("retry-after" in headers or headers.get("x-ratelimit-remaining") == "0" or "rate limit" in message.casefold()):
+        raise GithubError("GitHub rate-limited the merge request: run the drill again later")
+    return status, message
+
+
+class OpenPull(BaseModel):
+    number: int
+
+
+class OpenPulls(RootModel[list[OpenPull]]):
+    pass
+
+
+class CheckOutput(BaseModel):
+    title: str | None = None
+    summary: str | None = None
+
+
+class CheckRun(BaseModel):
+    name: str
+    status: str
+    conclusion: str | None = None
+    head_sha: str
+    details_url: str | None = None
+    html_url: str | None = None
+    output: CheckOutput | None = None
+
+
+def check_head(run: CheckRun) -> str:
+    """A check run's name and conclusion; only the name is cut, so a long name never takes the outcome with it."""
+    return f"check-run {one_line(run.name, 200)} {run.conclusion or run.status}"
+
+
+def check_detail(run: CheckRun) -> str:
+    """One line of a check run: its name and conclusion, the start of its title and summary, and its URL, scrubbed whole. Title and
+    summary are scrubbed before their cuts too, which a token could straddle."""
+    parts = [check_head(run)]
+    if run.output and run.output.title:
+        parts.append(cut(run.output.title.strip(), 200))
+    if run.output and run.output.summary:
+        parts.append(one_line(run.output.summary, 400))
+    if url := run.details_url or run.html_url:
+        parts.append(url)
+    return scrub(" — ".join(parts))
+
+
+class CheckRuns(BaseModel):
+    check_runs: list[CheckRun]
+
+
+class Actor(BaseModel):
+    login: str
+
+
+class Status(BaseModel):
+    context: str
+    state: str
+    creator: Actor | None = None
+    target_url: str | None = None
+    description: str | None = None
+
+
+class Statuses(RootModel[list[Status]]):
+    pass
+
+
+def _parse[T: BaseModel](model: type[T], reply: str, what: str) -> T:
+    try:
+        return model.model_validate_json(reply)
+    except ValidationError as error:
+        raise GithubError(f"gh {what} answered with an unexpected shape") from error
+
+
+def _sha(value: str) -> str:
+    """A commit id is the only thing a head can be on a command line."""
+    if not _SHA.fullmatch(value):
+        raise GithubError("not a full commit id")
+    return value
+
+
+class MergeablePull(PullRequest):
+    mergeable: str  # `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (not yet worked out)
+
+
+def _pull[Pull: PullRequest](controller: Controller, github: str, number: int, model: type[Pull]) -> Pull:
+    fields = ",".join(model.model_fields)
+    return _parse(model, _gh(controller, "pr", "view", str(number), "--repo", github, "--json", fields), "pr view")
+
+
+def pull_request(controller: Controller, github: str, number: int) -> PullRequest:
+    return _pull(controller, github, number, PullRequest)
+
+
+def mergeable_pull(controller: Controller, github: str, number: int) -> MergeablePull:
+    """The PR as `pull_request` reads it, with GitHub's `mergeable` in the same read."""
+    return _pull(controller, github, number, MergeablePull)
+
+
+def workflow_run_commit(controller: Controller, github: str, run_id: int) -> str:
+    """The commit a workflow run of `github` is on. The API version is named so the request is the one that was read live."""
+    reply = _gh(controller, "api", f"repos/{github}/actions/runs/{run_id}", "-H", "X-GitHub-Api-Version: 2026-03-10", "--jq", ".head_sha")
+    return _sha(reply.strip())
+
+
+class Comparison(NamedTuple):
+    contains: bool  # whether the head has the base in its history
+    base: str  # the commit the base named
+
+
+def compare(controller: Controller, github: str, base: str, head: str) -> Comparison:
+    """GitHub's own compare of `base` with `head`: no git runs in a session's clone. A status that is not one of its four is an error."""
+    reply = _gh(controller, "api", f"repos/{github}/compare/{base}...{head}", "--jq", '.status + " " + .base_commit.sha').split()
+    if len(reply) != 2 or reply[0] not in ("ahead", "identical", "behind", "diverged"):
+        raise GithubError("gh api compare answered with an unexpected shape")
+    return Comparison(reply[0] in ("ahead", "identical"), _sha(reply[1]))
+
+
+def requires_status_checks(controller: Controller, github: str, base: str) -> bool:
+    """Whether the active rules for `base` require a status check. The rule can accept a branch that is behind;
+    Lattice still checks the head before it merges."""
+    reply = _gh(controller, "api", f"repos/{github}/rules/branches/{quote(base, safe='')}", "--jq",
+                '.[] | select(.type == "required_status_checks" and (.parameters.required_status_checks | type) == "array"'
+                ' and any(.parameters.required_status_checks[]; (.context? | strings | length > 0))) | .ruleset_id')
+    return any(line.isdigit() for line in reply.split())
+
+
+def push_scopes(controller: Controller) -> list[str] | None:
+    """The OAuth scopes GitHub reports for the controller's credential in `X-OAuth-Scopes` (the header of any authenticated call; `rate_limit`
+    is free), else None: only a classic token carries the header, so a fine-grained or App token's scopes are not readable."""
+    head = _gh(controller, "api", "-i", "rate_limit").replace("\r\n", "\n").partition("\n\n")[0]
+    headers = {name.strip().casefold(): value for name, _, value in (line.partition(":") for line in head.split("\n")[1:])}
+    return None if "x-oauth-scopes" not in headers else [scope.strip() for scope in headers["x-oauth-scopes"].split(",") if scope.strip()]
+
+
+class BranchPull(BaseModel):
+    """An open PR as REST lists it: its author's login is `<slug>[bot]` for an App, which no user login can be."""
+    number: int
+    login: str = Field(validation_alias=AliasPath("user", "login"))
+    base: str = Field(validation_alias=AliasPath("base", "ref"))
+    repo: str | None = Field(None, validation_alias=AliasPath("head", "repo", "full_name"))
+
+
+def branch_pulls(controller: Controller, github: str, branch: str) -> list[BranchPull]:
+    """Every open PR from `branch` of this repository: REST's `head=<owner>:<branch>` filter leaves out a fork's branch of the same name
+    before paging, so no number of fork PRs can push one of this repository's off the listing."""
+    owner = github.split("/", 1)[0]
+    reply = _gh(controller, "api", "--paginate", "--slurp",
+                f"repos/{github}/pulls?state=open&head={quote(f'{owner}:{branch}', safe='')}&per_page=100")
+    pages = TypeAdapter(list[list[BranchPull]]).validate_json(reply)
+    return [pull for page in pages for pull in page if (pull.repo or "").casefold() == github.casefold()]
+
+
+def create_pull(controller: Controller, github: str, base: str, branch: str, title: str, body: str) -> int:
+    """Open a PR from `branch` into `base` as the controller; its number, read from the address `gh` answers with."""
+    url = _gh(controller, "pr", "create", "--repo", github, "--base", base, "--head", branch, "--title", title, "--body", body).strip()
+    found = re.fullmatch(rf"https://github\.com/{re.escape(github.casefold())}/pull/([0-9]+)", url.casefold())
+    if found is None:
+        raise GithubError("gh pr create answered with an unexpected address")
+    return int(found[1])
+
+
+def open_pull_requests(controller: Controller, github: str) -> list[int]:
+    """The numbers of the open PRs, up to GitHub's first hundred: a hundred is more than a fixture should ever hold."""
+    reply = _gh(controller, "pr", "list", "--repo", github, "--state", "open", "--limit", "100", "--json", "number")
+    return [pull.number for pull in _parse(OpenPulls, reply, "pr list").root]
+
+
+def close_pull_request(controller: Controller, github: str, number: int) -> None:
+    _gh(controller, "pr", "close", str(number), "--repo", github)
+
+
+def contains(controller: Controller, github: str, base: str, head: str) -> bool:
+    """Whether `head` has `base` in its history."""
+    return compare(controller, github, base, head).contains
+
+
+class BranchConflict(GithubError):
+    """The base branch cannot be merged into the PR's branch."""
+
+
+def update_branch(controller: Controller, github: str, number: int) -> None:
+    """Merge the base branch into the PR's branch as the controller, a merge commit (never a rebase, never a force-push)."""
+    try:
+        _gh(controller, "pr", "update-branch", str(number), "--repo", github)
+    except GithubError as error:
+        if "conflict" in str(error).casefold():
+            raise BranchConflict(str(error)) from error
+        raise
+
+
+def check_runs(controller: Controller, github: str, head: str) -> list[CheckRun]:
+    reply = _gh(controller, "api", f"repos/{github}/commits/{_sha(head)}/check-runs?filter=latest&per_page=100")
+    return _parse(CheckRuns, reply, "api check-runs").check_runs
+
+
+def check_runs_paginated(controller: Controller, github: str, head: str) -> list[CheckRun]:
+    """All latest check runs on `head`, paged with `--paginate --slurp` as `pr-ready` reads them."""
+    reply = _gh(controller, "api", "--paginate", "--slurp", f"repos/{github}/commits/{_sha(head)}/check-runs?filter=latest&per_page=100")
+    pages = TypeAdapter(list[CheckRuns]).validate_json(reply)
+    return [run for page in pages for run in page.check_runs]
+
+
+class WorkflowRun(BaseModel):
+    id: int
+    status: str
+    conclusion: str | None
+    html_url: str
+
+
+class WorkflowRuns(BaseModel):
+    workflow_runs: list[WorkflowRun]
+
+
+class Job(BaseModel):
+    name: str
+    conclusion: str | None
+
+
+class JobPage(BaseModel):
+    jobs: list[Job]
+
+
+class JobPages(RootModel[list[JobPage]]):
+    pass
+
+
+def main_green(controller: Controller, github: str, base_branch: str, workflow: str, job: str) -> bool:
+    """Whether the base branch's head, as GitHub has it, has a finished green run of `workflow` and `job` (see `main_run`)."""
+    head = _gh(controller, "api", f"repos/{github}/commits/{quote(base_branch, safe='')}", "--jq", ".sha").strip()
+    return main_run(controller, github, base_branch, workflow, job, head) is not None
+
+
+def main_run(controller: Controller, github: str, base_branch: str, workflow: str, job: str, head: str) -> str | None:
+    """The address of `head`'s finished green push run of `workflow` on the base branch whose one job named `job` is green, else
+    None: the newest such run only, so a rerun that is still going is not green, and a run of another branch, event or sha is not read."""
+    query = f"head_sha={_sha(head)}&event=push&branch={quote(base_branch, safe='')}&per_page=1"
+    reply = _gh(controller, "api", f"repos/{github}/actions/workflows/{PurePosixPath(workflow).name}/runs?{query}")
+    runs = _parse(WorkflowRuns, reply, "api workflow runs").workflow_runs
+    if not runs or (runs[0].status, runs[0].conclusion) != ("completed", "success"):
+        return None
+    pages = _gh(controller, "api", f"repos/{github}/actions/runs/{runs[0].id}/jobs?per_page=100", "--paginate", "--slurp")
+    named = [found for page in _parse(JobPages, pages, "api workflow jobs").root for found in page.jobs if found.name == job]
+    return runs[0].html_url if len(named) == 1 and named[0].conclusion == "success" else None
+
+
+def has_file(controller: Controller, github: str, ref: str, path: str) -> bool:
+    """Whether the file `path` exists in the tree of `ref` (`heads/<branch>` or a commit). GitHub also answers 404 for a repository or
+    a ref it will not show, so absence counts only once a read has resolved `ref` to a commit: that read, and any failure but a
+    404 of the file itself, raises."""
+    return file_at(controller, github, commit_sha(controller, github, ref), path)
+
+
+def commit_sha(controller: Controller, github: str, ref: str) -> str:
+    """The commit `ref` (`heads/<branch>` or a commit) resolves to; a repository or ref GitHub will not show raises."""
+    return _sha(_gh(controller, "api", f"repos/{github}/commits/{quote(ref, safe='/')}", "--jq", ".sha").strip())
+
+
+def file_at(controller: Controller, github: str, sha: str, path: str) -> bool:
+    """Whether the file `path` exists at commit `sha`: a 404 is the absence, any other failure raises. Only a caller that has already
+    read the repository (see `has_file`) may take a 404 for the commit's own."""
+    try:
+        return _gh(controller, "api", f"repos/{github}/contents/{quote(path)}?ref={_sha(sha)}", "--jq", ".type").strip() == "file"
+    except GithubError as error:
+        if "HTTP 404" in str(error):
+            return False
+        raise
+
+
+_WORKFLOW_NAME = re.compile(r"[\w.-]+\.ya?ml")
+
+
+def workflow_texts(controller: Controller, github: str, base_branch: str) -> list[str]:
+    """The text of each workflow file on the base branch; none when it has no workflows folder (a 404, as `file_at` takes it)."""
+    ref = quote(base_branch, safe="")
+    try:
+        names = _gh(controller, "api", f"repos/{github}/contents/.github/workflows?ref={ref}", "--jq", '.[] | select(.type == "file") | .name').split()
+    except GithubError as error:
+        if "HTTP 404" in str(error):
+            return []
+        raise
+    return [_gh(controller, "api", "-H", "Accept: application/vnd.github.raw", f"repos/{github}/contents/.github/workflows/{name}?ref={ref}")
+            for name in names if _WORKFLOW_NAME.fullmatch(name)]
+
+
+def runner_count(controller: Controller, github: str) -> int | None:
+    """How many self-hosted runners the repo has registered, None when GitHub will not say (a token without admin on the repo)."""
+    try:
+        reply = _gh(controller, "api", f"repos/{github}/actions/runners", "--jq", ".total_count").strip()
+    except GithubError:
+        return None
+    return int(reply) if reply.isdigit() else None
+
+
+Mode = Literal["ci", "first", "none", "removed"]
+
+
+def declared_mode(controller: Controller, github: str, base_branch: str, workflow: str, number: int, head: str) -> Mode:
+    """Which gates PR `number` at `head` meets, read from the base branch's own tree (never the PR's, so a PR cannot pick a weaker
+    gate): the base holds the main `workflow`, so CI is declared (the PR is "removed" only when it deletes the file: a branch cut
+    before the base had CI lacks it and deletes nothing); the PR adds it, the first CI; or none is declared. A tree that cannot be
+    read raises GithubError: never "none". Merge and verify both follow this one reading."""
+    base = has_file(controller, github, f"heads/{base_branch}", workflow)
+    held = file_at(controller, github, head, workflow)  # the base read above proved the repository visible; a head it lacks is the PR checks' to refuse
+    if not base:
+        return "first" if held else "none"
+    if held:
+        return "ci"
+    files = changed_files(controller, github, number)
+    return "removed" if workflow.casefold() in (name.casefold() for name in files) else "ci"
+
+
+def squash_allowed(controller: Controller, github: str) -> bool:
+    return _gh(controller, "api", f"repos/{github}", "--jq", ".allow_squash_merge").strip() == "true"
+
+
+def evidence_status(controller: Controller, github: str, head: str) -> Status | None:
+    """The newest evidence status of `head` that the controller made: another creator's is ignored, as in `pr-ready`."""
+    me = controller_login(controller)
+    statuses = _parse(Statuses, _gh(controller, "api", f"repos/{github}/commits/{_sha(head)}/statuses?per_page=100"), "api statuses")
+    return next((status for status in statuses.root if status.context == EVIDENCE and status.creator is not None and status.creator.login == me), None)
+
+
+class IssueComment(BaseModel):
+    issue_url: str
+    body: str
+    created_at: datetime
+    user: Actor | None = None
+
+
+def commit_date(controller: Controller, github: str, head: str) -> datetime:
+    """The commit date of `head`, which `pr-ready` compares a verdict comment's age with."""
+    reply = _gh(controller, "api", f"repos/{github}/commits/{_sha(head)}", "--jq", ".commit.committer.date").strip()
+    try:
+        return datetime.fromisoformat(reply)
+    except ValueError as error:
+        raise GithubError("gh api commit answered with an unexpected date") from error
+
+
+def evidenced(controller: Controller, github: str, number: int, head: str, description: str) -> bool:
+    """Whether `pr-ready` would accept the evidence of `head`: the newest evidence status is a success made by the controller and
+    links a comment of the controller's on this PR, newer than the head commit, that holds the verdict line for `head`. The status
+    description names the verification it binds, so one from another assignment is no evidence."""
+    status = evidence_status(controller, github, head)
+    me = controller_login(controller)
+    if status is None or status.state != "success" or status.description != description:
+        return False
+    link = re.fullmatch(rf"https://github\.com/{re.escape(github)}/pull/{number}#issuecomment-([0-9]+)", status.target_url or "", re.IGNORECASE)
+    if link is None:
+        return False
+    try:
+        found = _parse(IssueComment, _gh(controller, "api", f"repos/{github}/issues/comments/{link[1]}"), "api comment")
+    except GithubError:  # as `pr-ready`: a comment GitHub will not serve is no verdict
+        return False
+    verdict = re.search(rf"(?:^|\n)verdict: verified @ {head}[ \t\r]*(?:\n|$)", found.body)
+    return (found.user is not None and found.user.login == me and found.issue_url.endswith(f"/issues/{number}") and verdict is not None
+            and found.created_at > commit_date(controller, github, head))
+
+
+def post_comment(controller: Controller, github: str, number: int, body: str) -> str:
+    """Comment on the PR; the comment's address, which only a PR comment of this repository can be."""
+    url = _gh(controller, "pr", "comment", str(number), "--repo", github, "--body", body).strip()
+    # GitHub names a repository in its own casing, which a profile's need not match.
+    if not re.fullmatch(rf"https://github\.com/{re.escape(github.casefold())}/pull/{number}#issuecomment-[0-9]+", url.casefold()):
+        raise GithubError("gh pr comment answered with an unexpected address")
+    return url
+
+
+def post_status(controller: Controller, github: str, head: str, target_url: str, description: str) -> None:
+    _gh(controller, "api", f"repos/{github}/statuses/{_sha(head)}", "-f", "state=success", "-f", f"context={EVIDENCE}",
+        "-f", f"description={description}", "-f", f"target_url={target_url}")
+
+
+def merge(controller: Controller, github: str, number: int, head: str) -> None:
+    """Squash-merge, which GitHub refuses unless the PR's head is still `head`. As an App the request is an explicit bypass (`--admin`):
+    under the restrict-updates ruleset every PR reads BLOCKED, so a plain `gh pr merge` refuses client side. The bypass reaches only
+    that ruleset: the gate's required checks have no bypass actor, so GitHub still refuses a red head."""
+    bypass = ("--admin",) if controller.app is not None else ()
+    _gh(controller, "pr", "merge", str(number), "--repo", github, "--squash", *bypass, "--match-head-commit", _sha(head))
+
+
+_FILE_NAMES = TypeAdapter(tuple[str, str | None])
+
+
+def changed_files(controller: Controller, github: str, number: int) -> list[str]:
+    """Every path the PR changes, a rename counted by both names; a list that may be incomplete is an error, never a short list.
+    GitHub's reply carries a patch per file, so only the names are asked for: one `[name, previous name or null]` line each."""
+    reply = _gh(controller, "api", f"repos/{github}/pulls/{number}/files?per_page=100", "--paginate",
+                "--jq", ".[] | [.filename, .previous_filename] | @json")
+    lines = [line for line in reply.split("\n") if line]  # not splitlines(): @json leaves U+2028 and U+0085 in a name
+    if not lines:
+        raise GithubError("gh api files lists no files, but a PR changes at least one")
+    if len(lines) >= FILES_CAP:
+        raise GithubError(f"gh api files lists {FILES_CAP} or more files, so the list may be incomplete")
+    try:
+        return [name for line in lines for name in _FILE_NAMES.validate_json(line, strict=True) if name is not None]
+    except ValidationError as error:
+        raise GithubError("gh api files answered with an unexpected shape") from error
+
+
+class Comment(BaseModel):
+    """A thread comment as its trust is judged, without its body: a response without these is not whole, so it is an error."""
+    id: str
+    url: str | None
+    association: Association = Field(alias="authorAssociation")
+    author: Author | None  # null for an account that was deleted
+
+    @model_validator(mode="after")
+    def _typed_author(self) -> Self:
+        if self.author is not None and "typename" not in self.author.model_fields_set:
+            raise ValueError("the comment's author has no __typename")
+        return self
+
+
+class Page(BaseModel):
+    hasNextPage: bool
+    endCursor: str | None
+
+
+class Comments(BaseModel):
+    page: Page = Field(validation_alias="pageInfo")
+    comments: list[Comment] = Field(validation_alias="nodes")
+
+
+class Thread(BaseModel):
+    id: str
+    isResolved: bool
+    path: str | None
+    line: int | None
+    thread_comments: Comments = Field(validation_alias="comments")
+
+
+class ThreadPage(BaseModel):
+    author: Author = Field(validation_alias=AliasPath("data", "repository", "pullRequest", "author"))
+    more: Page = Field(validation_alias=AliasPath("data", "repository", "pullRequest", "reviewThreads", "pageInfo"))
+    threads: list[Thread] = Field(validation_alias=AliasPath("data", "repository", "pullRequest", "reviewThreads", "nodes"))
+
+
+class ThreadPages(RootModel[Annotated[list[ThreadPage], Field(min_length=1)]]):
+    pass
+
+
+class Body(BaseModel):
+    body: str = Field(validation_alias=AliasPath("data", "node", "body"))
+
+
+class CommentsPage(BaseModel):
+    comments: Comments = Field(validation_alias=AliasPath("data", "node", "comments"))
+
+
+class CommentsPages(RootModel[Annotated[list[CommentsPage], Field(min_length=1)]]):
+    pass
+
+
+def _bot(comment: Comment) -> bool:
+    return comment.author is not None and comment.author.typename == "Bot"
+
+
+class Trust(NamedTuple):
+    bots: frozenset[str]  # the Bot logins whose comments count
+    user: str | None  # the controller's own login when it is a user, whose comments count whatever its association
+
+
+def trust(controller: Controller) -> Trust:
+    """GitHub Actions, and the controller itself: as an App (`<slug>[bot]` from the viewer) both spellings of a Bot, the bare slug being how
+    a comment's author names it; as a user, only that exact User, so an App of the same slug is a stranger's."""
+    me = controller_login(controller)
+    if me.endswith("[bot]"):
+        return Trust(ACTIONS_BOTS | {me.removesuffix("[bot]"), me}, None)
+    return Trust(ACTIONS_BOTS, me)
+
+
+def _trusted(comment: Comment, trusted: Trust) -> bool:
+    """Only the repo's owner, members and collaborators, or a trusted actor, count; a deleted author never."""
+    if comment.author is None:
+        return False
+    if _bot(comment):
+        return comment.author.login in trusted.bots
+    return comment.association in TRUSTED_ASSOCIATIONS or (comment.author.typename == "User" and comment.author.login == trusted.user)
+
+
+def _by_author(comment: Comment, author: Author) -> bool:
+    """The PR's author is the same login and the same actor type: a Bot may share a User's bare login."""
+    return comment.author is not None and comment.author.login == author.login and comment.author.typename == author.typename
+
+
+def _bot_discussion(comments: Sequence[Comment], author: Author) -> bool:
+    """Cleanup requires a complete discussion between bots and the PR author, started by a bot."""
+    return _bot(comments[0]) and all(_bot(comment) or _by_author(comment, author) for comment in comments)
+
+
+def _login(comment: Comment) -> str | None:
+    return comment.author.login if comment.author else None
+
+
+def _shipyard_finding(opening: Comment, body: str) -> bool:
+    return _bot(opening) and _login(opening) == SHIPYARD_BOT and body.startswith(SHIPYARD_FINDING)
+
+
+def _body(controller: Controller, comment: Comment) -> str:
+    return _parse(Body, _gh(controller, "api", "graphql", "-f", f"query={COMMENT_BODY_QUERY}", "-f", f"id={comment.id}"), "api graphql comment").body
+
+
+def _thread_comments(controller: Controller, thread: Thread) -> list[Comment]:
+    """Every comment of the thread: the rest of a long one is read page by page, and a set that may be short is an error."""
+    first = thread.thread_comments
+    if not first.comments:
+        raise GithubError("gh api graphql thread has no comments")
+    comments = list(first.comments)
+    if not first.page.hasNextPage:
+        return comments
+    if not first.page.endCursor:
+        raise GithubError("gh api graphql thread comments lack the cursor of their next page")
+    reply = _gh(controller, "api", "graphql", "--paginate", "--slurp", "-f", f"query={THREAD_COMMENTS_QUERY}", "-f", f"id={thread.id}",
+                "-f", f"endCursor={first.page.endCursor}")
+    pages = _parse(CommentsPages, reply, "api graphql thread comments").root
+    if pages[-1].comments.page.hasNextPage:
+        raise GithubError("gh api graphql thread comments are incomplete")
+    return comments + [comment for page in pages for comment in page.comments.comments]
+
+
+def _counted(comments: Sequence[Comment], author: Author, trusted: Trust) -> bool:
+    """As `pr-ready`: the opener is trusted, or any trusted comment is not the PR author's."""
+    return _trusted(comments[0], trusted) or any(_trusted(comment, trusted) and not _by_author(comment, author) for comment in comments)
+
+
+def _handled(comments: Sequence[Comment], author: Author, trusted: Trust) -> bool:
+    """As `pr-ready`: the PR's author has the last word, among trusted comments and their own, in a thread another login opened."""
+    last = [comment for comment in comments if _trusted(comment, trusted) or _by_author(comment, author)][-1]
+    return not _by_author(comments[0], author) and _by_author(last, author)
+
+
+def open_threads(controller: Controller, github: str, number: int) -> list[dict[str, object]]:
+    """Up to MAX_THREADS unresolved review threads still waiting for the PR's author, counted as `pr-ready` counts them: the opener is
+    trusted (owner, member, collaborator, GitHub Actions or the controller itself), or a trusted comment other than the PR author's
+    is anywhere in the thread, whoever opened it. Each comes with its first counted comment's URL and cut text: an untrusted opener's
+    text never reaches the builder, only the trusted comments' do. The `bot` field says whether generic note cleanup may apply.
+    A read that is not whole, comments included, is an error."""
+    owner, repo = github.split("/")
+    reply = _gh(controller, "api", "graphql", "--paginate", "--slurp", "-f", f"query={THREADS_QUERY}", "-f", f"owner={owner}",
+                "-f", f"repo={repo}", "-F", f"number={number}")
+    pages = _parse(ThreadPages, reply, "api graphql threads").root
+    if pages[-1].more.hasNextPage:
+        raise GithubError("gh api graphql threads are incomplete")
+    author = pages[0].author
+    trusted = trust(controller)
+    shown: list[dict[str, object]] = []
+    for thread in (thread for page in pages for thread in page.threads if not thread.isResolved):
+        comments = _thread_comments(controller, thread)
+        if not _counted(comments, author, trusted) or _handled(comments, author, trusted):
+            continue
+        if len(shown) == MAX_THREADS:
+            break
+        opening = comments[0]
+        opened = _trusted(opening, trusted)
+        # Newest first when an outsider opened it, so the latest trusted objection survives the cut.
+        heard = [opening] if opened else [comment for comment in reversed(comments) if _trusted(comment, trusted) and not _by_author(comment, author)]
+        bodies = [_body(controller, comment) for comment in heard]
+        shipyard = opened and _shipyard_finding(opening, bodies[0])  # GitHub Actions is trusted, so a Shipyard opener is always heard
+        bot_discussion = opened and _bot_discussion(comments, author)
+        shown.append({"id": thread.id, "path": thread.path and one_line(thread.path, 200), "line": thread.line,
+                      "body": one_line("\n".join(bodies), 500), "url": heard[0].url,
+                      "bot": bot_discussion and not shipyard, "shipyard": shipyard,
+                      "retired": bot_discussion and shipyard and bodies[0].rstrip("\r\n").endswith(_SHIPYARD_RETIREMENT)})
+    return shown
+
+
+REPLY_THREAD = """mutation($id: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, body: $body}) { comment { id url } }
+}"""
+RESOLVE_THREAD = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }"
+
+
+def resolve_thread(controller: Controller, thread_id: str) -> None:
+    """Resolve the review thread as the controller's own login."""
+    _gh(controller, "api", "graphql", "-f", f"query={RESOLVE_THREAD}", "-f", f"id={thread_id}")
+
+
+class Reply(BaseModel):
+    url: str
+
+
+class Replied(BaseModel):
+    data: dict[str, dict[str, Reply]]
+
+
+def reply_thread(controller: Controller, thread_id: str, reply: str) -> str:
+    """Reply on the review thread as the controller's own login; the reply's address."""
+    answer = _gh(controller, "api", "graphql", "-f", f"query={REPLY_THREAD}", "-f", f"id={thread_id}", "-f", f"body={reply}")
+    return _parse(Replied, answer, "api graphql").data["addPullRequestReviewThreadReply"]["comment"].url
+
+
+class Described(BaseModel):
+    body: str
+
+
+def link_evidence(controller: Controller, github: str, number: int, urls: list[str]) -> None:
+    """Append each address not yet in the PR's description under its Shipyard evidence heading, as the controller."""
+    body = _parse(Described, _gh(controller, "pr", "view", str(number), "--repo", github, "--json", "body"), "pr view").body
+    missing = [url for url in urls if url not in body]
+    if not missing:
+        return
+    if SHIPYARD_EVIDENCE not in body:
+        body = f"{body}\n\n{SHIPYARD_EVIDENCE}"
+    _gh(controller, "pr", "edit", str(number), "--repo", github, "--body", "\n".join([body, *missing]))
+
+
+def close_threads(controller: Controller, github: str, ids: list[str], body: str | None) -> None:
+    """Resolve each review thread, then add an optional reply; the first call that fails stops the rest. Resolving comes first,
+    so a failed resolve leaves no reply for a retry to repeat."""
+    for thread_id in ids:
+        resolve_thread(controller, thread_id)
+        if body is not None:
+            reply_thread(controller, thread_id, body)

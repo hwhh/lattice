@@ -1,0 +1,164 @@
+"""Validate the issueCreate wire fields before opening issue state."""
+
+from datetime import date
+import re
+from typing import Literal, NotRequired, TypedDict, cast, get_args
+
+from ..domain.graph import Status
+from ..state.errors import invalid_request
+from ..state.issues import CreateIssueInput, IssueFields, UpdateIssueInput
+from ..state.input_text import TRIM, key_name
+from ..state.queue_inputs import STAGES, refuse, request_fields
+from .project_inputs import _SURROGATE, validate_execution_settings
+
+_STATUSES = get_args(Status.__value__)
+_PRIORITIES = get_args(IssueFields.__annotations__["priority"])
+_TEXT = {
+    "title": (1, 500),
+    "description": (0, 50_000),
+    "assignee": (1, 100),
+    "projectId": (1, None),
+    "parentId": (1, None),
+}
+_TRIMMED = {"title", "assignee"}
+_NULLABLE = {"assignee", "estimateDays", "startDate", "dueDate", "parentId", "stage", "executionSettings"}
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_FIELDS = (
+    "title", "description", "status", "priority", "assignee", "estimateDays",
+    "startDate", "dueDate", "projectId", "parentId", "stage", "executionSettings",
+)
+_UPDATE_FIELDS = tuple(field for field in _FIELDS if field not in ("projectId", "stage"))
+
+
+def _iso_date(value: object) -> bool:
+    if not isinstance(value, str) or not _DATE.fullmatch(value):
+        return False
+    # Zod accepts the ISO leap year 0000, which Python's date cannot represent.
+    try:
+        date.fromisoformat("2000" + value[4:] if value.startswith("0000") else value)
+    except ValueError:
+        return False
+    return True
+
+
+def _validate_field(path: str, field: object) -> tuple[bool, object, str]:
+    if path in _TEXT:
+        minimum, maximum = _TEXT[path]
+        if isinstance(field, str):
+            text = field.strip(TRIM) if path in _TRIMMED else field
+            if len(text) >= minimum and (maximum is None or len(text) <= maximum):
+                # Lone UTF-16 surrogates become U+FFFD, the text Node's raw SQLite binding stores for them.
+                return True, _SURROGATE.sub("\ufffd", text), ""
+        msg = f"Expected text of {minimum} to {maximum} characters" if maximum is not None else "Expected non-empty text"
+        return False, None, msg
+    if path == "status":
+        return (True, field, "") if field in _STATUSES else (False, None, "Expected an issue status")
+    if path == "stage":
+        return (True, field, "") if field in STAGES else (False, None, "Expected a workflow stage")
+    if path == "priority":
+        if type(field) in (int, float) and field in _PRIORITIES:
+            return True, int(field), ""  # ty: ignore[invalid-argument-type]
+        return False, None, "Expected a priority from 0 to 4"
+    if path == "estimateDays":
+        if type(field) in (int, float) and 0 < field <= 365:  # ty: ignore[unsupported-operator]
+            return True, field, ""
+        return False, None, "Expected a positive estimate of at most 365 days"
+    if path == "executionSettings":
+        try:
+            return True, validate_execution_settings(field), ""
+        except ValueError as err:
+            return False, None, str(err)
+    return (True, field, "") if _iso_date(field) else (False, None, "Expected an ISO calendar date")
+
+
+def _issue_fields(value: object, fields: tuple[str, ...], *, require_title: bool) -> dict:
+    if not isinstance(value, dict):
+        raise invalid_request("Expected an issue object", {"issues": [{"path": "", "message": "Expected an object"}]})
+
+    clean = {}
+    issues = []
+    for path in fields:
+        if path not in value and not (path == "title" and require_title):
+            continue
+        field = value.get(path)
+        if field is None and path in _NULLABLE:
+            clean[path] = None
+            continue
+        ok, coerced, message = _validate_field(path, field)
+        if ok:
+            clean[path] = coerced
+        else:
+            issues.append({"path": path, "message": message})
+
+    unexpected = [key_name(key) for key in value.keys() - fields]
+    if unexpected:
+        issues.append({"path": "", "message": "Unexpected issue fields"})
+    if issues:
+        named = [issue["path"] for issue in issues if issue["path"]] + unexpected[:1]
+        raise invalid_request(f"Invalid issue fields: {', '.join(named)}", {"issues": issues})
+    return clean
+
+
+def issue_create(value: object) -> CreateIssueInput:
+    return cast(CreateIssueInput, _issue_fields(value, _FIELDS, require_title=True))
+
+
+class SendToPlannerInput(TypedDict):
+    stage: Literal["plan"]
+    parkClaimId: str
+    direction: str  # the owner's redirect; its length is the park answer's rule (`lattice.state.park`)
+
+
+class ParkDescriptionReplyInput(TypedDict):
+    status: Literal["todo"]
+    parkClaimId: str
+    description: NotRequired[str]
+
+
+def issue_update(
+    value: object, *, native: bool = False,
+) -> UpdateIssueInput | SendToPlannerInput | ParkDescriptionReplyInput:
+    if isinstance(value, dict) and "stage" in value:
+        request_fields(value, ("stage", "parkClaimId", "direction"), (), label="send to planner")
+        if value["stage"] != "plan":
+            raise refuse("stage", label="send to planner")
+        if not isinstance(value["direction"], str):
+            raise refuse("direction", "must be a string", label="send to planner")
+        return {"stage": "plan", "parkClaimId": _park_reference(value["parkClaimId"], "parkClaimId"), "direction": value["direction"]}
+    if isinstance(value, dict) and ("parkClaimId" in value or (native and "status" in value)):
+        request_fields(value, ("status", "parkClaimId"), ("description",), label="description reply")
+        if value["status"] != "todo":
+            raise refuse("status", "must be todo", label="description reply")
+        fields = _issue_fields({key: value[key] for key in value if key != "parkClaimId"},
+                               ("description", "status"), require_title=False)
+        return cast(ParkDescriptionReplyInput, fields | {"parkClaimId": _park_reference(value["parkClaimId"], "parkClaimId")})
+    fields = ("description",) if native else _UPDATE_FIELDS
+    return cast(UpdateIssueInput, _issue_fields(value, fields, require_title=False))
+
+
+def _park_reference(value: object, path: str) -> str:
+    if not isinstance(value, str) or not 1 <= len(value) <= 64 or _SURROGATE.search(value):
+        raise refuse(path, "must be an issue or parked claim reference", label="issue request")
+    return value
+
+
+def issue_retry(value: object) -> list[tuple[str, str]]:
+    items = request_fields(value, ("items",), (), label="parked issue batch")["items"]
+    if not isinstance(items, list) or not 1 <= len(items) <= 100:
+        raise refuse("items", "must hold one to 100 parked issues", label="parked issue batch")
+    result = []
+    for index, item in enumerate(items):
+        request_fields(item, ("id", "claimId"), (), f"items.{index}", label="parked issue batch")
+        result.append((_park_reference(item["id"], f"items.{index}.id"),
+                       _park_reference(item["claimId"], f"items.{index}.claimId")))
+    return result
+
+
+def issue_link(value: object, key: str, *, trim: bool = False) -> str:
+    request_fields(value, (key,), (), label="issue reference")
+    if not isinstance(value[key], str):  # ty: ignore[not-subscriptable]
+        raise refuse(key, "must be text", label="issue reference")
+    ref = value[key].strip(TRIM) if trim else value[key]  # ty: ignore[not-subscriptable]
+    if not ref:
+        raise refuse(key, "must not be empty", label="issue reference")
+    return _SURROGATE.sub("\ufffd", ref)

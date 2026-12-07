@@ -1,0 +1,7 @@
+{
+  "id": "q-truncate-length-unit",
+  "kind": "question",
+  "repo": "canary",
+  "text": "In canary-text, what unit does truncate use to measure string length? Give one answer, either 'UTF-16 code units' or 'Unicode code points', and cite the source line that checks length or slices the string.",
+  "acceptance": "grep -ixqE 'answer: UTF-16 code units[.]?' ../answer.txt && grep -xqE 'evidence: src/truncate[.]js:[45]@[0-9a-f]{40}' ../answer.txt"
+}

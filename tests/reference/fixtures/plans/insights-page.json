@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "slug": "lat-4",
+  "tier": "T2",
+  "depth": 2,
+  "parent": "lat-1/lat-4",
+  "goal": "List the worker's recent runs on the insights page.",
+  "done_when": ["The insights page lists the recent runs"],
+  "out_of_scope": ["Charts"],
+  "repos": ["lattice"],
+  "red_flags": [],
+  "unknowns": [],
+  "sources": [],
+  "challenges": [],
+  "challenges_checked": "One panel and one route; nothing to weigh.",
+  "decisions": [],
+  "criteria": [
+    {"id": "c1", "check": "The runs panel renders one row per run", "fails_at_base": "No panel exists",
+     "bad_input": "No runs renders the empty state", "runtime": false},
+    {"id": "c2", "check": "/insights shows the runs panel", "fails_at_base": "The route answers 404",
+     "bad_input": "A failed fetch shows the error state", "runtime": true}
+  ],
+  "chunks": [
+    {"id": "route", "title": "Insights route", "repo": "lattice", "demo": "/insights renders the panel",
+     "depends": ["panel"], "files": ["src/app/insights/page.tsx"], "est_loc": 250, "size": "M", "criteria": ["c2"],
+     "gate_cmd": "pnpm check", "risk": []},
+    {"id": "panel", "title": "Runs panel", "repo": "lattice", "demo": "the panel renders a recorded list",
+     "depends": [], "files": ["src/components/insights/runs-panel.tsx"], "est_loc": 400, "size": "M",
+     "criteria": ["c1"], "gate_cmd": "pnpm check", "risk": []}
+  ],
+  "critic": []
+}

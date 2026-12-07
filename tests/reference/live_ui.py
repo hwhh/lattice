@@ -1,0 +1,374 @@
+"""Prove a held planner's line reaches an open browser tab within 10 seconds, from an installed wheel.
+
+k13a: the built export (`pnpm build`: out/) served by the real API with `--ui-dir` on a disposable root, beside the real worker
+and the stand-in Claude CLI. The ask's plan claim runs its scope, then a planner that holds, says one line and holds again. One
+headless Chrome tab (standard-library CDP, support/browser.py) opens /session for the planner before the line is said, through
+ui_preview's forwarder (the owner's cookie). The line is in the tab's text within 10 s of the second hold's marker appearing,
+the latency is printed, the page was loaded once (a marker set at first load is still there, one navigation), and after the
+release the tab shows the session finished. Bad input: a planner that holds without saying anything leaves no text, and the same
+wait times out (so the latency check can fail). LATTICE_BROWSER naming a missing file, or no out/index.html, exits 1.
+k13b: the ask page (/issues/REF) open in one tab before the worker starts. Its work panel shows Behind the scenes: the plan claim's
+sessions in launch order by role (Reading the code, Writing the plan, Critic), each with its model and an elapsed time while it
+runs, and the planner's held line within 10 s of its hold. Bad input: the critic returns fix, and while the second planner holds
+its row reads "Writing the plan (2)" with no "repair" anywhere on the page. While the planner holds after its line, the forwarder
+answers transcript reads with 503: the rows stay, the line goes and "Couldn’t load what they said." offers Retry, which (the
+fault lifted) brings the line back and the polling with it; then the forwarder signs in as an admitted member, whose reads the API
+refuses with 403: the rows stay with no text and no Retry. On publication the same tab, loaded once, shows the
+published parts on the Map, and its Plan tab the critic rounds and the plan's prose (its marker) inline."""
+
+from contextlib import closing, contextmanager
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+from time import sleep, time
+from types import SimpleNamespace
+
+from http_oracle import ROOT, require
+from live_transcript import release, start_worker, stop_worker, wait_held
+from support import browser
+from support.api_server import api_start, available_port, serve
+from support.plan_world import PAGE, defect, review
+from support.project_http import install_wheel
+from support.ui_preview import MEMBER, forwarder, private_copy
+from worker_plan import planning, scope, scripted, world_and_root
+from worker_scope import SCOPE_MODEL, query
+
+from lattice.auth.store import AuthStore
+
+SCRIPT = Path(__file__).resolve()
+BUDGET = 10
+LINE = "Reading the ask before I plan."
+MARKER = "window.__loadedOnce"
+# Every request stays countable for the whole proof: the browser keeps 250 resource entries by default.
+LOADED = f"{MARKER} = true; performance.setResourceTimingBufferSize(100000)"
+# The transcript's live empty state: only a transcript answer with live=true and no rows renders it, and that answer is the one
+# that keeps polling (an error, a 404 or a finished run shows other text), so the first fetch was answered by a live run.
+HELD = "Working; nothing said yet."
+PLAIN = SimpleNamespace(failing=None, refuse_answers=None, delay_answers=0, no_session=False)
+PROSE = "LATTICE_PROSE_7c1d"
+ROLES = ["Reading the code", "Writing the plan", "Critic"]
+ELAPSED = re.compile(r"\b\d+(m \d+)?s\b")
+# Behind the scenes' rows, each as the tab shows it: the label, then its model and time, then what the session said.
+TRANSCRIPTS = "performance.getEntriesByType('resource').map((entry) => entry.name).filter((name) => name.includes('/transcript'))"
+BEHIND = 'section[aria-label="Behind the scenes"]'
+ROWS = f"""[...document.querySelectorAll('{BEHIND} ul[aria-label="Sessions"] > li')].map((li) => li.innerText)"""
+BEHIND_TEXT = f"document.querySelector('{BEHIND}')?.innerText ?? ''"
+RETRY = f"""[...document.querySelectorAll('{BEHIND} button')].filter((button) => button.innerText === 'Retry')"""
+UNREAD = "Couldn’t load what they said."
+# Whether Behind the scenes, and the work panel's tabs, are on the page.
+PANELS = f"""[!!document.querySelector('{BEHIND}'), document.querySelectorAll('section[aria-label="The work"] [role="tab"]').length > 0]"""
+
+
+SHOWN_TAB = """(() => { const tab = document.querySelector('section[aria-label="The work"] [role="tab"][aria-selected="true"]');
+  const panel = tab && document.getElementById(tab.getAttribute('aria-controls'));
+  return panel && !panel.hidden ? [tab.innerText, panel.innerText] : null; })()"""
+
+
+def wait_text(tab, wanted, seconds, start=None):
+    """Seconds from `start` (wall clock, default now) until the tab's text holds `wanted`, or None when it never does within `seconds`."""
+    start = time() if start is None else start
+    while time() - start < seconds:
+        found = wanted in tab.text()
+        elapsed = time() - start
+        if found and elapsed < seconds:
+            return elapsed
+        sleep(0.1)
+    return None
+
+
+@contextmanager
+def served(world, root):
+    """The built UI on the real API for this root, behind ui_preview's forwarder (the owner's cookie), with its own fault options
+    and an admitted member's session (`proxy.member`) to swap in."""
+    port = available_port()
+    command, env, owner, session = api_start(root, world.scratch, port)
+    store = AuthStore(world.scratch / f"auth-{port}" / "auth.sqlite")
+    require(store.admit_member(session, str(MEMBER), clock=time) is not None, "admit the member")
+    member = store.create_session(MEMBER, now=int(time()), ttl=900)
+    with serve(command + ["--ui-dir", str(private_copy(ROOT / "out", world.scratch))], world.scratch, env, port, [session]):
+        proxy = forwarder(port, session, SimpleNamespace(**vars(PLAIN)))
+        proxy.member = member
+        Thread(target=proxy.serve_forever, daemon=True).start()
+        try:
+            yield proxy
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+
+
+def planned(scratch, name, binary, says):
+    """The latency of a held planner's line (or None) and the tab's text after the plan, in one tab loaded once."""
+    world, root = world_and_root(scratch, name)
+    planner = {**planning(defect()), "hold": True, "then": [{"say": [LINE] if says else [], "hold": True}]}
+    scripted(world, scope(), planner, planning(review("pass")))
+    with served(world, root) as proxy:
+        worker = start_worker(root)
+        try:
+            with browser.launched(binary) as chrome:
+                wait_held(world, 1, 0)
+                (claim,) = query(root, "SELECT id FROM claims WHERE stage = 'plan'")[0]
+                tab = chrome.open()
+                tab.go(f"http://{proxy.authority}/session?issue={root.identifier}&run={claim}&session=session2")
+                tab.evaluate(LOADED)
+                require(wait_text(tab, HELD, 15) is not None, f"the tab never answered its first fetch: {tab.text()!r}")
+                require(LINE not in tab.text(), "the line was in the tab before the planner said it")
+                release(world, 1, 0)
+                wait_held(world, 1, 1)
+                held_at = Path(f"{world.claude}.held-1-1").stat().st_mtime
+                latency = wait_text(tab, LINE, BUDGET, held_at)
+                release(world, 1, 1)
+                lines = stop_worker(worker, 1)
+                finished = wait_text(tab, "Finished", 15)
+                require(tab.evaluate(MARKER) is True and tab.navigations() == 1, "the tab was reloaded or navigated again")
+                text = tab.text()
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+    require(lines == [f"advance {root.identifier} plan"], f"the plan tick was {lines}")
+    require(finished is not None, f"the tab never showed the session finished: {text!r}")
+    return latency
+
+
+def running_rows(tab, labels, seconds=15):
+    """Behind the scenes' rows once they are `labels` in order and the last one (the session that holds) shows its model and an
+    elapsed time; anything else when the wait ends fails."""
+    end = time() + seconds
+    while True:
+        rows = tab.evaluate(ROWS)
+        names = [row.split("\n")[0] for row in rows]
+        if names == labels and SCOPE_MODEL in rows[-1] and ELAPSED.search(rows[-1]):
+            return rows
+        require(time() < end, f"Behind the scenes never read {labels} with the last one's model and time: {rows!r}")
+        sleep(0.2)
+
+
+def reads(tab):
+    return len(tab.evaluate(TRANSCRIPTS))
+
+
+def after_read(tab, before, holds, what, seconds=15):
+    """Waits for a transcript read beyond the `before` count, taken before the change it should see (a read that ends between the
+    change and a later count would be in the baseline, and after a 403 nothing polls again), then until `holds(names, text)` for
+    Behind the scenes' row names and text."""
+    end = time() + seconds
+    while not (reads(tab) > before and holds([row.split("\n")[0] for row in tab.evaluate(ROWS)], tab.evaluate(BEHIND_TEXT))):
+        require(time() < end, f"{what}: {tab.evaluate(BEHIND_TEXT)!r}")
+        sleep(0.1)
+
+
+def unreadable(tab, proxy):
+    """Transcript reads failing at the forwarder while the planner holds after its line: a 503, Retry, then the member's 403."""
+    shown = ROLES[:2]
+    before = reads(tab)
+    proxy.options.failing = ("GET", re.compile(r"/transcript$"))
+    after_read(tab, before, lambda names, text: names == shown and LINE not in text and UNREAD in text and tab.evaluate(f"{RETRY}.length") == 1,
+               "a 503 did not keep the rows, drop the line and offer Retry")
+    proxy.options.failing = None
+    before = reads(tab)
+    tab.evaluate(f"{RETRY}[0].click()")
+    after_read(tab, before, lambda names, text: names == shown and LINE in text and UNREAD not in text, "Retry did not bring the line back")
+    after_read(tab, reads(tab), lambda names, text: LINE in text, "the transcript was not polled again after Retry")
+    before = reads(tab)
+    owner, proxy.session = proxy.session, proxy.member
+    after_read(tab, before, lambda names, text: names == shown and LINE not in text and UNREAD not in text and tab.evaluate(f"{RETRY}.length") == 0,
+               "the member's 403 did not keep the rows with no text and no Retry")
+    proxy.session = owner
+
+
+def until(tab, expression, wanted, what, seconds=15):
+    end = time() + seconds
+    while (found := tab.evaluate(expression)) != wanted:
+        require(time() < end, f"{what}: {found!r}")
+        sleep(0.1)
+
+
+def clicked(selector, label):
+    """JS that clicks the `selector` match whose text is `label`, true when there was one."""
+    return f"""(() => {{ const found = [...document.querySelectorAll('{selector}')].find((node) => node.innerText.trim() === '{label}');
+  found?.click(); return !!found; }})()"""
+
+
+def canceled_replan(tab, root):
+    """The published ask back at its plan stage with no claim (a queued re-plan: no entry point re-plans a published ask, so set
+    the stage as a send-back would) shows Behind the scenes in place of the work tabs; cancelling it from the ask's menu, which keeps
+    the stage, brings the work tabs back."""
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE issues SET stage = 'plan' WHERE parent_id IS NULL AND number = ?", (int(root.identifier.rsplit("-", 1)[1]),))
+    until(tab, PANELS, [True, False], "a queued re-plan did not show Behind the scenes in place of the work tabs")
+    tab.evaluate("""document.querySelector('button[aria-label="More"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))""")
+    until(tab, clicked('[role="menuitem"]', "Cancel ask"), True, "the ask's menu has no Cancel ask")
+    until(tab, clicked('[role="dialog"] button', "Cancel ask"), True, "the cancel dialog has no Cancel ask button")
+    until(tab, PANELS, [False, True], "cancelling during a re-plan did not close Behind the scenes and bring back the work tabs")
+    until(tab, "(() => { const shown = " + SHOWN_TAB + "; return shown && shown[0]; })()", "Map", "the Map tab was not shown after the cancel")
+
+
+# The open pane's row, page column and pane widths, the page column's as 0 while it is hidden.
+WIDTHS = """(() => { const pane = document.querySelector('aside'), row = pane.parentElement, page = row.firstElementChild;
+  return [row, page, pane].map((node) => Math.round(node.getBoundingClientRect().width)); })()"""
+
+
+# A layout-taking scrollbar on the document, as on Windows, Linux or a Mac with a mouse: the app's thin scrollbars overlay in
+# headless Chrome on a Mac, and the standard properties outrank ::-webkit-scrollbar, so both are reset on the document.
+CLASSIC = """document.head.insertAdjacentHTML('beforeend', `<style id="classic">html { scrollbar-width: auto !important;
+  scrollbar-color: auto !important } ::-webkit-scrollbar { width: 15px }</style>`)"""
+# The open pane's widths and the document's scrollbar every animation frame for half a second.
+FRAMES = f"""new Promise((done) => {{ const frames = [], end = performance.now() + 500; (function tick() {{
+  frames.push([...{WIDTHS}, innerWidth - document.documentElement.clientWidth]);
+  if (performance.now() < end) requestAnimationFrame(tick); else done(frames); }})(); }})"""
+
+
+def viewport(tab, width, height=900):
+    tab.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=False)
+
+
+def press(tab, selector):
+    """A real mouse click at the centre of the first element matching selector, as it sits in the window now."""
+    x, y = tab.evaluate(f"(({{ x, y, width, height }}) => [x + width / 2, y + height / 2])(document.querySelector('{selector}').getBoundingClientRect())")
+    for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+        tab.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+
+
+def docked(tab):
+    """A part on the Map opens in a pane docked beside the page, not a dialog: pressing on the page leaves it open, Close removes it.
+    Opening and closing it leave the page scrolled where it was. Docked, the page keeps at least 420 px and the pane 400; in a row
+    too narrow for both the pane takes the whole row."""
+    viewport(tab, 1440, 400)
+    scrolled = tab.evaluate("""document.querySelector('a[href*="part="]').scrollIntoView({ block: "end" }); Math.round(scrollY)""")
+    require(scrolled > 0, "the page did not scroll in a 400 px window")
+    press(tab, 'a[href*="part="]')
+    until(tab, "!!document.querySelector('aside')", True, "a click on a part did not open the pane")
+    sleep(0.3)
+    require(tab.evaluate("Math.round(scrollY)") == scrolled, f"opening a part moved the page from scrollY {scrolled} to {tab.evaluate('scrollY')}")
+    press(tab, 'aside button[aria-label="Close"]')
+    until(tab, "!!document.querySelector('aside')", False, "Close did not remove the pane")
+    require(tab.evaluate("Math.round(scrollY)") == scrolled, f"closing the pane moved the page from scrollY {scrolled} to {tab.evaluate('scrollY')}")
+    viewport(tab, 1440)
+    until(tab, """(() => { const part = document.querySelector('a[href*="part="]'); part?.click(); return !!part; })()""", True, "the Map has no part to open")
+    pane = """[!!document.querySelector('aside button[aria-label="Close"]'), document.querySelectorAll('[role="dialog"]').length]"""
+    until(tab, pane, [True, 0], "the part did not open in a docked pane")
+    tab.evaluate("""for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"])
+  document.querySelector("h1").dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0 }))""")
+    sleep(0.3)
+    require(tab.evaluate(pane) == [True, 0], "pressing on the page beside the pane closed it")
+    row, page, side = tab.evaluate(WIDTHS)
+    require(page >= 420 and side >= 400 and page + side == row, f"docked at 1440 px the page and pane were {page} and {side} of {row}")
+    # Docked, the page is taller than the window and shows the scrollbar; filled, it is not. With the row 826 px wide without
+    # the scrollbar (1090 px less the 264 px sidebar) and 811 px with it, the layout must hold still, not flip every frame.
+    tab.evaluate(CLASSIC)
+    viewport(tab, 1090, 400)
+    sleep(0.3)
+    frames = tab.call("Runtime.evaluate", expression=FRAMES, awaitPromise=True, returnByValue=True)["result"]["value"]
+    shown = sorted(set(map(tuple, frames)))
+    require(len(shown) == 1 and shown[0][1] >= 420 and shown[0][1] + shown[0][2] == shown[0][0] and shown[0][3] == 15,
+            f"with a classic scrollbar at 1090 px the layout was not held docked [row, page, pane, scrollbar]: {shown}")
+    tab.evaluate("document.getElementById('classic').remove()")
+    viewport(tab, 1000)
+    until(tab, f"(([row, page, pane]) => [row, page, pane === row])({WIDTHS})", [736, 0, True],
+          "at 1000 px (a 736 px row beside the sidebar) the pane did not take the whole row: [row, page, pane fills]")
+    tab.evaluate("""document.querySelector('aside button[aria-label="Close"]').click()""")
+    until(tab, "[!!document.querySelector('aside'), location.search]", [False, ""], "Close did not remove the pane and its address")
+
+
+def published_text(tab, wanted, seconds=15):
+    require(wait_text(tab, wanted, seconds) is not None, f"the tab never showed {wanted!r}: {tab.text()!r}")
+
+
+def marked(output):
+    return {**output, "prose": f"# Plan: insights\n\n{PROSE}"}
+
+
+def behind(scratch, binary):
+    """k13b in one tab on the ask page: the plan claim's sessions live, then the published plan, with no reload; returns the line's latency."""
+    world, root = world_and_root(scratch, "behind")
+    fix = review("fix", ("P1", "page", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
+    scripted(world, {**scope(), "hold": True}, {**planning(marked(defect())), "hold": True, "then": [{"say": [LINE], "hold": True}]},
+             {**planning(fix), "hold": True}, {**planning(marked(defect(["api"]))), "hold": True}, planning(review("pass")))
+    with served(world, root) as proxy, browser.launched(binary) as chrome:
+        tab = chrome.open()
+        tab.go(f"http://{proxy.authority}/issues/{root.identifier}")
+        tab.evaluate(LOADED)
+        published_text(tab, "Waiting for the planner to start.")
+        require(tab.evaluate(TRANSCRIPTS) == [], "the page asked for a transcript before there was a plan run")
+        worker = start_worker(root)
+        try:
+            wait_held(world, 0, 0)
+            running_rows(tab, ROLES[:1])
+            release(world, 0, 0)
+            wait_held(world, 1, 0)
+            running_rows(tab, ROLES[:2])
+            release(world, 1, 0)
+            wait_held(world, 1, 1)
+            latency = wait_text(tab, LINE, BUDGET, Path(f"{world.claude}.held-1-1").stat().st_mtime)
+            require(latency is not None, f"the planner's line was not in Behind the scenes within {BUDGET} s of its hold: {tab.evaluate(ROWS)!r}")
+            faulted = time()
+            unreadable(tab, proxy)
+            faulted = time() - faulted
+            release(world, 1, 1)
+            wait_held(world, 2, 0)
+            running_rows(tab, ROLES)
+            release(world, 2, 0)
+            wait_held(world, 3, 0)
+            rows = running_rows(tab, [*ROLES, "Writing the plan (2)"])
+            require("repair" not in tab.text().lower(), f"the page named a repair before the rounds were published: {tab.text()!r}")
+            release(world, 3, 0)
+            lines = stop_worker(worker, 1)
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+        parts = ("Block contract", "Block api", "Block page")
+        end = time() + 15
+        while (shown := tab.evaluate(SHOWN_TAB)) is None or shown[0] != "Map" or not all(part in shown[1] for part in parts):
+            require(time() < end, f"the Map tab was not shown with every part in it: {shown!r}")
+            sleep(0.1)
+        tab.evaluate("""[...document.querySelectorAll('[role="tab"]')].find((tab) => tab.innerText === "Plan")"""
+                     """.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))""")
+        for wanted in ("Round 1: fix", "Round 2: pass", PROSE):
+            published_text(tab, wanted)
+        canceled = time()
+        canceled_replan(tab, root)
+        canceled = time() - canceled
+        docked(tab)
+        require(tab.evaluate(MARKER) is True and tab.navigations() == 1, "the tab was reloaded or navigated again")
+    require(lines == [f"advance {root.identifier} plan"], f"the plan tick was {lines}")
+    return latency, rows, faulted, canceled
+
+
+def installed(scratch, binary):
+    require(Path(sys.modules["lattice"].__file__).is_relative_to(sys.prefix), "not the installed wheel")
+    latency = planned(scratch, "said", binary, True)
+    require(latency is not None, f"the planner's line was not in the tab within {BUDGET} s of its hold")
+    print(f"PASS a held planner's line reached the open tab {latency:.1f} s after its hold (limit {BUDGET} s), in one navigation "
+          "with the page's marker kept, and the tab showed the session finished after the release")
+    require(planned(scratch, "silent", binary, False) is None, "a planner that said nothing still had its line in the tab")
+    print(f"PASS a planner that holds without saying anything leaves no text and the {BUDGET} s wait times out")
+    latency, rows, faulted, canceled = behind(scratch, binary)
+    print(f"PASS the ask page, open before planning, showed Behind the scenes live: {rows!r}; the planner's line {latency:.1f} s "
+          f"after its hold (limit {BUDGET} s), no repair named while the second planner held, then the published parts on the Map "
+          "and the critic rounds and the plan's prose inline in its Plan tab, in one navigation with the page's marker kept")
+    print(f"PASS a 503 transcript read kept the rows, dropped the line and offered Retry, which brought it back and resumed polling; "
+          f"the member's 403 kept the rows with no text and no Retry ({faulted:.1f} s)")
+    print(f"PASS a queued re-plan showed Behind the scenes in place of the work tabs, and cancelling the ask from its menu closed it "
+          f"and brought back the Map ({canceled:.1f} s)")
+    print("PASS a part on the Map opened in a docked pane with no dialog leaving the page at least 420 px, opening and closing it "
+          "left the page scrolled where it was, pressing on the page left it open, a 736 px row gave the pane the whole row, and Close removed it")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--installed":
+        installed(Path(sys.argv[2]), sys.argv[3])
+    else:
+        binary = browser.find()
+        if not (ROOT / "out/index.html").is_file():
+            raise SystemExit("no built UI at out/index.html: run pnpm build first")
+        uv = shutil.which("uv")
+        require(uv is not None, "uv is required to build the wheel proof")
+        with TemporaryDirectory(prefix="lattice-live-ui-") as directory:
+            scratch = Path(directory).resolve()
+            python = install_wheel(uv, scratch)
+            env = {"PATH": "/usr/bin:/bin", "HOME": directory, "TMPDIR": directory}
+            subprocess.run([python, "-B", SCRIPT, "--installed", scratch, binary], cwd=scratch, env=env, check=True)

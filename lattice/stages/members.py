@@ -1,0 +1,90 @@
+"""The member router: build, verify and merge of a project run on the member the leaf is bound to, with that member's profile.
+The binding is the member's origin in `leaf_assignments.github`, never its key, so renaming a key cannot redirect a leaf that
+has a PR. An origin the project no longer delivers to (removed from the file, or its key pointed at another repo) parks the
+leaf naming it, before any git or GitHub call. A one-member project sends an unbound leaf to its only member; in a project
+of several, or of one that cannot deliver, an unbound leaf has no member to go to. A parent's verify and park probe go to the members its landed leaves
+touched: one member's own stage, or, for several, one check over all of them."""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, cast
+
+from lattice.runner.phase import cleanup_phase
+from lattice.runner.rundir import run_at
+from lattice.state.assignments import Landed, LeafAssignment
+from lattice.worker.agent_user import AgentUser
+from lattice.worker.queue_models import Stage as StageName
+
+from .handoff import latest
+from .outcome import Attempt, Outcome, Park, Stage
+from .results import owner_park
+from .verify import VerifyStage
+
+
+@dataclass(frozen=True)
+class MemberRouter:
+    stage: StageName
+    members: Mapping[str, Stage]  # each deliverable member's origin to its own stage
+    keys: Mapping[str, str]  # each member's origin to its key, which names its checkout in a parent's verify; read only when `many`
+    many: bool  # the project has several members
+    project: str  # its key, which the park probe matches the queue's issue identifiers against
+    root: Path  # the worker's private root
+    runs: Path  # the folder a run's directory lives in, whatever the members are now
+    agent: AgentUser  # whose process groups a cleanup also kills
+
+    @staticmethod
+    def _gone(origin: str) -> Park:
+        return owner_park("not-ready", f"This leaf is bound to {origin}, which is no longer a member this project delivers to. How should it proceed?")
+
+    def member(self, assignment: LeafAssignment | None) -> Stage | Park:
+        """The stage of the leaf's member, or the park that says why it has none."""
+        if assignment is None:
+            if self.many or not self.members:
+                return owner_park("not-ready", "This leaf has no member repo bound, so no member's build, verify or merge can take it. How should it proceed?")
+            return next(iter(self.members.values()))
+        return self.members.get(assignment.github) or self._gone(assignment.github)
+
+    def touched(self, landed: Sequence[Landed]) -> dict[str, Stage] | Park:
+        """The stage of each member a parent's landed leaves touched, by origin, or the park that names the leaf or origin that has
+        none. A project of several never guesses a member: a landed leaf with none recorded parks, and so does a parent with no
+        landed leaf. A project of one member verifies its parent on that member, with or without a record."""
+        found = {}
+        for leaf in landed:
+            if leaf.origin is None and (self.many or not self.members):
+                return owner_park("not-ready", f"{leaf.leaf} landed, but no member repo can be recovered for it, so its parent cannot be verified. How should it proceed?")
+            origin = leaf.origin or next(iter(self.members))
+            if (member := self.members.get(origin)) is None:
+                return self._gone(origin)
+            found[origin] = member
+        if found:
+            return found
+        if self.many or not self.members:
+            return owner_park("not-ready", "No member has landed work for this parent, so no member can verify it. How should it proceed?")
+        return dict(self.members)
+
+    def check(self) -> None:
+        for member in self.members.values():
+            member.check()
+
+    async def _parent(self, attempt: Attempt, plan: Mapping[str, Any]) -> Outcome:
+        """A parent's verify on the members its landed leaves touched: one member's own stage, else one check over all of them."""
+        found = self.touched(attempt.landed)
+        if isinstance(found, Park):
+            return found
+        if len(found) == 1:
+            return await next(iter(found.values())).run(attempt)
+        stages = cast("Mapping[str, VerifyStage]", {self.keys[origin]: stage for origin, stage in found.items()})
+        return await next(iter(stages.values())).live_members(attempt, plan, stages)
+
+    async def run(self, attempt: Attempt) -> Outcome:
+        if self.stage == "verify" and (plan := latest(attempt.runs, "plan", "close")) is not None:
+            return await self._parent(attempt, plan)
+        member = self.member(attempt.assignment)
+        return member if isinstance(member, Park) else await member.run(attempt)
+
+    async def cleanup(self, state, request_id: str) -> None:
+        """Prove the journaled run's process group gone and remove its directory, as every member's stage does: by root, not by
+        the members now in the file, so a project that no longer delivers still cleans up a run it left. A run that made no
+        directory (merge) is harmless."""
+        await cleanup_phase(run_at(self.root, self.runs, request_id), state, self.agent)

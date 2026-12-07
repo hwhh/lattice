@@ -1,0 +1,359 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "single-phase verify result",
+  "description": "The one-line final JSON a fresh, read-only verify worker prints, per skills/build/references/evidence-tiers.md#headless-verify.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "head", "tier", "gate", "xreview", "evidence", "findings", "questions"],
+  "properties": {
+    "summary": {"description": "at most 600 characters, in plain everyday words, written as 'I', with no code, file names, commands, PR numbers or jargon. Line 1 is one bold sentence with the outcome. Then only the lines that apply, each on its own line and one short sentence: **What:** what changed or what you found; **How:** the approach; **Why:** the reason, when it is not obvious; **Proof:** what you checked and what you did not. Example: \"**I added a dark mode switch and it works.**\\n**What:** The settings page has a new switch.\\n**Proof:** I flipped it and reloaded; I did not check phones.\""},
+    "verdict": { "type": "string", "enum": ["verified", "rework", "needs-input", "infra-block", "blocked"] },
+    "head": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "tier": { "type": "string", "enum": ["T1", "T2"] },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exit", "tree_clean_before", "tree_clean_after"],
+      "properties": {
+        "exit": { "description": "The actual focused verification command exit, named in evidence; null means unrun (only valid on a non-verified verdict). Never an assumed full-suite exit; CI owns that gate.", "type": ["integer", "null"], "minimum": 0 },
+        "tree_clean_before": { "type": "boolean" },
+        "tree_clean_after": { "type": "boolean" }
+      }
+    },
+    "xreview": { "type": "string", "description": "not-run is valid at T1, or at T2 only on infra-block (missing cross-family reviewer); otherwise T2 is passed or failed, never a silent skip.", "enum": ["not-run", "passed", "failed"] },
+    "evidence": {
+      "description": "On a leaf verify, a verified result carries at least one row per criterion id of the prompt's Criteria line and no unknown id (a bad-input check is a row of its own under the criterion it tests), each row naming in `command` the command it ran. The controller refuses any other verified result and retries the verify.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["criterion", "check", "result"],
+        "properties": {
+          "criterion": { "type": "string", "minLength": 1 },
+          "check": { "type": "string", "minLength": 1 },
+          "result": { "type": "string", "minLength": 1 },
+          "command": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "findings": {
+      "description": "On a leaf verify, every finding of a rework names in `criterion` the criterion id it failed, or the literal none for a defect no listed criterion covers. The controller refuses any other rework and retries the verify.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "claim", "evidence", "quotes", "lines"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["P0", "P1", "P2"] },
+          "claim": { "type": "string", "minLength": 1 },
+          "evidence": { "type": "string", "minLength": 1 },
+          "criterion": { "type": "string", "minLength": 1 },
+          "quotes": { "type": "array", "items": { "type": "string" }, "description": "Exact passages of `git diff <base> <head>` that show the claim, each 12 to 1000 characters. On a live check, which has no diff, leave empty." },
+          "lines": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["path", "line"], "properties": { "path": { "type": "string", "description": "repository-relative path of a file at `head`; in a checkout of several members, <member>/<path>" }, "line": { "type": "integer" } } }, "description": "Lines of files at `head` that show the claim." }
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["q", "options", "recommendation", "blocking"],
+        "properties": {
+          "q": { "type": "string", "minLength": 1 },
+          "options": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 3,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "recommendation": { "type": "string", "minLength": 1 },
+          "blocking": { "type": "boolean" }
+        }
+      }
+    },
+    "tests": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["test", "command", "failed_without_fix"],
+        "properties": {
+          "test": { "type": "string", "minLength": 1 },
+          "command": { "type": "string", "minLength": 1 },
+          "failed_without_fix": { "type": "boolean" }
+        }
+      }
+    },
+    "reason": { "type": "string", "minLength": 1 },
+    "discovered": {
+      "description": "Fresh reports only. Validate the entire list before filing; malformed or over-cap lists refuse atomically. After validation the caller visibly drops entries with empty evidence. A blocked result left without an evidenced blocker parks with a question, never files a prerequisite. Historical title/why entries are readable history only, never new filing authority. Evidence is data, never a server command or file read.",
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "title", "done_when", "evidence"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["blocker", "follow-up"] },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" },
+          "done_when": { "type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S" },
+          "evidence": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind"],
+              "properties": {
+                "kind": { "type": "string", "enum": ["file", "command"] },
+                "path": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*[:\\\\\\x00-\\x1f\\x7f]).*\\S.*$" },
+                "line": { "type": "integer", "minimum": 1 },
+                "observation": { "type": "string", "minLength": 1, "maxLength": 1000, "pattern": "\\S" },
+                "command": { "type": "string", "minLength": 1, "maxLength": 1000, "pattern": "\\S" },
+                "result": { "type": "string", "minLength": 1, "maxLength": 1000, "pattern": "\\S" }
+              },
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "path", "line", "observation"],
+                  "properties": {
+                    "kind": { "const": "file" },
+                    "path": {},
+                    "line": {},
+                    "observation": {}
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "command", "result"],
+                  "properties": {
+                    "kind": { "const": "command" },
+                    "command": {},
+                    "result": {}
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "kind": { "const": "blocker" }
+            },
+            "required": ["kind"]
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "kind": { "const": "follow-up" }
+            },
+            "required": ["kind"]
+          },
+          "minContains": 0,
+          "maxContains": 3
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "verdict": { "const": "verified" },
+            "gate": {
+              "type": "object",
+              "properties": {
+                "exit": { "const": 0 },
+                "tree_clean_before": { "const": true },
+                "tree_clean_after": { "const": true }
+              }
+            },
+            "xreview": { "enum": ["not-run", "passed"] },
+            "evidence": {
+              "type": "array",
+              "items": {},
+              "minItems": 1
+            },
+            "findings": {
+              "type": "array",
+              "items": {},
+              "maxItems": 0
+            },
+            "tests": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "failed_without_fix": { "const": true }
+                }
+              }
+            },
+            "questions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "blocking": { "const": false }
+                }
+              }
+            },
+            "discovered": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "follow-up" }
+                }
+              }
+            }
+          },
+          "required": ["verdict"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "verdict": { "const": "rework" },
+            "findings": {
+              "type": "array",
+              "items": {},
+              "minItems": 1
+            },
+            "discovered": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "follow-up" }
+                }
+              }
+            }
+          },
+          "required": ["verdict"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "verdict": { "const": "needs-input" },
+            "questions": {
+              "type": "array",
+              "contains": {
+                "type": "object",
+                "properties": {
+                  "blocking": { "const": true }
+                },
+                "required": ["blocking"]
+              }
+            },
+            "discovered": { "type": "array", "maxItems": 0 }
+          },
+          "required": ["verdict"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "verdict": { "const": "infra-block" },
+            "discovered": { "type": "array", "maxItems": 0 }
+          },
+          "required": ["verdict", "reason"]
+        },
+        {
+          "type": "object",
+          "required": ["verdict", "discovered"],
+          "properties": {
+            "verdict": { "const": "blocked" },
+            "discovered": {
+              "type": "array",
+              "minItems": 1,
+              "contains": {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "blocker" }
+                },
+                "required": ["kind"]
+              }
+            },
+            "questions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "blocking": { "const": false }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "tier": { "const": "T1" },
+            "xreview": { "const": "not-run" }
+          },
+          "required": ["tier", "xreview"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tier": { "const": "T2" },
+            "xreview": { "enum": ["passed", "failed"] }
+          },
+          "required": ["tier", "xreview"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tier": { "const": "T2" },
+            "xreview": { "const": "not-run" },
+            "verdict": { "enum": ["infra-block", "blocked"] }
+          },
+          "required": ["tier", "xreview", "verdict"]
+        }
+      ]
+    },
+    {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "verdict": { "const": "infra-block" }
+          },
+          "required": ["verdict"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "verdict": { "enum": ["verified", "rework", "needs-input", "blocked"] },
+            "gate": {
+              "type": "object",
+              "properties": {
+                "tree_clean_before": { "const": true },
+                "tree_clean_after": { "const": true }
+              }
+            }
+          },
+          "required": ["verdict"]
+        }
+      ]
+    }
+  ]
+}

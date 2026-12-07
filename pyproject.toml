@@ -1,0 +1,115 @@
+[project]
+name = "lattice-project-pilot"
+version = "0.1.0"
+requires-python = ">=3.15,<3.16"
+license = "Apache-2.0"
+dependencies = [
+    "authlib>=1.9.5",
+    "fastapi",
+    "httpx>=0.28.1,<1",
+    "joserfc>=1.8,<2",
+    "jsonschema>=4.26,<5",
+    "pydantic>=2,<3",
+    "pyyaml>=6,<7",
+    "requests>=2.34.2",
+    "uvicorn",
+]
+
+[build-system]
+requires = ["uv_build==0.13.6"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "lattice"
+module-root = ""
+
+[dependency-groups]
+dev = [
+    "import-linter>=2.0",
+    "ruff>=0.17.5",
+    # Exact pin: diagnostics change between ty releases.
+    "ty==0.0.104",
+]
+
+[tool.importlinter]
+root_package = "lattice"
+
+[[tool.importlinter.contracts]]
+name = "New packages import only downwards"
+type = "layers"
+layers = [
+    "lattice.cli",
+    "lattice.dispatch",
+    "lattice.gate",
+    "lattice.stages",
+    "lattice.runner",
+    "lattice.localqueue",
+]
+
+[[tool.importlinter.contracts]]
+name = "New packages never reach the web app or sign-in"
+type = "forbidden"
+source_modules = [
+    "lattice.cli",
+    "lattice.dispatch",
+    "lattice.gate",
+    "lattice.stages",
+    "lattice.runner",
+    "lattice.localqueue",
+]
+forbidden_modules = ["lattice.api", "lattice.auth"]
+allow_indirect_imports = false
+
+[[tool.importlinter.contracts]]
+name = "The PM and auditor never read a transcript"
+type = "forbidden"
+source_modules = ["lattice.team", "lattice.stages", "lattice.dispatch", "lattice.worker"]
+forbidden_modules = ["lattice.state.transcript"]
+allow_indirect_imports = false
+
+[[tool.importlinter.contracts]]
+name = "Callers reach a provider only through the runner service"
+type = "forbidden"
+source_modules = [
+    "lattice.stages",
+    "lattice.team",
+    "lattice.dispatch",
+    "lattice.cli",
+    "lattice.api",
+    "lattice.domain",
+    "lattice.gate",
+]
+forbidden_modules = ["lattice.runner.claude", "lattice.runner.codex", "lattice.runner.antigravity"]
+allow_indirect_imports = true
+
+[tool.ruff]
+target-version = "py315"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "BLE001", "PLW0603", "C901", "PLR0912", "PLR0915"]
+
+# Files that failed the shape rules (C901, PLR0912, PLR0915) when they were turned on. Add nothing.
+# A file leaves this list when it is reshaped.
+[tool.ruff.lint.per-file-ignores]
+"lattice/api/__main__.py" = ["C901"]
+"lattice/api/activity.py" = ["C901"]
+"lattice/api/app.py" = ["C901", "PLR0915"]
+"lattice/api/issue_inputs.py" = ["C901", "PLR0912"]
+"lattice/api/project_inputs.py" = ["C901"]
+"lattice/auth/routes.py" = ["C901", "PLR0915"]
+"lattice/domain/graph.py" = ["C901"]
+"lattice/runner/claude.py" = ["C901", "PLR0912"]
+"lattice/state/dependencies.py" = ["C901"]
+"lattice/state/park.py" = ["C901"]
+"lattice/state/result_json.py" = ["C901"]
+"lattice/state/settlement.py" = ["C901"]
+"lattice/state/trace.py" = ["PLR0915"]
+"lattice/state/trace_story.py" = ["C901", "PLR0912", "PLR0915"]
+"lattice/state/work.py" = ["C901", "PLR0912", "PLR0915"]
+"lattice/worker/oracle.py" = ["C901"]
+"lattice/worker/oracle_process.py" = ["C901", "PLR0912", "PLR0915"]
+"lattice/worker/processes.py" = ["C901", "PLR0912", "PLR0915"]
+"lattice/worker/profile.py" = ["C901", "PLR0912"]
+"lattice/worker/routing.py" = ["C901", "PLR0912"]
+"tests/reference/worker_journal.py" = ["C901", "PLR0915"]
+"tests/reference/worker_lease.py" = ["C901", "PLR0912", "PLR0915"]

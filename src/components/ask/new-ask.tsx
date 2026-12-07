@@ -1,0 +1,231 @@
+"use client";
+
+import { ArrowUp, ChevronDown, FolderClosed, Paperclip, X } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { useCallback, useId, useRef, useState, type FormEvent } from "react";
+import { PageHeader } from "@/components/layout/page-header";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Textarea } from "@/components/ui/textarea";
+import { MAX_ATTACHMENTS } from "@/contract/attachments";
+import { inlineError, useAsk, useHydrated, useProjects } from "@/lib/api";
+import { isPicture, PICTURE_ACCEPT } from "@/lib/picture";
+import { entersSubmit } from "@/lib/enter-submits";
+import { useOpenIssue } from "@/lib/use-search-param";
+import { store, useStored } from "@/lib/stored";
+import { useSingleFlight } from "@/lib/use-single-flight";
+
+/** The API refuses a longer description (lattice/api/issue_inputs.py); the count shows from COUNT_FROM. */
+const MAX_CHARS = 50_000;
+const COUNT_FROM = 45_000;
+const number = (n: number) => n.toLocaleString("en-US");
+
+const LAST_PROJECT = "lattice.project";
+
+function PicturePreview({ file }: { file: File }) {
+  const preview = useCallback((image: HTMLImageElement | null) => {
+    if (!image) return;
+    const url = URL.createObjectURL(file);
+    image.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  // The file was picked locally and its object URL lives only as long as this preview.
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img ref={preview} alt={file.name} className="size-14 rounded-lg border object-cover" />;
+}
+
+/** What a size chip asks of the planner (the settings an ask's own `executionSettings` override); no chip leaves the project's. */
+const SIZES = [
+  { id: "quick", label: "Quick fix", hint: "One part, one PR.", settings: { scopeMode: "fixed", maxBlocks: 1, maxDepth: 1 } },
+  { id: "feature", label: "Feature", hint: "Up to 3 parts.", settings: { scopeMode: "fixed", maxBlocks: 3, maxDepth: 1 } },
+  { id: "big", label: "Big build", hint: "Up to 7 parts, which can split further.", settings: { scopeMode: "auto", maxBlocks: 7, maxDepth: 3 } },
+] as const;
+
+/** The composer starts over when the address names another follow-up: the router keeps a page's state across a query change. `projectKey` is the project page's. */
+export function NewAsk({ projectKey }: { projectKey?: string }) {
+  const from = useSearchParams().get("from");
+  return <Composer key={`${from} ${projectKey}`} from={from} projectKey={projectKey} />;
+}
+
+function Composer({ from, projectKey }: { from: string | null; projectKey?: string }) {
+  const ask = useAsk();
+  const id = useId();
+  const once = useSingleFlight();
+  const openIssue = useOpenIssue();
+  const hydrated = useHydrated();
+  const projects = useProjects({ enabled: hydrated });
+  // The API upper-cases a project reference before it looks it up, so the address may carry any case.
+  // A follow-up starts from the ask it came from: its reference is the draft's first line, and its project key (a reference is KEY-number) is the project.
+  const wanted = (projectKey ?? from?.replace(/-\d+$/, ""))?.toUpperCase();
+  const last = useStored(LAST_PROJECT);
+  const [text, setText] = useState(from ? `Follow-up to ${from}\n\n` : "");
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [size, setSize] = useState<(typeof SIZES)[number] | null>(null);
+  const [pictures, setPictures] = useState<{ key: string; file: File }[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
+  // Until the page has hydrated the projects are unknown, so Send stays disabled and no notice shows.
+  const list = hydrated ? projects.data : undefined;
+  const repos = [...new Set(list?.map((candidate) => candidate.repo))];
+  const project =
+    list?.find((candidate) => candidate.id === chosen) ??
+    // An address that names a project never falls back to the last-used one: an unknown key starts at the first project.
+    list?.find((candidate) => (wanted ? candidate.key === wanted : candidate.id === last)) ??
+    list?.[0];
+  const failure = inlineError(ask.error);
+  const tooLong = text.length > MAX_CHARS;
+  const disabled = !text.trim() || tooLong || ask.isPending || !project;
+
+  const addPictures = (files: Iterable<File>) => {
+    if (ask.isPending) return;
+    const added = [...files].filter(isPicture).map((file) => ({ key: crypto.randomUUID(), file }));
+    setPictures((current) => [...current, ...added].slice(0, MAX_ATTACHMENTS));
+  };
+
+  const submit = (event?: FormEvent) => {
+    event?.preventDefault();
+    if (disabled || !project) return;
+    once((done) =>
+      ask.mutate(
+        { projectId: project.id, text, files: pictures.map((picture) => picture.file), executionSettings: size?.settings },
+        {
+          onSuccess: (issue) => {
+            store(LAST_PROJECT, project.id);
+            setText("");
+            setPictures([]);
+            openIssue(issue.identifier);
+          },
+          onSettled: done,
+        },
+      ),
+    );
+  };
+
+  return (
+    <>
+      <PageHeader>New ask</PageHeader>
+      <div className="mx-auto flex w-full max-w-[880px] flex-col gap-7 px-5 pt-8 pb-12 sm:px-8 sm:pt-[18vh]">
+        {list?.length === 0 ? (
+          <p role="alert" className="text-center text-[15px] text-muted-foreground">Add a project in Settings to start an ask.</p>
+        ) : (
+          <>
+          <h1 className="text-center text-[28px] leading-[1.15] font-semibold tracking-[-0.025em] sm:text-[34px]">{project ? `What should we build in ${project.name}?` : "What do you want done?"}</h1>
+          <form
+            onSubmit={submit}
+            aria-label="New ask"
+            className="flex flex-col gap-3 rounded-3xl border bg-background p-4 shadow-[0_1px_2px_rgba(13,13,13,0.04),0_12px_32px_rgba(13,13,13,0.06)] has-[textarea:focus-visible]:border-ring has-[textarea:focus-visible]:ring-3 has-[textarea:focus-visible]:ring-ring/50"
+            onDragOver={(event) => {
+              if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+            }}
+            onDrop={(event) => {
+              if (!event.dataTransfer.files.length) return;
+              event.preventDefault();
+              addPictures(event.dataTransfer.files);
+            }}
+          >
+            <Textarea
+              id={id}
+              aria-label="Your ask"
+              rows={3}
+              value={text}
+              readOnly={ask.isPending}
+              aria-invalid={tooLong}
+              aria-describedby={text.length >= COUNT_FROM ? `${id}-count` : undefined}
+              placeholder="Describe a change, or ask a question"
+              className="max-h-[40vh] min-h-[84px] resize-none overflow-y-auto rounded-none border-0 bg-transparent px-2 py-1.5 text-[17px] shadow-none focus-visible:ring-0 md:text-[17px] dark:bg-transparent"
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && entersSubmit(event)) submit(event);
+              }}
+              onPaste={(event) => {
+                if (!event.clipboardData.files.length || event.clipboardData.getData("text/plain")) return;
+                event.preventDefault();
+                addPictures(event.clipboardData.files);
+              }}
+            />
+            {pictures.length > 0 && (
+              <ul aria-label="Attached pictures" className="flex flex-wrap gap-2 px-2">
+                {pictures.map(({ key, file }) => (
+                  <li key={key} className="relative">
+                    <PicturePreview file={file} />
+                    <button
+                      type="button"
+                      aria-label={`Remove ${file.name}`}
+                      disabled={ask.isPending}
+                      className="absolute -top-1.5 -right-1.5 rounded-full border bg-background p-0.5"
+                      onClick={() => setPictures((current) => current.filter((picture) => picture.key !== key))}
+                    >
+                      <X size={12} aria-hidden />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {text.length >= COUNT_FROM && (
+              <p id={`${id}-count`} className={tooLong ? "px-2 text-xs text-destructive" : "px-2 text-xs text-muted-foreground"}>
+                {number(text.length)} / {number(MAX_CHARS)} characters
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="outline" className="h-9 min-w-0 shrink rounded-full px-3 text-sm" disabled={ask.isPending || !project} aria-label={project ? `Project: ${project.name} (${project.key})` : "Project: loading"} title={project?.key}>
+                    <FolderClosed aria-hidden />
+                    <span className="truncate">{project?.name}</span>
+                    <ChevronDown aria-hidden />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-72 max-w-(--radix-dropdown-menu-content-available-width)">
+                  <DropdownMenuRadioGroup value={project?.id} onValueChange={setChosen}>
+                    {repos.map((repo) => (
+                      <DropdownMenuGroup key={repo}>
+                        <DropdownMenuLabel>{repo}</DropdownMenuLabel>
+                        {list?.filter((candidate) => candidate.repo === repo).map((candidate) => (
+                          <DropdownMenuRadioItem key={candidate.id} value={candidate.id}>
+                            <span className="min-w-0 [overflow-wrap:anywhere]">{candidate.name}</span>
+                            {/* Two projects may share a name; the key tells them apart. */}
+                            <span className="ml-auto pl-2 text-xs text-muted-foreground">{candidate.key}</span>
+                          </DropdownMenuRadioItem>
+                        ))}
+                      </DropdownMenuGroup>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <input ref={fileInput} type="file" multiple hidden accept={PICTURE_ACCEPT}
+                onChange={(event) => {
+                  addPictures(event.target.files ?? []);
+                  event.target.value = "";
+                }} />
+              <Button type="button" variant="outline" size="icon-lg" className="rounded-full" aria-label="Attach pictures"
+                onClick={() => fileInput.current?.click()} disabled={ask.isPending || pictures.length >= MAX_ATTACHMENTS}>
+                <Paperclip aria-hidden />
+              </Button>
+              <div role="group" aria-label="Size" className="flex flex-wrap gap-1.5">
+                {SIZES.map((option) => (
+                  <Button key={option.id} type="button" size="sm" className="rounded-full" variant={size === option ? "default" : "outline"} aria-pressed={size === option}
+                    disabled={ask.isPending} onClick={() => setSize(size === option ? null : option)}>
+                    {option.label}
+                  </Button>
+                ))}
+              </div>
+              <span className="flex-1" />
+              <Button type="submit" size="icon-lg" className="rounded-full" aria-label={ask.isPending ? "Sending" : "Send"} disabled={disabled}>
+                <ArrowUp aria-hidden />
+              </Button>
+            </div>
+            {failure && <p role="alert" className="px-2 text-sm [overflow-wrap:anywhere] text-destructive">{failure}</p>}
+          </form>
+          </>
+        )}
+        {hydrated && !projects.data && inlineError(projects.error) && (
+          <p role="alert" className="text-center text-sm text-destructive">
+            Couldn’t load projects.{" "}
+            <Button type="button" variant="outline" onClick={() => projects.refetch()}>Retry</Button>
+          </p>
+        )}
+        {list && list.length > 0 && <p className="text-center text-sm text-muted-foreground">{size ? `${size.label}: ${size.hint}` : "Ask for a change or ask a question. Lattice works out which."}</p>}
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,56 @@
+"""Answers recorded on a parked run."""
+import re
+
+# The one writer, lattice/stages/consult.py, cites `decide:` and the 12-hex log id (lattice/team/log.py); a reason that starts the same way is not a marker.
+_DECIDE_MARKER = re.compile(r"decide:[0-9a-f]{12}")
+
+
+def _wire_text(value: str) -> str:
+    return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+def owner_pairs(record: object) -> list[tuple[int, str, str]]:
+    """The (index, question, answer) the owner gave on a parked run's record; an oracle's answer, kept or not, is left out."""
+    if (not isinstance(record, dict) or not record.get("answers")
+            or record.get("answeredBy", "owner") != "owner"):
+        return []
+    overridden = record.get("overridden")
+    if overridden is not None and record.get("answeredBy") != "owner":
+        return []
+    # A partial override retains oracle answers that the owner did not change.
+    prior_answers = {item["index"]: _wire_text(item["answer"]) for item in (overridden or {}).get("answers", ())}
+    questions = record["questions"]
+    pairs = []
+    for item in record["answers"]:
+        index, answer = item["index"], _wire_text(item["answer"])
+        if index < len(questions) and answer != prior_answers.get(index):
+            pairs.append((index, _wire_text(questions[index]["q"]), answer))
+    return pairs
+
+
+def decided_whys(record: dict) -> dict[int, str]:
+    """The recorded reason (every cite that is not a decide marker) of each answer decided_pairs returns, by question index."""
+    pairs = decided_pairs(record)
+    if not pairs:
+        return {}
+    made = record if record["answeredBy"] == "oracle" else record["overridden"]
+    cites = {item["index"]: item["cites"] for item in made["evidence"]}
+    return {index: "; ".join(cite for cite in cites[index] if not _DECIDE_MARKER.fullmatch(str(cite))) for index, _, _ in pairs}
+
+
+def decided_pairs(record: object) -> list[tuple[int, str, str]]:
+    """The (index, question, answer) Lattice's own decision gave on a parked run's record and the owner has not replaced."""
+    if not isinstance(record, dict) or not record.get("answers"):
+        return []
+    # An owner's override keeps what the oracle answered, and its evidence, under `overridden`.
+    made = record if record.get("answeredBy") == "oracle" else record.get("overridden")
+    if not made:
+        return []
+    questions = record["questions"]
+    # Only an answer that cites a decide log line is Lattice's own decision; the answer stage's oracle is not quoted.
+    decided = {item["index"] for item in made.get("evidence", []) if any(_DECIDE_MARKER.fullmatch(str(cite)) for cite in item["cites"])}
+    standing = {item["index"]: item["answer"] for item in made["answers"]}
+    return [(item["index"], _wire_text(questions[item["index"]]["q"]), _wire_text(item["answer"]))
+            for item in record["answers"]
+            if item["index"] < len(questions) and item["index"] in decided and item["answer"] == standing.get(item["index"])]
+

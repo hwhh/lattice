@@ -1,0 +1,214 @@
+"""The build stage: a guarded session builds on the profile's branch and hands over a bundle, which the controller checks and
+publishes: to a local folder's clone, or to GitHub, where the controller pushes the branch and opens or updates its PR itself."""
+
+import asyncio
+from dataclasses import dataclass
+from functools import partial
+import json
+from pathlib import Path
+from time import time
+
+from pydantic import ValidationError
+
+from lattice.runner.github import (
+    GithubError, branch_pulls, controller_login, create_pull, link_evidence, open_threads, pull_request, reply_thread, resolve_thread,
+    same_login,
+)
+from lattice.runner.rundir import (
+    PushRefused, PushResult, Run, base_head, branch_tip, clone_path, in_history, prepare_branch, push_branch, refresh_clone, take_bundle,
+)
+from lattice.state.park import HEAD_CONVERGENCE_SECONDS, PublishedPush
+from lattice.worker.oracle import Continuation
+from lattice.worker.ladder import BACKSTOP_CAP, BUILD_INFRA_BLOCK, UNKNOWN, Stall, run_cap_evidence, stalled_send_back
+from lattice.worker.profile import branch_for
+from lattice.worker.routing import provider_of
+from lattice.team import builder_resume, shepherd
+from lattice.team.decide import Decider
+from lattice.worker.scope import Scope
+
+from . import facts
+from .guarded import GuardedStage
+from .prerequisites import Fact, park as park_prerequisites, workflow_refusal
+from .handoff import SentBack, sent_back
+from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Outcome, Park, Retry
+from .prompts import TIER, build_prompt
+from .results import BuildResult, github_failed, owner_park, park, question, summarized
+
+
+def _no_progress(runs: tuple, stall: Stall) -> Park:
+    back = sent_back(runs)
+    blocker = next((item for item in back.findings if item.get("severity") != "P2"), None) if back else None
+    why = ("was sent back to the builder twice for the same reason" if stall.by == "same"
+           else f"reached the failure limit ({BACKSTOP_CAP} failures since the last owner answer)")
+    # The ask comes first: settle cuts a long question, and the cut must only shorten the finding.
+    ask = (f"This change {why} ({stall.previous.signature}, {stall.current.signature}) and made no progress. How should it proceed?"
+           + (f" Latest finding: {blocker['claim']}" if blocker else ""))
+    return Park("run-cap", f"parked:{run_cap_evidence(stall.previous, stall.current)}", question(ask))
+
+
+@dataclass(frozen=True)
+class BuildStage(GuardedStage):
+    stage = "build"
+
+    def _add_dirs(self, run: Run) -> list[Path]:
+        return [run.path / "brief"]
+
+    def _prepare(
+        self, attempt: Attempt, title: str, description: str, scope: Scope, branch: str, back: SentBack | None,
+        threads: list[dict[str, object]],
+    ) -> tuple[Run, str, str, str]:
+        """The run, the base head, the GitHub branch's commit at this fetch ("" when absent: the lease the push is made on) and the prompt."""
+        clone = refresh_clone(self.root, self.controller, self.profile.origin)
+        base = base_head(clone, self.controller, self.profile.base_branch)
+        captured = "" if self.profile.local else branch_tip(self.controller, clone, branch)
+        prior_build = back is not None or any(
+            item.get("stage") in ("build", "merge") and item.get("id") != attempt.claim_id for item in attempt.runs
+        )
+        run = prepare_branch(
+            self.root, self.controller, self.profile.origin, attempt.request_id, branch, base, resume_pushed=prior_build,
+        )
+        brief = json.dumps({"tier": TIER, "title": title, "description": description})
+        brief_path = run.path / "brief/brief.json"
+        brief_path.parent.mkdir(mode=0o700)
+        brief_path.write_text(brief)
+        prompt = build_prompt(
+            protocol=self.protocol, title=title, description=description, scope=scope, brief=brief,
+            brief_path=str(brief_path), branch=branch, base=self.profile.base_branch, base_head=base,
+            install_cmd=self.profile.install_cmd, gate_check=None if self.profile.local else self.profile.gate_check, back=back,
+            threads=threads, context=attempt.context, facts=facts.block(self.controller, [self.profile]),
+        )
+        return run, base, captured, prompt
+
+    async def _pinned(self, back: SentBack | None) -> Outcome | list[dict[str, object]]:
+        """The review threads still waiting on the PR a rebuild is pinned to (see `open_threads`), whoever sent it back: a
+        verify finding a reviewer also left on the PR is fixed in the same commit, and the builder resolves its thread; none
+        for a first build or a local folder. A park when that PR is no longer open (no session is worth starting for it), or
+        a retry when it cannot be read."""
+        if back is None or self.profile.local:
+            return []
+        try:
+            state = (await asyncio.to_thread(pull_request, self.controller, self.profile.github, back.pr)).state  # ty: ignore[invalid-argument-type]
+            if state == "OPEN":
+                return await asyncio.to_thread(open_threads, self.controller, self.profile.github, back.pr)  # ty: ignore[invalid-argument-type]
+        except GithubError as error:
+            return github_failed(error)
+        return owner_park("pr-closed", f"How should it proceed? PR {back.pr} is {state}, not open, so it cannot be rebuilt.")
+
+    def _claim(self, output: str | bytes) -> BuildResult | None:
+        try:
+            return BuildResult.model_validate_json(output)
+        except ValidationError:
+            return None
+
+    async def _bundled(
+        self, run: Run, claim: BuildResult, branch: str, base: str, captured: str, threads: list[dict[str, object]],
+        pinned: int | None, title: str, output: dict, difficulty: str,
+    ) -> Outcome:
+        """The bundle the session wrote is checked against its claim and published, or refused; the thread ids it names must be
+        among the open ones it was shown. The handoff records the `difficulty` the session launched at: its verify never runs below it."""
+        clone, head = clone_path(self.root, self.profile.origin), str(claim.head)
+        if not {action.id for action in claim.threads} <= {thread["id"] for thread in threads}:
+            return Retry("build check failed: threads")
+        if any(action.resolve and thread["shipyard"] for action in claim.threads for thread in threads if thread["id"] == action.id):
+            return Retry("build check failed: threads")  # Shipyard adjudicates its own threads
+        field = await asyncio.to_thread(take_bundle, self.controller, clone, run.path / "brief/change.bundle", branch, head, base)
+        if field is not None:
+            return Retry(f"build check failed: {field}")
+        handoff = {"output": output, "head": head, "base": base, "difficulty": difficulty}
+        if self.profile.local:
+            return Advance("verify", f"built@{head}", handoff)
+        try:
+            published = await self._published(clone, claim, branch, head, captured, pinned, title, output.get("summary") or title, threads)
+        except GithubError as error:
+            return github_failed(error)
+        if not isinstance(published, tuple):
+            return published
+        pr, push = published
+        return Advance("verify", f"built@{head}", {**handoff, "pr": pr, **({"push": push} if push else {})})
+
+    async def _replied(self, claim: BuildResult, threads: list[dict[str, object]], number: int | None, link: bool) -> None:
+        """Post the session's replies on their threads; when `link`, the ones on Shipyard's findings go into the PR's description.
+        Only with no push to follow: that edit is what makes Shipyard reassess the head, and a push does it anyway."""
+        shipyard = {thread["id"] for thread in threads if thread["shipyard"]}
+        links = []
+        for action in claim.threads:
+            if action.reply is not None:
+                url = await asyncio.to_thread(reply_thread, self.controller, action.id, action.reply)
+                links += [url] if action.id in shipyard else []
+        if link and links and number is not None:
+            await asyncio.to_thread(link_evidence, self.controller, self.profile.github, number, links)
+
+    async def _published(
+        self, clone: Path, claim: BuildResult, branch: str, head: str, captured: str, pinned: int | None, title: str, body: str,
+        threads: list[dict[str, object]],
+    ) -> Outcome | tuple[int, PublishedPush | None]:
+        """Post the session's thread replies as the controller (a Shipyard reply's link goes into the PR description), then push the
+        head, leased on the branch's commit when the build started and only on top of it, then open the branch's PR or keep the
+        open one (the one a rebuild is `pinned` to) and resolve the threads the session fixed. Return the PR and any witnessed head transition. An open PR another login made, or
+        one into another base, is never pushed to. Each GitHub call is
+        its own await, so a run the worker fences between two of them makes none of the later ones."""
+        github, base = self.profile.github, self.profile.base_branch
+        if captured and not await asyncio.to_thread(in_history, clone, self.controller, head, captured):
+            return Retry("build check failed: branch diverged")
+        me = await asyncio.to_thread(controller_login, self.controller)
+        pulls = await asyncio.to_thread(branch_pulls, self.controller, github, branch)
+        # The push moves the branch under every open PR from it, so each one must be Lattice's own into the base.
+        foreign = next((pull for pull in pulls if not (same_login(pull.login, me) and pull.base == base)), None)
+        if foreign is not None:
+            return owner_park("pr-identity", f"How should it proceed? The open PR {foreign.number} from {branch} is by {foreign.login} "
+                                             f"into {foreign.base}, not by Lattice's own login {me} into {base}, so Lattice will not push to it.")
+        pull = next((pull for pull in pulls if pinned in (None, pull.number)), None)
+        if pinned is not None and pull is None:
+            return owner_park("pr-closed", f"How should it proceed? PR {pinned} is no longer open from {branch}, so it cannot be rebuilt.")
+        await self._replied(claim, threads, pull.number if pull is not None else None, head == captured)  # before the push, which Shipyard reassesses
+        try:
+            result = await asyncio.to_thread(push_branch, self.controller, clone, branch, head, captured)
+        except PushRefused as error:
+            if workflow_refusal(error.text):
+                return park_prerequisites([Fact("workflow-push", "missing")], self.controller, f"{github} {base}: GitHub refused the push of {branch}: {error}")
+            return Retry(f"GitHub refused the push of {branch}: {error}")
+        if result is PushResult.STALE:
+            return Retry("build check failed: branch moved")
+        push: PublishedPush | None = None
+        if result is PushResult.UPDATED and captured and captured != head:
+            now = int(time())
+            push = {"predecessor": captured, "login": me, "pushedAt": now, "deadline": now + HEAD_CONVERGENCE_SECONDS}
+        number = pull.number if pull is not None else await asyncio.to_thread(create_pull, self.controller, github, base, branch, title, body)
+        for action in claim.threads:
+            if action.resolve:
+                await asyncio.to_thread(resolve_thread, self.controller, action.id)
+        return number, push
+
+    async def run(self, attempt: Attempt) -> Outcome:
+        if (stall := stalled_send_back(attempt.runs, attempt.claim_id)) is not None:
+            return _no_progress(attempt.runs, stall)
+        title, description, scope = attempt.leaf_work()
+        if scope is None:
+            return Retry("the issue has no scope")
+        back = sent_back(attempt.runs)
+        if not isinstance(threads := await self._pinned(back), list):
+            return threads
+        branch = branch_for(self.profile, attempt.job.issue.identifier)
+        run, base, captured, prompt = await asyncio.to_thread(self._prepare, attempt, title, description, scope, branch, back, threads)
+        continuation: Continuation | None = None
+        if not self.profile.local:
+            continuation, prompt = await asyncio.to_thread(builder_resume.launch, self.root, self.controller, attempt, run, branch, prompt)
+        choice = self._choice(attempt, scope.build)
+        converse = partial(self._converse, attempt, run, choice, continuation=continuation)
+        artifact = await shepherd.alongside(Decider(self.root, self.runner), attempt, scope, run, prompt, converse)
+        if (claim := self._claim(artifact.output)) is None:
+            return Retry("malformed build result")
+        if claim.status == "infra-block":
+            said = claim.questions[0].q if claim.questions else ""
+            return Retry(BUILD_INFRA_BLOCK, INFRA_STREAK, said, provider_of(artifact.model) or UNKNOWN)
+        if claim.status == "blocked" and any(item.kind == "blocker" and item.evidence for item in claim.discovered):
+            output = json.loads(artifact.output)
+            said = output.pop("summary", None)
+            return Blocked("blocked", output["discovered"], {"output": summarized(output, said)})
+        if claim.status != "pr-opened":
+            return await self._consulted(attempt, park(claim))
+        output = json.loads(artifact.output)
+        said = output.pop("summary", None)
+        output = summarized(output, said)
+        pinned = back.pr if back is not None else None
+        return await self._bundled(run, claim, branch, base, captured, threads, pinned, title, output, choice.difficulty)

@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+die() { echo "plan-check: $*" >&2; exit 2; }
+
+usage() {
+  cat >&2 <<'EOF'
+usage: plan-check [--edges] <plan.md | ->
+       plan-check --version
+
+Validates the single ```json plan``` block of a plan file. files[] holds literal repo paths: no globs.
+Exit 0: valid. Exit 1: plan defects. Both print {valid, reasons[], warnings[]}.
+Exit 2: usage or parse error (message on stderr).
+--edges prints the sorted "chunk blocker" pairs of a valid plan instead.
+EOF
+  exit 2
+}
+
+IFS= read -r -d '' FENCE <<'EOF' || true
+{ sub(/\r$/, "") }
+/^[ \t]*(```+|~~~+)[ \t]*json[ \t]+plan/ {
+  if (++m == 1) {
+    s = $0; sub(/^[ \t]+/, "", s)
+    mark = substr(s, 1, 1); match(s, /^(```+|~~~+)/); len = RLENGTH
+    open = 1; next
+  }
+}
+open {
+  s = $0; sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); t = s; gsub(mark, "", t)
+  if (s != "" && t == "" && length(s) >= len) open = 0; else print
+}
+END {
+  if (m != 1) bad = (m + 0) " json plan fences, expected exactly 1"
+  else if (open) bad = "unterminated json plan block"
+  if (bad) { print "plan-check: " bad > "/dev/stderr"; exit 2 }
+}
+EOF
+
+IFS= read -r -d '' CHECKS <<'EOF' || true
+def MAX_CHUNKS: 7; def MAX_FILES: 200;
+def MAX_DEPTH: 5; def MAX_CRITERIA: 50; def MAX_EVIDENCE: 100; def MAX_CHALLENGES: 50;
+def str: type == "string" and length > 0;
+def strs: type == "array" and all(.[]; str);
+def objs: type == "array" and all(.[]; type == "object");
+def ok($t):
+  if $t | type == "array" then . as $v | any($t[]; . == $v)
+  elif $t | type == "object" then type == "array" and all(.[]; ok($t.of))
+  elif $t == "string" then str
+  elif $t == "strings" then strs
+  elif $t == "strings+" then strs and length > 0
+  elif $t == "objects" then objs
+  elif $t == "objects+" then objs and length > 0
+  elif $t == "number" then type == "number" and . >= 0
+  elif $t == "boolean" then type == "boolean"
+  else false end;
+def shape($at; $spec):
+  . as $o | $spec | to_entries[]
+  | select(.value as $t | ($o[.key] | ok($t)) | not)
+  | "required: \($at)\(.key) expected \(.value | tojson)";
+def each($k; $spec): .[$k] | to_entries[] | .key as $i | .value | shape("\($k)[\($i)]."; $spec);
+def shapes:
+  [shape(""; {version: "number", slug: "string", tier: ["T1", "T2"], depth: "number", goal: "string",
+      done_when: "strings+", out_of_scope: "strings", repos: "strings+", red_flags: "strings",
+      unknowns: "objects", sources: "objects", challenges: "objects", decisions: "objects",
+      criteria: "objects", chunks: "objects+", critic: "objects"})] as $top
+  | if ($top | length) > 0 then $top else
+    [each("unknowns"; {id: "string", claim: "string", spike: "string"}),
+     each("sources"; {id: "string", ref: "string"}),
+     each("challenges"; {id: "string", claim: "string", evidence: "strings", better_alternative: "string",
+         recommendation: "string", disposition: ["accepted", "rejected", "asked"]}),
+     each("decisions"; {id: "string", question: "string", recommendation: "string"}),
+     each("criteria"; {id: "string", check: "string", fails_at_base: "string", bad_input: "string", runtime: "boolean"}),
+     each("chunks"; {id: "string", title: "string", repo: "string", demo: "string", depends: "strings",
+         files: "strings+", est_loc: "number", size: ["S", "M", "L", "XL"], criteria: "strings+", gate_cmd: "string",
+         risk: {of: ["security", "money", "migration", "concurrency", "public-api"]}}),
+     each("critic"; {round: "number", sev: ["P0", "P1", "P2"], claim: "string", disposition: ["accepted", "rejected", "open"]})]
+  end;
+def sz: if . <= 200 then "S" elif . <= 500 then "M" elif . <= 1000 then "L" else "XL" end;
+def dups($k): .[$k] | group_by(.id)[] | select(length > 1) | "duplicate-id: \($k) \(.[0].id)";
+def wf: ascii_downcase | . == ".github" or . == ".github/workflows" or startswith(".github/workflows/");
+def workflow_test_path: test("^\\.github/workflows/[^/]+\\.ya?ml\\z|^tests/.+");
+def badpath: test("[*?{}:\\\\]|^/|/\\z|//|(^|/)\\.\\.?(/|\\z)|^\\s|\\s\\z");
+def prefixes: ascii_downcase | split("/") | [range(1; length + 1) as $i | .[:$i] | join("/")];
+def over($what; $n; $max): select($n > $max) | "too-large: \($what) has \($n) entries, at most \($max)";
+def caps:
+  [(.chunks[] | .id as $id
+     | over("chunk \($id) files"; .files | length; MAX_FILES),
+       over("chunk \($id) depends"; .depends | length; MAX_CHUNKS),
+       over("chunk \($id) criteria"; .criteria | length; MAX_CRITERIA),
+       (select((.depends | unique | length) != (.depends | length)) | "too-large: chunk \($id) depends on a chunk more than once")),
+   over("criteria"; .criteria | length; MAX_CRITERIA),
+   over("sources"; .sources | length; MAX_EVIDENCE),
+   over("challenges"; .challenges | length; MAX_CHALLENGES),
+   (.challenges[] | over("challenge \(.id) evidence"; .evidence | length; MAX_EVIDENCE))];
+def fail: {valid: false, reasons: ., warnings: []};
+def reasons:
+  . as $p
+  | ($p.chunks | map(.id)) as $cid
+  | ($p.chunks | map(. + {tree: (.files | map(prefixes) | add | map({key: ., value: true}) | from_entries)})) as $c
+  | ($p.sources | map(.id)) as $sid
+  | ($p.criteria | map(.id)) as $crid
+  | (reduce range($cid | length) as $i (
+        $p.chunks | map({key: .id, value: [.depends[] | select(IN($cid[]))]}) | from_entries;
+        . as $a | map_values(. + (map($a[.]) | add // []) | unique))) as $anc
+  | [(select(.version != 1) | "version: \(.version) is not supported, expected 1"),
+     (select(.depth < 1 or .depth > MAX_DEPTH or .depth != (.depth | floor)) | "depth: \(.depth) is outside 1-\(MAX_DEPTH)"),
+     (select(.depth > 1 and (.parent | str | not)) | "depth: parent is required when depth > 1"),
+     ($p.chunks[] | select(.id | test("^[a-z0-9][a-z0-9-]*\\z") | not) | "bad-id: chunk id \(.id | tojson) must match [a-z0-9][a-z0-9-]*"),
+     ($p.chunks[] | .id as $id | .files[] | select(badpath) | "bad-path: \($id) lists \(tojson); files[] holds literal repo-relative paths (no glob, colon, backslash, edge slash or space, ., .. or empty segment)"),
+     (dups("chunks"), dups("criteria"), dups("sources"), dups("challenges"), dups("decisions"), dups("unknowns")),
+     ($p.chunks[] | .id as $id | .depends[] | select(IN($cid[]) | not) | "dangling-dep: \($id) depends on unknown chunk \(.)"),
+     ([$anc | to_entries[] | select(.key as $k | .value | any(. == $k)) | .key]
+       | select(length > 0) | "cycle: dependency loop through \(join(", "))"),
+     ($c[] as $a | $c[] as $b | select($a.id < $b.id and $a.repo == $b.repo)
+       | ([$a.files[] | select($b.tree[ascii_downcase])] + [$b.files[] | select($a.tree[ascii_downcase])] | unique) as $s
+       | select(($s | length) > 0 and ($anc[$a.id] | any(. == $b.id) | not) and ($anc[$b.id] | any(. == $a.id) | not))
+       | "shared-file: \($a.id) and \($b.id) both list \($s | join(", ")) with no dependency path"),
+     ($p.chunks[] | select(any(.files[]; wf) and any(.files[]; wf | not)
+       and (all(.files[]; workflow_test_path) | not))
+       | "workflow-mix: \(.id) lists workflow files together with other paths"),
+     ($p.unknowns[] | .id as $u | .spike as $s | ($p.chunks | map(select(.id == $s))) as $m
+       | (if ($m | length) == 0 then "names no chunk"
+          elif ($m[0].depends | length) > 0 then "has dependencies, so it does not come first" else empty end)
+       | "spike: unknown \($u): chunk \($s) \(.)"),
+     ($p.chunks[] | .id as $id | .criteria[] | select(IN($crid[]) | not) | "dangling-criterion: \($id) cites unknown criterion \(.)"),
+     ($p.criteria[] | select(.id | IN($p.chunks[].criteria[]) | not) | "unused-criterion: \(.id) is used by no chunk"),
+     ($p.chunks[] | select(.repo | IN($p.repos[]) | not) | "unknown-repo: \(.id) uses repo \(.repo) not in repos"),
+     ($p.challenges[] | .id as $id
+       | (select(.evidence | length == 0) | "challenge-evidence: \($id) cites no source"),
+         (.evidence[] | select(IN($sid[]) | not) | "challenge-evidence: \($id) cites unknown source \(.)")),
+     (select((.challenges | length) == 0 and (.challenges_checked | str | not))
+       | "challenges-checked: no challenges listed and challenges_checked is not set"),
+     (($p.challenges + $p.critic)[] | select(.disposition == "rejected" and (.reason | str | not))
+       | "rejection-reason: rejected without a reason: \(.claim)"),
+     ($p.decisions[] | select(.answer | str | not) | "unanswered-decision: \(.id)"),
+     ($p.critic[] | select(.sev != "P2" and .disposition == "open") | "open-must-fix: \(.sev) \(.claim)"),
+     ($p.sources[] | select((.ref | test("^https?://")) and (.fetched | str | not)) | "source-fetched: \(.id) is a URL with no fetched date"),
+     (select(.tier == "T1") | ((select((.chunks | length) != 1) | "t1: a T1 plan has exactly one chunk"),
+                               (select((.repos | length) != 1) | "t1: a T1 plan has exactly one repo"),
+                               (select(.depth > 1) | "t1: a T1 plan never recurses, depth must be 1"),
+                               (select((.red_flags | length) > 0) | "t1: a plan with red flags is T2"))),
+     ($p.chunks[] | select(.size != (.est_loc | sz)) | "size-mismatch: \(.id) has \(.est_loc) LOC, which is \(.est_loc | sz), not \(.size)"),
+     ($p.chunks[] | select($p.depth == MAX_DEPTH and .split == true) | "split-at-cap: \(.id) is split at depth \(MAX_DEPTH), the cap; cut it into leaves"),
+     ($p.chunks[] | select($p.tier == "T2" and (.est_loc | sz) == "XL" and .split != true) | if $p.depth == MAX_DEPTH
+        then "xl-at-cap: \(.id) is XL at depth \(MAX_DEPTH), the cap; this is a programme: stop and ask the user"
+        else "xl-leaf: \(.id) is XL; mark it split and re-plan it" end)];
+def warnings:
+  .tier as $t
+  | [(.chunks[] | select($t != "T2" and .size == "XL") | "xl-outside-t2: \(.id) is XL; consider splitting it"),
+     (.chunks[] | select($t == "T2" and .est_loc < 100) | "small-chunk: \(.id) has under 100 LOC; merge it?")];
+def early:
+  shapes as $s
+  | if ($s | length) > 0 then $s
+    elif (.chunks | length) > MAX_CHUNKS then ["too-many-chunks: \(.chunks | length) chunks, at most \(MAX_CHUNKS)"]
+    else caps end;
+early as $e
+| if ($e | length) > 0 then $e | fail
+  else reasons as $r | {valid: ($r | length == 0), reasons: $r, warnings: warnings} end
+EOF
+
+edges=0
+case "${1:-}" in
+  --version) echo "plan-check 1"; exit 0 ;;
+  --edges) edges=1; shift ;;
+esac
+[ "$#" -eq 1 ] || usage
+[ "$1" = - ] || { [ -f "$1" ] && [ -r "$1" ]; } || die "cannot read $1"
+[ "$1" = - ] || exec < "$1"
+
+plan=$(LC_ALL=C awk "$FENCE") || exit 2
+plan=$(jq -sce 'select(length == 1 and (.[0] | type == "object")) | .[0]' <<<"$plan") \
+  || die "json plan block must hold exactly one JSON object"
+out=$(jq -c "$CHECKS" <<<"$plan") || die "internal error evaluating the plan"
+if ! jq -e .valid >/dev/null <<<"$out"; then echo "$out"; exit 1; fi
+if [ "$edges" = 1 ]; then
+  jq -r '.chunks[] | .id as $c | .depends[] | "\($c) \(.)"' <<<"$plan" | LC_ALL=C sort -u
+else
+  echo "$out"
+fi

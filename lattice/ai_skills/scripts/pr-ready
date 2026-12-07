@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # GraphQL and jq programs are single-quoted on purpose
+set -euo pipefail
+
+SIZE_WARN_LINES=1000
+FILES_API_CAP=3000 # pulls/N/files stops listing here, so a list this long may be truncated
+EVIDENCE_CONTEXT=evidence/verified
+# Bots whose feedback counts, as GraphQL reports their login: these two and, when the verifier is an App, that App (added below).
+# Any other Bot is a stranger's. Same policy as ACTIONS_BOTS and trusted_bots in lattice/runner/github.py.
+ACTIONS_BOTS='["github-actions","github-actions[bot]"]'
+# GitHub's CommentAuthorAssociation enum; any other value means the response is not what we parse.
+ASSOCIATIONS='["OWNER","MEMBER","COLLABORATOR","CONTRIBUTOR","FIRST_TIME_CONTRIBUTOR","FIRST_TIMER","MANNEQUIN","NONE"]'
+
+# `--reviewer none` is for a repo that declares no CI: no reviewer check is required, and every other rule stands. A change to a
+# gate file still exits 3 without the owner's head-bound token.
+# Output: one JSON line {ready, eligible, reasons, codes, rebutted, size, warning, head}.
+# codes[i] = {code, class} describes reasons[i]; class is one of
+#   wait     re-check later (pending checks, mergeStateStatus UNKNOWN/BLOCKED/UNSTABLE, evidence missing/pending,
+#            verdict missing: the verifier posts the verdict comment, so nobody needs to change the PR)
+#   rework   the author must change something (draft, failed check, changes requested, unresolved thread,
+#            mergeStateStatus DIRTY/BEHIND/DRAFT, evidence failure/error)
+#   closed   the PR is closed or merged; stop
+#   unknown  not recognised, so the caller parks (also reviewer-missing, HAS_HOOKS and any unlisted value)
+# code: pr-closed pr-merged pr-draft merge-state-<value> changes-requested check-pending check-failed
+#   reviewer-missing evidence-<state|missing> verdict-missing unresolved-thread
+# BLOCKED is not a reason on its own when a ruleset makes every PR read BLOCKED (restrict-updates): it clears only when
+#   the base branch has an active restrict-updates (`update`) rule, every active rule on it is accounted for (each required
+#   check named and green at the head from the integration it is pinned to, no up-to-date requirement; 0 required approvals with
+#   no code-owner, last-push or thread-resolution requirement; only no-force-push, no-deletion and restrict-updates besides) and
+#   the branch read (contents access; the App has no administration, so not /protection) says protection.enabled is false.
+#   Anything else, a missing field or a failed read of either, stays merge-state-blocked. Who may bypass restrict-updates is
+#   not read here: an account controller that cannot gets a refused merge, which the caller retries.
+# verdict-missing: a success evidence/verified status needs a target_url naming a comment on this PR that
+#   has the line `verdict: verified @ <full head sha>` and was created after the head commit's date.
+#   Only evidence statuses created by the verifier are read (another creator's are ignored); the comment author must be the verifier too: `--verifier <login>`, else the gh user running pr-ready
+#   (`gh api user`, which an App's installation token is refused, so the caller of an App passes its login).
+# Threads (opened by, or answered by, a trusted non-author) and CHANGES_REQUESTED reviews count only from OWNER/MEMBER/COLLABORATOR authors or a trusted bot (GitHub Actions or the verifier);
+#   a null (deleted) author never counts. Reviews are paged, as are the replies of an unresolved thread;
+#   an incomplete list exits 2. Resolved threads are skipped. In a thread only trusted comments and the PR author's count.
+# Fail closed: every error, including any unexpected command failure, exits 2.
+die() {
+  jq -nc --arg error "$*" '{ready: false, error: $error}'
+  echo "pr-ready: $*" >&2
+  exit 2
+}
+trap 'die "command failed at line $LINENO"' ERR
+
+usage() {
+  die "usage: pr-ready <owner/repo#N> --reviewer <check-name>|none [--verifier <login>] [--owner-approved-gate-change <owner/repo#N@40hex>] (exit 0 ready, 1 not ready, 2 error, 3 not eligible)"
+}
+
+ref="" reviewer="" owner_approved="" verifier=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --reviewer) [ $# -ge 2 ] || usage; reviewer=$2; shift 2 ;;
+    --verifier) [ $# -ge 2 ] && [ -z "$verifier" ] && [ -n "$2" ] || usage; verifier=$2; shift 2 ;;
+    --owner-approved-gate-change)
+      [ $# -ge 2 ] && [ -z "$owner_approved" ] && [ -n "$2" ] || usage
+      owner_approved=$2; shift 2 ;;
+    -*) usage ;;
+    *) [ -z "$ref" ] || usage; ref=$1; shift ;;
+  esac
+done
+[ -n "$reviewer" ] || usage
+[[ $ref =~ ^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#([0-9]+)$ ]] || usage
+owner=${BASH_REMATCH[1]} repo=${BASH_REMATCH[2]} number=${BASH_REMATCH[3]}
+if [ -n "$owner_approved" ]; then
+  [[ $owner_approved =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+@[0-9a-fA-F]{40}$ ]] || usage
+fi
+
+PR_QUERY='query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+    state isDraft mergeStateStatus headRefOid baseRefName additions deletions author { login __typename }
+    commits(last: 1) { nodes { commit { committedDate } } }
+  } }
+}'
+REVIEWS_QUERY='query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+    latestOpinionatedReviews(first: 100, after: $endCursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes { state authorAssociation author { login __typename } }
+    }
+  } }
+}'
+THREADS_QUERY='query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+    reviewThreads(first: 100, after: $endCursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id isResolved
+        comments(first: 100) { pageInfo { hasNextPage endCursor } nodes { url authorAssociation author { login __typename } } }
+      }
+    }
+  } }
+}'
+THREAD_COMMENTS_QUERY='query($id: ID!, $endCursor: String) {
+  node(id: $id) { ... on PullRequestReviewThread {
+    comments(first: 100, after: $endCursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes { url authorAssociation author { login __typename } }
+    }
+  } }
+}'
+
+pr=$(gh api graphql -f query="$PR_QUERY" -f owner="$owner" -f repo="$repo" -F number="$number")
+jq -e '.data.repository.pullRequest
+  | (.state | type == "string") and (.isDraft | type == "boolean")
+    and (.mergeStateStatus | type == "string") and (.baseRefName | type == "string") and (.headRefOid | test("^[0-9a-f]{40}$"))
+    and (.additions | type == "number") and (.deletions | type == "number")
+    and (.author.login | type == "string")
+    and (.commits.nodes[0].commit.committedDate | type == "string")' <<<"$pr" >/dev/null ||
+  die "malformed pull request response for $ref"
+sha=$(jq -r '.data.repository.pullRequest.headRefOid' <<<"$pr")
+
+# The token binds execution to the human-approved PR head; it does not prove approval.
+if [ -n "$owner_approved" ] && [ "$owner_approved" != "$ref@$sha" ]; then
+  jq -nc --arg reason "owner-approved gate change does not match $ref@$sha" \
+    '{ready: false, eligible: false, reason: $reason}'
+  exit 3
+fi
+
+# A PR runs its own workflows, so gate edits need explicit approval before readiness evaluation.
+# A rename counts by both paths; CODEOWNERS may sit in any of GitHub's 3 places.
+files=$(gh api --paginate --slurp "repos/$owner/$repo/pulls/$number/files?per_page=100")
+jq -e 'length > 0 and all(.[]; type == "array")' <<<"$files" >/dev/null || die "malformed pull request files response"
+jq -e --argjson cap "$FILES_API_CAP" '[.[][]] | length < $cap' <<<"$files" >/dev/null ||
+  die "pull request lists $FILES_API_CAP or more files: cannot check for gate files"
+gate=$(jq -r '[.[][] | .filename, .previous_filename | select(type == "string")
+  | select(ascii_downcase | test("^(\\.github/(workflows|actions)/|(\\.github/|docs/)?codeowners$)"))]
+  | unique | join(", ")' <<<"$files")
+if [ -n "$gate" ] && [ -z "$owner_approved" ]; then
+  jq -nc --arg reason "gate files changed: $gate" '{ready: false, eligible: false, reason: $reason}'
+  exit 3
+fi
+
+# A null author is a deleted account; otherwise the login must be non-empty and the type a GitHub Actor type.
+ACTOR_VALID='def valid_author: .author == null or ((.author.login | type == "string" and length > 0)
+    and (.author.__typename | IN("User", "Bot", "Mannequin", "Organization", "EnterpriseUserAccount")));
+  '
+
+reviews=$(gh api graphql --paginate --slurp -f query="$REVIEWS_QUERY" -f owner="$owner" -f repo="$repo" -F number="$number")
+jq -e --argjson assoc "$ASSOCIATIONS" "$ACTOR_VALID"'length > 0 and all(.[]; .data.repository.pullRequest.latestOpinionatedReviews
+    | (.pageInfo.hasNextPage | type == "boolean") and (.nodes | type == "array")
+    and all(.nodes[];
+      (.state | IN("PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED"))
+      and (.authorAssociation | IN($assoc[])) and has("author")
+      and valid_author))
+  and (.[-1].data.repository.pullRequest.latestOpinionatedReviews.pageInfo.hasNextPage | not)' \
+  <<<"$reviews" >/dev/null || die "malformed or incomplete reviews response: cannot judge changes requested"
+
+threads=$(gh api graphql --paginate --slurp -f query="$THREADS_QUERY" -f owner="$owner" -f repo="$repo" -F number="$number")
+# Resolved threads never affect readiness: only their resolved flag is checked. Every reply of an unresolved
+# thread must be fetched, because untrusted replies are skipped and a truncated list could hide a trusted one.
+COMMENT_VALID="$ACTOR_VALID"'def valid_comment: (.authorAssociation | IN($assoc[])) and has("author") and valid_author;'
+jq -e --argjson assoc "$ASSOCIATIONS" "$COMMENT_VALID"'
+  length > 0 and all(.[]; .data.repository.pullRequest.reviewThreads
+  | (.pageInfo.hasNextPage | type == "boolean") and (.nodes | type == "array")
+  and all(.nodes[]; (.isResolved | type == "boolean") and (.isResolved or ((.comments.nodes | type == "array" and length > 0)
+    and (.comments.pageInfo.hasNextPage | type == "boolean")
+    and (.id | type == "string" and test("\\A[A-Za-z0-9_=-]+\\z"))
+    and ((.comments.pageInfo.hasNextPage | not)
+      or (.comments.pageInfo.endCursor | type == "string" and test("\\A[A-Za-z0-9+/=_-]+\\z")))
+    and all(.comments.nodes[]; valid_comment)))))
+  and (.[-1].data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage | not)
+  and ([.[].data.repository.pullRequest.reviewThreads.nodes[].id | select(. != null)] | length == (unique | length))' \
+  <<<"$threads" >/dev/null || die "malformed review threads response"
+# The merge below selects a thread by id, so ids must identify one thread: unresolved ids match the node-id
+# allowlist and no id repeats on any page, resolved included. Read them line by line, never word-split.
+while IFS= read -r id; do
+  cursor=$(jq -r --arg id "$id" '.[].data.repository.pullRequest.reviewThreads.nodes[] | select(.id == $id) | .comments.pageInfo.endCursor' <<<"$threads")
+  more=$(gh api graphql --paginate --slurp -f query="$THREAD_COMMENTS_QUERY" -f id="$id" -f endCursor="$cursor") ||
+    die "cannot fetch the replies of review thread $id"
+  jq -e --argjson assoc "$ASSOCIATIONS" "$COMMENT_VALID"'
+    length > 0 and all(.[]; .data.node.comments | (.pageInfo.hasNextPage | type == "boolean")
+      and (.nodes | type == "array") and all(.nodes[]; valid_comment))
+    and (.[-1].data.node.comments.pageInfo.hasNextPage | not)' <<<"$more" >/dev/null ||
+    die "malformed or incomplete replies for review thread $id"
+  # Reply pages can be large: both documents go to jq on stdin, never as arguments.
+  threads=$(printf '%s\n%s\n' "$threads" "$more" | jq -c --arg id "$id" \
+    '. as $t | input as $more | $t | map(.data.repository.pullRequest.reviewThreads.nodes |= map(
+      if .id == $id then .comments.nodes += [$more[].data.node.comments.nodes[]] else . end))')
+done < <(jq -r '[.[].data.repository.pullRequest.reviewThreads.nodes[]
+    | select((.isResolved | not) and .comments.pageInfo.hasNextPage) | .id] | .[]' <<<"$threads")
+
+checks=$(gh api --paginate --slurp "repos/$owner/$repo/commits/$sha/check-runs?per_page=100&filter=latest")
+jq -e 'length > 0 and all(.[]; .check_runs | type == "array")' <<<"$checks" >/dev/null ||
+  die "malformed check-runs response"
+
+statuses=$(gh api --paginate --slurp "repos/$owner/$repo/commits/$sha/statuses?per_page=100")
+jq -e 'length > 0 and all(.[]; type == "array")' <<<"$statuses" >/dev/null ||
+  die "malformed commit statuses response"
+
+# The identity evidence must come from: the caller's `--verifier`, else the gh user (an App's token cannot read it).
+if [ -z "$verifier" ]; then
+  verifier=$(gh api user --jq .login)
+  [ -n "$verifier" ] || die "cannot read the authenticated gh user"
+fi
+
+# The verdict comment the newest evidence status of the verifier links to; null when it links none on this PR or
+# GitHub cannot serve it (the check then fails closed as verdict-missing).
+comment=null
+comment_id=$(jq -r --arg c "$EVIDENCE_CONTEXT" --arg me "$verifier" --arg re "^https://github\\.com/$owner/$repo/pull/$number#issuecomment-(?<id>[0-9]+)$" \
+  '[.[][] | select(.context == $c and .creator.login == $me)][0].target_url // "" | capture($re; "i").id // empty' <<<"$statuses")
+if [ -n "$comment_id" ] && out=$(gh api "repos/$owner/$repo/issues/comments/$comment_id" 2>/dev/null); then
+  comment=$out
+fi
+
+# Only a BLOCKED PR needs the rules read: the active rules of the base branch (null: not read, or not a list of rules, so
+# BLOCKED waits) and whether classic branch protection may exist (it does unless the branch read says protection.enabled is exactly false).
+rules=null protected=true
+if [ "$(jq -r '.data.repository.pullRequest.mergeStateStatus' <<<"$pr")" = BLOCKED ]; then
+  base=$(jq -r '.data.repository.pullRequest.baseRefName' <<<"$pr")
+  if pages=$(gh api --paginate --slurp "repos/$owner/$repo/rules/branches/$(jq -rn --arg b "$base" '$b | @uri')") &&
+    jq -e 'length > 0 and all(.[]; type == "array") and all(.[][]; type == "object")' <<<"$pages" >/dev/null; then
+    rules=$(jq -c 'add' <<<"$pages")
+  fi
+  if branch=$(gh api "repos/$owner/$repo/branches/$(jq -rn --arg b "$base" '$b | @uri')") && jq -e '.protection.enabled == false' <<<"$branch" >/dev/null; then
+    protected=false
+  fi
+fi
+
+# Inputs arrive in order: pull request, review pages, thread pages, check-run pages, status pages (newest first).
+result=$(printf '%s\n' "$pr" "$reviews" "$threads" "$checks" "$statuses" | jq -n -c \
+  --argjson comment "$comment" --arg me "$verifier" --argjson bots "$ACTIONS_BOTS" --argjson rules "$rules" --argjson protected "$protected" --arg issue "/issues/$number" \
+  --arg reviewer "$reviewer" --arg context "$EVIDENCE_CONTEXT" --argjson warn "$SIZE_WARN_LINES" '
+  def item(code; class; msg): {code: code, class: class, reason: msg};
+  def need(ok; code; class; msg): if ok then empty else item(code; class; msg) end;
+  # A required check is green at the head when a completed successful run (from its pinned integration, if it names one)
+  # or, with no integration pinned, the newest status of that context says so.
+  def green($check; $runs; $statuses):
+    any($runs[]; .name == $check.context and .status == "completed" and .conclusion == "success"
+      and (($check.integration_id // null) == null or .app.id == $check.integration_id))
+    or (($check.integration_id // null) == null and ([$statuses[] | select(.context == $check.context)][0].state == "success"));
+  # A rule is accounted for only when each field it is known to need has the one value that is proven met: a missing field is not.
+  def accounted($rule; $runs; $statuses):
+    (($rule.parameters | objects) // {}) as $p
+    | if $rule.type | IN("non_fast_forward", "deletion", "update") then true
+      elif $rule.type == "pull_request" then
+        $p.required_approving_review_count == 0 and $p.require_code_owner_review == false
+          and $p.require_last_push_approval == false and $p.required_review_thread_resolution == false
+          and (($p | has("allowed_merge_methods") | not) or (($p.allowed_merge_methods | type == "array") and all($p.allowed_merge_methods[]; IN("merge", "squash", "rebase")) and any($p.allowed_merge_methods[]; . == "squash")))
+      elif $rule.type == "required_status_checks" then
+        $p.strict_required_status_checks_policy == false and ($p.required_status_checks | type == "array" and length > 0)
+          and all($p.required_status_checks[]; type == "object" and (.context | type == "string" and length > 0)
+            and (.integration_id | . == null or (type == "number" and . > 0 and . == floor)) and green(.; $runs; $statuses))
+      else false end;
+  ($reviewer != "none") as $required
+  | input.data.repository.pullRequest as $pr
+  | [input[].data.repository.pullRequest.latestOpinionatedReviews.nodes[]] as $reviews
+  | # A stranger can comment on a public PR: only maintainers and trusted bots count. A null author never does.
+    # A Bot counts only by its login: GitHub Actions, or, when the verifier is an App (`x[bot]`, as the GraphQL viewer spells it), `x[bot]`
+    # and the bare `x` that comments report; a user verifier counts only as that exact User, so an App of the same slug is a stranger.
+    # Same policy as _trusted in lattice/runner/github.py.
+    ($me | endswith("[bot]")) as $app
+    | ($me | sub("\\[bot\\]$"; "")) as $bare
+    | ($bots + (if $app then [$bare, $me] else [] end)) as $trusted_bots
+    | def trusted_actor:
+      .author != null and (if .author.__typename == "Bot" then .author.login | IN($trusted_bots[])
+        elif $app then .authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")
+        else (.author.__typename == "User" and .author.login == $me)
+          or (.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")) end);
+    # In a thread, the PR author also counts; strangers replying cannot change the thread state.
+    # The PR author is the same login and the same actor type: a Bot may share a bare login with a User.
+    def is_author: .author != null and .author.login == $pr.author.login and .author.__typename == $pr.author.__typename;
+    def trusted_comment: trusted_actor or is_author;
+    def counted_url: [.comments.nodes[] | select(trusted_comment)] | last | .url // "(no url)";
+    # A thread the PR author opened is their own note, not an answer to feedback.
+    def rebutted:
+      (.comments.nodes[0] | is_author | not)
+      and ([.comments.nodes[] | select(trusted_comment)] | last | is_author);
+  [input[].data.repository.pullRequest.reviewThreads.nodes[]
+    | select((.isResolved | not)
+        and ((.comments.nodes[0] | trusted_actor)
+          or any(.comments.nodes[]; trusted_actor and (is_author | not))))] as $unresolved
+  | # filter=latest makes GitHub drop runs superseded by a re-run; every run it returns must pass.
+    [input[].check_runs[]] as $runs
+  | input as $status_pages
+  | [$status_pages[][] | select(.context == $context and .creator.login == $me)][0] as $evidence
+  | ($pr.commits.nodes[0].commit.committedDate) as $committed
+  | (if $comment == null then "no linked comment on this PR"
+     elif ($comment.issue_url | endswith($issue) | not) then "linked comment is on another issue"
+     elif $comment.user.login != $me then
+       "comment author is not the verifier \($me)"
+     elif ($comment.body | test("(^|\\n)verdict: verified @ \($pr.headRefOid)[ \\t\\r]*(\\n|$)") | not) then
+       "linked comment has no verdict line for the head"
+     elif ($comment.created_at | fromdateiso8601) <= ($committed | fromdateiso8601) then
+       "linked comment is not newer than the head commit"
+     else null end) as $verdict_gap
+  | [ (if $pr.state == "OPEN" then empty
+       else item("pr-\($pr.state | ascii_downcase)"; if $pr.state | IN("CLOSED", "MERGED") then "closed" else "unknown" end;
+         "PR is \($pr.state | ascii_downcase), not open") end),
+      need($pr.isDraft | not; "pr-draft"; "rework"; "PR is a draft"),
+      (if $pr.mergeStateStatus == "CLEAN"
+          or ($pr.mergeStateStatus == "BLOCKED" and ($protected | not) and ($rules | type == "array")
+              and any($rules[]; .type == "update") and all($rules[]; accounted(.; $runs; [$status_pages[][]]))) then empty
+       else item("merge-state-\($pr.mergeStateStatus | ascii_downcase)";
+         (if $pr.mergeStateStatus | IN("UNKNOWN", "BLOCKED", "UNSTABLE") then "wait"
+          elif $pr.mergeStateStatus | IN("DIRTY", "BEHIND", "DRAFT") then "rework" else "unknown" end);
+         "mergeStateStatus is \($pr.mergeStateStatus), not CLEAN") end),
+      ($reviews[] | select(.state == "CHANGES_REQUESTED" and trusted_actor)
+        | item("changes-requested"; "rework"; "changes requested by \(.author.login)")),
+      ($runs[]
+        | (if $required and .name == $reviewer then ["success"] else ["success", "neutral", "skipped"] end) as $ok
+        | if .status != "completed" then
+            item("check-pending"; if .status | IN("queued", "in_progress", "waiting", "requested", "pending") then "wait" else "unknown" end;
+              "check-run \(.name) is \(.status)")
+          elif (.conclusion | IN($ok[]) | not) then
+            item("check-failed";
+              if .conclusion | IN("failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale") then "rework" else "unknown" end;
+              "check-run \(.name) \(.conclusion)")
+          else empty end),
+      need(($required | not) or any($runs[]; .name == $reviewer); "reviewer-missing"; "unknown";
+        "reviewer check \($reviewer) missing on head"),
+      (if $evidence.state == "success" then empty
+       else item("evidence-\($evidence.state // "missing")";
+         (if ($evidence.state // "missing") | IN("missing", "pending") then "wait"
+          elif $evidence.state | IN("failure", "error") then "rework" else "unknown" end);
+         "\($context) is \($evidence.state // "missing") on head") end),
+      (if $evidence.state == "success" and $verdict_gap != null
+       then item("verdict-missing"; "wait"; "\($context) has no verdict for the head: \($verdict_gap)") else empty end),
+      ($unresolved[] | select(rebutted | not)
+        | item("unresolved-thread"; "rework"; "unresolved review thread \(counted_url)"))
+    ] as $items
+  | ($items | map(.reason)) as $reasons
+  | ($pr.additions + $pr.deletions) as $changed
+  | {ready: (($reasons | length) == 0),
+     eligible: true,
+     reasons: $reasons,
+     codes: ($items | map({code, class})),
+     rebutted: [$unresolved[] | select(rebutted) | counted_url],
+     size: {additions: $pr.additions, deletions: $pr.deletions},
+     warning: (if $changed > $warn then "\($changed) changed lines, over \($warn)" else null end),
+     head: $pr.headRefOid}')
+
+printf '%s\n' "$result"
+exit "$(jq -r 'if (.reasons | length) > 0 then 1 else 0 end' <<<"$result")"
