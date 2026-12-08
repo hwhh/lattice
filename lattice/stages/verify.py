@@ -28,7 +28,7 @@ from lattice.worker.profile import RepoProfile, branch_for
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope
 
-from .anchors import bounded_drops, plain, with_drops
+from .anchors import MAX_ANCHORS, bounded_drops, plain, refusal, with_drops
 from . import facts
 from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
 from .guarded import GuardedStage
@@ -67,16 +67,16 @@ def _promoted(claim: VerifyResult, output: dict) -> tuple[VerifyResult, dict]:
     return claim.model_copy(update={"verdict": "verified", "findings": []}), {**output, "verdict": "verified"}
 
 
-def _entries(identifier: str, subject: str, criteria: Sequence[Mapping[str, str]], claim: VerifyResult) -> list[dict[str, Any]]:
+def _entries(identifier: str, subject: str, criteria: Sequence[Mapping[str, str]], claim: VerifyResult, lines_of: Callable[[str], int | None]) -> list[dict[str, Any]]:
     """What a verified pull request (`subject`, "PR #n", or "the change" for a local folder's) leaves for the blocks that stand on it: a follow-up
-    as a finding, a P2 note of a promoted rework (`claim` as the session returned it) as a finding evidenced by the lines it cites (none
-    cited, none left), and each criterion whose rows name a command as an interface. The store refuses an entry it finds unevidenced."""
+    as a finding, a P2 note of a promoted rework (`claim` as the session returned it) as a finding evidenced by the lines it cites, kept only when they check
+    in the files at the reviewed head by `lines_of` (none cited, none left), and each criterion whose rows name a command as an interface. The store refuses an entry it finds unevidenced."""
     entries = [{"kind": "finding", "scope": "issue", "evidence": item.evidence,
                 "text": cut(f"{identifier}: {item.title}. Done when: {item.done_when}", 2000)}
                for item in claim.discovered if item.kind == "follow-up"]
     entries += [{"kind": "finding", "scope": "issue", "text": cut(f"{identifier} {subject}: {item.claim}", 2000),
-                 "evidence": [{"kind": "file", "path": cited.path, "line": cited.line, "observation": cut(item.evidence, 1000)} for cited in item.lines[:4]]}
-                for item in claim.findings if item.lines]
+                 "evidence": [{"kind": "file", "path": cited.path, "line": cited.line, "observation": cut(item.evidence, 1000)} for cited in item.lines[:MAX_ANCHORS]]}
+                for item in claim.findings if refusal([], item.lines[:MAX_ANCHORS], [], lines_of) is None]
     for criterion in criteria:
         rows = [row for row in claim.evidence if row.criterion == criterion["id"] and row.command][:4]
         if not rows:
@@ -568,4 +568,6 @@ class VerifyStage(GuardedStage):
             result["hostedReview"] = {"digest": receipt.digest, "submitted_at": receipt.submitted_at}
         result = _with_done_when(result, criteria(scope))
         subject = "the change" if number is None else f"PR #{number}"
-        return Advance("merge", f"verified@{head}", result, entries=_entries(attempt.job.issue.identifier, subject, criteria(scope), claim))
+        lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
+        entries = await asyncio.to_thread(_entries, attempt.job.issue.identifier, subject, criteria(scope), claim, lines_of)
+        return Advance("merge", f"verified@{head}", result, entries=entries)

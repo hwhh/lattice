@@ -334,7 +334,7 @@ def prove_p2_only(scratch):
     """A rework of P2 notes alone, with the proof of a verified result, settles verify to merge in its own session: the stored output
     says verified, keeps the notes, and the note is left as a context finding. Without that proof (a red gate, no evidence rows) it
     retries naming what is unproven, and no build, merge or verified verdict follows."""
-    world, root = case(scratch, "p2-only", [built(3), p2_only()], scoped=TWO)
+    world, root = case(scratch, "p2-only", [built(2), p2_only()], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "p2-only")
     require(result.stdout == printed(root, "advance plan", "advance build", "advance verify", "park merge"), f"p2-only: the worker printed {result.stdout!r}")
@@ -345,6 +345,13 @@ def prove_p2_only(scratch):
     require(query(root, "SELECT count(*) FROM context_entries WHERE kind = 'finding' AND text LIKE '%a nicety'") == [(1,)], "p2-only: the note left no finding entry")
     require(Path(f"{world.claude}.taken").read_text() == "3", "p2-only: a second verify session was taken")
     root.require_clean("p2-only")
+    world, root = case(scratch, "p2-past-end", [built(2), p2_only(lines=(("calc.py", 99),))], scoped=TWO)
+    require_exit(root.worker(), 0, "p2-past-end")
+    stage_, then, held = completed(root)[-1]
+    require((stage_, then) == ("verify", "merge") and held["output"]["verdict"] == "verified" and [item["claim"] for item in held["output"]["findings"]] == ["a nicety"],
+            f"p2-past-end: the verify settled as {stage_} {then} {held}")
+    require(query(root, "SELECT count(*) FROM context_entries WHERE kind = 'finding' AND text LIKE '%a nicety'") == [(0,)], "p2-past-end: a note citing a line past the end left a finding entry")
+    root.require_clean("p2-past-end")
     retried(scratch, "p2-red-gate", p2_only(gate=1), "verify result not proven: gate")
     retried(scratch, "p2-no-evidence", p2_only(evidence=()), "verify result not proven: evidence criteria")
     print("PASS a rework whose only finding is a P2 note, with a row per criterion and a green gate, settles verify to merge as verified in "
