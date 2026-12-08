@@ -63,7 +63,7 @@ The Code Rules are the skill [`code-rules`](../lattice/ai_skills/skills/code-rul
 
 Read these; do not ask.
 
-- **Insights** (vitals, deliveries, reworks): none yet. The Python API has no `/api/insights`.
+- **Insights** (vitals, deliveries, reworks): `GET /api/insights` (`lattice/api/insights.py`, built in `lattice/state/insights.py`): deliveries, reworks and the time ledger over a window.
 - **The database**: the worker's `$ROOT/db/lattice.sqlite` (read only): `claims` (one row per stage
   run: `stage`, `state`, `outcome`, `next_stage`, `end_reason`, `result`, and, later, `kind` and
   `code`), `run_spans` (phases, sessions, tokens), `outbox` (the event ledger: `job.claimed`,
