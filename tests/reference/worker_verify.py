@@ -208,7 +208,7 @@ def prove_reworked(scratch):
           "session launched at the high row (claude-opus-5-5, high) when the scope rated the verify low")
 
 
-UNBLOCKED = "verify rework findings: no admitted blocking finding"  # unevidenced or P2-only alike: no admitted blocking finding
+UNBLOCKED = "verify rework findings: no admitted blocking finding"  # a P0/P1 finding the controller dropped for its anchors
 NOTE = '  # café "naïve" ✓'
 # Each fails one anchor: a path missing at the head, a line past its end, a quote not in the diff, no anchor, a path outside the repository,
 # a quote shorter than 12 characters.
@@ -257,7 +257,7 @@ def prove_evidenced(scratch):
 
 def prove_unevidenced(scratch):
     """A rework none of whose P0/P1 findings has an anchor that checks never reaches build: it retries with the fixed reason and
-    the drops stay readable from the settled claim; the third such retry parks at the run cap with no build or merge after it."""
+    the drops stay readable from the settled claim; the second such retry parks at the run cap with no build or merge after it."""
     p2 = finding("a nicety", severity="P2")
     # The verify that passes leaves no room under the queue's cap for the Done when: it still advances, without it.
     full = {**HONEST, "output": near_limit(HONEST["output"], pr=1, head="@HEAD")}
@@ -275,17 +275,19 @@ def prove_unevidenced(scratch):
     require([run[:2] for run in completed(root)].count(("build", "verify")) == 1 and query(root, "SELECT count(*) FROM claims WHERE stage = 'build'") == [(1,)],
             "unevidenced: a build ran after the unevidenced rework")
     root.require_clean("unevidenced")
-    # P2 findings never block, so a rework of nothing else retries; it and an unevidenced rework are one failure, so the second parks,
-    # and no build or merge follows.
-    only = reworked_by(p2)
-    world, root = case(scratch, "unevidenced-cap", [built(3), only, reworked_by(*BAD), HONEST], scoped=TWO)
+    # A P0/P1 finding of 40 anchors whose first four do not check (a quote not in the diff, a path outside the repository, a line past the
+    # end) is dropped naming the failed anchor, not for its count; the drop is one failure to the run cap, so the second parks and no build or merge follows.
+    huge = finding("c-forty", quotes=["return x * 7 is nowhere in the diff"], lines=[("../../etc/passwd", 1), ("calc.py", 99), *[("calc.py", 1)] * 37])
+    world, root = case(scratch, "unevidenced-cap", [built(3), reworked_by(huge), reworked_by(huge), HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "unevidenced-cap")
     require(result.stdout == printed(root, "advance plan", "advance build", "retry verify", "park verify"),
             f"unevidenced-cap: the worker printed {result.stdout!r}")
     retries = settled_retries(root)
     require([reason for reason, _ in retries] == [UNBLOCKED] and root.claims()[-1][:3] == ("released", "owner", "run-cap"), f"unevidenced-cap: claims {root.claims()}")
-    require(retries[0][1] == {"dropped": []}, f"unevidenced-cap: the P2-only retry holds {retries[0][1]}")
+    require_dropped(retries[0][1], ["c-forty"], "unevidenced-cap")
+    require("is not in the text it cites" in retries[0][1]["dropped"][0]["reason"] and "more than" not in retries[0][1]["dropped"][0]["reason"],
+            f"unevidenced-cap: the drop names {retries[0][1]['dropped']}, not the failed first anchor")
     require(query(root, "SELECT count(*) FROM claims WHERE stage IN ('build', 'merge')") == [(1,)] and Path(f"{world.claude}.taken").read_text() == "4",
             "unevidenced-cap: a build or merge ran after the first build, or a third verify started")
     root.require_clean("unevidenced-cap")
@@ -299,9 +301,55 @@ def prove_unevidenced(scratch):
     require(query(root, "SELECT count(*) FROM claims WHERE stage = 'build'") == [(1,)], "unevidenced-bool: a build ran after the boolean line")
     root.require_clean("unevidenced-bool")
     print("PASS a rework with no finding whose path whose path, line or quote checks (a path missing at the head, a line past the end, a quote "
-          "not in the diff, none, a path outside the repository, a short quote) or only a P2 retries with the fixed reason and the "
-          "drops in the settled claim's result, runs no build, and the second such retry parks at the run cap; a verify that then passes "
+          "not in the diff, none, a path outside the repository, a short quote), also one of 40 anchors whose first four fail, retries with the "
+          "fixed reason and the drops in the settled claim's result, runs no build, and the second such retry parks at the run cap; a verify that then passes "
           "with no room under the queue's cap for the Done when advances without one")
+
+
+def prove_anchor_cap(scratch):
+    """A P0/P1 finding with more than four anchors is judged on its first four (quotes, then lines): with those checking it goes to
+    build admitted holding only them and nothing dropped, though its fifth and sixth anchors would not check."""
+    six = finding("c-six", quotes=['return x * 3 # café "naïve" ✓', "def double(x):"], lines=[("calc.py", 1), ("calc.py", 2), ("calc.py", 99), ("nope.py", 1)])
+    world, root = case(scratch, "anchor-cap", [built(3, note=NOTE), reworked_by(six), built(2), HONEST], scoped=TWO)
+    result = root.worker()
+    require_exit(result, 0, "anchor-cap")
+    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "park merge")
+    require(result.stdout == printed(root, *ticks), f"anchor-cap: the worker printed {result.stdout!r}")
+    sent = completed(root)[2][2]
+    (admitted,) = sent["output"]["findings"]
+    require(admitted["claim"] == "c-six" and admitted["quotes"] == six["quotes"] and admitted["lines"] == six["lines"][:2] and sent["dropped"] == [],
+            f"anchor-cap: the build was sent {sent}")
+    root.require_clean("anchor-cap")
+    print("PASS a P0/P1 finding of six anchors whose first four check (quotes of the diff, then lines at the head) goes to build admitted "
+          "holding only those four, with nothing dropped")
+
+
+def p2_only(gate=0, evidence=PROOF, lines=(("calc.py", 1),)):
+    """A rework whose one finding is a P2 note: the session's own gate exit and evidence rows."""
+    output = report("rework", evidence, [finding("a nicety", severity="P2", lines=lines)])
+    return {"commands": [DOUBLES, IMPORTS], "output": {**output, "gate": {**output["gate"], "exit": gate}}}
+
+
+def prove_p2_only(scratch):
+    """A rework of P2 notes alone, with the proof of a verified result, settles verify to merge in its own session: the stored output
+    says verified, keeps the notes, and the note is left as a context finding. Without that proof (a red gate, no evidence rows) it
+    retries naming what is unproven, and no build, merge or verified verdict follows."""
+    world, root = case(scratch, "p2-only", [built(3), p2_only()], scoped=TWO)
+    result = root.worker()
+    require_exit(result, 0, "p2-only")
+    require(result.stdout == printed(root, "advance plan", "advance build", "advance verify", "park merge"), f"p2-only: the worker printed {result.stdout!r}")
+    stage_, then, held = completed(root)[-1]
+    require((stage_, then) == ("verify", "merge") and held["output"]["verdict"] == "verified" and [item["claim"] for item in held["output"]["findings"]] == ["a nicety"],
+            f"p2-only: the verify settled as {stage_} {then} {held}")
+    require(query(root, f"SELECT count(*) FROM claims WHERE end_reason = 'verified@{held['head']}'") == [(1,)], "p2-only: the verify reason is not verified@<head>")
+    require(query(root, "SELECT count(*) FROM context_entries WHERE kind = 'finding' AND text LIKE '%a nicety'") == [(1,)], "p2-only: the note left no finding entry")
+    require(Path(f"{world.claude}.taken").read_text() == "3", "p2-only: a second verify session was taken")
+    root.require_clean("p2-only")
+    retried(scratch, "p2-red-gate", p2_only(gate=1), "verify result not proven: gate")
+    retried(scratch, "p2-no-evidence", p2_only(evidence=()), "verify result not proven: evidence criteria")
+    print("PASS a rework whose only finding is a P2 note, with a row per criterion and a green gate, settles verify to merge as verified in "
+          "its own session, keeps the note in the stored output and leaves it as a context finding; with a red gate or no evidence rows it "
+          "retries as not proven, with no build or merge")
 
 
 def live_case(scratch, name, rework, again=None):
@@ -524,7 +572,7 @@ def launched(world, number):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_reworked, prove_evidenced, prove_unevidenced, prove_evidence_given, prove_live_anchors, prove_scrubbed_findings, prove_hidden_edits):
+    for prove in (prove_reworked, prove_evidenced, prove_unevidenced, prove_anchor_cap, prove_p2_only, prove_evidence_given, prove_live_anchors, prove_scrubbed_findings, prove_hidden_edits):
         prove(scratch)
 
 
