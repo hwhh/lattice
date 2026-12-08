@@ -286,5 +286,23 @@
     "rule": "self-hosted",
     "sha256": "ba65d68b1b49c92aed16ac78bedf83b4b4654bad05617818d718f524d3ed8735",
     "reason": "synthetic workflow fixture proving the policy rejects self-hosted runners (from the hosted-CI cutover)"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "email",
+    "sha256": "d5d74d88ff0658fe3c5ac69f7a9562f8492b72fb4d00a7c420188f8e16f84a12",
+    "reason": "fixture: GitHub's public web-merge committer address, used to prove where the gate accepts and rejects it"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "email",
+    "sha256": "572efe2d8422d9d474d109c2e5474fe93e936e76b5540b090b12f344e40d85a9",
+    "reason": "fixture: GitHub's public web-merge committer address, used to prove where the gate accepts and rejects it"
+  },
+  {
+    "path": "tests/reference/publish_gate.py",
+    "rule": "email",
+    "sha256": "c27ff4cc23ef7eedefae418da2f9831840648bada49eaba1c63f0b6e197e5ae3",
+    "reason": "fixture: GitHub's public web-merge committer address, used to prove where the gate accepts and rejects it"
   }
 ]
