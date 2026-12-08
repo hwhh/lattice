@@ -413,6 +413,24 @@ def check_short_term(root):
     require(done.returncode == 1 and finding(done, "term", "[term].txt"), f"a 2-character term is replaced by [term]: {done.stdout}")
 
 
+def check_web_merge_committer(root):
+    """A merge made on GitHub's site has this one committer: only its identity and email findings are waived, and only there."""
+    web = "GitHub <noreply@github.com>"
+    cases = [("merged", IDENT, f"{web} 1 +0000", None, None), ("as-author", f"{web} 1 +0000", IDENT, None, "identity"),
+             ("other-name", IDENT, "Dev <noreply@github.com> 1 +0000", None, "identity"),
+             ("term-in-header", IDENT, f"{web} 1234567890 +0000", "1234567890", "term")]
+    for name, author, committer, term, rule in cases:
+        repo = fixture(root, name, {"a.txt": "fine\n"})
+        tree, head = git(repo, "rev-parse", "HEAD^{tree}"), git(repo, "rev-parse", "HEAD")
+        new = put(repo, "commit", f"tree {tree}\nparent {head}\nauthor {author}\ncommitter {committer}\n\nx\n".encode())
+        git(repo, "update-ref", "refs/heads/main", new)
+        done = gate(root, repo, **({"terms": term, "secrets": [term]} if term else {}))
+        require(done.returncode == (1 if rule else 0) and (rule is None or finding(done, rule, "")),
+                f"web-merge committer case {name} must report {rule}: {done.stdout}{done.stderr}")
+    done = gate(root, fixture(root, "in-text", {"a.txt": "mail noreply@github.com-ops\n"}))
+    require(done.returncode == 1 and finding(done, "email", "a.txt:1"), f"the address in a file must stay a finding: {done.stdout}{done.stderr}")
+
+
 def main():
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -420,11 +438,11 @@ def main():
                       check_unreachable_objects, check_nested_tag, check_shallow, check_root_parent, check_label_redaction, check_git_env,
                       check_path_spanning_terms, check_self_hosted_forms, check_history_not_allowlistable,
                       check_grafts, check_header_text, check_ref_bytes, check_detached_head, check_path_bytes, check_encodings, check_corrupt_tree,
-                      check_error_text, check_email_speed, check_short_term):
+                      check_error_text, check_email_speed, check_short_term, check_web_merge_committer):
             case = root / check.__name__
             case.mkdir()
             check(case)
-    print("PASS publish gate: clean, 14 finding kinds, 7 exit-2 inputs, allowlist digests, history expectations, tag-only objects, shallow repos, label redaction, git env isolation, path-spanning terms, self-hosted forms, un-allowlistable history, grafts, header text, ref bytes, detached HEAD, strict path bytes, encodings, corrupt trees, fixed error text, linear email matching, short terms; no private value printed")
+    print("PASS publish gate: clean, 14 finding kinds, 7 exit-2 inputs, allowlist digests, history expectations, tag-only objects, shallow repos, label redaction, git env isolation, path-spanning terms, self-hosted forms, un-allowlistable history, grafts, header text, ref bytes, detached HEAD, strict path bytes, encodings, corrupt trees, fixed error text, linear email matching, short terms, the web-merge committer; no private value printed")
 
 
 main()

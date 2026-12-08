@@ -24,6 +24,8 @@ from typing import Iterable, NamedTuple, NoReturn
 MAX_BLOB = 1 << 20
 NOREPLY = "@users.noreply.github.com"
 ALLOWED_EMAILS = {"noreply@anthropic.com"}  # the co-author trailer
+# The one committer GitHub writes on a merge made on its site. Only its identity and email findings are waived.
+WEB_COMMITTER = re.compile(r"committer GitHub <noreply@github\.com> \d+ [+-]\d{4}")
 FIXTURE_DOMAIN = re.compile(r"(?:^|\.)(?:example\.(?:com|org|net)|test|example|invalid|localhost)$")
 # The lookbehind lets a match start only at the head of a local-part run, so scanning a long line stays linear.
 EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+@(?:(?:[A-Za-z0-9-]{1,63}\.){1,10}[A-Za-z]{2,63}|localhost\b)")
@@ -197,14 +199,16 @@ def scan_blob(data: bytes, term_re: re.Pattern[str]) -> list[Finding]:
 def scan_message_object(sha: str, data: bytes, term_re: re.Pattern[str]) -> list[Finding]:
     """A commit or annotated tag: every header line (continuations included) and the message get the text rules."""
     head, _, message = strict(data, f"object {sha[:12]}").partition("\n\n")
+    headers = head.split("\n")
+    web = {number for number, line in enumerate(headers) if WEB_COMMITTER.fullmatch(line)}
     found = scan_lines(sha, message.split("\n"), term_re)
-    found += scan_lines(sha, head.split("\n"), term_re, first=0)
-    for line in head.split("\n"):
+    found += [f for f in scan_lines(sha, headers, term_re, first=0) if f.rule != "email" or f.line not in web]
+    for number, line in enumerate(headers):
         if line.startswith("encoding ") and line[9:].strip().lower() not in ("utf-8", "utf8"):
             raise Fatal(f"object {sha[:12]} is not UTF-8 encoded")
         line = line.removeprefix(" ")  # a mergetag header embeds the signed tag's own headers as continuation lines
         who = IDENTITY.fullmatch(line)
-        if not line.startswith(("author ", "committer ", "tagger ")):
+        if number in web or not line.startswith(("author ", "committer ", "tagger ")):
             continue
         if who is None:
             found.append(Finding("identity", sha, 0, "unparseable", sha256(line)))
