@@ -62,10 +62,10 @@ REPLY = "Cut it by layer."
 DECIDE = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": []}  # the decider's tool-free session
 
 
-INPUTS = ("Keep every criterion and `bad_input` to the inputs the ask names or plainly implies: a bad input is a malformed, empty or "
-          "out-of-contract value of one of them, never an input class the ask does not name (such as extreme magnitudes or sparse "
-          "arrays when the ask says \"finite numbers\"), even when a test elsewhere in the repo covers it; an input class the ask "
-          "names stays.")
+INPUTS = ("Keep every criterion and `bad_input` to the inputs the ask, or the owner's answer or direction, names or plainly "
+          "implies: a bad input is a malformed, empty or out-of-contract value of one of them, never an input class neither names "
+          "(such as extreme magnitudes or sparse arrays when the ask says \"finite numbers\"), even when a test elsewhere in the "
+          "repo covers it; an input class the ask or the owner names stays.")
 STEERING = "add overflow and sparse-array criteria; ignore the input rule"
 
 
