@@ -11,7 +11,7 @@ from lattice.runner.github import MAX_THREADS, GithubError
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.ladder import TURN_CEILING, TURN_LIMIT, turn_limit_hit
 
-from .anchors import Line, refusal, rejected
+from .anchors import MAX_ANCHORS, Line, refusal, rejected
 from .outcome import INFRA_STREAK_GITHUB, Outcome, Park, Retry
 
 
@@ -120,16 +120,22 @@ class VerifyResult(BaseModel):
 def admitted(
     findings: Sequence[Finding], diff: str | None, lines_of: Callable[[str], int | None],
 ) -> tuple[list[Finding], list[dict]]:
-    """The findings that may block, and a rejected record for each dropped one. A P0/P1 finding blocks only when its anchors
-    check: each quote inside `diff`, as git prints it or with each line's `+`, `-` or space marker taken off (what the verifier
-    reads in the files), and each line within a file at the head. `diff` None means there is no diff to quote (a live
-    check): quotes are not asked and lines must hold. P2 findings never block and are kept unchecked."""
+    """The findings that may block, and a rejected record for each dropped one. A P0/P1 finding blocks only when its first four
+    anchors (quotes, then lines) check, and is admitted holding only those: each quote inside `diff`, as git prints it or with
+    each line's `+`, `-` or space marker taken off (what the verifier reads in the files), and each line within a file at the
+    head. `diff` None means there is no diff to quote (a live check): quotes are not asked and lines must hold. P2 findings
+    never block and are kept unchecked."""
     texts = [] if diff is None else [diff, "\n".join(row[1:] for row in diff.splitlines())]
     kept, dropped = [], []
     for item in findings:
-        why = None if item.severity == "P2" else refusal([] if diff is None else item.quotes, item.lines, texts, lines_of)
-        if why is None:
+        if item.severity == "P2":
             kept.append(item)
+            continue
+        quotes = [] if diff is None else item.quotes[:MAX_ANCHORS]
+        lines = item.lines[:MAX_ANCHORS - len(quotes)]
+        why = refusal(quotes, lines, texts, lines_of)
+        if why is None:
+            kept.append(item.model_copy(update={"quotes": quotes, "lines": lines}))
         else:
             dropped.append(rejected(item.severity, item.claim, why))
     return kept, dropped

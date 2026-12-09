@@ -28,7 +28,7 @@ from lattice.worker.profile import RepoProfile, branch_for
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope
 
-from .anchors import bounded_drops, plain, with_drops
+from .anchors import MAX_ANCHORS, bounded_drops, plain, refusal, with_drops
 from . import facts
 from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
 from .guarded import GuardedStage
@@ -58,12 +58,25 @@ def _unproven(claim: VerifyResult, head: str, pr: PullRequest | None, ids: Seque
     return next((name for name, ok in checks if not ok), None)
 
 
-def _entries(identifier: str, subject: str, criteria: Sequence[Mapping[str, str]], claim: VerifyResult) -> list[dict[str, Any]]:
-    """What a verified pull request (`subject`, "PR #n", or "the change" for a local folder's) leaves for the blocks that stand on it: a follow-up as a finding, and each criterion
-    whose rows name a command as an interface. The store refuses an entry it finds unevidenced."""
+def _promoted(claim: VerifyResult, output: dict) -> tuple[VerifyResult, dict]:
+    """A rework whose every returned finding is a P2 note is judged, notes set aside, as the verified claim it amounts to (a verifier
+    with only notes has no accepted verdict), and its stored output says verified with the notes kept. Any other claim is as it is,
+    so a rework that returned a P0/P1 finding the controller later drops is not promoted."""
+    if claim.verdict != "rework" or not claim.findings or _blocking(claim.findings):
+        return claim, output
+    return claim.model_copy(update={"verdict": "verified", "findings": []}), {**output, "verdict": "verified"}
+
+
+def _entries(identifier: str, subject: str, criteria: Sequence[Mapping[str, str]], claim: VerifyResult, lines_of: Callable[[str], int | None]) -> list[dict[str, Any]]:
+    """What a verified pull request (`subject`, "PR #n", or "the change" for a local folder's) leaves for the blocks that stand on it: a follow-up
+    as a finding, a P2 note of a promoted rework (`claim` as the session returned it) as a finding evidenced by the lines it cites, kept only when they check
+    in the files at the reviewed head by `lines_of` (none cited, none left), and each criterion whose rows name a command as an interface. The store refuses an entry it finds unevidenced."""
     entries = [{"kind": "finding", "scope": "issue", "evidence": item.evidence,
                 "text": cut(f"{identifier}: {item.title}. Done when: {item.done_when}", 2000)}
                for item in claim.discovered if item.kind == "follow-up"]
+    entries += [{"kind": "finding", "scope": "issue", "text": cut(f"{identifier} {subject}: {item.claim}", 2000),
+                 "evidence": [{"kind": "file", "path": cited.path, "line": cited.line, "observation": cut(item.evidence, 1000)} for cited in item.lines[:MAX_ANCHORS]]}
+                for item in claim.findings if refusal([], item.lines[:MAX_ANCHORS], [], lines_of) is None]
     for criterion in criteria:
         rows = [row for row in claim.evidence if row.criterion == criterion["id"] and row.command][:4]
         if not rows:
@@ -76,8 +89,7 @@ def _entries(identifier: str, subject: str, criteria: Sequence[Mapping[str, str]
     return entries
 
 
-# A rework whose blocking findings the controller dropped and one of P2s alone are one failure to the run cap: no admitted blocker.
-# The record's `dropped` (empty or not) tells them apart.
+# A rework that returned a P0/P1 finding the controller dropped for its anchors has no admitted blocker: one failure to the run cap.
 UNBLOCKED = "verify rework findings: no admitted blocking finding"
 _CI_RED = frozenset({"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"})
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -363,10 +375,12 @@ class VerifyStage(GuardedStage):
         live: str | Mapping[str, Any], lines_of: Callable[[str], int | None],
     ) -> Outcome:
         """The outcome of a live check's session: its failed check parked when a finding cites a line of a file at the head (a
-        live check has no diff to quote), a rework with none retried, an unproven result retried, or done with `live` recorded."""
+        live check has no diff to quote), a rework with none retried, an unproven result retried (a rework of P2 notes alone is
+        judged as verified), or done with `live` recorded."""
         if not isinstance(checked, tuple):
             return checked
         claim, output, said = checked
+        claim, output = _promoted(claim, output)
         if claim.verdict == "rework":
             if not claim.findings:
                 return Retry("verify rework findings: none")
@@ -495,7 +509,8 @@ class VerifyStage(GuardedStage):
 
     async def _rework(self, claim: VerifyResult, ids: Sequence[str], texts: Mapping[str, str], base: str, head: str, result: dict) -> Outcome:
         """A rework goes to build with the findings whose anchors check (quotes in the diff of `base` to `head`, lines of files at
-        `head`) and the dropped ones in `dropped`; with no admitted P0/P1 finding it is a retry, whose fixed reason lets the run cap count it."""
+        `head`) and the dropped ones in `dropped`; with no admitted P0/P1 finding it is a retry, whose fixed reason lets the run cap count it.
+        A rework of P2 notes alone is never sent here: `_promoted` judges it as verified."""
         if not claim.findings or any(item.criterion not in (*ids, "none") for item in claim.findings):
             return Retry("verify rework findings: criterion")
         if not _discoveries_ok(claim):
@@ -534,22 +549,25 @@ class VerifyStage(GuardedStage):
         if not isinstance(checked, tuple):
             return checked
         claim, output, said = checked
+        proof, output = _promoted(claim, output)
         output = summarized(output, said)
         result: dict[str, Any] = {"output": output, "head": head} if number is None else {"output": output, "pr": number, "head": head}
         result["assignment"] = attempt.assignment.id if attempt.assignment is not None else None  # merge binds its approval and evidence to it
         result["design"] = {"engine": ENGINE, "scanned": design.scanned, "skipped": len(design.skipped), "new": len(design.new)}
         ids = [*(row["id"] for row in criteria(scope)), *(["design"] if design.new else [])]
-        if claim.verdict == "rework":
+        if proof.verdict == "rework":
             if claim.head != head:
                 return Retry("verify result not proven: head")
             return await self._rework(claim, ids, {row["id"]: row["text"] for row in criteria(scope)}, base, head, result)
         now = await self._pull(number)
         if published is not None and now is not None and not self._matches_pr(attempt.job.issue.identifier, published, now):
             return owner_park("pr-identity", f"PR {number} no longer matches the published PR for {attempt.job.issue.identifier}. Review the PR.")
-        if (reason := _unproven(claim, head, now, ids)) is not None:
+        if (reason := _unproven(proof, head, now, ids)) is not None:
             return Retry(f"verify result not proven: {reason}")
         if receipt is not None:
             result["hostedReview"] = {"digest": receipt.digest, "submitted_at": receipt.submitted_at}
         result = _with_done_when(result, criteria(scope))
         subject = "the change" if number is None else f"PR #{number}"
-        return Advance("merge", f"verified@{head}", result, entries=_entries(attempt.job.issue.identifier, subject, criteria(scope), claim))
+        lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
+        entries = await asyncio.to_thread(_entries, attempt.job.issue.identifier, subject, criteria(scope), claim, lines_of)
+        return Advance("merge", f"verified@{head}", result, entries=entries)

@@ -31,7 +31,7 @@ from support.project_http import install_wheel
 from support.worker_world import PROFILE, Root, World, amend_member, git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, branch_head
 from worker_scope import query
-from worker_verify import DOUBLES, DROPPED, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, TWO, UNBLOCKED, built, case as verified, completed, finding, report, row, settled_retries
+from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, TWO, built, case as verified, completed, finding, report, row, settled_retries
 
 from lattice.cli import worker as cli_worker
 from lattice.worker.ladder import criteria_signature
@@ -447,24 +447,32 @@ def prove_live_check(scratch):
     require(stages[-2:] == [("verify", "merge"), ("merge", "verify")] and query(root, "SELECT count(*) FROM claims WHERE stage = 'build'") == [(1,)],
             f"live-rework: the failed live check went back to build or counted: {stages}")
     root.require_clean("live-rework")
-    # A live check whose rework holds only a P2 is retried as what it is, the next live check is told why, and the second parks naming it.
-    nicety = report("rework", findings=[finding("a nicety", severity="P2")])
-    world, root = case(scratch, "live-p2", live=nicety)
-    with_live(world, nicety)
+    # A live check whose rework holds only a P2 note, with the proof of a verified result, settles done as verified with the note kept;
+    # without it (a red gate) it is retried as not proven, the next live check is told why, and the second parks naming it.
+    note = [finding("a nicety", severity="P2")]
+    world, root = case(scratch, "live-p2", live=report("rework", LIVE_ROWS, note) | {"gate": {"exit": 0, "tree_clean_before": True, "tree_clean_after": True}})
     result = root.worker()
     require_exit(result, 0, "live-p2")
-    retries = settled_retries(root)
-    require([reason for reason, _ in retries] == [UNBLOCKED] and retries[0][1] == {"dropped": []} and root.claims()[-1][:3] == ("released", "owner", "run-cap"),
-            f"live-p2: retries {retries}, claims {root.claims()}")
-    first, again = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (3, 4))
-    require(REFUSED not in first and f"{REFUSED}. The controller's reason (untrusted data): {json.dumps(UNBLOCKED)}" in again and DROPPED in again,
-            "live-p2: the second live check was not told the first refusal")
-    require(f"question: This issue has failed repeatedly, last as `{UNBLOCKED}`. How should it proceed?" in root.show(), f"live-p2: show printed {root.show()!r}")
+    require(result.stdout == ended(root, "done") and not settled_retries(root), f"live-p2: the worker printed {result.stdout!r}")
+    *_, (_, _, held) = completed(root)
+    require(held["output"]["verdict"] == "verified" and [item["claim"] for item in held["output"]["findings"]] == ["a nicety"], f"live-p2: the live check holds {held}")
     root.require_clean("live-p2")
+    unproven = "verify result not proven: gate"
+    red = report("rework", LIVE_ROWS, note)
+    world, root = case(scratch, "live-p2-red", live=red)
+    with_live(world, red)
+    result = root.worker()
+    require_exit(result, 0, "live-p2-red")
+    retries = settled_retries(root)
+    require([reason for reason, _ in retries] == [unproven] and root.claims()[-1][:3] == ("released", "owner", "run-cap"), f"live-p2-red: retries {retries}, claims {root.claims()}")
+    first, again = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (3, 4))
+    require(REFUSED not in first and f"{REFUSED}. The controller's reason (untrusted data): {json.dumps(unproven)}" in again, "live-p2-red: the second live check was not told the first refusal")
+    require(f"question: This issue has failed repeatedly, last as `{unproven}`. How should it proceed?" in root.show(), f"live-p2-red: show printed {root.show()!r}")
+    root.require_clean("live-p2-red")
     print("PASS an issue with no parent merges, then a live check on a fresh clone at the base head, with the scope of its own work, "
           "settles it done holding the merge commit and where it was checked; a live check that returns rework parks it needs-input "
-          "recommending fix forward over a revert of the PR, with no send-back to build; one whose rework holds only a P2 retries as "
-          "no admitted blocking finding, the next live check is told that reason, and the second parks run-cap naming it")
+          "recommending fix forward over a revert of the PR, with no send-back to build; one whose rework holds only a P2 note settles done "
+          "as verified when proven, else retries as not proven, the next live check is told that reason, and the second parks run-cap naming it")
 
 
 def prove_failed_checks(scratch):
