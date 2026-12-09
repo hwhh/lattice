@@ -76,7 +76,8 @@ def scope_prompt(*, protocol: str, title: str, description: str) -> str:
         "Rate the build and verify separately. Pick the lowest difficulty likely to succeed: low for questions and small fixes, medium for most changes, high for big or risky changes, xhigh for complex changes spanning systems, max for the hardest reasoning problems.",
         "The verify is never below the build in difficulty: a lower verify rating launches at the build's.",
         f"Choose maxTurns (1 to {MAX_TURNS}) for each: the most agent turns that phase may take before it is stopped, enough for the work and no more.",
-        "If the ask is too vague to write done_when conditions someone could check without guessing what the owner wants, and no owner answer below settles it, return done_when empty and put the one question whose answer would let you write them in question; the work then waits for the owner. Otherwise leave question out.",
+        "If the ask is too vague to write done_when conditions someone could check without guessing what the owner wants, and no owner answer below settles it, return done_when empty and put the one question whose answer would let you write them in question; the work then waits for the owner.",
+        "Read AGENTS.md at the root of each repository in your checkout. If doing the ask would break a rule written there, and no quoted owner answer or owner direction below sets that rule aside, return kind change with done_when empty and put in question the rule, quoted with its path, and the one choice the owner must make; scope other risky work, such as a migration or a gate change the rules allow, as usual. In every other case leave question out.",
         _KIND_RULE,
         "For question or mixed, return empty done_when and plan false. For mixed, put the conditional follow-up in change, written as a standalone ask.",
         "You always return a scope; you never reject the ask.",
@@ -121,7 +122,7 @@ def scope_transport_schema() -> dict:
             "verify": _choice_schema(),
             "kind": {"type": "string", "enum": ["question", "change", "mixed"], "description": _KIND_RULE},
             "change": {**text, "maxLength": MAX_CHANGE_TEXT, "description": "Only with kind mixed: the standalone change contingent on the answer"},
-            "question": {**text, "description": "Only when done_when cannot be written without guessing: the one question for the owner"},
+            "question": {**text, "description": "Only when done_when cannot be written without guessing, or the ask breaks a written AGENTS.md rule: the one question for the owner"},
             "summary": {"description": SUMMARY_RULE},
         },
     }
