@@ -23,31 +23,31 @@ if ((${#proofs[@]} == 0)); then
   printf '%s\n' 'No Python reference proofs found in tests/reference.' >&2
   exit 1
 fi
-# Start the measured longest proofs first (hosted seconds, 6 Dec) without adding to the selected set.
+# Start the measured longest proofs first (average hosted seconds over 8 green runs, 10 Dec) without adding to the selected set.
 ordered=()
 for priority in \
-  tests/reference/worker_merge.py \
   tests/reference/worker_plan.py \
+  tests/reference/worker_merge.py \
   tests/reference/worker_merge_app.py \
+  tests/reference/worker_owner_answer.py \
+  tests/reference/worker_verify_ci_wait.py \
   tests/reference/worker_merge_threads.py \
+  tests/reference/worker_verify.py \
   tests/reference/worker_verify_unproven.py \
   tests/reference/worker_duo.py \
-  tests/reference/worker_merge_boundary.py \
-  tests/reference/worker_owner_answer.py \
-  tests/reference/project_files.py \
-  tests/reference/cross_repo_parent.py \
-  tests/reference/worker_verify.py \
-  tests/reference/worker_verify_ci_wait.py \
-  tests/reference/worker_verify_routing.py \
   tests/reference/worker_main_green.py \
-  tests/reference/agent_summary.py \
+  tests/reference/worker_verify_routing.py \
   tests/reference/worker_build.py \
+  tests/reference/cross_repo_parent.py \
+  tests/reference/worker_merge_boundary.py \
+  tests/reference/project_files.py \
+  tests/reference/agent_summary.py \
   tests/reference/worker_answer.py \
   tests/reference/parent_verify.py \
+  tests/reference/north_star_v2.py \
   tests/reference/provider_check.py \
   tests/reference/worker_scope.py \
   tests/reference/member_plan.py \
-  tests/reference/north_star_v2.py \
   tests/reference/worker_hosted_review.py \
   tests/reference/deploy_host.py \
   tests/reference/live_ui.py \

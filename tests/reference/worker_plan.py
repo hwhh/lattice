@@ -28,7 +28,7 @@ from http_oracle import require
 from support.plan_world import defect, review
 from support.plan_world import API, CONTRACT, GOAL, PAGE, chunk, cuttable, sub_plan, criterion, goal_history, nominate, observe_goal, plan, require_goal
 from support.published import BUILD, VERIFY, rows
-from support.project_http import install_wheel
+from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import GITHUB, Root, amend_member, git, require_exit
 from worker_build import blocked, case as build_case
 from worker_scope import BUILD_MODEL, SCOPE, SCOPE_MODEL
@@ -1702,13 +1702,12 @@ def prove_redirect_fresh(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for case in (prove_planned, prove_replanned, prove_open_must_fix, prove_cut_out, prove_cut_out_edge, prove_cut_out_deep,
+    claim_cases((prove_planned, prove_replanned, prove_open_must_fix, prove_cut_out, prove_cut_out_edge, prove_cut_out_deep,
                  prove_cut_out_parks, prove_cut_out_capped, prove_refused, prove_repair_fixed, prove_anchors,
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,
                  prove_cuts, prove_asked, prove_asked_decided,
-                 prove_same_rule_parks, prove_resume, prove_resume_fresh, prove_redirect_fresh):
-        case(scratch)
+                 prove_same_rule_parks, prove_resume, prove_resume_fresh, prove_redirect_fresh), scratch)
 
 
 if __name__ == "__main__":
@@ -1721,4 +1720,4 @@ if __name__ == "__main__":
             scratch = Path(directory).resolve()
             python = install_wheel(uv, scratch)
             env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
-            subprocess.run([python, "-B", SCRIPT, "--installed", scratch], cwd=scratch, env=env, check=True)
+            run_installed(python, SCRIPT, scratch, env, 3)

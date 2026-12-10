@@ -38,6 +38,27 @@ def install_wheel(uv, scratch):
     return python
 
 
+def claim_cases(cases, scratch):
+    """Run the cases no sibling process has claimed yet: a case is claimed by creating its numbered directory, so processes
+    started with the same scratch split the list between them, each case once, in order."""
+    claims = scratch / "claims"
+    claims.mkdir(exist_ok=True)
+    for number, case in enumerate(cases):
+        try:
+            (claims / str(number)).mkdir()
+        except FileExistsError:
+            continue
+        case(scratch)
+
+
+def run_installed(python, script, scratch, env, parts):
+    """Run `script --installed SCRATCH` in `parts` processes at once; fails if any of them fails."""
+    children = [subprocess.Popen([python, "-B", script, "--installed", scratch], cwd=scratch, env=env) for _ in range(parts)]
+    codes = [child.wait() for child in children]
+    if any(codes):
+        raise subprocess.CalledProcessError(max(codes), [str(script), "--installed"])
+
+
 @contextmanager
 def running(command, cwd, env):
     with subprocess.Popen(
