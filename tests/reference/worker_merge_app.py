@@ -15,7 +15,7 @@ from http_oracle import require
 from joserfc.jwk import RSAKey
 from support.fake_app import FakeApp
 from support.park import set_gh
-from support.project_http import install_wheel
+from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import PROFILE, require_exit
 from worker_build import branch_head
 from worker_merge import APP, GREEN, case, ended, gh, merged
@@ -218,8 +218,7 @@ def prove_app_concurrent(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_app_merge, prove_app_refused, prove_app_cache_blocked, prove_app_refresh_fails, prove_app_concurrent):
-        prove(scratch)
+    claim_cases((prove_app_merge, prove_app_refused, prove_app_cache_blocked, prove_app_refresh_fails, prove_app_concurrent), scratch)
 
 
 if __name__ == "__main__":
@@ -232,4 +231,4 @@ if __name__ == "__main__":
             scratch = Path(directory).resolve()
             python = install_wheel(uv, scratch)
             env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
-            subprocess.run([python, "-B", SCRIPT, "--installed", scratch], cwd=scratch, env=env, check=True)
+            run_installed(python, SCRIPT, scratch, env, 2)

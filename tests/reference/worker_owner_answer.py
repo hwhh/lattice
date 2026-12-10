@@ -17,14 +17,13 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
 from support.park import set_gh
 from support.plan_world import CONTRACT, GOAL, chunk, defect, nominate, plan, review, sub_plan
-from support.project_http import install_wheel
+from support.project_http import claim_cases, install_wheel, run_installed
 from support.published import PLAN, publish, rows, two
 from support.worker_world import PROFILE, QUESTION, Root, World, require_exit
 from worker_build import BUNDLE, blocked, branch_head, case
@@ -604,23 +603,17 @@ def prove_partial_override():
     print("PASS an answer an oracle gave and the owner left unchanged is not quoted as the owner's")
 
 
-def installed(scratch):
-    require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
+def question_park(scratch):
     (scratch / "answer-world").mkdir()
     prove_question_park(World(scratch / "answer-world"))
-    prove_build_park(scratch)
-    prove_dropped(scratch)
-    prove_dropped_split(scratch)
-    prove_dropped_subtree(scratch)
-    prove_groom_refused(scratch)
-    prove_redirect(scratch)
-    prove_redirect_split(scratch)
-    prove_redirect_split_child(scratch)
-    prove_redirect_wait(scratch)
-    prove_redirect_merged(scratch)
-    prove_fix_forward(scratch)
-    prove_many_findings(scratch)
-    prove_partial_override()
+
+
+def installed(scratch):
+    require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
+    claim_cases((question_park, prove_build_park, prove_dropped, prove_dropped_split,
+                 prove_dropped_subtree, prove_groom_refused, prove_redirect, prove_redirect_split, prove_redirect_split_child,
+                 prove_redirect_wait, prove_redirect_merged, prove_fix_forward, prove_many_findings,
+                 lambda scratch: prove_partial_override()), scratch)
 
 
 if __name__ == "__main__":
@@ -633,4 +626,4 @@ if __name__ == "__main__":
             scratch = Path(directory).resolve()
             python = install_wheel(uv, scratch)
             env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
-            subprocess.run([python, "-B", SCRIPT, "--installed", scratch], cwd=scratch, env=env, check=True)
+            run_installed(python, SCRIPT, scratch, env, 2)

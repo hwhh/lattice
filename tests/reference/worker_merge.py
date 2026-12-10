@@ -27,7 +27,7 @@ from time import monotonic, sleep
 from http_oracle import require
 from support.park import set_gh, stays
 from support.plan_world import GOAL, nominate
-from support.project_http import install_wheel
+from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import PROFILE, Root, World, amend_member, git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, branch_head
 from worker_scope import query
@@ -819,10 +819,9 @@ def prove_no_reviewer(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_loose, prove_strict_behind, prove_refused_merge, prove_required_checks, prove_stored_prerequisites, prove_merged, prove_live_check,
+    claim_cases((prove_loose, prove_strict_behind, prove_refused_merge, prove_required_checks, prove_stored_prerequisites, prove_merged, prove_live_check,
                   prove_unverified, prove_no_gate_run, prove_goal_approval, prove_refused_path, prove_failed_checks,
-                  prove_no_ci, prove_first_ci, prove_ci_kept, prove_stale_branch, prove_retarget_in_mode_read, prove_ready_without_reviewer, prove_impostor_evidence, prove_foreign_evidence_status, prove_stale_evidence, prove_no_reviewer):
-        prove(scratch)
+                  prove_no_ci, prove_first_ci, prove_ci_kept, prove_stale_branch, prove_retarget_in_mode_read, prove_ready_without_reviewer, prove_impostor_evidence, prove_foreign_evidence_status, prove_stale_evidence, prove_no_reviewer), scratch)
 
 
 if __name__ == "__main__":
@@ -835,4 +834,4 @@ if __name__ == "__main__":
             scratch = Path(directory).resolve()
             python = install_wheel(uv, scratch)
             env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
-            subprocess.run([python, "-B", SCRIPT, "--installed", scratch], cwd=scratch, env=env, check=True)
+            run_installed(python, SCRIPT, scratch, env, 2)

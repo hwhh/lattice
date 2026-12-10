@@ -13,7 +13,7 @@ from time import monotonic, sleep, time
 
 from http_oracle import require
 from support.park import set_gh
-from support.project_http import install_wheel
+from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import git, project_file, require_exit
 from worker_build import BRANCH, BUNDLE, branch_head, stage
 from worker_merge import drop_ci
@@ -412,9 +412,8 @@ def prove_local_redirect(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_unwitnessed_head, prove_head_convergence_blocks, prove_head_convergence, prove_convergence_retry,
-                  prove_ci_wait, prove_ci_after_wait, prove_no_ci, prove_local_verify, prove_local_redirect):
-        prove(scratch)
+    claim_cases((prove_unwitnessed_head, prove_head_convergence_blocks, prove_head_convergence, prove_convergence_retry,
+                  prove_ci_wait, prove_ci_after_wait, prove_no_ci, prove_local_verify, prove_local_redirect), scratch)
 
 
 if __name__ == "__main__":
@@ -427,4 +426,4 @@ if __name__ == "__main__":
             scratch = Path(directory).resolve()
             python = install_wheel(uv, scratch)
             env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
-            subprocess.run([python, "-B", SCRIPT, "--installed", scratch], cwd=scratch, env=env, check=True)
+            run_installed(python, SCRIPT, scratch, env, 2)

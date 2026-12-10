@@ -10,7 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
-from support.project_http import install_wheel
+from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import PROFILE, amend_member, require_exit
 from support.park import set_gh
 from worker_build import BUNDLE, COMMIT, branch_head
@@ -477,8 +477,7 @@ def prove_bot_note_follows_profile(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_threads, prove_strangers_cannot_block, prove_trusted_reply_in_outsiders_thread, prove_author_lookalike_bot, prove_long_outsider_replies, prove_ready_trusts_maintainers, prove_threads_unpublished, prove_shipyard_blocker, prove_shipyard_author_transport, prove_shipyard_resolve_refused, prove_bot_note_needs_reviewer, prove_bot_note_follows_profile):
-        prove(scratch)
+    claim_cases((prove_threads, prove_strangers_cannot_block, prove_trusted_reply_in_outsiders_thread, prove_author_lookalike_bot, prove_long_outsider_replies, prove_ready_trusts_maintainers, prove_threads_unpublished, prove_shipyard_blocker, prove_shipyard_author_transport, prove_shipyard_resolve_refused, prove_bot_note_needs_reviewer, prove_bot_note_follows_profile), scratch)
 
 
 if __name__ == "__main__":
@@ -491,4 +490,4 @@ if __name__ == "__main__":
             scratch = Path(directory).resolve()
             python = install_wheel(uv, scratch)
             env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
-            subprocess.run([python, "-B", SCRIPT, "--installed", scratch], cwd=scratch, env=env, check=True)
+            run_installed(python, SCRIPT, scratch, env, 2)
