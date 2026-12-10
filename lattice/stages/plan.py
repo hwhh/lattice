@@ -194,7 +194,11 @@ def _policy(
         f"{where} {lineage} {sizing}, each an independently mergeable PR with accurate `est_loc` and `size` "
         f"(`S`/`M`/`L`/`XL`) for timeline projection, and fewer when the ask is smaller; {split_rule} "
         "An interface that siblings share is its own first chunk the others depend on. Chunks that edit one file "
-        "depend on each other. If the ask cannot be cut within these bounds, return needs-input with the question."
+        "depend on each other. If the ask cannot be cut within these bounds, return needs-input with the question. "
+        "Keep every criterion and `bad_input` to the inputs the ask, or the owner's answer or direction, names or plainly "
+        "implies: a bad input is a malformed, empty or out-of-contract value of one of them, never an input class neither names "
+        "(such as extreme magnitudes or sparse arrays when the ask says \"finite numbers\"), even when a test elsewhere in the "
+        "repo covers it; an input class the ask or the owner names stays."
     )
 
 
