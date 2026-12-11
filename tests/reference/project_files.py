@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import sleep, time
@@ -18,9 +19,9 @@ from pathlib import Path
 from http_oracle import require
 from lattice.eval.any_repo import measure
 from lattice.eval.evidence import TIME_FORMAT
+from lattice.cli.worker import RESTART_EXIT
 from lattice.worker.project import project_named
 from lattice.auth.store import AuthStore
-from lattice.cli import service
 from support.api_server import api_start, available_port, get, request, serve
 from support.worker_world import PROFILE, Root, World, git, project_file, require_exit
 
@@ -588,25 +589,26 @@ def prove_catalog(world):
           "of github, baseBranch or local is refused naming the field; onboard --member reads that member; a local member beside others cannot deliver")
 
 
-FAKE_LAUNCHCTL = """
-import sys
-from lattice.cli import service
-from lattice.api import __main__ as api
-
-service.LAUNCHCTL = sys.argv.pop(1)
-api.main()
-"""
-
-
-def fake_service(world, root):
-    """A launchctl that logs its arguments and succeeds, and the plist that makes the root's service installed for an API whose HOME is the scratch folder."""
-    fake, log = world.scratch / "fake-launchctl", world.scratch / "launchctl.log"
-    fake.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexit 0\n')
-    fake.chmod(0o700)
-    plist = world.scratch / "Library/LaunchAgents" / f"{service.label_for(root.path)}.plist"
-    plist.parent.mkdir(parents=True)
-    plist.write_bytes(b"")
-    return fake, log
+def prove_restart_on_new_profile(world, root, folder):
+    """A worker serving every profile goes on while `repos/` is as it loaded it, and once a profile file appears it finishes the step it
+    is on and exits RESTART_EXIT, which the service relaunches."""
+    worker = subprocess.Popen(root.command("worker"), cwd=world.scratch, env=root.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    try:
+        # Two idle ticks, a wait between them: nothing changed, so it is still serving.
+        ticks = [worker.stdout.readline().strip() for _ in range(2)]
+        require(ticks == ["idle", "idle"] and worker.poll() is None, f"the worker did not idle on an unchanged repos/: {ticks} {worker.poll()}")
+        other = world.scratch / "folder-new"
+        git(world.home, world.scratch, "clone", str(world.origin), str(other))
+        git(world.home, other, "config", "remote.origin.url", "https://github.com/example-owner/other.git")
+        (root.path / "repos/other.json").write_text(json.dumps({"project": "OTH", "branchPrefix": "lattice", "paths": [str(other)]}))
+        (root.path / "repos/other.json").chmod(0o600)
+        code = worker.wait(timeout=30)
+        require(code == RESTART_EXIT, f"the worker exited {code} after a new profile appeared, not {RESTART_EXIT}")
+    finally:
+        worker.kill()
+        worker.wait()
+        worker.stdout.close()
+        (root.path / "repos/other.json").unlink(missing_ok=True)
 
 
 def prove_add_folder(world):
@@ -618,10 +620,12 @@ def prove_add_folder(world):
     git(world.home, folder, "config", "remote.origin.url", "https://github.com/example-owner/notes.git")
     bare = world.scratch / "folder-bare"
     bare.mkdir()
-    fake, log = fake_service(world, root)
+    local = world.scratch / "folder-local"
+    local.mkdir()
+    git(world.home, local, "init", "-q")
+    git(world.home, local, "commit", "-q", "--allow-empty", "-m", "c")
     port = available_port()
     command, env, owner, session = api_start(root, world.scratch, port)
-    command = [command[0], "-I", "-B", "-c", FAKE_LAUNCHCTL, str(fake), *command[5:]]
     store = AuthStore(world.scratch / f"auth-{port}" / "auth.sqlite")
     require(store.admit_member(session, "202", clock=time) is not None, "admit a member")
     cookie = next(iter(owner["cookies"]))
@@ -646,13 +650,26 @@ def prove_add_folder(world):
         post({**good, "key": "LAT"}, 409)
         post({**good, "path": str(root.path / "repos")}, 400)
         post({**good, "path": str(root.path.parent)}, 400)
+        post({**good, "path": "/\ud800"}, 400)  # a lone surrogate no file name can hold
+        shouted = root.path.with_name(root.path.name.upper())
+        if shouted.exists() and shouted.samefile(root.path):  # a case-insensitive volume spells the root another way
+            post({**good, "path": str(shouted)}, 400)
+            post({**good, "path": str(shouted / "repos")}, 400)
         require(profiles() == before and keys(root) == ["LAT"], f"a refused request left {profiles()} {keys(root)}")
         # A folder with no work tree: refused with the loader's words, nothing left.
         refused = post({**good, "path": str(bare)}, 422)["error"]["message"]
         require("no work tree" in refused and str(bare) in refused, f"the refusal was {refused!r}")
         require(profiles() == before and keys(root) == ["LAT"], f"a folder with no work tree left {profiles()} {keys(root)}")
-        require(not log.exists(), "the worker was restarted for a refused folder")
-        # A work tree: the profile, the row, the grouping and the restart.
+        # A work tree that is no GitHub clone: refused with the reason the loader's discovery gives, not "no member is left".
+        refused = post({**good, "path": str(local)}, 422)["error"]["message"]
+        require("no origin remote" in refused and str(local) in refused, f"the refusal was {refused!r}")
+        require(profiles() == before and keys(root) == ["LAT"], f"a local repo left {profiles()} {keys(root)}")
+        # A busy database after the file is written: 503 and no file, so the retry is not a conflict.
+        with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as busy:
+            busy.execute("BEGIN IMMEDIATE")
+            post(good, 503)
+        require(profiles() == before and keys(root) == ["LAT"], f"a busy database left {profiles()} {keys(root)}")
+        # A work tree, the lock released: the retry makes the profile, the row and the grouping.
         created = post(good, 201)["project"]
         require(created["key"] == "NOTE" and created["name"] == "My Notes", f"created {created}")
         file = root.path / "repos/my-notes.json"
@@ -663,15 +680,15 @@ def prove_add_folder(world):
         projects = {project["key"]: project["repo"] for project in get(port, owner, "/api/projects")["projects"]}
         require(projects == {"LAT": "lattice", "NOTE": "my-notes"}, f"the API named the projects {projects}")
         require(profiles() == sorted([*before, "my-notes.json"]), f"the repos folder holds {profiles()}")
-        if sys.platform == "darwin":
-            require(log.read_text().splitlines()[-1].startswith("kickstart -k gui/"), f"launchctl was called {log.read_text()!r}")
         # The same key, and the same name under another key, are refused and the first project stands.
         post(good, 409)
         post({**good, "key": "NOTE2"}, 409)
         require(profiles() == sorted([*before, "my-notes.json"]) and keys(root) == ["LAT", "NOTE"], "a refusal changed the projects")
-    print("PASS the API adds a folder as a project: 0600 profile the loader reads, a row, grouped under its file's name at once, the worker "
-          "restarted; a folder with no work tree is refused with the loader's words and leaves nothing; a member, another origin, a relative path, "
-          "a used key or name and a path in or around the root are refused")
+    prove_restart_on_new_profile(world, root, folder)
+    print("PASS the API adds a folder as a project: 0600 profile the loader reads, a row, grouped under its file's name at once; a folder "
+          "with no work tree or no GitHub origin is refused with the loader's words, and a busy database answers 503, each leaving nothing; "
+          "a worker serving every profile restarts when a profile appears; a member, another origin, a relative path, a lone surrogate, a used key or name and a path in or around the root, spelled as it is or in "
+          "another case, are refused")
 
 
 def main():

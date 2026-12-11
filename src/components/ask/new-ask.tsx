@@ -69,11 +69,12 @@ function Composer({ from, projectKey }: { from: string | null; projectKey?: stri
   // Until the page has hydrated the projects are unknown, so Send stays disabled and no notice shows.
   const list = hydrated ? projects.data : undefined;
   const repos = [...new Set(list?.map((candidate) => candidate.repo))];
+  // A chosen project missing from the list (an add whose refetch failed) leaves none, never another one.
   const project =
-    list?.find((candidate) => candidate.id === chosen) ??
-    // An address that names a project never falls back to the last-used one: an unknown key starts at the first project.
-    list?.find((candidate) => (wanted ? candidate.key === wanted : candidate.id === last)) ??
-    list?.[0];
+    chosen !== null
+      ? list?.find((candidate) => candidate.id === chosen)
+      : // An address that names a project never falls back to the last-used one: an unknown key starts at the first project.
+        (list?.find((candidate) => (wanted ? candidate.key === wanted : candidate.id === last)) ?? list?.[0]);
   const failure = inlineError(ask.error);
   const tooLong = text.length > MAX_CHARS;
   const disabled = !text.trim() || tooLong || ask.isPending || !project;

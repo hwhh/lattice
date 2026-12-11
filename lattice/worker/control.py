@@ -19,7 +19,29 @@ class LockUnavailable(RuntimeError):
 
 
 class Superseded(RuntimeError):
-    """`deploy` pointed the `current` link at another environment than the one this process runs from."""
+    """`deploy` pointed the `current` link at another environment than the one this process runs from, or a worker serving every
+    profile finds `repos/` changed since it loaded."""
+
+
+_repos: tuple[Path, list[tuple[str, int, int]]] | None = None
+
+
+def _profiles(repos: Path) -> list[tuple[str, int, int]]:
+    """What the loader reads: each profile file's name, mtime and size."""
+    found = []
+    for path in sorted(repos.glob("*.json")):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            continue
+        found.append((path.name, info.st_mtime_ns, info.st_size))
+    return found
+
+
+def watch_repos(repos: Path) -> None:
+    """Record `repos/` as the worker is about to load it, so `require_current` sees a later change."""
+    global _repos
+    _repos = (repos, _profiles(repos))
 
 
 def pin_environment() -> None:
@@ -34,7 +56,9 @@ def pin_environment() -> None:
 
 
 def require_current() -> None:
-    """Between runs only: raise when a `current` link beside this environment names another one."""
+    """Between runs only: raise when a `current` link beside this environment names another one, or when the watched `repos/` changed."""
+    if _repos is not None and _profiles(_repos[0]) != _repos[1]:
+        raise Superseded(f"{_repos[0]} changed")
     prefix = Path(sys.prefix)
     current = prefix.parent / "current"
     if current.is_symlink() and current.resolve() != prefix.resolve():

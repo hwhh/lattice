@@ -29,7 +29,7 @@ from lattice.state.executors import PROVIDERS
 from lattice.state.model_tiers import TierError
 from lattice.state.queue import DEFAULT_REPO, DispatchConfig, QueueScope
 from lattice.team.autopilot import AutopilotError, undo
-from lattice.worker.control import LockBusy, pin_environment
+from lattice.worker.control import LockBusy, pin_environment, watch_repos
 from lattice.worker.oracle import MAX_QUESTION
 from lattice.worker.profile import RepoProfile
 from lattice.worker.project import Project
@@ -190,6 +190,8 @@ def _worker(args: argparse.Namespace) -> int:
     pin_environment()
     root = check_root(args.root)
     host = load_host(root)
+    if args.repo is None:
+        watch_repos(root / "repos")  # first: a file that lands while loading restarts the worker
     projects = [load_project(root, args.repo)] if args.repo is not None else load_repos(root)
     if not _database(root).is_file():
         raise Refused("--root: no database here; run init first")

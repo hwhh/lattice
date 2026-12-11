@@ -7,16 +7,24 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from ..cli import service
-from ..cli.host import Refused
+from ..cli.host import _within
 from ..state.errors import DomainError, conflict, invalid_request
 from ..state.projects import create_project
 from ..state.workflow import Context
 from ..worker.profile import NAME, ProfileError
+from ..worker.discovery import discover
 from ..worker.project import project_named
 from .project_inputs import project_create
 
 _MAX_PATH = 4096
+
+
+def _encodable(path: str) -> bool:
+    try:
+        os.fsencode(path)
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def folder_input(value: object) -> dict[str, str]:
@@ -24,7 +32,7 @@ def folder_input(value: object) -> dict[str, str]:
     if not isinstance(value, dict) or value.keys() != {"path", "name", "key"}:
         raise invalid_request("Expected exactly path, name and key")
     path = value["path"]
-    if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path or len(path) > _MAX_PATH:
+    if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path or len(path) > _MAX_PATH or not _encodable(path):
         raise invalid_request("Folder path must be an absolute path")
     project = project_create({"name": value["name"], "key": value["key"]})
     return {"path": os.path.normpath(path), "name": project["name"], "key": project["key"]}
@@ -38,9 +46,23 @@ def _stem(name: str) -> str:
 
 
 def _outside(root: Path, path: str) -> None:
-    folder, held = Path(path).resolve(), root.resolve()
-    if folder == held or folder.is_relative_to(held) or held.is_relative_to(folder):
+    folder = Path(path)
+    try:
+        inside = _within(folder, root) or _within(root, folder)
+    except OSError:
+        return  # no such folder: `_members` refuses it
+    if inside:
         raise invalid_request("Folder must not be inside the Lattice root or hold it")
+
+
+def _members(path: str) -> None:
+    """Refuse a folder discovery finds no GitHub clone in, with its own reason for each folder left out."""
+    try:
+        found, skipped = discover([path])
+    except ProfileError as error:
+        raise DomainError(422, "invalid_folder", str(error)) from None
+    if not found:
+        raise DomainError(422, "invalid_folder", "; ".join(skipped))
 
 
 def _write(repos_dir: Path, stem: str, profile: dict) -> Path:
@@ -62,12 +84,13 @@ def _write(repos_dir: Path, stem: str, profile: dict) -> Path:
 def add_folder(
     ctx: Context, repos_dir: Path | None, repos: MutableMapping[str, str], fields: dict[str, str],
 ) -> dict:
-    """The profile, the project row and the API's repo map, all or none; then the running worker is restarted to serve it."""
+    """The profile, the project row and the API's repo map, all or none. The worker serving every profile sees the new file between runs and restarts."""
     if repos_dir is None or repos_dir.name != "repos":
         raise conflict("no_repos_dir", "Adding a folder needs the API started with --repos-dir <root>/repos")
     root, key = repos_dir.parent, fields["key"].upper()
     stem = _stem(fields["name"])
     _outside(root, fields["path"])
+    _members(fields["path"])
     if key in repos:
         raise conflict("key_taken", f"Project key {key} is already in use")
     profile = {"project": fields["key"], "branchPrefix": "lattice", "paths": [fields["path"]], "name": fields["name"]}
@@ -78,12 +101,8 @@ def add_folder(
         except ProfileError as error:
             raise DomainError(422, "invalid_folder", str(error)) from None
         project = create_project(ctx, {"name": fields["name"], "key": fields["key"]})
-    except DomainError:
+    except BaseException:
         target.unlink()
         raise
     repos[key] = stem
-    try:
-        service.restart(root)
-    except Refused as error:
-        return {"project": project, "notice": str(error)}
     return {"project": project}

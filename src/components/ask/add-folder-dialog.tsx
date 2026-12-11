@@ -42,11 +42,11 @@ export function AddFolderDialog({ open, onOpenChange, onAdded }: { open: boolean
         <form onSubmit={submit} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>Add folder</DialogTitle>
-            <DialogDescription>A git folder on the machine Lattice runs on becomes a project you can ask in.</DialogDescription>
+            <DialogDescription>A clone of a GitHub repo, or a folder holding such clones, on the machine Lattice runs on becomes a project you can ask in.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-1.5">
             <Label htmlFor="folder-path">Folder path</Label>
-            <Input id="folder-path" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/Users/you/Projects/notes" autoFocus required />
+            <Input id="folder-path" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/path/to/your-clone" autoFocus required />
           </div>
           <div className="grid grid-cols-[1fr_7rem] gap-3">
             <div className="grid gap-1.5">
