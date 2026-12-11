@@ -157,10 +157,12 @@ export function hasLiveCheck(trace: Pick<Trace, "runs" | "ancestors" | "children
   return trace.leaf.stage !== "answer" && !trace.runs.some((run) => run.stage === "answer");
 }
 
-/** The ask's own live check, from the current proof and the live verify runs: a running live verify wins, then the proof (failed; met only when a live verify made it, not the verify before the merge); done by hand with no proof has no result; else queued. `word` is what follows "Live check · ". */
+/** The ask's own live check, from the current proof and the live verify runs: a running live verify wins, then a live verify that closed the ask (stopped), then the proof (failed; met only when a live verify made it, not the verify before the merge); done by hand with no proof has no result; else queued. `word` is what follows "Live check · ". */
 export function liveCheck(trace: Pick<Trace, "runs" | "proof" | "issue">): { state: LeafState; word: string; runId?: string } {
   const active = trace.runs.findLast((run) => run.liveCheck && run.state === "active");
   if (active) return { state: "running", word: "running", runId: active.id };
+  const closed = trace.runs.find((run) => run.liveCheck && run.view.class === "closed");
+  if (closed) return { state: "blocked", word: "closed", runId: closed.id };
   const { proof } = trace;
   if (proof?.state === "failed") return { state: "needs-you", word: "failed", runId: proof.runId };
   if (proof?.state === "met" && trace.runs.some((run) => run.liveCheck && run.id === proof.runId)) return { state: "done", word: "passed", runId: proof.runId };

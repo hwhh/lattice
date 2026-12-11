@@ -133,7 +133,7 @@ def park_remedy(code: str | None, record: dict | None) -> tuple[str | None, str,
     """Return the cause label, owner action, and first relevant unanswered question."""
     kind = park_kind(code)
     label = kind.label or None
-    if record is not None and "answers" not in record and code != CLOSED:  # a closure's question is its reply, not one to answer
+    if record is not None and "answers" not in record:
         questions = record["questions"]
         question = next((item for item in questions if item["blocking"]), questions[0])
         return label, ANSWER, question["q"]
@@ -275,10 +275,10 @@ def current_park(ctx: Context, issue: dict) -> dict:
     if issue["status"] != "backlog":
         return {}
     row = ctx.db.execute(
-        """SELECT id, stage, kind, end_reason, state FROM claims WHERE issue_id = ?
+        """SELECT id, stage, kind, end_reason, state, code FROM claims WHERE issue_id = ?
            ORDER BY claimed_at DESC, rowid DESC LIMIT 1""", (issue["id"],),
     ).fetchone()
-    if row is None or (row[2], row[4]) != ("owner", "released"):
+    if row is None or (row[2], row[4]) != ("owner", "released") or row[5] == CLOSED:  # a closure is an outcome, never a park
         return {}
     return {"parkStage": row[1], "parkReason": row[3], "parkClaimId": row[0]}
 

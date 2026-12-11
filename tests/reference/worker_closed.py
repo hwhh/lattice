@@ -25,6 +25,7 @@ from lattice.cli import worker as cli_worker
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.state.database import open_db
 from lattice.state.insights import get_insights
+from lattice.state.retry import retry_issues
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.trace import get_trace
 from lattice.state.workflow import Context
@@ -99,6 +100,13 @@ def prove_closed(scratch):
     receipt = replayed(root, token, issue)
     require(receipt.replayed is True and len(sql(root, CLOSURES)) == 1 and sql(root, STATUSES) == [(1, "canceled")],
             f"capped: the replay left {sql(root, CLOSURES)} and {sql(root, STATUSES)}")
+    # Bad input: the owner moves the closed ask back to Backlog. The closure is still no question, and retrying its closing claim
+    # changes nothing, so the reply is never shown as a question and the ask is never requeued.
+    sql(root, "UPDATE issues SET status = 'backlog' WHERE number = 1")
+    trace = read(root, get_trace, root.identifier)
+    require(trace["parks"] == [] and not any(row["kind"] == "asked" for row in trace["story"]), f"capped: a backlogged closed ask shows a question: {trace['parks']}")
+    retried = read(root, retry_issues, [(root.identifier, token)])["results"]
+    require(retried == [{"id": root.identifier, "outcome": "changed"}] and sql(root, STATUSES) == [(1, "backlog")], f"capped: retry of a closure gave {retried}, statuses {sql(root, STATUSES)}")
     root.require_clean("capped")
     print("PASS a build sent back twice for the same finding closes the ask as failed: canceled, one system closure comment naming the stage and the "
           "finding, its last claim released owner/closed, on no desk, and the closing release replayed leaves one comment and one cancel")

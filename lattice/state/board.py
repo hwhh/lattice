@@ -121,7 +121,7 @@ def latest_pr(history) -> int | None:
 
 
 def parked_at(issue, latest) -> bool:
-    return issue["status"] == "backlog" and latest is not None and latest["kind"] == "owner"
+    return issue["status"] == "backlog" and latest is not None and latest["kind"] == "owner" and latest["code"] != CLOSED  # a closure is no park
 
 
 def leaf_projection(graph, graph_rows, *, paused, live):
