@@ -611,6 +611,34 @@ def prove_restart_on_new_profile(world, root, folder):
         (root.path / "repos/other.json").unlink(missing_ok=True)
 
 
+def prove_folder_refusals(root, post, profiles, good, member, bare, local):
+    """What the API refuses leaves no file and no row."""
+    before = profiles()
+    # Bad input: a member, another origin, a relative path, a key in use, a folder in or around the root, a lone surrogate no file name can hold.
+    post(good, 403, member)
+    post(good, 403, origin="https://elsewhere.test")
+    post({**good, "path": "notes"}, 400)
+    post({**good, "key": "LAT"}, 409)
+    post({**good, "path": str(root.path / "repos")}, 400)
+    post({**good, "path": str(root.path.parent)}, 400)
+    post({**good, "path": "/\ud800"}, 400)
+    shouted = root.path.with_name(root.path.name.upper())
+    if shouted.exists() and shouted.samefile(root.path):  # a case-insensitive volume spells the root another way
+        post({**good, "path": str(shouted)}, 400)
+        post({**good, "path": str(shouted / "repos")}, 400)
+    require(profiles() == before and keys(root) == ["LAT"], f"a refused request left {profiles()} {keys(root)}")
+    # A folder with no work tree: refused with the loader's words. A work tree that is no GitHub clone: with the reason discovery gives.
+    refused = post({**good, "path": str(bare)}, 422)["error"]["message"]
+    require("no work tree" in refused and str(bare) in refused, f"the refusal was {refused!r}")
+    refused = post({**good, "path": str(local)}, 422)["error"]["message"]
+    require("no origin remote" in refused and str(local) in refused, f"the refusal was {refused!r}")
+    # A busy database after the file is written: 503 and no file, so the retry is not a conflict.
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as busy:
+        busy.execute("BEGIN IMMEDIATE")
+        post(good, 503)
+    require(profiles() == before and keys(root) == ["LAT"], f"a refusal left {profiles()} {keys(root)}")
+
+
 def prove_add_folder(world):
     """The API adds a local folder as a project: a profile file the loader accepts, a row, and the repo map, so the list groups it at once;
     a folder that is no work tree leaves nothing behind; the owner on the same origin alone may, and a bad path, key or folder is refused."""
@@ -642,33 +670,8 @@ def prove_add_folder(world):
     good = {"path": str(folder), "name": "My Notes", "key": "NOTE"}
     with serve(command, world.scratch, env, port, [session]):
         before = profiles()
-        # Bad input: signed out, a member, another origin, a relative path, a key in use, and a folder in or around the root.
-        request(port, "POST", "/api/projects/folders", 401, host=owner["host"], origin=origin, body=good)
-        post(good, 403, member)
-        post(good, 403, origin="https://elsewhere.test")
-        post({**good, "path": "notes"}, 400)
-        post({**good, "key": "LAT"}, 409)
-        post({**good, "path": str(root.path / "repos")}, 400)
-        post({**good, "path": str(root.path.parent)}, 400)
-        post({**good, "path": "/\ud800"}, 400)  # a lone surrogate no file name can hold
-        shouted = root.path.with_name(root.path.name.upper())
-        if shouted.exists() and shouted.samefile(root.path):  # a case-insensitive volume spells the root another way
-            post({**good, "path": str(shouted)}, 400)
-            post({**good, "path": str(shouted / "repos")}, 400)
-        require(profiles() == before and keys(root) == ["LAT"], f"a refused request left {profiles()} {keys(root)}")
-        # A folder with no work tree: refused with the loader's words, nothing left.
-        refused = post({**good, "path": str(bare)}, 422)["error"]["message"]
-        require("no work tree" in refused and str(bare) in refused, f"the refusal was {refused!r}")
-        require(profiles() == before and keys(root) == ["LAT"], f"a folder with no work tree left {profiles()} {keys(root)}")
-        # A work tree that is no GitHub clone: refused with the reason the loader's discovery gives, not "no member is left".
-        refused = post({**good, "path": str(local)}, 422)["error"]["message"]
-        require("no origin remote" in refused and str(local) in refused, f"the refusal was {refused!r}")
-        require(profiles() == before and keys(root) == ["LAT"], f"a local repo left {profiles()} {keys(root)}")
-        # A busy database after the file is written: 503 and no file, so the retry is not a conflict.
-        with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as busy:
-            busy.execute("BEGIN IMMEDIATE")
-            post(good, 503)
-        require(profiles() == before and keys(root) == ["LAT"], f"a busy database left {profiles()} {keys(root)}")
+        request(port, "POST", "/api/projects/folders", 401, host=owner["host"], origin=origin, body=good)  # signed out
+        prove_folder_refusals(root, post, profiles, good, member, bare, local)
         # A work tree, the lock released: the retry makes the profile, the row and the grouping.
         created = post(good, 201)["project"]
         require(created["key"] == "NOTE" and created["name"] == "My Notes", f"created {created}")
