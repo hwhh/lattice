@@ -491,6 +491,29 @@ async def _check_forced_patch(root: Root) -> None:
                 f"a PATCH of the sizing dropped the forced skill: {stored}")
 
 
+async def _requeue_edited_leaf(root: Root, leaf: str, prerequisite: str) -> None:
+    """The owner rewrites the published leaf's text, then cancels its prerequisite, which sends the leaf back to plan."""
+    client, _ = _asgi_client(root.path, root.path / "db/lattice.sqlite")
+    async with client:
+        edited = await client.patch(f"/api/issues/{leaf}", json={"description": "Do sub-two."})
+        canceled = await client.patch(f"/api/issues/{prerequisite}", json={"status": "canceled"})
+    require(edited.status_code == canceled.status_code == 200, f"the edit or the cancellation failed: {edited.text} {canceled.text}")
+
+
+def _check_requeued_leaf(world: World, root: Root) -> None:
+    """A published refactor leaf whose text the owner rewrote, sent back to plan by the cancellation, keeps refactor over the fresh
+    scope's pick of build, in its plan run and in its new assignment."""
+    ((leaf, number),) = query(root, "SELECT id, number FROM issues WHERE title = 'Block sub-two'")
+    ((prerequisite,),) = query(root, "SELECT number FROM issues WHERE title = 'Block sub-one'")
+    asyncio.run(_requeue_edited_leaf(root, f"LAT-{number}", f"LAT-{prerequisite}"))
+    scripted(world, {**scope(), "output": {**SCOPE, "skill": "build"}})  # the fresh scope picks build
+    require(root.ticks(1) == [f"advance LAT-{number} plan"], "the requeued leaf was not scoped to build")
+    ((rescoped,),) = query(root, f"SELECT result FROM claims WHERE issue_id = '{leaf}' AND stage = 'plan'")
+    ((assigned,),) = query(root, f"SELECT scope FROM leaf_assignments WHERE leaf = '{leaf}' ORDER BY id DESC LIMIT 1")
+    kept = (json.loads(rescoped)["skill"], json.loads(rescoped)["scope"]["skill"], json.loads(assigned)["skill"])
+    require(kept == ("refactor",) * 3, f"the edited, requeued leaf lost its inherited skill to the fresh pick: {kept}")
+
+
 def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     world, _ = build_case(scratch, "p3-plan", [], merge={"merge_states": ["HAS_HOOKS"]})
     root = Root(world, "epic", "change", "Platform overhaul\nMulti-wave architecture with recursive subsystem")
@@ -538,6 +561,7 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     sub_prompt = Path(f"{world.claude}.prompt-0").read_text()
     require("`depth` is 2" in sub_prompt and "`parent` is 'insights'" in sub_prompt and "up to 6 chunks" in sub_prompt,
             f"depth=2 sub-plan prompt missing inherited policy/parent/depth: {sub_prompt[:400]}")
+    _check_requeued_leaf(world, root)
     pasted = json.dumps({"goal": "Subsystem", "plan": {"slug": "insights", "depth": 1}, "split": True, "scope": {**SCOPE, "skill": "debug"}})
     owner = Root(world, "split-owner", "change", pasted)
     scripted(world, planning(child_plan), planning(review("pass")))
@@ -557,7 +581,7 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     print("PASS Pillar 3: 5-block multi-wave plan, issue executionSettings CRUD, policy inheritance, and recursive depth=2 sub-planning verified; "
           "a forced skill is taken only at creation at stage plan, never by a project, survives a PATCH of the sizing, and a row holding "
           "only it keeps the project's or its parent's sizing; "
-          "the root's picked skill reaches every published and split child, and an owner's split-shaped ask naming debug gets build")
+          "the root's picked skill reaches every published and split child and survives an owner's edit and a requeue, and an owner's split-shaped ask naming debug gets build")
 
 
 # External process stand-in. Consume the actual CLI contract, including the single user event on stdin.

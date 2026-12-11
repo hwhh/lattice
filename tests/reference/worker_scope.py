@@ -388,24 +388,6 @@ def prove_skill_pick(world):
           "needs-input naming debug; an unknown or missing skill is retried as an invalid scope output and files no work")
 
 
-def prove_requeued_leaf(world):
-    """A published leaf sent back to plan (a prerequisite cancelled) keeps the skill its description carries over the fresh scope's
-    pick; an owner's ask with the same text gets the pick. The leaf is set up as replan_dependents leaves it: origin publication,
-    stage plan, the chunk's description with its scope and a dropped note."""
-    carried = {key: value for key, value in SCOPE.items() if key != "kind"} | {"skill": "refactor"}
-    text = json.dumps({"goal": "g", "plan": {"slug": "insights", "depth": 1}, "id": "api", "title": "Rename", "scope": carried,
-                       "dropped": [{"issue": "LAT-9", "title": "Contract", "note": "cancelled before it was done; do not rely on its output"}]})
-    for name, origin, want in (("requeued-leaf", "publication", "refactor"), ("pasted-leaf", "ordinary", "build")):
-        root = change(world, name, SCOPE)  # the fresh scope picks build
-        with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
-            db.execute("UPDATE issues SET origin = ?, description = ? WHERE number = 1", (origin, text))
-        require(root.ticks(1) == [f"advance {root.identifier} plan"], f"{name}: the leaf did not advance")
-        require(routed(root)["scope"]["skill"] == routed(root)["skill"] == want and routed(root)["skillForced"] is False,
-                f"{name}: the plan run records {routed(root)}")
-    print("PASS a published refactor leaf sent back to plan keeps refactor when the fresh scope picks build; an owner's ask "
-          "pasting its description gets build")
-
-
 def launched(world, number):
     argv = Path(f"{world.claude}.argv-{number}").read_text().splitlines()
     return stand_in_session.resolve(argv[argv.index("--model") + 1]), argv[argv.index("--effort") + 1], argv[argv.index("--max-turns") + 1]
@@ -484,7 +466,7 @@ def installed(scratch):
     world = World(scratch)
     world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
     for case in (prove_advance, prove_ask_routes, prove_mixed_route, prove_ask_refused, prove_retried, prove_asks,
-                 prove_rule_park, prove_refusal_told, prove_model_choice, prove_forced_read_only, prove_skill_pick, prove_requeued_leaf):
+                 prove_rule_park, prove_refusal_told, prove_model_choice, prove_forced_read_only, prove_skill_pick):
         case(world)
 
 

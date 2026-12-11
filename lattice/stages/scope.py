@@ -9,7 +9,7 @@ from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.team.decide import Decider
 from lattice.worker.oracle import MAX_QUESTION
 from lattice.worker.queue_models import Issue
-from lattice.worker.scope import InvalidScopeOutput, Scope, carried_scope, parse_scope_output, scope_prompt
+from lattice.worker.scope import InvalidScopeOutput, Scope, parse_scope_output, scope_prompt
 from lattice.worker.skills import READ_ONLY
 
 from . import mixed
@@ -18,7 +18,7 @@ from .consult import consulted
 from .critic import PlanQuestion, PlanRefused
 from .handoff import redirected
 from .outcome import Advance, Attempt, Outcome, Park, Retry
-from .plan import Parent, PlanStage, resumable, split_parent
+from .plan import Parent, Planned, PlanStage, resumable, split_parent
 from .publication import published
 from .readonly import ReadOnlyBase, ReadOnlySession
 from .resume import Kept
@@ -41,11 +41,16 @@ def _fitting(kind: str, skill: str) -> str:
     return skill if skill and (skill in READ_ONLY) == reads else ("answer" if reads else "build")
 
 
-def _carried(issue: Issue) -> str:
-    """The skill a Lattice-published child's description carries, else ""; an owner's ask cannot choose one by pasting a published
-    description."""
-    scope = carried_scope(issue.description) if mixed.filed_by_lattice(issue) else None
-    return scope.skill if scope else ""
+def _stored(record: dict, skill: str, forced: bool, planned: Planned) -> dict:
+    """The plan's result with its route, summary and display record. A corrected review's receipt (its rounds) is required, so
+    the summary, then the route, yield to it; the result without the rounds parks."""
+    route = routed(record, skill, forced)
+    result = displayed(summarized(route, planned.summary), planned.prose, planned.rounds)
+    for base in (route, record) if planned.citation_history else ():
+        if "rounds" in result:
+            break
+        result = displayed(base, planned.prose, planned.rounds)
+    return result
 
 
 def _forced_answer(issue: Issue, skill: str) -> Outcome:
@@ -82,10 +87,7 @@ class ScopeStage:
             record = {key: value for key, value in base.with_record(planned.plan).items() if key != "resumed"}  # only the controller says
             if planned.resumed:
                 record["resumed"] = planned.resumed
-            record = routed(record, skill, forced)
-            result = displayed(summarized(record, planned.summary), planned.prose, planned.rounds)
-            if planned.citation_history and "rounds" not in result:
-                result = displayed(record, planned.prose, planned.rounds)
+            result = _stored(record, skill, forced, planned)
             outcome = published(result, f"planned@{base.head}: {planned.review}", dict(parent.siblings) if parent else None, skill)
             children = outcome.publication["children"] if isinstance(outcome, Advance) and outcome.publication else []
             over = [child["key"] for child in children if len(child["description"]) > MAX_DESCRIPTION]
@@ -120,7 +122,7 @@ class ScopeStage:
             return _forced_answer(issue, forced)
         base = await asyncio.to_thread(self._session.capture_base)
         if (parent := split_parent(issue.description)) is not None:
-            return await self._planned(attempt, base, forced or _fitting("change", _carried(issue)), bool(forced),
+            return await self._planned(attempt, base, forced or _fitting("change", issue.inheritedSkill or ""), bool(forced),
                                        replace(parent, redirected=redirected(attempt.runs)))
         if isinstance(kept := resumable(attempt, base, issue.description, attempt.scope_policy, None), Kept):
             # scope chose to plan before the park; a fresh scope session must not overrule it
@@ -140,7 +142,7 @@ class ScopeStage:
         if forced and scope.kind in ("question", "mixed"):
             return owner_park("needs-input", f"This ask is set to the {forced} skill, which changes code, but it reads as a question. "
                                              "Answer here with the change to make, or file it again without the skill.")
-        scope = replace(scope, skill=forced or _fitting(scope.kind, _carried(issue) or scope.skill))  # a published child keeps its skill
+        scope = replace(scope, skill=forced or _fitting(scope.kind, issue.inheritedSkill or scope.skill))  # a published child keeps its skill
         carried = base.with_record({"scope": scope.as_wire(), "head": head})
         if scope.kind == "question" and (scope.done_when or scope.plan):
             return Retry("a question has no done_when and no plan: scope a change with kind change")

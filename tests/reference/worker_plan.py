@@ -1117,18 +1117,34 @@ def prove_required_review_receipt(scratch):
                 rows(root, "SELECT count(*) FROM claims") == [(1,)], f"{case}: a later tick reopened the rejected candidate")
         root.require_clean(case)
 
-    filler = "g" * (65_000 - result_size({**first["plan"], "challenges_checked": ""}))
-    for candidate in (first, repaired):
-        candidate["prose"] = "# Plan"
-        candidate["plan"]["challenges_checked"] = filler
-    world, root = world_and_root(scratch, "unfittable-review-receipt")
-    scripted(world, scope(), *(planning(item) for item in (first, bad, good, repaired, review("pass"))))
+    def corrected(name, filler):
+        for candidate in (first, repaired):
+            candidate["prose"] = "# Plan"
+            candidate["plan"]["challenges_checked"] = "g" * filler
+        world, root = world_and_root(scratch, name)
+        scripted(world, scope(), *(planning(item) for item in (first, bad, good, repaired, review("pass"))))
+        return world, root
+
+    filler = 65_000 - result_size({**first["plan"], "challenges_checked": ""})
+    world, root = corrected("unfittable-review-receipt", filler)
     asked = review_park(root)
     require(taken(world) == 6 and all(text in asked for text in (candidate_digest(first), claim, "no quotes or lines",
             "submitted fix, effective incomplete", "corrected to fix", str(MAX_RESULT_BYTES))), asked)
     root.require_clean("unfittable-review-receipt")
-    print("PASS an empty, failed or missing correction stays parked on the next worker run, and a corrected plan that cannot store "
-          "its review receipt parks with the decision")
+
+    # The receipt with its findings and routing details dropped fits with 8 bytes to spare, which the route's {skill, skillForced} would overrun.
+    _, root = corrected("roomy-review-receipt", filler - 2_000)
+    require(root.ticks(1) == ["advance LAT-1 plan"], "a corrected plan with room for its receipt did not publish")
+    stored = {key: value for key, value in stored_plan(root).items() if key not in ("summary", "skill", "skillForced")}
+    bare = result_size({**stored, "rounds": [{**{key: value for key, value in one.items() if key != "routing"}, "findings": []}
+                                             for one in stored["rounds"]]})
+    _, root = corrected("route-yields-to-receipt", filler - 2_000 + MAX_RESULT_BYTES - bare - 8)
+    require(root.ticks(1) == ["advance LAT-1 plan"], "the route crowded out a corrected plan's review receipt and parked it")
+    stored = stored_plan(root)
+    require(len(stored["rounds"]) == 3 and "skill" not in stored and result_size(stored) <= MAX_RESULT_BYTES,
+            f"the receipt did not keep its rounds over the route: {sorted(stored)}")
+    print("PASS an empty, failed or missing correction stays parked on the next worker run, a corrected plan that cannot store "
+          "its review receipt parks with the decision, and the route yields to a receipt that fits only without it")
 
 
 def codex_failed_correction(scratch, *, all_routes_eof):
