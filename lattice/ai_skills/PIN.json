@@ -24,6 +24,10 @@
     "scripts/ask": "808a68c4cdabb6ebf64b4f4d6fb090a1af04b04940682e19a3cc39ca0afc18b7",
     "scripts/pr-ready": "322f62a060fc61373ddd489393396ef155596f308b4220b2056f5f13c778b68c",
     "scripts/xreview-prompts/rubric.md": "92b6cd6ab36954256d19762ef7829b0db436230ba4d14a50a32d7bd17f1190fe",
-    "scripts/xreview-prompts/diff.md": "4dcc82a045600f1b3bc52fa8fe7d3854c005459102575372a2969d82a616cced"
+    "scripts/xreview-prompts/diff.md": "4dcc82a045600f1b3bc52fa8fe7d3854c005459102575372a2969d82a616cced",
+    "skills/debug/SKILL.md": "c7911d78d7d6a058443f1fc522f6a2b25357461cfa87025b850bfbaded2afa1b",
+    "skills/refactor/SKILL.md": "9bc475dbde3edade7cddabbcbb20544f0be5138d988b78ae93321b6b31dc82bf",
+    "skills/tests/SKILL.md": "7cff6a66aa0750121e03c7e34f9b33fbdcd9dcfdeceebb2fa952f85085144122",
+    "skills/answer/audit.md": "379209db52d897f24e9992b0fabf008e16093de272eea84f16b5a78ab52bda48"
   }
 }
