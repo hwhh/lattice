@@ -15,9 +15,12 @@ from .processes import ProcessError, run_bounded
 
 _KILL_SECONDS = 5
 _CHECK_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
-# The long-lived Claude login the owner saved as the agent user, read where only that user can: a token never goes in argv or the worker's env.
+# Claude keeps its login in the agent user's keychain, which no one logs in to unlock: unlocked here, as every restart locks it.
+# Its password is empty because the agent's file permissions are its guard. It is not `login`: macOS ties that keychain to the account
+# password. Without the keychain the unlock fails and Claude reads as signed out.
 # The shell adds PWD, SHLVL and `_` to the env it was given: dropped, so the session sees exactly the env named.
-_TOKEN = 'f=$HOME/.claude-token; if [ -r "$f" ]; then IFS= read -r CLAUDE_CODE_OAUTH_TOKEN <"$f"; export CLAUDE_CODE_OAUTH_TOKEN; fi; exec /usr/bin/env -u PWD -u SHLVL -u _ "$@"'
+_LAUNCH = ('/usr/bin/security unlock-keychain -p "" "$HOME/Library/Keychains/lattice.keychain-db" 2>/dev/null </dev/null; '
+           'exec /usr/bin/env -u PWD -u SHLVL -u _ "$@"')
 # What the worker-owned guardian of an agent session runs with: it only starts `sudo`.
 GUARDIAN_ENV = {"PATH": "/usr/bin:/bin"}
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -51,7 +54,7 @@ def agent_argv(agent: AgentUser, argv: Sequence[str], env: Mapping[str, str]) ->
     """`argv` as the agent user with `env` and git's trust of the owner's clones: sudo clears nothing we rely on, `env -i` sets what the session sees."""
     return (
         str(agent.sudo), "-n", "-u", agent.name, "--", "/usr/bin/env", "-i", *(f"{key}={value}" for key, value in _trust_clones(env).items()),
-        "/bin/sh", "-c", _TOKEN, "sh", *argv,
+        "/bin/sh", "-c", _LAUNCH, "sh", *argv,
     )
 
 
