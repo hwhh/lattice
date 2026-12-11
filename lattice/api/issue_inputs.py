@@ -9,7 +9,7 @@ from ..state.errors import invalid_request
 from ..state.issues import CreateIssueInput, IssueFields, UpdateIssueInput
 from ..state.input_text import TRIM, key_name
 from ..state.queue_inputs import STAGES, refuse, request_fields
-from ..worker.skills import SKILL_NAMES
+from ..worker.skills import MODES
 from .project_inputs import _SURROGATE, validate_execution_settings
 
 _STATUSES = get_args(Status.__value__)
@@ -77,8 +77,8 @@ def _execution_settings(value: object) -> dict | None:
     if not isinstance(value, dict) or "skill" not in value:
         return validate_execution_settings(value)
     skill = value["skill"]
-    if not isinstance(skill, str) or skill not in SKILL_NAMES:
-        raise ValueError(f"skill must be one of {', '.join(SKILL_NAMES)}")
+    if not isinstance(skill, str) or skill not in MODES:
+        raise ValueError(f"skill must be one of {', '.join(MODES)}")
     return (validate_execution_settings({key: field for key, field in value.items() if key != "skill"}) or {}) | {"skill": skill}
 
 

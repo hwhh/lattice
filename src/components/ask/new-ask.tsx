@@ -1,7 +1,6 @@
 "use client";
 
 import { ArrowUp, ChevronDown, FolderClosed, Paperclip, X } from "lucide-react";
-import { useSearchParams } from "next/navigation";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
@@ -53,13 +52,12 @@ function PicturePreview({ file }: { file: File }) {
   return <img ref={preview} alt={file.name} className="size-14 rounded-lg border object-cover" />;
 }
 
-/** The composer starts over when the address names another follow-up: the router keeps a page's state across a query change. `projectKey` is the project page's. */
+/** `projectKey` is the project page's. */
 export function NewAsk({ projectKey }: { projectKey?: string }) {
-  const from = useSearchParams().get("from");
-  return <Composer key={`${from} ${projectKey}`} from={from} projectKey={projectKey} />;
+  return <Composer key={projectKey} projectKey={projectKey} />;
 }
 
-function Composer({ from, projectKey }: { from: string | null; projectKey?: string }) {
+function Composer({ projectKey }: { projectKey?: string }) {
   const ask = useAsk();
   const id = useId();
   const once = useSingleFlight();
@@ -67,10 +65,9 @@ function Composer({ from, projectKey }: { from: string | null; projectKey?: stri
   const hydrated = useHydrated();
   const projects = useProjects({ enabled: hydrated });
   // The API upper-cases a project reference before it looks it up, so the address may carry any case.
-  // A follow-up starts from the ask it came from: its reference is the draft's first line, and its project key (a reference is KEY-number) is the project.
-  const wanted = (projectKey ?? from?.replace(/-\d+$/, ""))?.toUpperCase();
+  const wanted = projectKey?.toUpperCase();
   const last = useStored(LAST_PROJECT);
-  const [text, setText] = useState(from ? `Follow-up to ${from}\n\n` : "");
+  const [text, setText] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
   const [skill, setSkill] = useState<SkillName | null>(null);
   const [active, setActive] = useState(0);

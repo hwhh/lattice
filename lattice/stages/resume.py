@@ -33,7 +33,7 @@ def _answered_park(runs: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | Non
     return None
 
 
-def _read(record: Mapping[str, Any]) -> tuple[str, dict, list[_Finding], set[str]]:
+def _read(record: Mapping[str, Any]) -> tuple[str, dict, list[_Finding], set[str], str]:
     heads, plan, prose = record["heads"], record["plan"], record["prose"]
     if record["v"] != 1 or not isinstance(record["ask"], str) or not isinstance(prose, str) or not isinstance(plan, dict):
         raise ValueError("not a version 1 record")
@@ -41,17 +41,18 @@ def _read(record: Mapping[str, Any]) -> tuple[str, dict, list[_Finding], set[str
         raise ValueError("heads")
     if not isinstance(record["policy"], dict) or not (record["parent"] is None or isinstance(record["parent"], dict)):
         raise ValueError("policy or parent")
-    if record.get("skill", "build") not in SKILL_NAMES:
+    skill = record.get("skill", "")  # "" in a record from before skills
+    if "skill" in record and skill not in SKILL_NAMES:
         raise ValueError("skill")
     known = parts(prose, plan)
     findings = kept_findings(record["findings"], plan)
     if "scope" not in record:  # a record from before it was stored names the parts its findings do
-        return prose, plan, findings, set().union(*(named(plan, one.where) for one in findings))
+        return prose, plan, findings, set().union(*(named(plan, one.where) for one in findings)), skill
     scope = record["scope"]
     if not (isinstance(scope, list) and scope and all(isinstance(name, str) and name in known for name in scope)
             and all(named(plan, one.where) & set(scope) for one in findings)):
         raise ValueError("scope")
-    return prose, plan, findings, set(scope)
+    return prose, plan, findings, set(scope), skill
 
 
 def kept(
@@ -68,7 +69,7 @@ def kept(
     if not isinstance(record, dict):
         return "none kept"
     try:
-        prose, plan, findings, scope = _read(record)
+        prose, plan, findings, scope, skill = _read(record)
     except (KeyError, TypeError, AttributeError, ValueError, PlanRefused) as bad:
         return f"invalid record: {cut(str(bad), 200)}"
     if record["ask"] != sha256(json.dumps([title, description]).encode()).hexdigest():
@@ -80,4 +81,4 @@ def kept(
     for key in sorted(record["heads"].keys() | heads.keys()):
         if record["heads"].get(key) != heads.get(key):
             return f"base moved: {key or 'repo'} {record['heads'].get(key)}→{heads.get(key)}"
-    return Kept(park["id"], prose, plan, findings, scope, record.get("skill", ""))
+    return Kept(park["id"], prose, plan, findings, scope, skill)

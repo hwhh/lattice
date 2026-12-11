@@ -99,7 +99,7 @@ class ReadOnlyAnswerActor:
 
 def _skill(runs: Sequence[Mapping[str, Any]]) -> str:
     """The skill the route recorded; "" for a record from before skills."""
-    record = mixed.routed(runs)
+    record = mixed.plan_result(runs)
     skill = record.get("skill") if isinstance(record, dict) else None
     return skill if isinstance(skill, str) else ""
 

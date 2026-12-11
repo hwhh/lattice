@@ -87,7 +87,7 @@ def scripted(world, *sessions):
     Path(f"{world.claude}.json").write_text(json.dumps({"sessions": list(sessions)}))
 
 
-def scope(skill="build"):
+def scope(skill="none"):
     return {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": {**SCOPE, "plan": True, "skill": skill}}
 
 
@@ -1148,18 +1148,34 @@ def prove_required_review_receipt(scratch):
                 rows(root, "SELECT count(*) FROM claims") == [(1,)], f"{case}: a later tick reopened the rejected candidate")
         root.require_clean(case)
 
-    filler = "g" * (65_000 - result_size({**first["plan"], "challenges_checked": ""}))
-    for candidate in (first, repaired):
-        candidate["prose"] = "# Plan"
-        candidate["plan"]["challenges_checked"] = filler
-    world, root = world_and_root(scratch, "unfittable-review-receipt")
-    scripted(world, scope(), *(planning(item) for item in (first, bad, good, repaired, review("pass"))))
+    def corrected(name, filler):
+        for candidate in (first, repaired):
+            candidate["prose"] = "# Plan"
+            candidate["plan"]["challenges_checked"] = "g" * filler
+        world, root = world_and_root(scratch, name)
+        scripted(world, scope(), *(planning(item) for item in (first, bad, good, repaired, review("pass"))))
+        return world, root
+
+    filler = 65_000 - result_size({**first["plan"], "challenges_checked": ""})
+    world, root = corrected("unfittable-review-receipt", filler)
     asked = review_park(root)
     require(taken(world) == 6 and all(text in asked for text in (candidate_digest(first), claim, "no quotes or lines",
             "submitted fix, effective incomplete", "corrected to fix", str(MAX_RESULT_BYTES))), asked)
     root.require_clean("unfittable-review-receipt")
-    print("PASS an empty, failed or missing correction stays parked on the next worker run, and a corrected plan that cannot store "
-          "its review receipt parks with the decision")
+
+    # The receipt with its findings and routing details dropped fits with 8 bytes to spare, which the route's {skill, skillForced} would overrun.
+    _, root = corrected("roomy-review-receipt", filler - 2_000)
+    require(root.ticks(1) == ["advance LAT-1 plan"], "a corrected plan with room for its receipt did not publish")
+    stored = {key: value for key, value in stored_plan(root).items() if key not in ("summary", "skill", "skillForced")}
+    bare = result_size({**stored, "rounds": [{**{key: value for key, value in one.items() if key != "routing"}, "findings": []}
+                                             for one in stored["rounds"]]})
+    _, root = corrected("route-yields-to-receipt", filler - 2_000 + MAX_RESULT_BYTES - bare - 8)
+    require(root.ticks(1) == ["advance LAT-1 plan"], "the route crowded out a corrected plan's review receipt and parked it")
+    stored = stored_plan(root)
+    require(len(stored["rounds"]) == 3 and "skill" not in stored and result_size(stored) <= MAX_RESULT_BYTES,
+            f"the receipt did not keep its rounds over the route: {sorted(stored)}")
+    print("PASS an empty, failed or missing correction stays parked on the next worker run, a corrected plan that cannot store "
+          "its review receipt parks with the decision, and the route yields to a receipt that fits only without it")
 
 
 def codex_failed_correction(scratch, *, all_routes_eof):
@@ -1252,17 +1268,18 @@ def prove_budget(scratch):
     require(root.ticks(1) == ["advance LAT-1 plan"], f"a plan with oversized findings did not publish: {root.claims()}")
     stored = stored_plan(root)
     require(stored["proseCut"] is True and candidate["prose"].startswith(stored["prose"]) and stored["prose"]
-            and result_size(stored) <= MAX_RESULT_BYTES, "the prose was not cut beside the dropped findings")
+            and result_size(stored) <= MAX_RESULT_BYTES and (stored["skill"], stored["skillForced"]) == ("none", False),
+            "the prose was not cut beside the dropped findings, or the route's skill was dropped before them")
     require([(one["round"], one["verdict"], one["mustFix"], one["findings"], one["repaired"]) for one in stored["rounds"]]
             == [(1, "fix", 1, [], []), (2, "pass", 0, [], ["page"])], f"the rounds are {stored['rounds']}")
     root.require_clean("budget-drop")
 
-    # A plan whose own result fills the cap publishes as it was: nothing of the display record fits.
+    # A plan whose own result fills the cap publishes as it was: nothing of the display record, the route's skill included, fits.
     world, root = world_and_root(scratch, "budget-full")
     head, _ = goal_history(world)
     nominate(root, GOAL)
     exact = {**defect(), "prose": "# Plan"}
-    record = {"projectGoal": {"path": GOAL, "commit": head, "available": True}, "skill": "build", "skillForced": False}
+    record = {"projectGoal": {"path": GOAL, "commit": head, "available": True}}
     exact["plan"]["challenges_checked"] = "g" * (MAX_RESULT_BYTES - result_size({**exact["plan"], **record, "challenges_checked": ""}))
     require(result_size({**exact["plan"], **record}) == MAX_RESULT_BYTES, "the base result is not exactly at the cap")
     scripted(world, scope(), planning(exact), planning(review("pass")))

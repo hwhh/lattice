@@ -24,9 +24,10 @@ _KIND_RULE = (
     "Use mixed only when the user asks for a separate answer first and authorizes a follow-up change contingent on that answer."
 )
 _SKILL_RULE = (
-    "Choose skill by the work: answer for a question the code answers, audit for a cited read-only review of a named subject, "
-    "debug for a bug, crash or failure to diagnose and fix, refactor for restructuring that keeps behaviour, tests for adding "
-    f"or fixing tests, and build for any other change. {' and '.join(READ_ONLY)} go with question or mixed, the others with change."
+    "A mode is optional: choose one only when the ask is clearly that kind of work, else none. answer for a question the code "
+    "answers, audit for a cited read-only review of a named subject, debug for a bug, crash or failure to diagnose and fix, "
+    "refactor for restructuring that keeps behaviour, tests for adding or fixing tests. "
+    f"{' and '.join(READ_ONLY)} go with question or mixed, none and the other modes with change."
 )
 _SCOPE_KEYS = ("goal", "done_when", "scope", "out_of_scope", "plan", "build", "verify")
 _HEADING_SPACE = re.escape(_JS_SPACE)
@@ -153,7 +154,7 @@ def _items(value: object) -> tuple[str, ...]:
 def parse_scope(value: object, *, historical: bool = False) -> Scope:
     if not isinstance(value, dict) or value.keys() - {"question", "kind", "change", "skill"} != set(_SCOPE_KEYS) or type(value["plan"]) is not bool:
         raise InvalidScopeOutput("Invalid scope output")
-    if "skill" in value and value["skill"] not in SKILL_NAMES:
+    if ("skill" in value or not historical) and value.get("skill") not in SKILL_NAMES:  # a stored scope from before skills has none
         raise InvalidScopeOutput("Invalid scope output")
     if (value.get("kind") == "mixed") != ("change" in value):
         raise InvalidScopeOutput("Invalid scope output")

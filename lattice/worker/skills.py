@@ -8,10 +8,12 @@ from typing import Literal, get_args
 SKILLS: Path = Path(__file__).resolve().parent.parent / "ai_skills"
 
 # The skills an ask routes by: the owner may force one (an issue's executionSettings.skill), else scope picks one.
-type SkillName = Literal["build", "debug", "answer", "audit", "refactor", "tests"]
+type SkillName = Literal["none", "debug", "refactor", "tests", "answer", "audit"]
 SKILL_NAMES: tuple[str, ...] = get_args(SkillName.__value__)
+MODES = tuple(name for name in SKILL_NAMES if name != "none")  # "none" is no mode: the base pipeline, no playbook
 READ_ONLY = ("answer", "audit")  # answered from the code; never a build
-# The playbook a skill layers after its route's own skill (build or answer), which keeps owning delivery; build and answer add none.
+
+# The playbook a skill layers after its route's own skill (build or answer), which keeps owning delivery; none and answer add none.
 PLAYBOOKS = {"debug": "skills/debug/SKILL.md", "refactor": "skills/refactor/SKILL.md", "tests": "skills/tests/SKILL.md",
              "audit": "skills/answer/audit.md"}
 
@@ -20,7 +22,7 @@ _pinned: list[tuple[Path, dict[str, str]]] = []
 
 
 def playbook(skill: str) -> tuple[str, ...]:
-    """The prompt section quoting `skill`'s pinned playbook, or none ("" is a record from before skills)."""
+    """The prompt section quoting `skill`'s pinned playbook, or none ("" is a record from before skills; "none" is no mode)."""
     path = PLAYBOOKS.get(skill)
     return () if path is None else (f"--- {path} ---\n{(SKILLS / path).read_text(encoding='utf-8').strip()}",)
 

@@ -60,7 +60,7 @@ from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.workflow import Context
 from lattice.team.pm import ProjectManager
 from lattice.worker.oracle import (
-    Continuation, InvalidOracleOutput, OracleProtocolError, OracleSessionFailed, OracleTurnLimit, OracleUsageLimit, Session,
+    ORACLE_TOOLS, Continuation, InvalidOracleOutput, OracleProtocolError, OracleSessionFailed, OracleTurnLimit, OracleUsageLimit, Session,
 )
 from lattice.worker.oracle_process import OracleProcessError
 from lattice.worker.provider_usage import ANTIGRAVITY_LOGIN, ANTIGRAVITY_PROFILE, codex_reading
@@ -453,6 +453,7 @@ async def _check_forced_skill(client: httpx.AsyncClient, db_file: Path) -> None:
     root = forced.json()["issue"]
     stageless = {key: value for key, value in ask.items() if key != "stage"}
     for body in ({**ask, "executionSettings": {"skill": "deploy"}}, {**ask, "executionSettings": {"skill": 7}},
+                 {**ask, "executionSettings": {"skill": "build"}}, {**ask, "executionSettings": {"skill": "none"}},
                  {**stageless, "executionSettings": {"skill": "debug"}}, {**ask, "stage": "build", "executionSettings": {"skill": "debug"}}):
         bad = await client.post("/api/issues", json=body)
         require(bad.status_code == 400 and "skill" in bad.text, f"{body} was not refused naming skill: {bad.status_code} {bad.text}")
@@ -463,13 +464,55 @@ async def _check_forced_skill(client: httpx.AsyncClient, db_file: Path) -> None:
     sized = await client.patch("/api/projects/LAT", json={"executionSettings": {"scopeMode": "fixed", "maxBlocks": 1, "maxDepth": 1}})
     child = await client.post("/api/issues", json={**ask, "parentId": root["id"], "executionSettings": {"skill": "debug"}})  # as publication copies it
     wide = await client.post("/api/issues", json={**ask, "executionSettings": {"skill": "debug", "maxBlocks": 5}})
-    require(sized.status_code == 200 and child.status_code == wide.status_code == 201, f"set-up failed: {child.text} {wide.text}")
+    under = await client.post("/api/issues", json={**ask, "parentId": wide.json()["issue"]["id"], "executionSettings": {"skill": "debug"}})
+    require(sized.status_code == 200 and child.status_code == wide.status_code == under.status_code == 201,
+            f"set-up failed: {child.text} {wide.text} {under.text}")
     queue = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"), github=GITHUB)
-    policies = [astuple(await queue.scope_policy(one["id"])) for one in (root, child.json()["issue"], wide.json()["issue"])]
-    require(policies == [("fixed", 1, 1), ("fixed", 1, 1), ("auto", 5, 3)],  # a sizing row is the whole policy, as before
-            f"a skill-only row overrode the project's sizing, or a skill beside maxBlocks lost it: {policies}")
-    for one in (child.json()["issue"], wide.json()["issue"], root):
+    made = [root, child.json()["issue"], wide.json()["issue"], under.json()["issue"]]
+    policies = [astuple(await queue.scope_policy(one["id"])) for one in made]
+    require(policies == [("fixed", 1, 1), ("fixed", 1, 1), ("auto", 5, 3), ("auto", 5, 3)],  # a sizing row is the whole policy, as before
+            f"a skill-only row overrode the project's or its parent's sizing, or a skill beside maxBlocks lost it: {policies}")
+    for one in reversed(made):
         await client.delete(f"/api/issues/{one['identifier']}")
+
+
+async def _check_forced_patch(root: Root) -> None:
+    """A PATCH may edit a forced ask's sizing but never drop its skill: replacing or clearing executionSettings keeps it."""
+    client, _ = _asgi_client(root.path, root.path / "db/lattice.sqlite")
+    async with client:
+        ask = {"projectId": "LAT", "title": "Audit", "description": "Which function opens the issue database?", "status": "todo",
+               "stage": "plan", "executionSettings": {"skill": "audit"}}
+        made = await client.post("/api/issues", json=ask)
+        require(made.status_code == 201, f"the forced audit was not filed: {made.text}")
+        stored = []
+        for settings in (None, {"maxBlocks": 3}):
+            edited = await client.patch("/api/issues/LAT-1", json={"executionSettings": settings})
+            stored.append((edited.status_code, edited.json()["issue"].get("executionSettings")))
+        require(stored == [(200, {"skill": "audit"}), (200, {"maxBlocks": 3, "skill": "audit"})],
+                f"a PATCH of the sizing dropped the forced skill: {stored}")
+
+
+async def _requeue_edited_leaf(root: Root, leaf: str, prerequisite: str) -> None:
+    """The owner rewrites the published leaf's text, then cancels its prerequisite, which sends the leaf back to plan."""
+    client, _ = _asgi_client(root.path, root.path / "db/lattice.sqlite")
+    async with client:
+        edited = await client.patch(f"/api/issues/{leaf}", json={"description": "Do sub-two."})
+        canceled = await client.patch(f"/api/issues/{prerequisite}", json={"status": "canceled"})
+    require(edited.status_code == canceled.status_code == 200, f"the edit or the cancellation failed: {edited.text} {canceled.text}")
+
+
+def _check_requeued_leaf(world: World, root: Root) -> None:
+    """A published refactor leaf whose text the owner rewrote, sent back to plan by the cancellation, keeps refactor over the fresh
+    scope's pick of none, in its plan run and in its new assignment."""
+    ((leaf, number),) = query(root, "SELECT id, number FROM issues WHERE title = 'Block sub-two'")
+    ((prerequisite,),) = query(root, "SELECT number FROM issues WHERE title = 'Block sub-one'")
+    asyncio.run(_requeue_edited_leaf(root, f"LAT-{number}", f"LAT-{prerequisite}"))
+    scripted(world, {**scope(), "output": {**SCOPE, "skill": "none"}})  # the fresh scope picks none
+    require(root.ticks(1) == [f"advance LAT-{number} plan"], "the requeued leaf was not scoped to build")
+    ((rescoped,),) = query(root, f"SELECT result FROM claims WHERE issue_id = '{leaf}' AND stage = 'plan'")
+    ((assigned,),) = query(root, f"SELECT scope FROM leaf_assignments WHERE leaf = '{leaf}' ORDER BY id DESC LIMIT 1")
+    kept = (json.loads(rescoped)["skill"], json.loads(rescoped)["scope"]["skill"], json.loads(assigned)["skill"])
+    require(kept == ("refactor",) * 3, f"the edited, requeued leaf lost its inherited skill to the fresh pick: {kept}")
 
 
 def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
@@ -519,15 +562,27 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     sub_prompt = Path(f"{world.claude}.prompt-0").read_text()
     require("`depth` is 2" in sub_prompt and "`parent` is 'insights'" in sub_prompt and "up to 6 chunks" in sub_prompt,
             f"depth=2 sub-plan prompt missing inherited policy/parent/depth: {sub_prompt[:400]}")
+    _check_requeued_leaf(world, root)
     pasted = json.dumps({"goal": "Subsystem", "plan": {"slug": "insights", "depth": 1}, "split": True, "scope": {**SCOPE, "skill": "debug"}})
     owner = Root(world, "split-owner", "change", pasted)
     scripted(world, planning(child_plan), planning(review("pass")))
     require(owner.ticks(1) == ["advance LAT-1 plan"], "the owner's split-shaped ask was not planned")
     skills = [json.loads(text)["scope"].get("skill") for (text,) in query(owner, "SELECT description FROM issues WHERE number > 1")]
-    require(skills == ["build"] * 2, f"an owner's ask chose its children's skill by pasting a published description: {skills}")
+    require(skills == ["none"] * 2, f"an owner's ask chose its children's skill by pasting a published description: {skills}")
+    patched = Root(world, "forced-patched", None)
+    asyncio.run(_check_forced_patch(patched))
+    cited = {"verdict": "answered", "findings": [],
+             "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
+    scripted(world, {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited})
+    answered = patched.worker()
+    require_exit(answered, 0, "forced-patched")
+    require(answered.stdout == "advance LAT-1 plan\ndone LAT-1 answer\nidle\n"
+            and query(patched, "SELECT stage, next_stage FROM claims ORDER BY claimed_at, rowid") == [("plan", "answer"), ("answer", None)],
+            f"the forced audit whose sizing was edited did not go straight to answer: {answered.stdout!r}")
     print("PASS Pillar 3: 5-block multi-wave plan, issue executionSettings CRUD, policy inheritance, and recursive depth=2 sub-planning verified; "
-          "a forced skill is taken only at creation at stage plan, never by a project, and a row holding only it keeps the project's sizing; "
-          "the root's picked skill reaches every published and split child, and an owner's split-shaped ask naming debug gets build")
+          "a forced skill is taken only at creation at stage plan, never by a project, survives a PATCH of the sizing, and a row holding "
+          "only it keeps the project's or its parent's sizing; "
+          "the root's picked skill reaches every published and split child and survives an owner's edit and a requeue, and an owner's split-shaped ask naming debug gets none")
 
 
 # External process stand-in. Consume the actual CLI contract, including the single user event on stdin.

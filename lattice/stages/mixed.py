@@ -12,7 +12,7 @@ from lattice.worker.scope import Scope
 
 from .bounds import line
 from .outcome import Advance, Done, Outcome, Retry
-from .results import owner_park, summarized
+from .results import owner_park, routed, summarized
 
 
 EDITED = "change not filed: the ask was edited after scope"
@@ -27,7 +27,7 @@ def filed_by_lattice(issue: Issue) -> bool:
     return issue.origin == "publication" or issue.discovery is not None
 
 
-def scoped(scope: Scope, issue: Issue, carried: dict[str, Any], head: str, said: object) -> Outcome:
+def scoped(scope: Scope, issue: Issue, carried: dict[str, Any], head: str, said: object, forced: bool) -> Outcome:
     """What scope does with a `mixed` kind: answer the question first, carrying the change in the scope claim's result. The summary
     goes on last, so its room is checked against the whole record."""
     if scope.done_when or scope.plan:
@@ -37,11 +37,12 @@ def scoped(scope: Scope, issue: Issue, carried: dict[str, Any], head: str, said:
     if len(issue.description) > MAX_QUESTION:
         return owner_park("needs-input", f"This reads as a question and is over {MAX_QUESTION} characters, too long to answer. File it again shorter "
                                          "with the question command, or answer here that it is a change to make.")
-    return Advance("answer", f"scoped@{head}", summarized({**carried, "change": scope.change, "askDigest": _ask_digest(issue)}, said))
+    record = routed({**carried, "change": scope.change, "askDigest": _ask_digest(issue)}, scope.skill, forced)
+    return Advance("answer", f"scoped@{head}", summarized(record, said))
 
 
-def routed(runs: Sequence[Mapping[str, Any]]) -> object:
-    """The result of the newest completed plan run: the record of the route scope took, with its `skill`."""
+def plan_result(runs: Sequence[Mapping[str, Any]]) -> object:
+    """The result of the newest completed plan run: the record of the route scope took, with its `skill` when it fit."""
     plan = next((run for run in reversed(runs) if run.get("stage") == "plan" and run.get("state") == "completed"), None)
     return plan.get("result") if plan else None
 
@@ -49,7 +50,7 @@ def routed(runs: Sequence[Mapping[str, Any]]) -> object:
 def answered(issue: Issue, runs: Sequence[Mapping[str, Any]], reason: str, result: dict[str, Any], said: object) -> Done:
     """The settled answer, with the change to file beside it. An ask edited after scope files nothing, and the result's `note`
     (which `show` prints) says so. The summary goes on last, so its room is checked against the whole result."""
-    scoped_result = routed(runs)
+    scoped_result = plan_result(runs)
     change = scoped_result.get("change") if isinstance(scoped_result, dict) else None
     if not isinstance(scoped_result, dict) or not isinstance(change, str):
         return Done(reason, summarized(result, said))
