@@ -87,7 +87,7 @@ def scripted(world, *sessions):
     Path(f"{world.claude}.json").write_text(json.dumps({"sessions": list(sessions)}))
 
 
-def scope(skill="build"):
+def scope(skill="none"):
     return {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": {**SCOPE, "plan": True, "skill": skill}}
 
 
@@ -1268,7 +1268,7 @@ def prove_budget(scratch):
     require(root.ticks(1) == ["advance LAT-1 plan"], f"a plan with oversized findings did not publish: {root.claims()}")
     stored = stored_plan(root)
     require(stored["proseCut"] is True and candidate["prose"].startswith(stored["prose"]) and stored["prose"]
-            and result_size(stored) <= MAX_RESULT_BYTES and (stored["skill"], stored["skillForced"]) == ("build", False),
+            and result_size(stored) <= MAX_RESULT_BYTES and (stored["skill"], stored["skillForced"]) == ("none", False),
             "the prose was not cut beside the dropped findings, or the route's skill was dropped before them")
     require([(one["round"], one["verdict"], one["mustFix"], one["findings"], one["repaired"]) for one in stored["rounds"]]
             == [(1, "fix", 1, [], []), (2, "pass", 0, [], ["page"])], f"the rounds are {stored['rounds']}")

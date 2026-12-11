@@ -36,9 +36,10 @@ def _undeliverable(base: ReadOnlyBase) -> Park:
 
 
 def _fitting(kind: str, skill: str) -> str:
-    """The skill when it fits the route `kind` takes (a read-only skill answers, any other builds), else that route's default."""
+    """The skill when it fits the route `kind` takes (a read-only skill answers, any other builds), else that route's default
+    (answer, or none for a change)."""
     reads = kind in ("question", "mixed")
-    return skill if skill and (skill in READ_ONLY) == reads else ("answer" if reads else "build")
+    return skill if skill and (skill in READ_ONLY) == reads else ("answer" if reads else "none")
 
 
 def _stored(record: dict, skill: str, forced: bool, planned: Planned) -> dict:

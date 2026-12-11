@@ -453,6 +453,7 @@ async def _check_forced_skill(client: httpx.AsyncClient, db_file: Path) -> None:
     root = forced.json()["issue"]
     stageless = {key: value for key, value in ask.items() if key != "stage"}
     for body in ({**ask, "executionSettings": {"skill": "deploy"}}, {**ask, "executionSettings": {"skill": 7}},
+                 {**ask, "executionSettings": {"skill": "build"}}, {**ask, "executionSettings": {"skill": "none"}},
                  {**stageless, "executionSettings": {"skill": "debug"}}, {**ask, "stage": "build", "executionSettings": {"skill": "debug"}}):
         bad = await client.post("/api/issues", json=body)
         require(bad.status_code == 400 and "skill" in bad.text, f"{body} was not refused naming skill: {bad.status_code} {bad.text}")
@@ -502,11 +503,11 @@ async def _requeue_edited_leaf(root: Root, leaf: str, prerequisite: str) -> None
 
 def _check_requeued_leaf(world: World, root: Root) -> None:
     """A published refactor leaf whose text the owner rewrote, sent back to plan by the cancellation, keeps refactor over the fresh
-    scope's pick of build, in its plan run and in its new assignment."""
+    scope's pick of none, in its plan run and in its new assignment."""
     ((leaf, number),) = query(root, "SELECT id, number FROM issues WHERE title = 'Block sub-two'")
     ((prerequisite,),) = query(root, "SELECT number FROM issues WHERE title = 'Block sub-one'")
     asyncio.run(_requeue_edited_leaf(root, f"LAT-{number}", f"LAT-{prerequisite}"))
-    scripted(world, {**scope(), "output": {**SCOPE, "skill": "build"}})  # the fresh scope picks build
+    scripted(world, {**scope(), "output": {**SCOPE, "skill": "none"}})  # the fresh scope picks none
     require(root.ticks(1) == [f"advance LAT-{number} plan"], "the requeued leaf was not scoped to build")
     ((rescoped,),) = query(root, f"SELECT result FROM claims WHERE issue_id = '{leaf}' AND stage = 'plan'")
     ((assigned,),) = query(root, f"SELECT scope FROM leaf_assignments WHERE leaf = '{leaf}' ORDER BY id DESC LIMIT 1")
@@ -567,7 +568,7 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     scripted(world, planning(child_plan), planning(review("pass")))
     require(owner.ticks(1) == ["advance LAT-1 plan"], "the owner's split-shaped ask was not planned")
     skills = [json.loads(text)["scope"].get("skill") for (text,) in query(owner, "SELECT description FROM issues WHERE number > 1")]
-    require(skills == ["build"] * 2, f"an owner's ask chose its children's skill by pasting a published description: {skills}")
+    require(skills == ["none"] * 2, f"an owner's ask chose its children's skill by pasting a published description: {skills}")
     patched = Root(world, "forced-patched", None)
     asyncio.run(_check_forced_patch(patched))
     cited = {"verdict": "answered", "findings": [],
@@ -581,7 +582,7 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     print("PASS Pillar 3: 5-block multi-wave plan, issue executionSettings CRUD, policy inheritance, and recursive depth=2 sub-planning verified; "
           "a forced skill is taken only at creation at stage plan, never by a project, survives a PATCH of the sizing, and a row holding "
           "only it keeps the project's or its parent's sizing; "
-          "the root's picked skill reaches every published and split child and survives an owner's edit and a requeue, and an owner's split-shaped ask naming debug gets build")
+          "the root's picked skill reaches every published and split child and survives an owner's edit and a requeue, and an owner's split-shaped ask naming debug gets none")
 
 
 # External process stand-in. Consume the actual CLI contract, including the single user event on stdin.

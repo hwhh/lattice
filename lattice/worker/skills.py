@@ -8,8 +8,9 @@ from typing import Literal, get_args
 SKILLS: Path = Path(__file__).resolve().parent.parent / "ai_skills"
 
 # The skills an ask routes by: the owner may force one (an issue's executionSettings.skill), else scope picks one.
-type SkillName = Literal["build", "debug", "answer", "audit", "refactor", "tests"]
+type SkillName = Literal["none", "debug", "refactor", "tests", "answer", "audit"]
 SKILL_NAMES: tuple[str, ...] = get_args(SkillName.__value__)
+MODES = tuple(name for name in SKILL_NAMES if name != "none")  # "none" is no mode: the base pipeline, no playbook
 READ_ONLY = ("answer", "audit")  # answered from the code; never a build
 
 # The playbook a skill layers after its route's own skill (build or answer), which keeps owning delivery; none and answer add none.
