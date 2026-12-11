@@ -96,7 +96,7 @@ def prove_closed(scratch):
             "capped: a closed ask is on the desk")
     require(root.worker().stdout == "idle\n", "capped: the worker ran a closed ask")
     # Bad input: the closing release replayed leaves one comment and one cancel.
-    token, issue = sql(root, "SELECT token, issue_id FROM claims WHERE code = 'closed'")[0]
+    claim, token, issue = sql(root, "SELECT id, token, issue_id FROM claims WHERE code = 'closed'")[0]
     receipt = replayed(root, token, issue)
     require(receipt.replayed is True and len(sql(root, CLOSURES)) == 1 and sql(root, STATUSES) == [(1, "canceled")],
             f"capped: the replay left {sql(root, CLOSURES)} and {sql(root, STATUSES)}")
@@ -105,7 +105,7 @@ def prove_closed(scratch):
     sql(root, "UPDATE issues SET status = 'backlog' WHERE number = 1")
     trace = read(root, get_trace, root.identifier)
     require(trace["parks"] == [] and not any(row["kind"] == "asked" for row in trace["story"]), f"capped: a backlogged closed ask shows a question: {trace['parks']}")
-    retried = read(root, retry_issues, [(root.identifier, token)])["results"]
+    retried = read(root, retry_issues, [(root.identifier, claim)])["results"]
     require(retried == [{"id": root.identifier, "outcome": "changed"}] and sql(root, STATUSES) == [(1, "backlog")], f"capped: retry of a closure gave {retried}, statuses {sql(root, STATUSES)}")
     root.require_clean("capped")
     print("PASS a build sent back twice for the same finding closes the ask as failed: canceled, one system closure comment naming the stage and the "
@@ -181,7 +181,7 @@ def prove_dependents(scratch):
     require(middle in comments[2][3] and first not in comments[2][3], f"dependents: the second dependent's reply {comments[2][3]!r}")
     require(sql(root, "SELECT count(*) FROM claims WHERE issue_id IN (?, ?)", ids[middle], ids[last]) == [(0,)], "dependents: a dependent was claimed")
     # Bad input: the closing release replayed, with the dependents already closed: one reply each, nothing reopened.
-    token, issue = sql(root, "SELECT token, issue_id FROM claims WHERE code = 'closed'")[0]
+    claim, token, issue = sql(root, "SELECT id, token, issue_id FROM claims WHERE code = 'closed'")[0]
     require(replayed(root, token, issue).replayed is True and sql(root, CLOSURES) == comments and dict(sql(root, STATUSES)) == states,
             "dependents: the replay changed the comments or the statuses")
     require(root.worker().stdout == "idle\n", "dependents: the worker ran a closed dependent")
