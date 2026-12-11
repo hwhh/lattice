@@ -13,8 +13,10 @@ from uuid import uuid4
 from lattice.domain.graph import WorkGraph
 from lattice.domain.merged import is_merge
 
+from lattice.worker.skills import SKILL_NAMES
+
 from .errors import DomainError, conflict, invalid_request
-from .events import QUEUE_TOPIC, emit, iso_timestamp
+from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp
 from .file_rule import RULED_STAGES, declared_files, overlaps, snapshot, stored_files
 from .projects import get_project
 from .rows import get_issue, load_graph
@@ -124,6 +126,20 @@ def _requeue_waits(tx: Context, scope: QueueScope, project_repos: Mapping[str, s
         return_to_todo(tx, issue_id, "backlog")
 
 
+def _inherited_skill(db: sqlite3.Connection, issue: dict) -> str:
+    """The skill a Lattice-filed issue's description carried when it was filed, else "": read from its creation event, which
+    an owner's edit of the description cannot change."""
+    if issue["origin"] != "publication" and not issue.get("discovery"):
+        return ""
+    row = db.execute("SELECT payload FROM outbox WHERE key = ? AND topic = ? AND type = 'issue.created'",
+                     (issue["id"], ISSUES_TOPIC)).fetchone()
+    try:
+        skill = json.loads(json.loads(row[0])["issue"]["description"])["scope"]["skill"]
+    except (TypeError, KeyError, ValueError, RecursionError):  # no creation event, or text that carries no scope
+        return ""
+    return skill if skill in SKILL_NAMES else ""
+
+
 def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str, str]) -> dict:
     issue_id = claim["issue_id"]
     graph, issues = load_graph(tx.db)
@@ -139,6 +155,10 @@ def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str,
     projected = {key: issue[key] for key in (
         "id", "identifier", "title", "description", "projectId", "origin", "discoveryDepth", "stage",
     )}
+    if "skill" in (settings := issue.get("executionSettings") or {}):
+        projected["skill"] = settings["skill"]
+    if inherited := _inherited_skill(tx.db, issue):
+        projected["inheritedSkill"] = inherited
     discovery = issue.get("discovery")
     if discovery:
         source = issues.get(discovery["sourceIssueId"])

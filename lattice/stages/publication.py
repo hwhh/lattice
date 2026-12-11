@@ -44,13 +44,13 @@ def _apart(plan: Mapping[str, Any], chunk: Chunk, inherited: Mapping[str, Sequen
     return apart
 
 
-def _child(plan: Mapping[str, Any], chunk: Chunk, inherited: Mapping[str, Sequence[str]]) -> dict[str, Any]:
+def _child(plan: Mapping[str, Any], chunk: Chunk, inherited: Mapping[str, Sequence[str]], skill: str) -> dict[str, Any]:
     """A chunk marked split is planned by itself, any other is built. Its description is the chunk (with any `blocking`
     findings a cut-out left it) with the criteria it cites, the plan's goal, the plan's slug and depth, which a plan of a split
     chunk names as its parent, a split chunk's unordered siblings' files, and the scope a build reads when no scope session ran
-    on the child."""
+    on the child, with the ask's effective `skill`."""
     scope = Scope(chunk["title"], tuple(_done_when(plan, chunk)), ", ".join(chunk["files"]), tuple(plan["out_of_scope"]),
-                  False, DEFAULT_BUILD, DEFAULT_BUILD)
+                  False, DEFAULT_BUILD, DEFAULT_BUILD, skill=skill)
     above = {"slug": plan["slug"], "depth": plan["depth"]}
     apart = {"siblingFiles": _apart(plan, chunk, inherited)} if chunk.get("split") else {}
     description = json.dumps(
@@ -66,7 +66,7 @@ def parent_scope(plan: Mapping[str, Any]) -> Scope:
     return Scope(plan["goal"], tuple(plan["done_when"]), files, tuple(plan["out_of_scope"]), False, DEFAULT_BUILD, DEFAULT_BUILD)
 
 
-def published(plan: Mapping[str, Any], reason: str, inherited: Mapping[str, Sequence[str]] | None = None) -> Advance | Retry:
+def published(plan: Mapping[str, Any], reason: str, inherited: Mapping[str, Sequence[str]] | None = None, skill: str = "") -> Advance | Retry:
     """The plan claim's outcome: complete it at close, holding the plan, with the chunks published as children; or, when
     their dependencies loop or one has no done-when, a failed run that names the field, so nothing is published."""
     chunks = plan["chunks"]
@@ -78,4 +78,4 @@ def published(plan: Mapping[str, Any], reason: str, inherited: Mapping[str, Sequ
         if not _done_when(plan, chunk):
             return Retry(f"plan.chunks.{at}: has no done-when")
     edges = [{"issue": chunk["id"], "dependsOn": other} for chunk in chunks for other in chunk["depends"]]
-    return Advance("close", reason, plan, {"children": [_child(plan, chunk, inherited or {}) for chunk in chunks], "edges": edges})
+    return Advance("close", reason, plan, {"children": [_child(plan, chunk, inherited or {}, skill) for chunk in chunks], "edges": edges})

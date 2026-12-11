@@ -150,6 +150,14 @@ def summarized(result: dict, said: object) -> dict:
     return {**result, "summary": summary}
 
 
+def routed(record: dict, skill: str, forced: bool) -> dict:
+    """The record with the route's skill ({skill, skillForced}) for the trace, unless that alone puts it over the stored-result
+    cap: it is display, never a reason to refuse a record that stores without it. It goes on before the optional text (summary,
+    prose, rounds), so that text is trimmed first."""
+    with_route = {**record, "skill": skill, "skillForced": forced}
+    return with_route if result_size(with_route) <= MAX_RESULT_BYTES else record
+
+
 def _fitted(result: dict, prose: str, rounds: Sequence[dict]) -> dict | None:
     """The result with the prose and rounds if the whole fits under the cap, else with the longest non-empty prose prefix that
     fits (`proseCut`), else None. Cutting a str never splits a UTF-8 sequence."""

@@ -12,7 +12,7 @@ from lattice.worker.scope import Scope
 
 from .bounds import line
 from .outcome import Advance, Done, Outcome, Retry
-from .results import owner_park, summarized
+from .results import owner_park, routed, summarized
 
 
 EDITED = "change not filed: the ask was edited after scope"
@@ -22,18 +22,23 @@ def _ask_digest(issue: Issue) -> str:
     return hashlib.sha256(json.dumps([issue.title, issue.description]).encode()).hexdigest()
 
 
-def scoped(scope: Scope, issue: Issue, carried: dict[str, Any], head: str, said: object) -> Outcome:
+def filed_by_lattice(issue: Issue) -> bool:
+    """Discovery files its issues as ordinary, so `discovery` covers what `origin` cannot; PM-filed issues are still eligible."""
+    return issue.origin == "publication" or issue.discovery is not None
+
+
+def scoped(scope: Scope, issue: Issue, carried: dict[str, Any], head: str, said: object, forced: bool) -> Outcome:
     """What scope does with a `mixed` kind: answer the question first, carrying the change in the scope claim's result. The summary
     goes on last, so its room is checked against the whole record."""
     if scope.done_when or scope.plan:
         return Retry("a mixed ask has no done_when and no plan: scope a change with kind change")
-    # Discovery files its issues as ordinary, so `discovery` covers what `origin` cannot; PM-filed issues are still eligible.
-    if issue.origin == "publication" or issue.discovery is not None:
+    if filed_by_lattice(issue):
         return Retry("an issue Lattice filed is never mixed")
     if len(issue.description) > MAX_QUESTION:
         return owner_park("needs-input", f"This reads as a question and is over {MAX_QUESTION} characters, too long to answer. File it again shorter "
                                          "with the question command, or answer here that it is a change to make.")
-    return Advance("answer", f"scoped@{head}", summarized({**carried, "change": scope.change, "askDigest": _ask_digest(issue)}, said))
+    record = routed({**carried, "change": scope.change, "askDigest": _ask_digest(issue)}, scope.skill, forced)
+    return Advance("answer", f"scoped@{head}", summarized(record, said))
 
 
 def answered(issue: Issue, runs: Sequence[Mapping[str, Any]], reason: str, result: dict[str, Any], said: object) -> Done:
