@@ -9,6 +9,7 @@ from typing import Any
 
 from lattice.domain.scrub import cut
 from lattice.state.worker_history import owner_pairs
+from lattice.worker.skills import SKILL_NAMES
 
 from .critic import PlanRefused, _Finding, kept_findings, named, parts
 
@@ -20,6 +21,7 @@ class Kept:
     plan: dict
     findings: list[_Finding]
     scope: set[str]  # the parts the next run may change
+    skill: str = ""  # the ask's effective skill when it parked; "" in a record from before skills
 
 
 def _answered_park(runs: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
@@ -39,6 +41,8 @@ def _read(record: Mapping[str, Any]) -> tuple[str, dict, list[_Finding], set[str
         raise ValueError("heads")
     if not isinstance(record["policy"], dict) or not (record["parent"] is None or isinstance(record["parent"], dict)):
         raise ValueError("policy or parent")
+    if record.get("skill", "build") not in SKILL_NAMES:
+        raise ValueError("skill")
     known = parts(prose, plan)
     findings = kept_findings(record["findings"], plan)
     if "scope" not in record:  # a record from before it was stored names the parts its findings do
@@ -76,4 +80,4 @@ def kept(
     for key in sorted(record["heads"].keys() | heads.keys()):
         if record["heads"].get(key) != heads.get(key):
             return f"base moved: {key or 'repo'} {record['heads'].get(key)}→{heads.get(key)}"
-    return Kept(park["id"], prose, plan, findings, scope)
+    return Kept(park["id"], prose, plan, findings, scope, record.get("skill", ""))

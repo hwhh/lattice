@@ -9,6 +9,7 @@ from ..state.errors import invalid_request
 from ..state.issues import CreateIssueInput, IssueFields, UpdateIssueInput
 from ..state.input_text import TRIM, key_name
 from ..state.queue_inputs import STAGES, refuse, request_fields
+from ..worker.skills import SKILL_NAMES
 from .project_inputs import _SURROGATE, validate_execution_settings
 
 _STATUSES = get_args(Status.__value__)
@@ -65,10 +66,28 @@ def _validate_field(path: str, field: object) -> tuple[bool, object, str]:
         return False, None, "Expected a positive estimate of at most 365 days"
     if path == "executionSettings":
         try:
-            return True, validate_execution_settings(field), ""
+            return True, _execution_settings(field), ""
         except ValueError as err:
             return False, None, str(err)
     return (True, field, "") if _iso_date(field) else (False, None, "Expected an ISO calendar date")
+
+
+def _execution_settings(value: object) -> dict | None:
+    """An issue's settings: a project's sizing keys, and the skill the owner forces on the ask, which only an issue holds."""
+    if not isinstance(value, dict) or "skill" not in value:
+        return validate_execution_settings(value)
+    skill = value["skill"]
+    if not isinstance(skill, str) or skill not in SKILL_NAMES:
+        raise ValueError(f"skill must be one of {', '.join(SKILL_NAMES)}")
+    return (validate_execution_settings({key: field for key, field in value.items() if key != "skill"}) or {}) | {"skill": skill}
+
+
+def _refuse_skill(clean: dict, allowed: bool) -> None:
+    """A forced skill is read when scope routes the ask, so it is set only when an ask is filed for scope (stage plan)."""
+    if not allowed and "skill" in (clean.get("executionSettings") or {}):
+        message = "skill is set only when an issue is created at stage plan"
+        raise invalid_request(f"Invalid issue fields: executionSettings.skill ({message})",
+                              {"issues": [{"path": "executionSettings.skill", "message": message}]})
 
 
 def _issue_fields(value: object, fields: tuple[str, ...], *, require_title: bool) -> dict:
@@ -100,7 +119,9 @@ def _issue_fields(value: object, fields: tuple[str, ...], *, require_title: bool
 
 
 def issue_create(value: object) -> CreateIssueInput:
-    return cast(CreateIssueInput, _issue_fields(value, _FIELDS, require_title=True))
+    clean = _issue_fields(value, _FIELDS, require_title=True)
+    _refuse_skill(clean, clean.get("stage") == "plan")
+    return cast(CreateIssueInput, clean)
 
 
 class SendToPlannerInput(TypedDict):
@@ -132,8 +153,9 @@ def issue_update(
         fields = _issue_fields({key: value[key] for key in value if key != "parkClaimId"},
                                ("description", "status"), require_title=False)
         return cast(ParkDescriptionReplyInput, fields | {"parkClaimId": _park_reference(value["parkClaimId"], "parkClaimId")})
-    fields = ("description",) if native else _UPDATE_FIELDS
-    return cast(UpdateIssueInput, _issue_fields(value, fields, require_title=False))
+    clean = _issue_fields(value, ("description",) if native else _UPDATE_FIELDS, require_title=False)
+    _refuse_skill(clean, False)
+    return cast(UpdateIssueInput, clean)
 
 
 def _park_reference(value: object, path: str) -> str:

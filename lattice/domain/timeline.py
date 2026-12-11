@@ -12,6 +12,7 @@ type ScopeMode = Literal["auto", "fixed"]
 DEFAULT_MAX_BLOCKS = 7
 DEFAULT_MAX_DEPTH = 3
 SIZE_MINUTES = {"S": 12, "M": 25, "L": 45, "XL": 90}
+SIZING_KEYS = frozenset({"scopeMode", "maxBlocks", "maxDepth"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +62,7 @@ def parse_execution_settings(raw: str | Mapping[str, Any] | None) -> ScopePolicy
     if raw is None or raw == "":
         return None
     data = json.loads(raw) if isinstance(raw, str) else raw
-    if not isinstance(data, Mapping):
+    if not isinstance(data, Mapping) or not data.keys() & SIZING_KEYS:  # a row with no sizing key (only a forced skill) sizes nothing
         return None
     mode = data.get("scopeMode", "auto")
     if mode not in ("auto", "fixed"):

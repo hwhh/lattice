@@ -6,7 +6,7 @@
 
 import asyncio
 from contextlib import closing
-from dataclasses import asdict, replace
+from dataclasses import asdict, astuple, replace
 from datetime import UTC, datetime, timedelta
 import json
 import os
@@ -408,6 +408,7 @@ async def _check_pillar3_api(root: Root) -> None:
             refused = await client.patch("/api/projects/LAT", json={"executionSettings": {"maxDepth": depth}})
             require(refused.status_code == 400 and "1 to 5" in refused.text,
                     f"maxDepth={depth} should fail with 400 naming 1 to 5: {refused.status_code} {refused.text}")
+        await _check_forced_skill(client, db_file)
         restored = await client.patch("/api/projects/LAT", json={
             "executionSettings": {"scopeMode": "fixed", "maxBlocks": 3, "maxDepth": 1}})
         require(restored.status_code == 200, f"restoring the project policy failed: {restored.text}")
@@ -439,6 +440,38 @@ async def _check_pillar3_api(root: Root) -> None:
                 f"unexpected trace timeline: {tl}")
 
 
+async def _check_forced_skill(client: httpx.AsyncClient, db_file: Path) -> None:
+    """The forced skill is an issue's alone, set when an ask is filed at stage plan; a row holding only it never sizes the plan."""
+    project = (await client.get("/api/projects/LAT")).json()
+    refused = await client.patch("/api/projects/LAT", json={"executionSettings": {"skill": "debug"}})
+    require(refused.status_code == 400 and (await client.get("/api/projects/LAT")).json() == project,
+            f"a project took a skill, or its sizing changed: {refused.status_code} {refused.text}")
+    ask = {"projectId": "LAT", "title": "Forced ask", "status": "backlog", "stage": "plan"}
+    forced = await client.post("/api/issues", json={**ask, "executionSettings": {"skill": "debug"}})
+    require(forced.status_code == 201 and forced.json()["issue"]["executionSettings"] == {"skill": "debug"},
+            f"a forced debug ask was not stored as sent: {forced.status_code} {forced.text}")
+    root = forced.json()["issue"]
+    stageless = {key: value for key, value in ask.items() if key != "stage"}
+    for body in ({**ask, "executionSettings": {"skill": "deploy"}}, {**ask, "executionSettings": {"skill": 7}},
+                 {**stageless, "executionSettings": {"skill": "debug"}}, {**ask, "stage": "build", "executionSettings": {"skill": "debug"}}):
+        bad = await client.post("/api/issues", json=body)
+        require(bad.status_code == 400 and "skill" in bad.text, f"{body} was not refused naming skill: {bad.status_code} {bad.text}")
+    edited = await client.patch(f"/api/issues/{root['identifier']}", json={"executionSettings": {"skill": "audit"}})
+    require(edited.status_code == 400 and "skill" in edited.text
+            and (await client.get(f"/api/issues/{root['identifier']}")).json()["issue"]["executionSettings"] == {"skill": "debug"},
+            f"a PATCH set the skill after creation: {edited.status_code} {edited.text}")
+    sized = await client.patch("/api/projects/LAT", json={"executionSettings": {"scopeMode": "fixed", "maxBlocks": 1, "maxDepth": 1}})
+    child = await client.post("/api/issues", json={**ask, "parentId": root["id"], "executionSettings": {"skill": "debug"}})  # as publication copies it
+    wide = await client.post("/api/issues", json={**ask, "executionSettings": {"skill": "debug", "maxBlocks": 5}})
+    require(sized.status_code == 200 and child.status_code == wide.status_code == 201, f"set-up failed: {child.text} {wide.text}")
+    queue = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"), github=GITHUB)
+    policies = [astuple(await queue.scope_policy(one["id"])) for one in (root, child.json()["issue"], wide.json()["issue"])]
+    require(policies == [("fixed", 1, 1), ("fixed", 1, 1), ("auto", 5, 3)],  # a sizing row is the whole policy, as before
+            f"a skill-only row overrode the project's sizing, or a skill beside maxBlocks lost it: {policies}")
+    for one in (child.json()["issue"], wide.json()["issue"], root):
+        await client.delete(f"/api/issues/{one['identifier']}")
+
+
 def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     world, _ = build_case(scratch, "p3-plan", [], merge={"merge_states": ["HAS_HOOKS"]})
     root = Root(world, "epic", "change", "Platform overhaul\nMulti-wave architecture with recursive subsystem")
@@ -455,7 +488,7 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
                    (json.dumps({"scopeMode": "auto", "maxBlocks": 6, "maxDepth": 3}),))
 
     # Wave 1 scopes -> plans 5 chunks (exceeding project's maxBlocks=3 via ask override!) including an XL `split: true` chunk!
-    scripted(world, scope(), planning(top_plan), planning(review("pass")))
+    scripted(world, {**scope(), "output": {**scope()["output"], "skill": "refactor"}}, planning(top_plan), planning(review("pass")))
     require(root.ticks(1) == ["advance LAT-1 plan"], "top 5-chunk plan did not advance")
 
     parent_row = query(root, "SELECT estimate_days, start_date, due_date FROM issues WHERE number = 1")[0]
@@ -479,10 +512,22 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     sub_children = query(root, "SELECT title, stage FROM issues WHERE number > 6 ORDER BY number")
     require(sub_children == [("Block sub-one", "build"), ("Block sub-two", "build")],
             f"recursive depth=2 sub-plan did not publish leaf build blocks: {sub_children}")
+    carried = [json.loads(text)["scope"].get("skill") for (text,) in query(root, "SELECT description FROM issues WHERE number > 1 ORDER BY number")]
+    ((split_run,),) = query(root, f"SELECT result FROM claims WHERE stage = 'plan' AND state = 'completed' AND issue_id = '{child_id}'")
+    require(carried == ["refactor"] * 7 and json.loads(split_run)["skill"] == "refactor",
+            f"the split chunk's children or its plan run lost the root's picked skill: {carried}, {json.loads(split_run).get('skill')}")
     sub_prompt = Path(f"{world.claude}.prompt-0").read_text()
     require("`depth` is 2" in sub_prompt and "`parent` is 'insights'" in sub_prompt and "up to 6 chunks" in sub_prompt,
             f"depth=2 sub-plan prompt missing inherited policy/parent/depth: {sub_prompt[:400]}")
-    print("PASS Pillar 3: 5-block multi-wave plan, issue executionSettings CRUD, policy inheritance, and recursive depth=2 sub-planning verified")
+    pasted = json.dumps({"goal": "Subsystem", "plan": {"slug": "insights", "depth": 1}, "split": True, "scope": {**SCOPE, "skill": "debug"}})
+    owner = Root(world, "split-owner", "change", pasted)
+    scripted(world, planning(child_plan), planning(review("pass")))
+    require(owner.ticks(1) == ["advance LAT-1 plan"], "the owner's split-shaped ask was not planned")
+    skills = [json.loads(text)["scope"].get("skill") for (text,) in query(owner, "SELECT description FROM issues WHERE number > 1")]
+    require(skills == ["build"] * 2, f"an owner's ask chose its children's skill by pasting a published description: {skills}")
+    print("PASS Pillar 3: 5-block multi-wave plan, issue executionSettings CRUD, policy inheritance, and recursive depth=2 sub-planning verified; "
+          "a forced skill is taken only at creation at stage plan, never by a project, and a row holding only it keeps the project's sizing; "
+          "the root's picked skill reaches every published and split child, and an owner's split-shaped ask naming debug gets build")
 
 
 # External process stand-in. Consume the actual CLI contract, including the single user event on stdin.

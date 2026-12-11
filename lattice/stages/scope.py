@@ -8,7 +8,9 @@ from lattice.state.completion_inputs import MAX_DESCRIPTION
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.team.decide import Decider
 from lattice.worker.oracle import MAX_QUESTION
-from lattice.worker.scope import InvalidScopeOutput, Scope, parse_scope_output, scope_prompt
+from lattice.worker.queue_models import Issue
+from lattice.worker.scope import InvalidScopeOutput, Scope, carried_scope, parse_scope_output, scope_prompt
+from lattice.worker.skills import READ_ONLY
 
 from . import mixed
 from .bounds import questions as bounded
@@ -33,6 +35,32 @@ def _undeliverable(base: ReadOnlyBase) -> Park:
                                      f"Members: {'; '.join(base.read_only)}.")
 
 
+def _fitting(kind: str, skill: str) -> str:
+    """The skill when it fits the route `kind` takes (a read-only skill answers, any other builds), else that route's default."""
+    reads = kind in ("question", "mixed")
+    return skill if skill and (skill in READ_ONLY) == reads else ("answer" if reads else "build")
+
+
+def _routing(skill: str, forced: bool) -> dict:
+    """What the plan run records of the route's skill, for the trace and the answer worker."""
+    return {"skill": skill, "skillForced": forced}
+
+
+def _carried_skill(issue: Issue) -> str:
+    """The skill a split chunk's description carries; an owner's ask cannot choose one by pasting a published description."""
+    scope = carried_scope(issue.description) if mixed.filed_by_lattice(issue) else None
+    return _fitting("change", scope.skill if scope else "")
+
+
+def _forced_answer(issue: Issue, skill: str) -> Outcome:
+    """A forced read-only skill answers the ask's text with no scope session, so it can never reach build; the record has no
+    `change`, so the answer files nothing."""
+    if not issue.description.strip() or len(issue.description) > MAX_QUESTION:
+        return owner_park("needs-input", f"This ask is set to the {skill} skill, which answers the question in its text, and its text is "
+                                         f"empty or over {MAX_QUESTION} characters. Edit the text to hold the question, then answer here.")
+    return Advance("answer", f"skill:{skill}", _routing(skill, True))
+
+
 class ScopeStage:
     stage = "plan"
 
@@ -44,7 +72,7 @@ class ScopeStage:
         self._planner.check()
 
     async def _planned(
-        self, attempt: Attempt, base: ReadOnlyBase, parent: Parent | None = None,
+        self, attempt: Attempt, base: ReadOnlyBase, skill: str, forced: bool, parent: Parent | None = None,
     ) -> Outcome:
         """The scope run's directory goes first: the planner's sessions reuse the claim's request id."""
         if not base.can_deliver:
@@ -56,12 +84,13 @@ class ScopeStage:
                 policy=attempt.scope_policy, parent=parent,
             )
             record = {key: value for key, value in base.with_record(planned.plan).items() if key != "resumed"}  # only the controller says
+            record |= _routing(skill, forced)
             if planned.resumed:
                 record["resumed"] = planned.resumed
             result = displayed(summarized(record, planned.summary), planned.prose, planned.rounds)
             if planned.citation_history and "rounds" not in result:
                 result = displayed(record, planned.prose, planned.rounds)
-            outcome = published(result, f"planned@{base.head}: {planned.review}", dict(parent.siblings) if parent else None)
+            outcome = published(result, f"planned@{base.head}: {planned.review}", dict(parent.siblings) if parent else None, skill)
             children = outcome.publication["children"] if isinstance(outcome, Advance) and outcome.publication else []
             over = [child["key"] for child in children if len(child["description"]) > MAX_DESCRIPTION]
             if planned.parked and (result_size(result) > MAX_RESULT_BYTES or over):
@@ -81,26 +110,42 @@ class ScopeStage:
                 questions = bounded([{"options": [], **question, "blocking": True} for question in asked.args])  # as settlement stores them
             except UnicodeEncodeError:
                 return Retry("agent text is not valid unicode")
-            kept = asked.resume is not None and result_size({"questions": questions, "resume": asked.resume}) + RESUME_HEADROOM <= MAX_RESULT_BYTES
-            park = Park("needs-input", "parked:needs-input:plan", questions, record={"resume": asked.resume} if kept else None)
+            resume = {**asked.resume, "skill": skill} if asked.resume is not None else None
+            kept = resume is not None and result_size({"questions": questions, "resume": resume}) + RESUME_HEADROOM <= MAX_RESULT_BYTES
+            park = Park("needs-input", "parked:needs-input:plan", questions, record={"resume": resume} if kept else None)
             return await consulted(Decider(self._session.root, self._session.runner), attempt, park)
         return outcome
 
     async def run(self, attempt: Attempt) -> Outcome:
+        """A forced read-only skill is checked first: no split, kept plan or scope session may route it to a build."""
         issue = attempt.job.issue
+        forced = issue.skill or ""
+        if forced in READ_ONLY:
+            return _forced_answer(issue, forced)
         base = await asyncio.to_thread(self._session.capture_base)
         if (parent := split_parent(issue.description)) is not None:
-            return await self._planned(attempt, base, replace(parent, redirected=redirected(attempt.runs)))
-        if isinstance(resumable(attempt, base, issue.description, attempt.scope_policy, None), Kept):
-            return await self._planned(attempt, base)  # scope chose to plan before the park; a fresh scope session must not overrule it
+            return await self._planned(attempt, base, forced or _carried_skill(issue), bool(forced),
+                                       replace(parent, redirected=redirected(attempt.runs)))
+        if isinstance(kept := resumable(attempt, base, issue.description, attempt.scope_policy, None), Kept):
+            # scope chose to plan before the park; a fresh scope session must not overrule it
+            return await self._planned(attempt, base, forced or _fitting("change", kept.skill), bool(forced))
+        return await self._scoped(attempt, base, forced)
+
+    async def _scoped(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
+        """One scope session routes the ask by its kind; a forced change skill holds the kind to change."""
+        issue = attempt.job.issue
         _, head, artifact = await self._session.run(attempt, lambda head: scope_prompt(
-            protocol=self._protocol, title=issue.title, description=issue.description,
+            protocol=self._protocol, title=issue.title, description=issue.description, skill=forced,
         ), base=base)
         try:
             scope, said = parse_scope_output(artifact.output)
         except InvalidScopeOutput:
             return Retry("invalid scope output")
-        carried = base.with_record({"scope": scope.as_wire(), "head": head})
+        if forced and scope.kind in ("question", "mixed"):
+            return owner_park("needs-input", f"This ask is set to the {forced} skill, which changes code, but it reads as a question. "
+                                             "Answer here with the change to make, or file it again without the skill.")
+        scope = replace(scope, skill=forced or _fitting(scope.kind, scope.skill))
+        carried = base.with_record({"scope": scope.as_wire(), "head": head, **_routing(scope.skill, bool(forced))})
         if scope.kind == "question" and (scope.done_when or scope.plan):
             return Retry("a question has no done_when and no plan: scope a change with kind change")
         if scope.kind == "question" and len(issue.description) > MAX_QUESTION:
@@ -120,7 +165,7 @@ class ScopeStage:
         if not scope.done_when and (scope.question or not scope.plan):
             return owner_park("needs-input", scope.question) if scope.question else Retry("scope has no done_when")
         if scope.plan or not base.solo:  # a project of several members plans every change: only a plan names the member
-            return await self._planned(attempt, base)
+            return await self._planned(attempt, base, scope.skill, carried["skillForced"])
         return Advance("build", f"scoped@{head}", summarized(carried, said))
 
     async def cleanup(self, state: Path, request_id: str) -> None:

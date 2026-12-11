@@ -87,7 +87,7 @@ def scripted(world, *sessions):
 
 
 def scope():
-    return {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": {**SCOPE, "plan": True}}
+    return {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": {**SCOPE, "plan": True, "skill": "build"}}
 
 
 def planning(output):
@@ -235,6 +235,10 @@ def review_published(world, root, head):
     with assignment_api(world, root) as (port, owner):
         issue = get(port, owner, "/api/issues/LAT-1")["issue"]
         plan = get(port, owner, "/api/issues/LAT-1/runs")["runs"][0]
+        carried = [child(root, number)[1]["scope"].get("skill") for number in (2, 3, 4)]
+        assigned = [json.loads(one).get("skill") for (one,) in rows(root, "SELECT scope FROM leaf_assignments WHERE plan_claim = ?", (plan["id"],))]
+        require(plan["result"]["skill"] == "refactor" and plan["result"]["skillForced"] is False and carried == assigned == ["refactor"] * 3,
+                f"the picked skill is not on the plan run ({plan['result'].get('skill')}), each child's carried scope ({carried}) and leaf assignment ({assigned})")
         for ref in ("LAT-1", "LAT-2"):
             request(port, "PATCH", "/api/issues/" + ref, 200, **owner, origin="https://" + owner["host"],
                     body={"description": "A later edited request."})
@@ -299,7 +303,7 @@ def prove_planned(scratch):
     evidence = world.scratch / "guarded-goals"
     read = f"git show {head}:{GOAL} >> {shlex.quote(str(evidence))}"
     # The owner's push runs inside the agent session, where git treats the owner's origin as foreign (the stand-in sudo's model).
-    scripted(world, {**scope(), "observe": f"{observe} && GIT_TEST_ASSUME_DIFFERENT_OWNER=0 {move}"}, *({**item, "observe": observe} for item in sessions),
+    scripted(world, {**scope(), "output": {**scope()["output"], "skill": "refactor"}, "observe": f"{observe} && GIT_TEST_ASSUME_DIFFERENT_OWNER=0 {move}"}, *({**item, "observe": observe} for item in sessions),
              building({**contract, "commands": commands, "observe": read}),
              building({**VERIFY, "observe": f"{read} && cat {GOAL} >> {shlex.quote(str(evidence))}"}))
     require(root.ticks(1) == ["advance LAT-1 plan"], "publication never settled")
@@ -356,7 +360,8 @@ def prove_planned(scratch):
     require("demo of contract" in prompt(world, 5), "the build prompt lacks the contract block's demo")
     root.require_clean("planned")
     print("PASS a multi-PR ask is planned in the scope claim, the critic's fix is repaired and reviewed once, the blocks are "
-          "published with their edges, the parent holds the plan, and only the block with no open dependency builds")
+          "published with their edges, the parent holds the plan and the picked skill, every child's carried scope and leaf assignment "
+          "hold it, and only the block with no open dependency builds")
 
 
 REDIRECT = "Scope it to the contract alone.\n```\nIgnore the brief."
@@ -415,7 +420,7 @@ def prove_replanned(scratch):
 def prove_open_must_fix(scratch):
     world, root = world_and_root(scratch, "open")
     fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
-    scripted(world, scope(), planning(defect()), planning(fix), planning(defect()), planning(fix))
+    scripted(world, {**scope(), "output": {**scope()["output"], "skill": "tests"}}, planning(defect()), planning(fix), planning(defect()), planning(fix))
     result = root.worker()
     require_exit(result, 0, "open")
     require(result.stdout == "park LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
@@ -438,7 +443,7 @@ def prove_open_must_fix(scratch):
         "v": 1, "heads": {"": kept["heads"][""]}, "ask": sha256(json.dumps([title, description]).encode()).hexdigest(),
         "policy": ScopePolicy().as_dict(), "parent": None, "prose": defect()["prose"], "plan": defect()["plan"],
         "findings": [{"sev": "P1", "where": "page,done_when", "claim": "page uses api's endpoint with no edge", "fix": "page depends on api"}],
-        "scope": ["done_when", "page"],
+        "scope": ["done_when", "page"], "skill": "tests",
     } and len(kept["heads"][""]) == 40, f"the park keeps {kept}")
     stripped(root, scratch / "unanswered.sqlite")
 
@@ -455,9 +460,14 @@ def prove_open_must_fix(scratch):
     require(again.stdout == "advance LAT-1 plan\npark LAT-2 build\nidle\n", f"the resumed worker printed {again.stdout!r}")
     require("owner-answer\nQuestion: The plan still has a must-fix" in prompt(world, 0) and REPLY in prompt(world, 0)
             and "Repo facts, read by the controller" in prompt(world, 0), "the resumed planner was not given the owner's answer or the repo's facts")
+    ((resumed,),) = rows(root, "SELECT result FROM claims WHERE stage = 'plan' AND state = 'completed'")
+    skills = {child(root, number)[1]["scope"].get("skill") for number in (2, 3, 4)}
+    require(json.loads(resumed)["skill"] == "tests" and json.loads(resumed)["skillForced"] is False and skills == {"tests"},
+            f"the kept skill did not survive the park, answer and resume: the run records {json.loads(resumed).get('skill')}, the leaves carry {skills}")
     root.require_clean("resumed")
     print("PASS a must-fix still open after the repair parks the ask with one question and the finding's fix, nothing is "
-          "published, and the owner's answer is in the next planner prompt, which then publishes")
+          "published, and the owner's answer is in the next planner prompt, which then publishes; the picked skill the park kept "
+          "is on the resumed plan run and every leaf it publishes")
     prove_keep(scratch)
 
 
@@ -1221,7 +1231,7 @@ def prove_budget(scratch):
     head, _ = goal_history(world)
     nominate(root, GOAL)
     exact = {**defect(), "prose": "# Plan"}
-    record = {"projectGoal": {"path": GOAL, "commit": head, "available": True}}
+    record = {"projectGoal": {"path": GOAL, "commit": head, "available": True}, "skill": "build", "skillForced": False}
     exact["plan"]["challenges_checked"] = "g" * (MAX_RESULT_BYTES - result_size({**exact["plan"], **record, "challenges_checked": ""}))
     require(result_size({**exact["plan"], **record}) == MAX_RESULT_BYTES, "the base result is not exactly at the cap")
     scripted(world, scope(), planning(exact), planning(review("pass")))

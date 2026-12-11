@@ -139,6 +139,8 @@ def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str,
     projected = {key: issue[key] for key in (
         "id", "identifier", "title", "description", "projectId", "origin", "discoveryDepth", "stage",
     )}
+    if "skill" in (settings := issue.get("executionSettings") or {}):
+        projected["skill"] = settings["skill"]
     discovery = issue.get("discovery")
     if discovery:
         source = issues.get(discovery["sourceIssueId"])

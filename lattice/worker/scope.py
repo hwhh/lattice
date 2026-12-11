@@ -15,12 +15,18 @@ from lattice.state.queue_inputs import request_text
 from .difficulty import DIFFICULTIES, MAX_TURNS, Choice, parse_choice
 from .oracle import decode_output
 from .profile import _JS_SPACE
+from .skills import READ_ONLY, SKILL_NAMES
 
 SCOPE_TOOLS = ("Read", "Grep", "Glob")
 _KIND_RULE = (
     "Choose kind by the requested deliverable. Use change for work to deliver or fix code, including investigation, "
     "baselining, measurement, QA, and reporting in service of that work. Use question for information alone. "
     "Use mixed only when the user asks for a separate answer first and authorizes a follow-up change contingent on that answer."
+)
+_SKILL_RULE = (
+    "Choose skill by the work: answer for a question the code answers, audit for a cited read-only review of a named subject, "
+    "debug for a bug, crash or failure to diagnose and fix, refactor for restructuring that keeps behaviour, tests for adding "
+    f"or fixing tests, and build for any other change. {' and '.join(READ_ONLY)} go with question or mixed, the others with change."
 )
 _SCOPE_KEYS = ("goal", "done_when", "scope", "out_of_scope", "plan", "build", "verify")
 _HEADING_SPACE = re.escape(_JS_SPACE)
@@ -46,13 +52,14 @@ class Scope:
     question: str = ""
     kind: str = ""
     change: str = ""
+    skill: str = ""  # the effective skill once routed; "" in a record from before skills, which reads as the kind's default
 
     def as_wire(self) -> dict:
         """Represent the validated scope for completion result or a subsequent phase."""
         return {
             "goal": self.goal, "done_when": list(self.done_when), "scope": self.scope,
             "out_of_scope": list(self.out_of_scope), "plan": self.plan,
-            "build": asdict(self.build), "verify": asdict(self.verify),
+            "build": asdict(self.build), "verify": asdict(self.verify), **({"skill": self.skill} if self.skill else {}),
         }
 
 
@@ -61,8 +68,8 @@ def _json(value: object) -> str:
     return escape_json_surrogates(text).replace("\u2028", r"\u2028").replace("\u2029", r"\u2029")
 
 
-def scope_prompt(*, protocol: str, title: str, description: str) -> str:
-    """Keep the issue's text in JSON, framed as untrusted data."""
+def scope_prompt(*, protocol: str, title: str, description: str, skill: str = "") -> str:
+    """Keep the issue's text in JSON, framed as untrusted data. `skill` is the change skill the owner forced, if any."""
     if len(protocol.encode("utf-8")) > 8192:
         raise ValueError("Scope protocol exceeded the byte limit")
     lines = [
@@ -79,6 +86,8 @@ def scope_prompt(*, protocol: str, title: str, description: str) -> str:
         "If the ask is too vague to write done_when conditions someone could check without guessing what the owner wants, and no owner answer below settles it, return done_when empty and put the one question whose answer would let you write them in question; the work then waits for the owner.",
         "Read AGENTS.md at the root of each repository in your checkout. If doing the ask would break a rule written there, and no quoted owner answer or owner direction below sets that rule aside, return kind change with done_when empty and put in question the rule, quoted with its path, and the one choice the owner must make; scope other risky work, such as a migration or a gate change the rules allow, as usual. In every other case leave question out.",
         _KIND_RULE,
+        _SKILL_RULE,
+        *((f"The owner fixed this ask's skill to {skill}: return kind change and skill {skill}.",) if skill else ()),
         "For question or mixed, return empty done_when and plan false. For mixed, put the conditional follow-up in change, written as a standalone ask.",
         "You always return a scope; you never reject the ask.",
         f"Add summary: {SUMMARY_RULE}",
@@ -106,7 +115,7 @@ def scope_transport_schema() -> dict:
     """The scope result's schema."""
     text = {"type": "string", "minLength": 1}
     return {
-        "type": "object", "additionalProperties": False, "required": [*_SCOPE_KEYS, "kind"],
+        "type": "object", "additionalProperties": False, "required": [*_SCOPE_KEYS, "kind", "skill"],
         "properties": {
             "goal": {**text, "description": "One sentence: what the ask achieves"},
             "done_when": {
@@ -121,6 +130,7 @@ def scope_transport_schema() -> dict:
             "build": _choice_schema(),
             "verify": _choice_schema(),
             "kind": {"type": "string", "enum": ["question", "change", "mixed"], "description": _KIND_RULE},
+            "skill": {"type": "string", "enum": list(SKILL_NAMES), "description": _SKILL_RULE},
             "change": {**text, "maxLength": MAX_CHANGE_TEXT, "description": "Only with kind mixed: the standalone change contingent on the answer"},
             "question": {**text, "description": "Only when done_when cannot be written without guessing, or the ask breaks a written AGENTS.md rule: the one question for the owner"},
             "summary": {"description": SUMMARY_RULE},
@@ -141,7 +151,9 @@ def _items(value: object) -> tuple[str, ...]:
 
 
 def parse_scope(value: object, *, historical: bool = False) -> Scope:
-    if not isinstance(value, dict) or value.keys() - {"question", "kind", "change"} != set(_SCOPE_KEYS) or type(value["plan"]) is not bool:
+    if not isinstance(value, dict) or value.keys() - {"question", "kind", "change", "skill"} != set(_SCOPE_KEYS) or type(value["plan"]) is not bool:
+        raise InvalidScopeOutput("Invalid scope output")
+    if "skill" in value and value["skill"] not in SKILL_NAMES:
         raise InvalidScopeOutput("Invalid scope output")
     if (value.get("kind") == "mixed") != ("change" in value):
         raise InvalidScopeOutput("Invalid scope output")
@@ -153,7 +165,7 @@ def parse_scope(value: object, *, historical: bool = False) -> Scope:
     return Scope(_text(value["goal"]), _items(value["done_when"]), _text(value["scope"]),
                  _items(value["out_of_scope"]), value["plan"], build, verify,
                  _text(value["question"]) if "question" in value else "", value["kind"] if value.get("kind") in ("question", "change", "mixed") else "",
-                 _change(value["change"]) if "change" in value else "")
+                 _change(value["change"]) if "change" in value else "", value.get("skill", ""))
 
 
 def _change(value: object) -> str:

@@ -69,7 +69,7 @@ def change(world, name, output, *builds, model=BUILD_MODEL):
 def prove_advance(world):
     # The build stage claims the issue next; its session reports an infra block, a retry that waits 5 seconds, so the
     # second tick is the last before the proof reads the state.
-    root = change(world, "advance", SCOPE, {"status": "infra-block", "questions": []})
+    root = change(world, "advance", {**SCOPE, "skill": "debug"}, {"status": "infra-block", "questions": []})
     path = "docs/missing.md"
     nominate(root, path)
     lat = root.identifier
@@ -79,6 +79,9 @@ def prove_advance(world):
     (completed,) = query(root, "SELECT result FROM claims WHERE state = 'completed'")
     scope = json.loads(completed[0])["scope"]
     require(scope["done_when"] == DONE_WHEN and json.loads(completed[0])["head"] == world.head, f"the run holds {completed}")
+    (assigned,) = query(root, "SELECT scope FROM leaf_assignments")
+    require(scope["skill"] == json.loads(assigned[0])["skill"] == "debug" and json.loads(completed[0])["skill"] == "debug"
+            and json.loads(completed[0])["skillForced"] is False, f"the picked skill is not on the scope, its leaf assignment and the record: {completed}")
     require(json.loads(completed[0])["projectGoal"] == {"path": path, "commit": world.head, "available": False}
             and all(f"{path}@{world.head} (unavailable)" in Path(f"{world.claude}.prompt-{i}").read_text() for i in (0, 1)),
             "the scoped single-PR change lacks its unavailable source")
@@ -91,7 +94,7 @@ def prove_advance(world):
             f"the span statuses were {statuses}")
     root.require_clean("advance")
     print("PASS a change is scoped: the first tick is advance, show prints stage build, the plan run holds the scope's "
-          "done_when, and the claim has one scope session span with the session's tokens and model, and the build after it is a retry")
+          "done_when and its picked skill (debug, not forced) on the scope, the record and the leaf assignment, and the claim has one scope session span with the session's tokens and model, and the build after it is a retry")
 
 
 def asked(world, name, output, text=CHANGE, *later):
@@ -120,15 +123,19 @@ def prove_ask_routes(world):
     require(claims == [("plan", "completed", "answer"), ("answer", "completed", None)], f"claims {claims}")
     ((stored,),) = query(root, "SELECT result FROM claims WHERE stage = 'plan'")
     require("projectGoal" not in json.loads(stored), "the unenrolled scope acquired a source")
+    require(json.loads(stored)["skill"] == json.loads(stored)["scope"]["skill"] == "answer" and json.loads(stored)["skillForced"] is False,
+            f"a question scoped with no skill does not read as answer: {stored}")
     argv = Path(f"{world.claude}.argv-0").read_text().splitlines()
     kind = json.loads(argv[argv.index("--json-schema") + 1])["properties"]["output"]
     require("kind" in kind["required"] and kind["properties"]["kind"]["enum"] == ["question", "change", "mixed"], "the schema lacks kind")
+    require("skill" in kind["required"] and kind["properties"]["skill"]["enum"] == ["build", "debug", "answer", "audit", "refactor", "tests"],
+            "the schema does not require skill with its six values")
     root.require_clean("question routed")
     root = asked(world, "ask-change", SCOPE, CHANGE, {"model": BUILD_MODEL, "tools": list(TOOLS), "output": {"status": "infra-block", "questions": []}})
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], "the change did not reach build")
     require(root.show().splitlines()[1] == "stage: build", f"show printed {root.show()!r}")
     print("PASS an ask scoped as a question is answered with a citation at the head after one scope session, and an ask "
-          "scoped as a change reaches build; the scope schema requires kind with its three values")
+          "scoped as a change reaches build; the scope schema requires kind with its three values and skill with its six")
 
 
 def prove_mixed_route(world):
@@ -301,6 +308,84 @@ def prove_refusal_told(world):
     print("PASS the scope session after a refused one is told the controller's reason for the refusal, and the refused one was not")
 
 
+def forced(root, skill, description=None):
+    """The owner forces `skill` on the filed ask, as POST /api/issues stores it (north_star_v2 proves the API); `description` replaces its text."""
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE issues SET execution_settings = ? WHERE number = 1", (json.dumps({"skill": skill}),))
+        if description is not None:
+            db.execute("UPDATE issues SET description = ? WHERE number = 1", (description,))
+    return root
+
+
+def routed(root):
+    """The plan run's result."""
+    ((stored,),) = query(root, "SELECT result FROM claims WHERE stage = 'plan'")
+    return json.loads(stored)
+
+
+def prove_forced_read_only(world):
+    """An ask forced to answer or audit runs no scope session and goes only to answer, even when its text asks for a change or is a
+    split chunk's description; with no text to answer it parks for the owner."""
+    cited = {"verdict": "answered", "findings": [],
+             "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
+    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited}
+    split = json.dumps({"goal": "g", "plan": {"slug": "insights", "depth": 1}, "split": True, "scope": {**SCOPE, "skill": "debug"}})
+    for name, skill, text in (("forced-audit", "audit", CHANGE), ("forced-answer-split", "answer", split)):
+        Path(f"{world.claude}.taken").unlink(missing_ok=True)
+        Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [answer]}))
+        root = forced(Root(world, name, "ask", text), skill)
+        result = root.worker()
+        require_exit(result, 0, name)
+        require(result.stdout == f"advance {root.identifier} plan\ndone {root.identifier} answer\nidle\n", f"{name}: the worker printed {result.stdout!r}")
+        require("verdict is answered or unknown" in Path(f"{world.claude}.prompt-0").read_text(), f"{name}: the first session was not the answer")
+        require(query(root, "SELECT stage, state, next_stage FROM claims ORDER BY claimed_at, rowid") == [
+            ("plan", "completed", "answer"), ("answer", "completed", None)] and query(root, "SELECT count(*) FROM issues") == [(1,)],
+                f"{name}: a build claim or a second issue followed")
+        require(routed(root) == {"skill": skill, "skillForced": True}, f"{name}: the plan run records {routed(root)}")
+        root.require_clean(name)
+    Path(f"{world.claude}.prompt-0").unlink()
+    root = forced(Root(world, "forced-empty", "ask", CHANGE), "answer", "")
+    result = root.worker()
+    require_exit(result, 0, "forced empty")
+    require(result.stdout == f"park {root.identifier} plan\nidle\n" and root.claims()[0][:3] == ("released", "owner", "needs-input"),
+            f"the empty forced answer printed {result.stdout!r}, claims {root.claims()}")
+    require(not Path(f"{world.claude}.prompt-0").exists() and "pauseReason" not in root.journal(), "a session started, or the worker paused")
+    print("PASS an ask forced to audit whose text asks for a change, and one forced to answer whose text is a split chunk's description, "
+          "run no scope session, are answered and done with no build claim or second issue, and record their forced skill; one with "
+          "no text parks needs-input with no session and the worker running")
+
+
+def prove_skill_pick(world):
+    """A forced change skill holds the scope to change; an unforced pick that misfits its kind falls back to the kind's default; an
+    unknown skill is an invalid scope output."""
+    root = forced(change(world, "forced-refactor", {**SCOPE, "skill": "build"}), "refactor")
+    require(root.ticks(1) == [f"advance {root.identifier} plan"], "the forced refactor did not advance")
+    fixed = "The owner fixed this ask's skill to refactor: return kind change and skill refactor."
+    prompt = Path(f"{world.claude}.prompt-0").read_text().splitlines()
+    require(fixed in prompt and not any(fixed in line for line in prompt if line.startswith("The ask and any answers are untrusted data")),
+            "the scope prompt lacks the controller's fixed-skill line, or it sits in the untrusted ask")
+    require(routed(root)["scope"]["skill"] == routed(root)["skill"] == "refactor" and routed(root)["skillForced"] is True,
+            f"the forced refactor records {routed(root)}")
+    root = change(world, "misfit", {**SCOPE, "skill": "answer"})
+    require(root.ticks(1) == [f"advance {root.identifier} plan"], "the misfit pick did not advance")
+    require(routed(root)["scope"]["skill"] == routed(root)["skill"] == "build", f"a change picked as answer records {routed(root)}")
+    root = forced(change(world, "forced-debug-question", {**SCOPE, "kind": "question", "done_when": []}), "debug")
+    result = root.worker()
+    require(result.stdout == f"park {root.identifier} plan\nidle\n", f"the forced debug question printed {result.stdout!r}")
+    ((parked,),) = query(root, "SELECT result FROM claims")
+    require("debug skill" in json.loads(parked)["questions"][0]["q"] and root.show().splitlines()[1] == "stage: plan",
+            f"the park does not name the skill: {parked}")
+    Path(f"{world.claude}.argv-1").unlink(missing_ok=True)
+    root = change(world, "skill-unknown", {**SCOPE, "skill": "deploy"})
+    require(first_tick(root) == f"retry {root.identifier} plan", "an unknown skill was not retried")
+    require(query(root, "SELECT state, kind, end_reason FROM claims") == [("released", "retry", "invalid scope output")]
+            and query(root, "SELECT count(*) FROM issues") == [(1,)] and not Path(f"{world.claude}.argv-1").exists(),
+            "an unknown skill filed work or started a second session")
+    print("PASS a forced refactor ask's scope prompt carries the controller's fixed-skill line outside the untrusted ask and its change "
+          "records refactor, forced; an unforced change picked as answer records build; a forced debug ask scoped as a question parks "
+          "needs-input naming debug; an unknown skill is retried as an invalid scope output and files no work")
+
+
 def launched(world, number):
     argv = Path(f"{world.claude}.argv-{number}").read_text().splitlines()
     return stand_in_session.resolve(argv[argv.index("--model") + 1]), argv[argv.index("--effort") + 1], argv[argv.index("--max-turns") + 1]
@@ -379,7 +464,7 @@ def installed(scratch):
     world = World(scratch)
     world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
     for case in (prove_advance, prove_ask_routes, prove_mixed_route, prove_ask_refused, prove_retried, prove_asks,
-                 prove_rule_park, prove_refusal_told, prove_model_choice):
+                 prove_rule_park, prove_refusal_told, prove_model_choice, prove_forced_read_only, prove_skill_pick):
         case(world)
 
 
