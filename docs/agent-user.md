@@ -46,10 +46,10 @@ Below, `<owner>` is your login name, `<root>` is the Lattice private root, `<age
      password. As you (the owner):
 
      ```zsh
-     sudo -n -u agent /usr/bin/env -i HOME=/Users/agent PATH=/usr/bin:/bin /bin/sh -c 'set -e; k=$HOME/Library/Keychains/lattice.keychain-db; security create-keychain -p "" "$k" </dev/null; security set-keychain-settings "$k"; security list-keychains -d user -s "$k"; security default-keychain -d user -s "$k"'
+     sudo -n -u agent /usr/bin/env -i HOME=<agentHome> PATH=/usr/bin:/bin /bin/sh -c 'set -e; k=$HOME/Library/Keychains/lattice.keychain-db; security create-keychain -p "" "$k" </dev/null; security set-keychain-settings "$k"; security list-keychains -d user -s "$k"; security default-keychain -d user -s "$k"'
      ```
 
-     Then `sudo -u agent -i env CLAUDE_CONFIG_DIR=/Users/agent/.claude claude auth login --claudeai`: open the link it
+     Then `sudo -u agent -i env CLAUDE_CONFIG_DIR=<claudeConfigDir> claude auth login --claudeai`: open the link it
      prints and paste the code back. The launch script unlocks the keychain before each agent CLI, since a restart locks
      it. A `claude setup-token` login cannot read usage, so its connection card shows no limits. Then run
      `provider check claude` (worker paused) to prove the login works.
