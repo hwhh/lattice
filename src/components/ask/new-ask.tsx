@@ -23,7 +23,6 @@ const number = (n: number) => n.toLocaleString("en-US");
 const LAST_PROJECT = "lattice.project";
 
 const SKILL_HINTS: Record<SkillName, string> = {
-  build: "Plan and ship a change",
   debug: "Find the cause of a bug and fix it",
   answer: "Answer a question from the code",
   audit: "Review a part of the code, with citations",

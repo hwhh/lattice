@@ -654,14 +654,15 @@ def prove_skill(ctx):
     shown = [get_trace(ctx, ref)["skill"] for ref in (picked, part)]
     require(shown == [{"name": "refactor", "forced": False}] * 2, f"the picked ask and its part read {shown}")
     for title, record in (("old record", {"scope": {"goal": "Do it"}}), ("unknown", {"scope": {"goal": "Do it"}, "skill": "deploy", "skillForced": False}),
-                          ("not a flag", {"scope": {"goal": "Do it"}, "skill": "debug", "skillForced": "yes"})):
+                          ("not a flag", {"scope": {"goal": "Do it"}, "skill": "debug", "skillForced": "yes"}),
+                          ("no mode", {"scope": {"goal": "Do it"}, "skill": "none", "skillForced": False})):
         ask = file(ctx, title)
         step(ctx, "plan", "build", record)
         require(get_trace(ctx, ask)["skill"] is None, f"the {title} ask has a skill: {get_trace(ctx, ask)['skill']}")
     pasted = create_issue(ctx, {"projectId": "LAT", "title": "pasted", "description": out.publication["children"][0]["description"]})["identifier"]
     require(get_trace(ctx, pasted)["skill"] is None, "an owner ask pasting a published description read its skill")
     print("PASS the trace's skill is the route's record, forced or picked, kept after the settings are replaced; a part reads its carried "
-          "skill as picked; an old record, an unknown name, a non-flag and a pasted description read as none")
+          "skill as picked; an old record, an unknown name, a non-flag, no mode and a pasted description read as none")
 
 
 LEAF_SCOPE = {"goal": "Do it", "done_when": ["The page lists the runs", "No runs shows the empty state"], "scope": "the page", "out_of_scope": [],

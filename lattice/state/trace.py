@@ -7,7 +7,7 @@ import json
 from ..domain.scrub import scrub_all
 from ..worker.prices import session_cost
 from ..worker.scope import carried_scope
-from ..worker.skills import SKILL_NAMES
+from ..worker.skills import MODES
 from ..domain.timeline import assess_plan_timeline
 from ..domain.trace_spans import build_span_tree, completeness, run_cost, run_tokens, sessions_of
 from ..domain.waits import canceled_at, classify_waits, milliseconds
@@ -192,15 +192,15 @@ def _plan_timeline(runs: list[dict], today) -> dict | None:
 
 
 def _skill(issue: dict, runs: list[dict]) -> dict | None:
-    """The skill the issue runs: what its newest completed plan run recorded of its route, else, for a published part, the skill its
-    carried scope names (picked by Lattice); None for an unknown or missing value."""
+    """The mode the issue runs: what its newest completed plan run recorded of its route, else, for a published part, the mode its
+    carried scope names (picked by Lattice); None for no mode ("none"), an unknown or a missing value."""
     plan = next((run for run in reversed(runs) if (run["stage"], run["state"]) == ("plan", "completed")), None)
     record = plan["result"] if plan else None
     if isinstance(record, dict) and "skill" in record:
         name, forced = record["skill"], record.get("skillForced")
-        return {"name": name, "forced": forced} if name in SKILL_NAMES and type(forced) is bool else None
+        return {"name": name, "forced": forced} if name in MODES and type(forced) is bool else None
     scope = carried_scope(issue["description"]) if issue["origin"] == "publication" else None
-    return {"name": scope.skill, "forced": False} if scope and scope.skill in SKILL_NAMES else None
+    return {"name": scope.skill, "forced": False} if scope and scope.skill in MODES else None
 
 
 def get_trace(ctx: Context, ref: str, *, refresh_leases: bool = True) -> dict:

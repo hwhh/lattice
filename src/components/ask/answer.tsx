@@ -42,7 +42,7 @@ function FixIt({ askRef, projectId }: { askRef: string; projectId: string }) {
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (disabled) return;
-    once((done) => ask.mutate({ projectId, text: `Follow-up to ${askRef}\n\n${draft}`, files: [] }, {
+    once((done) => ask.mutate({ projectId, text: `Follow-up to ${askRef}\n\n${draft}`, files: [], skill: null }, {
       onSuccess: (issue) => {
         store(key, issue.identifier);
         setDraft("");

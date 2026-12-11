@@ -1,7 +1,7 @@
 """Prove the composer's '/' skill menu and the ask page's skill label in the built UI (`pnpm build`: out/) on the real API.
 
 k10: one headless Chrome tab (support/browser.py) through ui_preview's forwarder (the owner's cookie). '/' at the start of an empty
-composer opens a listbox of the six skills; '/de' then Enter shows a removable Debug pill, and Send creates an issue whose
+composer opens a listbox of the five modes; '/de' then Enter shows a removable Debug pill, and Send creates an issue whose
 executionSettings is {"skill": "debug"}. Once its plan run records the forced route, its ask page says "Debug · chosen by you", still
 after a PATCH replaces the issue's executionSettings. An unforced ask whose plan run picked refactor says "Refactor · picked by
 Lattice". Bad input: '/' typed mid-text opens no menu; '/xyz' then Enter picks nothing, and Send files '/xyz…' as literal text with no
@@ -74,10 +74,10 @@ def label(tab, issue, wanted):
 
 
 def literal_ask(tab, seed, shoot):
-    """The six on '/'; Escape closes them; '/' mid-text and an unmatched /word open nothing: the /word is filed as literal text."""
+    """The five modes on '/'; Escape closes them; '/' mid-text and an unmatched /word open nothing: the /word is filed as literal text."""
     composer(tab)
     typed(tab, "/")
-    until(tab, OPTIONS_TEXT, ["Plan & build", "Debug", "Answer", "Audit", "Refactor", "Tests"], "'/' did not list the six skills")
+    until(tab, OPTIONS_TEXT, ["Debug", "Refactor", "Tests", "Answer", "Audit"], "'/' did not list exactly the five modes")
     shoot(tab, "menu-open")
     press(tab, "Escape")
     until(tab, OPTIONS_TEXT, [], "Escape did not close the menu")
@@ -129,7 +129,8 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 forced = forced_ask(tab, seed, shoot)
                 seed.advance(forced, "plan", "build", {"scope": {"goal": "Fix the crash"}, "skill": "debug", "skillForced": True})
                 seed.call("PATCH", f"/api/issues/{forced['id']}", body={"executionSettings": {"maxBlocks": 3}})
-                require(seed.call("GET", f"/api/issues/{forced['id']}")["issue"]["executionSettings"] == {"maxBlocks": 3}, "the PATCH kept the skill")
+                require(seed.call("GET", f"/api/issues/{forced['id']}")["issue"]["executionSettings"] == {"maxBlocks": 3, "skill": "debug"},
+                        "the PATCH dropped the forced skill")
                 label(tab, forced, "Debug · chosen by you")
                 shoot(tab, "label-chosen")
                 label(tab, picked, "Refactor · picked by Lattice")
@@ -138,7 +139,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
         finally:
             proxy.shutdown()
             proxy.server_close()
-    print("PASS '/' opened the six skills; '/de' then Enter made a Debug pill and Send filed executionSettings {\"skill\": \"debug\"}; "
+    print("PASS '/' opened the five modes (no Plan & build); '/de' then Enter made a Debug pill and Send filed executionSettings {\"skill\": \"debug\"}; "
           "its page said 'Debug · chosen by you' after a PATCH replaced its settings; a picked refactor said 'Refactor · picked by Lattice'")
     print("PASS '/' mid-text opened nothing; '/xyz' then Enter picked nothing and was filed as literal text with no settings and no label")
 
