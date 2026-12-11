@@ -110,14 +110,12 @@ def _init(args: argparse.Namespace) -> None:
     database.parent.chmod(0o700)
     database.touch(mode=0o600)
     database.chmod(0o600)
-    created = _queue(root, project.name, {project.key.upper(): project.name}).ensure_project(project.title or project.name, project.key.upper(), rename=project.title is not None)
+    _queue(root, project.name, {project.key.upper(): project.name}).ensure_project(project.title or project.name, project.key.upper(), rename=project.title is not None)
     for key, member in project.members.items():
         deliver = "yes" if member.undeliverable is None else f"no ({member.undeliverable})"
         print(f"{key}  {member.origin}  {member.base_branch}  can deliver: {deliver}")
     for line in project.skipped:
         print(f"left out: {printable_line(line)}", file=sys.stderr)
-    if created and (notice := service.unserved_notice(root, project.name)) is not None:
-        print(notice)
 
 
 def _open_queue(root: Path, profile: RepoProfile) -> LocalQueue:
