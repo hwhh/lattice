@@ -155,11 +155,19 @@ def redirected(runs: Sequence[Run]) -> bool:
     return any(_redirect(run) is not None for run in runs)
 
 
+def _binds(runs: Sequence[Run], index: int) -> bool:
+    """Whether the decision of runs[index] still binds: nothing after it completed its stage or redirected the issue."""
+    run = runs[index]
+    return not any(later.get("stage") == run.get("stage") and later.get("state") == "completed" or _redirect(later) is not None
+                   for later in runs[index + 1:])
+
+
 def with_owner_answers(prompt: str, runs: Sequence[Run]) -> str:
     """The prompt, ending with each question this issue's parks were answered, by the owner or by Lattice's own decision, and the
-    answer, oldest first, each pair in a fenced block of its own; a park the owner redirected gives its direction once instead."""
+    answer, oldest first, each pair in a fenced block of its own; a park the owner redirected gives its direction once instead.
+    A decision binds only until its stage completes or the owner redirects: older ones are left out."""
     blocks = []
-    for run in runs:
+    for index, run in enumerate(runs):
         if run.get("state") != "released" or run.get("kind") != "owner":
             continue
         record = run.get("result")
@@ -167,6 +175,6 @@ def with_owner_answers(prompt: str, runs: Sequence[Run]) -> str:
             blocks.append(_direction(direction))
             continue
         blocks += [_quoted("The owner answered a question this issue parked with.", "owner-answer", question, answer) for _, question, answer in owner_pairs(record)]
-        blocks += [_quoted(_DECISION_LEAD, "lattice-decision", question, answer)
-                   for _, question, answer in decided_pairs(record)]
+        if _binds(runs, index):
+            blocks += [_quoted(_DECISION_LEAD, "lattice-decision", question, answer) for _, question, answer in decided_pairs(record)]
     return "\n".join((prompt, *blocks))

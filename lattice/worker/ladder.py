@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from lattice.domain.scrub import cut, scrub
 from lattice.state.park import ANSWER, PREVERIFY_WAITS, park_kind
-from lattice.state.worker_history import decided_pairs, owner_pairs
+from lattice.state.worker_history import owner_pairs, was_decided
 
 from .profile import _JS_SPACE
 
@@ -206,7 +206,7 @@ def _question_stop(run: Run) -> bool:
     reason = str(run.get("endReason") or "")
     if run.get("kind") == "retry":
         return reason.startswith(UNDECIDED)
-    return run.get("kind") == "owner" and (reason.endswith(f":{OWNER_ONLY_VERDICT}") or bool(decided_pairs(run.get("result"))))
+    return run.get("kind") == "owner" and (reason.endswith(f":{OWNER_ONLY_VERDICT}") or was_decided(run.get("result")))
 
 
 def asked_before(runs: Sequence[Run], claim_id: str, stage: str) -> bool:

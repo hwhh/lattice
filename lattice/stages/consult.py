@@ -23,14 +23,15 @@ OWNER_ONLY = ("Only the owner can settle this: it needs a secret or a sign-in, a
 
 
 def _state(attempt: Attempt, question: Mapping[str, Any]) -> str:
-    """What decide may know of the issue: its ask, scope, the question's recommendation, the description unless it carries
-    the scope, and the context left for it. The JSON is cut from its end, so the bulkiest fields go last."""
+    """What decide may know of the issue: its ask, the assigned scope and what it excludes, the question's recommendation, the
+    description unless it carries the scope, and the context left for it. The JSON is cut from its end, so the bulkiest fields go last."""
     issue = attempt.job.issue
     carried = carried_scope(issue.description)
     scope = latest_scope(attempt.runs) or carried
     known = {
         "title": issue.title,
-        **({"goal": scope.goal, "done_when": list(scope.done_when)} if scope else {}),
+        **({"goal": scope.goal, "done_when": list(scope.done_when), "out_of_scope": list(scope.out_of_scope),
+                                   "scope": cut(scope.scope, 2000)} if scope else {}),
         "recommendation": question["recommendation"],
         **({} if carried else {"description": cut(issue.description, 2000)}),
         "context": list(attempt.context),

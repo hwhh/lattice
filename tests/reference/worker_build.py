@@ -6,6 +6,8 @@ that is not open, a branch that moved or a head that does not descend from the b
 times closes the ask as failed; GitHub refusing the push, or an open PR another login made or into another base, parks; a build that
 cannot proceed parks naming its blocker."""
 
+from contextlib import closing
+from datetime import UTC, datetime
 import json
 import os
 import re
@@ -29,7 +31,10 @@ from lattice.runner.guarded import TOOLS
 from lattice.runner.rundir import PushRefused, refusal_text
 from lattice.stages.consult import OWNER_ONLY, PROCEED
 from lattice.stages.prerequisites import Fact, park as park_prerequisites, workflow_refusal
+from lattice.state.database import open_db
 from lattice.state.executors import write_quota_cache
+from lattice.state.park import answer_park
+from lattice.state.workflow import Context
 from lattice.worker.journal import write_journal
 from lattice.worker.scope import SCOPE_TOOLS
 
@@ -361,6 +366,36 @@ def prove_owner_only(scratch):
           "again closes the ask instead of a second park")
 
 
+def prove_decision_sees_exclusions(scratch):
+    """The decider is told what the assigned scope excludes, and that an option outside it must not be chosen."""
+    asked = asking_about("Touch the CI workflow too?", ["touch it", "leave it"])
+    world, root = case(scratch, "exclusions", [{"commands": [], "output": asked}, deciding("leave it", 0.5)],
+                       scoped={**SCOPE, "out_of_scope": ["Editing .github/workflows files"]})
+    require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], f"exclusions: claims {root.claims()}")
+    seen = Path(f"{world.claude}.prompt-2").read_text()
+    require("Editing .github/workflows files" in seen and "out_of_scope" in seen and "outside its scope" in seen,
+            "exclusions: the decider was not told the assigned scope's exclusions")
+    root.require_clean("exclusions")
+    print("PASS the decider's input carries the assigned scope's exclusions and the rule against choosing an option outside it")
+
+
+def prove_overridden_decision(scratch):
+    """An owner's override of the decided answer does not make the stage's next question a first one: it closes the ask."""
+    asked = asking_about("Use A or B?", ["A", "B"])
+    world, root = case(scratch, "overridden", [{"commands": [], "output": asked}, deciding("B"), {"commands": [], "output": asked}])
+    lat = root.identifier
+    require(root.ticks(2) == [f"advance {lat} plan", f"park {lat} build"], f"overridden: claims {root.claims()}")
+    ((park,),) = query(root, "SELECT id FROM claims WHERE kind = 'owner' AND state = 'released'")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        answer_park(Context(db, lambda: datetime.now(UTC), "owner"), lat, park, [{"index": 0, "answer": "A"}])
+    result = root.worker()
+    require_exit(result, 0, "overridden")
+    require(result.stdout == f"closed {lat} build\nidle\n", f"overridden: the worker printed {result.stdout!r}")
+    require(len((root.state / "team.jsonl").read_text().splitlines()) == 1, "overridden: the question was decided a second time")
+    root.require_clean("overridden")
+    print("PASS a decided answer the owner overrode still counts as the stage's asked question: the repeat closes the ask, with one decision logged")
+
+
 def gh_state(world):
     return json.loads(Path(f"{world.gh}.json").read_text())
 
@@ -596,7 +631,7 @@ def prove_build_infra_close(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_built, prove_local_quota_fallback, prove_stripped_cache_fails_the_session, prove_local_contradictory_answer, prove_init_refusals, prove_blocked, prove_decided, prove_undecided, prove_owner_only, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
+    for prove in (prove_built, prove_local_quota_fallback, prove_stripped_cache_fails_the_session, prove_local_contradictory_answer, prove_init_refusals, prove_blocked, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
                   prove_pr_identity, prove_build_infra_close):
         prove(scratch)
 

@@ -591,6 +591,24 @@ def prove_partial_override():
     print("PASS an answer an oracle gave and the owner left unchanged is not quoted as the owner's")
 
 
+def prove_stale_decisions():
+    """A decision binds only the run of its stage since the stage last completed, and never across a later redirect. Pure
+    decision logic, no entry point."""
+    def decision(stage, answer):
+        record = {"questions": [{"q": "A or B?"}], "answers": [{"index": 0, "answer": answer}], "answeredBy": "oracle",
+                  "evidence": [{"index": 0, "cites": ["decide:0123456789ab", "why"]}]}
+        return {"state": "released", "kind": "owner", "stage": stage, "result": record}
+    done = {"state": "completed", "kind": "build", "stage": "build"}
+    redirect = {"state": "released", "kind": "owner", "stage": "verify", "result": {"redirect": "use B instead"}}
+    standing = with_owner_answers("base", [decision("build", "A")])
+    require("Answer: A" in standing and "binding" in standing, f"a decision of the stage in progress does not bind: {standing!r}")
+    completed = with_owner_answers("base", [decision("build", "A"), done])
+    require("Answer: A" not in completed and "lattice-decision" not in completed, f"a decision before the stage completed still binds: {completed!r}")
+    redirected = with_owner_answers("base", [decision("build", "A"), redirect])
+    require("Answer: A" not in redirected and "use B instead" in redirected, f"a decision before a redirect still binds: {redirected!r}")
+    print("PASS a decision binds only within the stage's window since it last completed and never across a later owner redirect")
+
+
 def question_park(scratch):
     (scratch / "answer-world").mkdir()
     prove_question_park(World(scratch / "answer-world"))
@@ -601,7 +619,7 @@ def installed(scratch):
     claim_cases((question_park, prove_build_park, prove_dropped, prove_dropped_split,
                  prove_dropped_subtree, prove_groom_refused, prove_redirect, prove_redirect_split, prove_redirect_split_child,
                  prove_redirect_wait, prove_redirect_merged, prove_fix_forward, prove_many_findings,
-                 lambda scratch: prove_partial_override()), scratch)
+                 lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
 
 
 if __name__ == "__main__":

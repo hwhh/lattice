@@ -45,7 +45,7 @@ from lattice.runner.guarded import TOOLS
 from lattice.runner.review_handoff import publish_handoff
 from lattice.runner.session import Controller
 from lattice.stages.anchors import normal, refusal, rejected, with_drops
-from lattice.stages.consult import OWNER_ONLY
+from lattice.stages.consult import OWNER_ONLY, PROCEED
 from lattice.stages.critic import _Finding, _passages, critic_prompt, open_question
 from lattice.stages.plan import _rendered
 from lattice.stages.publication import parent_scope, published
@@ -1472,7 +1472,8 @@ def answered_park(scratch, name):
     require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
     ((park,),) = rows(root, "SELECT id FROM claims WHERE kind = 'owner'")
     # The fixture is a park from before the ladder bounded questions: its reason does not mark it owner-only, so a resumed run that
-    # parks again is a park of its own, which is what these proofs read.
+    # parks again is a park of its own, which is what these proofs read. They read what that second park keeps, a state Lattice now
+    # closes instead of reaching, so they cannot be driven there honestly.
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE claims SET end_reason = 'parked:needs-input:plan' WHERE kind = 'owner'")
     saved = scratch / f"{name}-answered.sqlite"
@@ -1647,6 +1648,31 @@ def prove_resume(scratch):
           "finding are not published as passed")
 
 
+def prove_decided_resume(scratch):
+    """A plan park Lattice's decide settled (not the owner) keeps its reviewed candidate too: the next claim skips scoping, resumes
+    the recorded candidate held to the parts its findings name, and refuses a change to a locked part."""
+    world, root = world_and_root(scratch, "decided-resume")
+    fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
+    kept = two(defect())
+    scripted(world, scope(), planning(kept), planning(fix), planning(kept), planning(fix), deciding(PROCEED, 0.9))
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 6, f"the plan did not park and decide: {root.claims()}")
+    require(rows(root, "SELECT oracle_verdict FROM claims WHERE kind = 'owner'") == [("answered",)], f"the park was not decided: {root.claims()}")
+    locked = answered()
+    chunks = [{**item, "title": "Block contract, renamed"} if item["id"] == "contract" else item for item in locked["plan"]["chunks"]]
+    scripted(world, planning({**locked, "plan": {**locked["plan"], "chunks": chunks}}))
+    require(root.ticks(1) == ["retry LAT-1 plan"] and taken(world) == 1, f"a change to a locked part resumed or was scoped afresh: {root.claims()}")
+    (reason,) = [claim[3] for claim in root.claims() if claim[1] == "retry"]
+    require("contract" in reason and "no finding names" in reason, f"the reason is {reason!r}")
+    locked_finding = review("fix", ("P1", "contract", "contract lacks a field", "add one", ["a quote the plan does not hold"]))
+    scripted(world, planning(locked), planning(locked_finding))
+    require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 2, f"the resumed plan did not publish without a scope session: {root.claims()}")
+    require(json.dumps({"prose": kept["prose"], "plan": kept["plan"]}) in prompt(world, 0), "the planner was not given the kept candidate")
+    require(published_plan(root)["resumed"]["reviewed"] == ["done_when", "page"], f"resumed is {published_plan(root).get('resumed')}")
+    root.require_clean("decided resume")
+    print("PASS a plan park Lattice decided keeps its reviewed candidate: the next claim skips scoping, resumes it held to the parts its "
+          "findings name, refuses a changed locked part and publishes")
+
+
 def prove_resume_fresh(scratch):
     """A changed ask, setting or base, or a broken record, plans fresh with its reason."""
     world, root, saved, _, _ = answered_park(scratch, "fresh")
@@ -1713,7 +1739,7 @@ def installed(scratch):
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,
                  prove_cuts, prove_asked, prove_asked_decided,
-                 prove_same_rule_closes, prove_resume, prove_resume_fresh, prove_redirect_fresh), scratch)
+                 prove_same_rule_closes, prove_resume, prove_decided_resume, prove_resume_fresh, prove_redirect_fresh), scratch)
 
 
 if __name__ == "__main__":
