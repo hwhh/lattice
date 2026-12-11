@@ -41,21 +41,18 @@ Below, `<owner>` is your login name, `<root>` is the Lattice private root, `<age
    ```
 
 6. Log the CLIs in as `agent`, each through `sudo -u agent -i`:
-   - Claude: `claude setup-token` (as `agent`), and copy the token it prints. Then, as you (the owner), with it on the
-     clipboard (typing it into `read` inside `sudo -u agent -i` saved an empty file):
+   - Claude: a full login, which Claude keeps in a keychain. `agent` never logs in, so first give it one with an empty
+     password (its guard is the agent's file permissions), named anything but `login`, which macOS ties to the account
+     password. As you (the owner):
 
      ```zsh
-     token=$(pbpaste | tr -d '[:space:]')
-     if [[ $token =~ '^sk-ant-oat01-[A-Za-z0-9_-]{80,}$' ]]; then
-       print -rn -- "$token" | sudo -n -u agent /bin/sh -c 'umask 077; cat > ~agent/.claude-token'
-     else
-       echo "copy the token first"
-     fi
+     sudo -n -u agent /usr/bin/env -i HOME=<agentHome> PATH=/usr/bin:/bin /bin/sh -c 'set -e; k=$HOME/Library/Keychains/lattice.keychain-db; security create-keychain -p "" "$k" </dev/null; security set-keychain-settings "$k"; security list-keychains -d user -s "$k"; security default-keychain -d user -s "$k"'
      ```
 
-     The file is `<agentHome>/.claude-token` (mode 0600, owned by `agent`). The launch script reads it into
-     `CLAUDE_CODE_OAUTH_TOKEN`; it is never in argv. Then run `provider check claude` (worker paused) to prove the
-     login works.
+     Then `sudo -u agent -i env CLAUDE_CONFIG_DIR=<claudeConfigDir> claude auth login --claudeai`: open the link it
+     prints and paste the code back. The launch script unlocks the keychain before each agent CLI, since a restart locks
+     it. A `claude setup-token` login cannot read usage, so its connection card shows no limits. Then run
+     `provider check claude` (worker paused) to prove the login works.
    - Codex: `codex login`.
    - Antigravity: its login lands in `<agentHome>/.local/share/lattice-antigravity`. As `agent` (`sudo -u agent -i`):
      `mkdir -p -m 700 ~/.local/share/lattice-antigravity`, then
