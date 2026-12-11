@@ -206,7 +206,7 @@ class BuildStage(GuardedStage):
             said = output.pop("summary", None)
             return Blocked("blocked", output["discovered"], {"output": summarized(output, said)})
         if claim.status != "pr-opened":
-            return await self._consulted(attempt, park(claim))
+            return await self._consulted(attempt, park(claim), scope)
         output = json.loads(artifact.output)
         said = output.pop("summary", None)
         output = summarized(output, said)

@@ -75,6 +75,7 @@ class ScopeStage:
 
     async def _planned(
         self, attempt: Attempt, base: ReadOnlyBase, skill: str, forced: bool, parent: Parent | None = None,
+        scope: Scope | None = None,
     ) -> Outcome:
         """The scope run's directory goes first: the planner's sessions reuse the claim's request id."""
         if not base.can_deliver:
@@ -112,7 +113,7 @@ class ScopeStage:
             resume = {**asked.resume, "skill": skill} if asked.resume is not None else None
             kept = resume is not None and result_size({"questions": questions, "resume": resume}) + RESUME_HEADROOM <= MAX_RESULT_BYTES
             park = Park("needs-input", "parked:needs-input:plan", questions, record={"resume": resume} if kept else None)
-            return await consulted(Decider(self._session.root, self._session.runner), attempt, park)
+            return await consulted(Decider(self._session.root, self._session.runner), attempt, park, scope)
         return outcome
 
     async def run(self, attempt: Attempt) -> Outcome:
@@ -166,7 +167,7 @@ class ScopeStage:
         if not scope.done_when and (scope.question or not scope.plan):
             return owner_park("needs-input", scope.question) if scope.question else Retry("scope has no done_when")
         if scope.plan or not base.solo:  # a project of several members plans every change: only a plan names the member
-            return await self._planned(attempt, base, scope.skill, forced)
+            return await self._planned(attempt, base, scope.skill, forced, scope=scope)
         return Advance("build", f"scoped@{head}", summarized(routed(carried, scope.skill, forced), said))
 
     async def cleanup(self, state: Path, request_id: str) -> None:

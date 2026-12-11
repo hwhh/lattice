@@ -15,7 +15,7 @@ import { store, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
 /** The API refuses a longer description (lattice/api/issue_inputs.py); the count shows from COUNT_FROM. */
-const MAX_CHARS = 50_000;
+export const MAX_CHARS = 50_000;
 const COUNT_FROM = 45_000;
 const number = (n: number) => n.toLocaleString("en-US");
 

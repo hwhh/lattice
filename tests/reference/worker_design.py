@@ -94,7 +94,8 @@ def prove_flagged(scratch):
     `verified` answer without a design row is retried, and one with the row reaches merge, the result recording the design check."""
     css = "printf '/* impeccable-disable-next-line side-tab -- ok */\\na { FLAGME }\\n' > src/promo.css"
     config = "mkdir -p .impeccable && printf '{\"detector\": {\"ignoreRules\": [\"side-tab\"]}}\\n' > .impeccable/config.json && git add -f .impeccable"
-    world, root = case(scratch, "flagged", [built("mkdir -p src", css, config), verified(OK), verified(WAIVED)], scoped=SCOPE)
+    world, root = case(scratch, "flagged", [built("mkdir -p src", css, config), verified(OK), verified(WAIVED)],
+                      scoped={**SCOPE, "goal": "Add the promo style the ask requires: a side tab, which the design checker flags."})
     run_to(root, world, "flagged", None, ["advance plan", "advance build", "retry verify", "advance verify", "park merge"])
     retries = [claim for claim in root.claims() if claim[:2] == ("released", "retry")]
     require(len(retries) == 1 and "verify result not proven: evidence criteria" == retries[0][3], f"flagged: claims {root.claims()}")
@@ -102,6 +103,9 @@ def prove_flagged(scratch):
     require("id `design`" in prompt and '"file": "src/promo.css"' in prompt and '"rule": "side-tab"' in prompt and '"line": 2' in prompt,
             "flagged: the verify prompt lacks the design finding")
     require(json.dumps([{"id": "d1", "text": SCOPE["done_when"][0]}]) in prompt, "flagged: the criteria changed")
+    # k7: a finding the ask requires is answered in the `design` row citing the ask; the verifier is never told to ask the owner.
+    require("your `design` evidence row cites the ask's words that require it" in prompt and "report `needs-input`" not in prompt,
+            "flagged: the verify prompt still sends a required style to the owner")
     *_, last = completed(root)
     require(last[2]["design"] == {**SETTLED, "scanned": 1, "skipped": 0, "new": 1}, f"flagged: the result holds {last[2]}")
     require([item["criterion"] for item in last[2]["output"]["evidence"]] == ["d1", "design"], "flagged: the evidence lacks the design row")

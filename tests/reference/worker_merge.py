@@ -31,9 +31,10 @@ from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import PROFILE, Root, World, amend_member, git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, branch_head
 from worker_scope import query
-from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, TWO, built, case as verified, closing_view, completed, finding, report, row, settled_retries
+from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, SONNET, TWO, built, case as verified, closing_view, completed, finding, report, row, settled_retries
 
 from lattice.cli import worker as cli_worker
+from lattice.stages.consult import PROCEED
 from lattice.worker.ladder import criteria_signature
 
 SCRIPT = Path(__file__).resolve()
@@ -420,6 +421,30 @@ def prove_stored_prerequisites(scratch):
         require_exit(root.run("answer", root.identifier, "go on"), 0, f"{code}: answer")
         require("status: backlog" not in root.show(), f"{code}: the answer did not release the legacy park")
     print("PASS a stored prerequisites park naming no fact or an unknown one never clears and is answerable; the four deleted codes list and accept an answer")
+
+
+def prove_live_blocked(scratch):
+    """k19: a live check on a landed ask reporting `blocked` with an evidenced blocker is decided like a question: no blocker issue is
+    filed, nothing goes back to build and no owner park forms; the next live check settles the ask done."""
+    blocker = {"kind": "blocker", "title": "the host lacks a tool", "done_when": "it is installed",
+               "evidence": [{"kind": "command", "command": "which tool", "result": "none", "path": None, "line": None, "observation": None}]}
+    blocked_live = {**report("blocked"), "discovered": [blocker]}
+    world, root = case(scratch, "live-blocked", live=blocked_live)
+    with_live(world)
+    path = Path(f"{world.claude}.json")
+    script = json.loads(path.read_text())["sessions"]
+    decider = {"model": SONNET, "effort": "medium", "tools": [], "output": {"option": PROCEED, "confidence": 0.9, "reason": "the ask settles it"}}
+    path.write_text(json.dumps({"sessions": [*script[:-1], decider, script[-1]]}))
+    result = root.worker()
+    require_exit(result, 0, "live-blocked")
+    lat = root.identifier
+    require(result.stdout == ended(root, "done").replace(f"done {lat} verify", f"park {lat} verify\ndone {lat} verify"), f"live-blocked: the worker printed {result.stdout!r}")
+    require(query(root, "SELECT count(*) FROM issues") == [(1,)] and query(root, "SELECT count(*) FROM discovery_reports") == [(0,)], "live-blocked: a blocker was filed")
+    require(query(root, "SELECT count(*) FROM claims WHERE stage = 'build'") == [(1,)], "live-blocked: the landed ask went back to build")
+    require(query(root, "SELECT count(*) FROM claims WHERE kind = 'owner' AND oracle_verdict IS NOT 'answered'") == [(0,)], "live-blocked: a park waits for the owner")
+    require("The decision is binding" in Path(f"{world.claude}.prompt-5").read_text(), "live-blocked: the next live check was not told the decision")
+    root.require_clean("live-blocked")
+    print("PASS a live check reporting blocked on a landed ask is decided like a question: no blocker issue, no build claim, no owner park, and the next live check settles it done")
 
 
 def prove_live_check(scratch):
@@ -824,7 +849,7 @@ def prove_no_reviewer(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    claim_cases((prove_loose, prove_strict_behind, prove_refused_merge, prove_required_checks, prove_stored_prerequisites, prove_merged, prove_live_check,
+    claim_cases((prove_loose, prove_strict_behind, prove_refused_merge, prove_required_checks, prove_stored_prerequisites, prove_merged, prove_live_check, prove_live_blocked,
                   prove_unverified, prove_no_gate_run, prove_goal_approval, prove_refused_path, prove_failed_checks,
                   prove_no_ci, prove_first_ci, prove_ci_kept, prove_stale_branch, prove_retarget_in_mode_read, prove_ready_without_reviewer, prove_impostor_evidence, prove_foreign_evidence_status, prove_stale_evidence, prove_no_reviewer), scratch)
 

@@ -3,7 +3,7 @@
 from lattice.stages.handoff import last_refusal
 from lattice.state.park import PARKS, PREVERIFY_CI, park_kind
 from lattice.worker.ladder import (
-    BACKSTOP_CAP, SAME_CAP, FailureOutcome,
+    BACKSTOP_CAP, SAME_CAP, UNDECIDED, FailureOutcome, asked_before,
     BUILD_INFRA_BLOCK, VERIFY_INFRA_BLOCK, criteria_signature, failure_outcome, failure_signature, failure_window, infra_question,
     infra_reporters, infra_said, signature, spent, stalled_send_back, turn_limit_hit,
 )
@@ -76,6 +76,10 @@ OWNER_OVERRIDDEN = {
     "result": {**ORACLE_ANSWERED["result"], "answers": [{"index": 0, "answer": "no"}], "answeredBy": "owner", "overridden": {"answers": [{"index": 0, "answer": "yes"}]}},
 }
 UNANSWERED = {"stage": "build", "state": "released", "kind": "owner", "code": "needs-input"}
+DECIDED = {**ORACLE_ANSWERED, "result": {**ORACLE_ANSWERED["result"], "evidence": [{"index": 0, "cites": ["decide:0123456789ab", "it is settled"]}]}}
+UNDECIDED_RETRY = retry(f"{UNDECIDED}: Proceed? (low confidence)")
+OWNER_ONLY_PARK = {**OWNER, "endReason": "parked:needs-input:owner-only"}  # answered by the owner since
+BUILT = {"stage": "build", "state": "completed", "nextStage": "verify"}
 APPROVE_ANSWERED = {**OWNER, "stage": "merge", "code": "approve-merge"}
 APPROVE_REDIRECTED = {**APPROVE_ANSWERED, "result": {**ANSWERED["result"], "redirect": "use the other API"}}
 PLANNED = {"stage": "plan", "state": "completed", "nextStage": "build"}
@@ -208,6 +212,13 @@ ROWS = [
      lambda: turn_limit_hit(history(retry("turn-limit:50"), ORACLE_ANSWERED), CLAIM, "build"), 50),
     ("human override of decide() answer resets reworks",
      lambda: reworks(history(rework("a"), rework("b"), OWNER_OVERRIDDEN, rework("c"))), 1),
+    # A second question at the stage is not decided again, whatever became of the first, until the stage completes.
+    ("a decided park at the stage is a question asked", lambda: asked_before(history(DECIDED), CLAIM, "build"), True),
+    ("an undecided question is a question asked", lambda: asked_before(history(UNDECIDED_RETRY), CLAIM, "build"), True),
+    ("an owner-only park is a question asked, answered by the owner or not", lambda: asked_before(history(OWNER_ONLY_PARK, retry()), CLAIM, "build"), True),
+    ("a question at another stage is not asked here", lambda: asked_before(history(DECIDED), CLAIM, "verify"), False),
+    ("a completed stage ends the questions before it", lambda: asked_before(history(DECIDED, BUILT), CLAIM, "build"), False),
+    ("an owner's own answer to an ordinary park asks nothing", lambda: asked_before(history(OWNER, retry()), CLAIM, "build"), False),
     # A retried session is told the last refusal: only a retry at the same stage, immediately before this claim.
     ("a retry before this claim is told", lambda: last_refusal(history(retry()), CLAIM), GATE),
     ("a first attempt is told nothing", lambda: last_refusal(history(), CLAIM), None),
