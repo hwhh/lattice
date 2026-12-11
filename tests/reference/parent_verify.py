@@ -31,6 +31,7 @@ from lattice.cli import worker as cli_worker
 from lattice.dispatch.settle import admitted, settle
 from lattice.dispatch.tick import Tick
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
+from lattice.stages.consult import OWNER_ONLY
 from lattice.stages.outcome import Advance
 from lattice.state.park import LIVE_CHECK_FAILED
 from lattice.state.queue import DispatchConfig, QueueScope
@@ -203,11 +204,11 @@ def prove_blocker(scratch):
 
 
 def prove_failed_child(scratch):
-    world, root, out = play(scratch, "failed", [{"commands": [], "output": blocked(1)}])
+    world, root, out = play(scratch, "failed", [{"commands": [], "output": blocked(1)}, {"tools": [], "effort": "medium", "output": {"option": OWNER_ONLY, "confidence": 0.9, "reason": "only the owner can settle it"}}])
     require(out == lines(*CHILDREN[:3], ("park", "LAT-2", "build")) + "idle\n", f"failed: the worker printed {out!r}")
     require(root.show().splitlines()[:2] == ["status: todo", "stage: close"], f"failed: show printed {root.show()!r}")
     require(rows(root, PARENT.format("count(*)")) == [(0,)], "failed: the parent has a verify claim")
-    require(Path(f"{world.claude}.taken").read_text() == "3", "failed: not three sessions")
+    require(Path(f"{world.claude}.taken").read_text() == "4", "failed: not three sessions and the decision")
     root.require_clean("failed")
     print("PASS a block that fails keeps the parent open at close: the first block merged, the last parked, and no verify "
           "was claimed for the parent")
