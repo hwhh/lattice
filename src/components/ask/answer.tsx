@@ -1,9 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { useState, type FormEvent } from "react";
+import { issueHref } from "@/components/workspace/waiting-card";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { questionAnswers } from "@/lib/answers";
-import { useRuns, type Trace } from "@/lib/api";
+import { inlineError, useAsk, useRuns, useTrace, type Trace } from "@/lib/api";
+import { STATUS_LABELS } from "@/lib/domain/model";
+import { entersSubmit } from "@/lib/enter-submits";
+import { store, useStored } from "@/lib/stored";
 
 const answerRun = (trace: Trace) => trace.runs.findLast((run) => run.stage === "answer" && run.state === "completed");
 
@@ -11,8 +17,57 @@ const quiet = "text-[15px] text-muted-foreground";
 
 const Chip = ({ n }: { n: number }) => <span className="inline-block h-[18px] min-w-[18px] rounded-full bg-muted px-1.5 text-center align-[2px] text-[11px] leading-[18px] font-semibold">{n}</span>;
 
+/** The ask a fix was filed as: its link, and its status and title while they load. A trace that fails to load leaves just the link. */
+function FixingRow({ newRef }: { newRef: string }) {
+  const issue = useTrace(newRef).data?.issue;
+  return <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[15px]">
+    <span className="text-muted-foreground">Fixing in</span>
+    <Link href={issueHref(newRef)} className="font-medium underline underline-offset-4">{newRef}</Link>
+    {issue && <span className="text-muted-foreground [overflow-wrap:anywhere]">{STATUS_LABELS[issue.status]} · {issue.title}</span>}
+  </p>;
+}
+
+/** "Fix it": files a follow-up ask without leaving the page, and shows where it stands. */
+function FixIt({ askRef, projectId }: { askRef: string; projectId: string }) {
+  const key = `lattice.fix.${askRef}`;
+  const fixing = useStored(key);
+  const ask = useAsk();
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const disabled = !draft.trim() || ask.isPending;
+  const failure = inlineError(ask.error);
+
+  const submit = (event?: FormEvent) => {
+    event?.preventDefault();
+    if (disabled) return;
+    ask.mutate({ projectId, text: `Follow-up to ${askRef}\n\n${draft}`, files: [] }, {
+      onSuccess: (issue) => {
+        store(key, issue.identifier);
+        setDraft("");
+        setOpen(false);
+      },
+    });
+  };
+
+  return <div className="grid gap-3">
+    {fixing && <FixingRow newRef={fixing} />}
+    {open ? <form onSubmit={submit} aria-label="Fix it" className="grid gap-3">
+      <Textarea aria-label="What should change?" rows={3} autoFocus value={draft} readOnly={ask.isPending} placeholder="What should change?"
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if ((event.metaKey || event.ctrlKey) && entersSubmit(event)) submit(event);
+        }} />
+      <div className="flex gap-2">
+        <Button type="submit" disabled={disabled}>{ask.isPending ? "Sending" : "Send"}</Button>
+        <Button type="button" variant="outline" disabled={ask.isPending} onClick={() => setOpen(false)}>Cancel</Button>
+      </div>
+      {failure && <p role="alert" className="text-sm [overflow-wrap:anywhere] text-destructive">{failure}</p>}
+    </form> : <div><Button variant="outline" onClick={() => { ask.reset(); setOpen(true); }}>Fix it</Button></div>}
+  </div>;
+}
+
 /** An answered question: the answer with its numbered sources, and a way to act on it. */
-function Answered({ askRef, answers }: { askRef: string; answers: { answer: string; evidence: string[] }[] }) {
+function Answered({ askRef, projectId, answers }: { askRef: string; projectId: string; answers: { answer: string; evidence: string[] }[] }) {
   const first = answers.map((_, i) => answers.slice(0, i).reduce((sum, { evidence }) => sum + evidence.length, 0) + 1);
   const sources = answers.flatMap(({ evidence }) => evidence);
   return <>
@@ -27,7 +82,7 @@ function Answered({ askRef, answers }: { askRef: string; answers: { answer: stri
         {sources.map((cite, i) => <li key={i} className="flex items-baseline gap-4 border-b py-3 text-[15px]"><Chip n={i + 1} /><code className="min-w-0 font-mono text-[13px] [overflow-wrap:anywhere]">{cite}</code></li>)}
       </ol>
     </section>}
-    <div><Button asChild variant="outline"><Link href={`/?from=${encodeURIComponent(askRef)}`}>Fix it</Link></Button></div>
+    <FixIt askRef={askRef} projectId={projectId} />
   </>;
 }
 
@@ -40,7 +95,7 @@ export function AskAnswer({ trace }: { trace: Trace }) {
   const answers = questionAnswers(history.data?.filter((row) => row.id === answer.id));
   return <section aria-label="Answer" className="grid min-w-0 gap-6">
     {failed && <p role="status" className={quiet}>{history.data ? "Run history could not refresh. Showing the last record." : "Could not load run history."}</p>}
-    {answers ? <Answered askRef={trace.issue.identifier} answers={answers}/>
+    {answers ? <Answered askRef={trace.issue.identifier} projectId={trace.issue.projectId} answers={answers}/>
       : !failed && <p role="status" className={quiet}>{history.data ? "No answer was recorded." : "Loading answer…"}</p>}
   </section>;
 }
