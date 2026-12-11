@@ -20,6 +20,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 import lattice
+from lattice.stages.consult import OWNER_ONLY
 from http_oracle import require
 from member_checkout import DOCS, OTHER
 from member_citations import Pair
@@ -71,7 +72,9 @@ class Trio(Pair):
         Path(f"{self.world.claude}.taken").unlink(missing_ok=True)
         entries = [{"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": output,
                     **({"observe": LOOK % observe[number]} if number in (observe or {}) else {})} for number, output in enumerate(outputs)]
-        Path(f"{self.world.claude}.json").write_text(json.dumps({"sessions": entries}))
+        decider = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": [],  # a stop that asks a question is decided before it parks
+                   "output": {"option": OWNER_ONLY, "confidence": 0.9, "reason": "only the owner can settle it"}}
+        Path(f"{self.world.claude}.json").write_text(json.dumps({"sessions": [*entries, decider]}))
 
     def title(self, identifier):
         return self.queue.show(identifier)["title"]

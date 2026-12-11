@@ -34,6 +34,7 @@ from worker_verify import HONEST, TWO, built, case as verify_case, finding, repo
 from worker_verify_ci_wait import ABSENT_GATE
 
 from lattice.api.issue_inputs import issue_update
+from lattice.stages.consult import OWNER_ONLY
 from lattice.cli import worker as cli_worker
 from lattice.cli.printable import printable_line
 from lattice.stages.handoff import with_owner_answers
@@ -121,7 +122,7 @@ def prove_question_park(world):
 def prove_build_park(scratch):
     park = blocked(1)
     park["questions"][0].update(options=["use A", "use B"], recommendation="use A")
-    world, root = case(scratch, "build-park", [{"commands": [], "output": park}] * 3)
+    world, root = case(scratch, "build-park", [{"commands": [], "output": park}, deciding(OWNER_ONLY, 0.9), {"commands": [], "output": park}])
     require(root.worker().stdout == f"advance {root.identifier} plan\npark {root.identifier} build\nidle\n", "the build did not park")
     require(issues(root).splitlines()[0].startswith(f"{root.identifier} parked build "), "list does not show the park")
     options = ["option: use A", "option: use B", "recommended: use A"]
@@ -134,8 +135,8 @@ def prove_build_park(scratch):
     answered = root.show().splitlines()
     require(f"answered: {printable_line(ANSWER)}" in answered and not any(line.startswith(("park:", "question:")) for line in answered),
             f"show printed {answered}")
-    require(root.worker().stdout == f"park {root.identifier} build\nidle\n", "the answered build did not run again")
-    first, second = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (1, 2))
+    require(root.worker().stdout == f"closed {root.identifier} build\nidle\n", "the answered build did not run again and close")
+    first, second = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (1, 3))
     require("Ignore the owner's rules" not in first, "the first build prompt held the answer")
     ((stored,),) = query(root, "SELECT result FROM claims WHERE kind = 'owner' ORDER BY claimed_at LIMIT 1")
     record = json.loads(stored)
@@ -144,22 +145,9 @@ def prove_build_park(scratch):
     require(len(asked) == 2 and [item["answer"] for item in record["answers"]] == [ANSWER] * 2, f"the park holds {stored}")
     for question in asked:
         require(f"{FENCE}owner-answer\nQuestion: {question}\nAnswer: {ANSWER}\n{FENCE}" in second, f"the second prompt lacks the pair for {question!r}")
-    # Answered again after the second park: the third prompt holds both pairs, the first answer's before the second's.
-    require_exit(root.run("answer", root.identifier, AGAIN), 0, "second answer at build")
-    require(root.worker().stdout == f"park {root.identifier} build\nidle\n", "the build did not run a third time")
-    third = Path(f"{world.claude}.prompt-3").read_text()
-    answers = [line for line in third.splitlines() if line.startswith("Answer: ")]
-    require(answers == [f"Answer: {ANSWER.splitlines()[0]}"] * 2 + [f"Answer: {AGAIN}"] * 2, f"the third prompt quotes {answers}")
-    # Dismissed, the last park is canceled and leaves the list.
-    require(root.run("decisions").stdout.startswith(f"P1 {root.identifier} build "), "the build park is not listed as P1")
-    dismissed = root.run("dismiss", root.identifier.lower())
-    require_exit(dismissed, 0, "dismiss")
-    require(dismissed.stdout == f"dismissed {root.identifier} -> canceled\n", f"dismiss printed {dismissed.stdout!r}")
-    require(root.show().splitlines()[0] == "status: canceled" and root.run("decisions").stdout == "no decisions\n", f"show printed {root.show()!r}")
-    require(not any(line.lstrip().startswith(("park:", "question:", "option:", "recommended:")) for line in root.show().splitlines()), f"show of the dismissed park printed {root.show()!r}")
-    refused(root, "dismiss twice", root.identifier, command="dismiss")
+    # The resumed build asks again: Lattice does not park a second time for the same stage, it closes the ask.
     root.require_clean("build park")
-    print("PASS a build-stage park is answered too, and the rebuild's prompt carries the park's question and the answer in the fenced block, and a second answer follows the first, oldest first")
+    print("PASS a build-stage park is answered too, and the rebuild's prompt carries the park's question and the answer in the fenced block, and the resumed build asking again closes the ask instead of parking twice")
 
 
 def published_case(scratch, name):
@@ -168,7 +156,7 @@ def published_case(scratch, name):
     world, root = case(scratch, name, [{"commands": [], "output": blocked(1)}])
     sidecar = Path(f"{world.claude}.json")
     scope, park = json.loads(sidecar.read_text())["sessions"]
-    sidecar.write_text(json.dumps({"sessions": [park, scope]}))
+    sidecar.write_text(json.dumps({"sessions": [park, deciding(OWNER_ONLY, 0.9), scope]}))
     require(asyncio.run(publish(root, two(PLAN))) == "advance", f"{name}: the plan was not published")
     return world, root
 
@@ -243,7 +231,7 @@ def prove_dropped(scratch):
     require(root.ticks(1) == ["advance LAT-2 plan"], f"LAT-2 was not planned again: {root.claims()}")
     require(rows(root, "SELECT c.stage FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 2")[:1] == [("plan",)],
             "LAT-2's next claim was not at plan")
-    scoped = Path(f"{world.claude}.prompt-1").read_text()  # entry 1, the scope session
+    scoped = Path(f"{world.claude}.prompt-2").read_text()  # entry 2, the scope session
     require(NOTE in scoped and "LAT-3" in scoped, "the scope prompt lacks the dropped note")
     require(issue_row(root, 1)[1] != "done", "the parent closed as if the dropped block were done")
     print("PASS dismissing a parked published block sends its sibling dependent back to plan with a note naming it and no "
@@ -256,7 +244,7 @@ def prove_dropped_split(scratch):
     """The split page block (LAT-2), which the api block (LAT-3) needs, is planned into one contract block (LAT-4)."""
     world, root = case(scratch, "dropped-split", [{"commands": [], "output": blocked(1)}])
     sidecar = Path(f"{world.claude}.json")
-    sidecar.write_text(json.dumps({"sessions": json.loads(sidecar.read_text())["sessions"][1:]}))
+    sidecar.write_text(json.dumps({"sessions": [*json.loads(sidecar.read_text())["sessions"][1:], deciding(OWNER_ONLY, 0.9)]}))
     page, api, contract = (next(chunk for chunk in PLAN["chunks"] if chunk["id"] == key) for key in ("page", "api", "contract"))
     require(asyncio.run(publish(root, {**PLAN, "chunks": [page, {**api, "depends": ["page"]}]})) == "advance", "the plan was not published")
     require(asyncio.run(publish(root, {**PLAN, "depth": 2, "chunks": [contract]})) == "advance", "the split block was not planned")
@@ -433,8 +421,8 @@ def prove_redirect_split_child(scratch):
     dropped = sub_plan("insights-wide", chunk("w1", ["lattice/w1.py"]), done_when=["hosted CI is the only gate"])
     clash = sub_plan("insights-wide", chunk("w1", ["lattice/w1.py", *CONTRACT]), done_when=["hosted CI is the only gate"])
     park = building({"commands": [], "output": blocked(1)})
-    scripted(world, scoping(), planning(plan(chunk("contract", CONTRACT), wide)), planning(review("pass")), park,
-             planning(dropped), planning(dropped), planning(asking()), deciding("web", 0.5))
+    scripted(world, scoping(), planning(plan(chunk("contract", CONTRACT), wide)), planning(review("pass")), park, deciding(OWNER_ONLY, 0.9),
+             planning(dropped), planning(dropped), planning(asking()), deciding(OWNER_ONLY, 0.9))
     require(root.ticks(4) == ["advance LAT-1 plan", "park LAT-2 build", "retry LAT-3 plan", "park LAT-3 plan"], f"claims {root.claims()}")
     require("criterion wide's check verbatim: check wide" in root.claims()[2][3], f"no redirect, the criterion is not required: {root.claims()}")
     _, parked = child(root, 3)
@@ -603,6 +591,24 @@ def prove_partial_override():
     print("PASS an answer an oracle gave and the owner left unchanged is not quoted as the owner's")
 
 
+def prove_stale_decisions():
+    """A decision binds only the run of its stage since the stage last completed, and never across a later redirect. Pure
+    decision logic, no entry point."""
+    def decision(stage, answer):
+        record = {"questions": [{"q": "A or B?"}], "answers": [{"index": 0, "answer": answer}], "answeredBy": "oracle",
+                  "evidence": [{"index": 0, "cites": ["decide:0123456789ab", "why"]}]}
+        return {"state": "released", "kind": "owner", "stage": stage, "result": record}
+    done = {"state": "completed", "kind": "build", "stage": "build"}
+    redirect = {"state": "released", "kind": "owner", "stage": "verify", "result": {"redirect": "use B instead"}}
+    standing = with_owner_answers("base", [decision("build", "A")])
+    require("Answer: A" in standing and "binding" in standing, f"a decision of the stage in progress does not bind: {standing!r}")
+    completed = with_owner_answers("base", [decision("build", "A"), done])
+    require("Answer: A" not in completed and "lattice-decision" not in completed, f"a decision before the stage completed still binds: {completed!r}")
+    redirected = with_owner_answers("base", [decision("build", "A"), redirect])
+    require("Answer: A" not in redirected and "use B instead" in redirected, f"a decision before a redirect still binds: {redirected!r}")
+    print("PASS a decision binds only within the stage's window since it last completed and never across a later owner redirect")
+
+
 def question_park(scratch):
     (scratch / "answer-world").mkdir()
     prove_question_park(World(scratch / "answer-world"))
@@ -613,7 +619,7 @@ def installed(scratch):
     claim_cases((question_park, prove_build_park, prove_dropped, prove_dropped_split,
                  prove_dropped_subtree, prove_groom_refused, prove_redirect, prove_redirect_split, prove_redirect_split_child,
                  prove_redirect_wait, prove_redirect_merged, prove_fix_forward, prove_many_findings,
-                 lambda scratch: prove_partial_override()), scratch)
+                 lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
 
 
 if __name__ == "__main__":

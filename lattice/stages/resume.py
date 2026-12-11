@@ -8,7 +8,7 @@ import json
 from typing import Any
 
 from lattice.domain.scrub import cut
-from lattice.state.worker_history import owner_pairs
+from lattice.state.worker_history import decided_pairs, owner_pairs
 from lattice.worker.skills import SKILL_NAMES
 
 from .critic import PlanRefused, _Finding, kept_findings, named, parts
@@ -25,11 +25,11 @@ class Kept:
 
 
 def _answered_park(runs: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
-    """The latest plan run that completed or parked, when it is a park the owner has answered."""
+    """The latest plan run that completed or parked, when it is a park the owner has answered or Lattice has decided."""
     for run in reversed(runs):
         parked = run.get("state") == "released" and run.get("kind") == "owner"
         if run.get("stage") == "plan" and (parked or run.get("state") == "completed"):
-            return run if parked and owner_pairs(run.get("result")) else None
+            return run if parked and (owner_pairs(run.get("result")) or decided_pairs(run.get("result"))) else None
     return None
 
 
