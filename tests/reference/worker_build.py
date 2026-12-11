@@ -395,11 +395,12 @@ def prove_state_keeps_exclusions(scratch):
     asked = asking_about("Touch the CI workflow too?", ["touch it", "leave it"])
     boundary = BOUNDARY + "é" * 2500  # fits STATE_CHARS as text, not once json.dumps escapes each é to six characters
     world, root = case(scratch, "state-cut", [{"commands": [], "output": asked}, deciding("leave it", 0.5)],
-                       scoped={**SCOPE, "done_when": ["é" * 500] * 4, "scope": boundary, "out_of_scope": EXCLUDED})
+                       scoped={**SCOPE, "done_when": ["é" * 500] * 12, "scope": boundary, "out_of_scope": EXCLUDED})
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], f"state-cut: claims {root.claims()}")
     state = decided_state(world, 2)
     require(state["out_of_scope"] == EXCLUDED and state["recommendation"] == "A", f"state-cut: the decider's state is {state}")
     require(state["scope"] == boundary and "redirect" not in state, f"state-cut: the decider's state is {state}")
+    require(0 < len(state["done_when"]) < 12, f"state-cut: done_when was not cut to fit: {len(state['done_when'])} kept")
     root.require_clean("state-cut")
     print("PASS long non-ASCII done_when items are cut before the decider's state is serialised: valid JSON holding the full exclusions")
 
@@ -415,10 +416,12 @@ def prove_redirect_reopens_the_ask(scratch):
     build = {"model": SONNET, "tools": list(TOOLS), "commands": [], "output": asked}
     Path(f"{world.claude}.taken").unlink()
     Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [tag, build, {"model": SONNET, **deciding("A")}]}))
-    require_exit(root.run("redirect", lat, "Use A, whatever the plan said."), 0, "redirect")
+    token = "ghp_" + "a" * 36
+    require_exit(root.run("redirect", lat, f"Use A, whatever the plan said. {token}"), 0, "redirect")
     require(root.ticks(2) == [f"advance {lat} plan", f"park {lat} build"], f"redirected: claims {root.claims()}")
     require(len((root.state / "team.jsonl").read_text().splitlines()) == 2, "redirected: the question under the new direction was not decided")
-    require(decided_state(world, 2).get("redirect") == "Use A, whatever the plan said.", "redirected: the decider was not shown the owner's redirect")
+    redirect = decided_state(world, 2).get("redirect")
+    require(redirect == "Use A, whatever the plan said. [hidden]", f"redirected: the decider was shown the redirect {redirect!r}")
     root.require_clean("redirected")
     print("PASS a redirect ends the ladder's window: the first build question under the owner's new direction is decided, not closed")
 

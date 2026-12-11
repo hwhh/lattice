@@ -5,7 +5,7 @@ from dataclasses import replace
 import json
 from typing import Any
 
-from lattice.domain.scrub import cut, scrub
+from lattice.domain.scrub import cut, scrub, scrub_all
 from lattice.state.worker_history import redirect_of
 from lattice.team.decide import Decider
 from lattice.worker.ladder import OWNER_ONLY_VERDICT, UNDECIDED, asked_before
@@ -46,6 +46,7 @@ def _state(attempt: Attempt, question: Mapping[str, Any], active: Scope | None) 
         known["redirect"] = redirect
     if scope:
         known |= {"goal": scope.goal, "scope": scope.scope, "out_of_scope": list(scope.out_of_scope)}
+    known = scrub_all(known)
     if len(json.dumps(known, ensure_ascii=False)) > STATE_CHARS:
         return None
     if scope:
