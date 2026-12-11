@@ -30,7 +30,7 @@ from lattice.stages.prerequisites import OWNERS
 from lattice.state.park import NEEDS_OWNER, PARKS, park_priority
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.team.audit import Finding, filed_description, filed_title
-from lattice.worker.ladder import Evidence, run_cap_evidence
+from lattice.worker.ladder import Evidence, failure_evidence
 from lattice.worker.wire import Fenced, HttpStatusError, Refused
 
 SCRIPT = Path(__file__).resolve()
@@ -367,7 +367,7 @@ def require_unstored(raw, what):
 def prove_write_boundary(api, project):
     """Every cut of worker text scrubs the whole text first, so a cut never leaves part of a token, and the queue scrubs whole tokens at
     its write point: a token that a cut would keep 11, 20, 30 or 39 characters of, in an audit finding's title and description, a PM
-    proposal's description, a run-cap park's historical claim, or the gate's tail, has no 8 characters of its body in a stored byte."""
+    proposal's description, a failed run's historical claim, or the gate's tail, has no 8 characters of its body in a stored byte."""
     queue = api.queue
     for chars in (11, 20, 30, 39):
         claim = printable_line(("y" * (TITLE_CHARS - len("audit black-box: ") - chars)) + TOKEN)  # filed_title cuts at the token's `chars`th character
@@ -384,8 +384,8 @@ def prove_write_boundary(api, project):
         issue = api.issue(project, f"Run cap {chars}", "build")
         claim_ = api.claim("build", f"write-boundary-{chars}", issue["id"], project)
         earlier = Evidence("sig", "z" * (299 - chars) + TOKEN)  # the 299-character cut would keep `chars` characters of the token
-        reason = run_cap_evidence(earlier, Evidence("sig", "again"))
-        asyncio.run(queue.release(issue["id"], claim_.token, {"kind": "owner", "code": "run-cap", "reason": f"parked:{reason}",
+        reason = failure_evidence(earlier, Evidence("sig", "again"))
+        asyncio.run(queue.release(issue["id"], claim_.token, {"kind": "owner", "code": "needs-input", "reason": f"parked:{reason}",
                                   "questions": [{"q": "Which way?", "options": [], "recommendation": "", "blocking": True}]}))
     # A completion result nested deeper than Python's recursion limit, with the token at the bottom, settles with the token hidden.
     issue = api.issue(project, "Deep result", "build")
@@ -433,12 +433,12 @@ def prove_write_boundary(api, project):
     # No separators: the whole window is the edge's run, so the tail is empty.
     tail = asyncio.run(_tail(Gate([("w" * 5000 + TOKEN + "q" * 1981).encode()])))
     require(tail == "", f"gate tail of one unbroken run: {tail[:30]!r}")
-    print("PASS a token that a cut would keep 11 to 39 characters of, in an audit finding, a PM proposal, a run-cap reason or the gate's tail, "
+    print("PASS a token that a cut would keep 11 to 39 characters of, in an audit finding, a PM proposal, a failure's reason or the gate's tail, "
           "has no 8 characters of its body in a stored byte")
 
 
 def prove_summary(api, project):
-    stopped, merge, decided = park(api, project, "build", "run-cap"), park(api, project, "merge", "approve-merge"), park(api, project, "answer", "decided")
+    stopped, merge, decided = park(api, project, "build", "needs-input"), park(api, project, "merge", "approve-merge"), park(api, project, "answer", "decided")
     summary = api.owner_call("GET", "/api/decisions")["summary"]
     rows = {row["identifier"]: row for row in summary}
     require([rows[issue["identifier"]]["priority"] for issue in (merge, stopped, decided)] == ["P0", "P1", "P2"],
@@ -449,12 +449,12 @@ def prove_summary(api, project):
     require(order == sorted(order) and summary[0]["identifier"] == merge["identifier"], f"the summary is not in priority order: {order}")
     desk = {item["identifier"]: item["priority"] for group in api.owner_call("GET", "/api/work")["desk"] for item in group["items"]}
     require(desk[merge["identifier"]] == "P0" and desk[stopped["identifier"]] == "P1", f"the desk holds {desk}")
-    print("PASS a run-cap park is P1, an approve-merge park is P0 and first, a decider-answered park is P2 with the decider's reason, and the desk carries each park's priority")
+    print("PASS a needs-input park is P1, an approve-merge park is P0 and first, a decider-answered park is P2 with the decider's reason, and the desk carries each park's priority")
 
 
 def prove_park_priority():
     # A per-case code is a deliberate change here; a general mechanism parks under an existing one (`prerequisites` names its facts).
-    require(set(PARKS) == {"needs-input", "blocked", "unanswered", "run-cap", "over-budget", "turn-ceiling", "pr-identity", "pr-closed", "head-moved",
+    require(set(PARKS) == {"needs-input", "blocked", "unanswered", "over-budget", "closed", "pr-identity", "pr-closed", "head-moved",
                            "merged-unverified", "not-ready", "approve-merge", "preverify-ci", "preverify-head", "full-ci-not-green", "prerequisites"},
             f"the park codes changed: {sorted(PARKS)}")
     require(all(park_priority(code, "build") in ("P0", "P1", "P3") for code in PARKS), "a park code has no priority")

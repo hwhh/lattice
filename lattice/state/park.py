@@ -31,6 +31,7 @@ PARK_RECURRING_HINTS = {
     "depth-cap": f"Its plan is as deep as plans may go. {_STUCK_AGAIN}",
 }
 FIX_FORWARD, REVERT = "fix forward", "revert"  # its options
+CLOSED = "closed"  # the release that closes an ask as failed: it never waits for an owner
 PREVERIFY_CI = "preverify-ci"
 PREVERIFY_HEAD = "preverify-head"
 PREVERIFY_WAITS = frozenset((PREVERIFY_CI, PREVERIFY_HEAD))
@@ -89,9 +90,8 @@ PARKS = {
     "needs-input": ParkKind("owner", "agent has a question", ANSWER, "P1"),
     "blocked": ParkKind("owner", "blocked with no evidenced prerequisite", ANSWER, "P1"),
     "unanswered": ParkKind("owner", "the question could not be answered with citations", ANSWER, "P1"),
-    "run-cap": ParkKind("owner", "made no progress", ANSWER, "P1"),
     "over-budget": ParkKind("owner", "ask is over its token budget", ANSWER, "P1"),
-    "turn-ceiling": ParkKind("owner", "used all its turns twice", "Split the ask", "P1"),
+    CLOSED: ParkKind("closed", "closed as failed", "Follow up", "P1"),
     "pr-identity": ParkKind("owner", "PR does not match its branch", "Review PR", "P0"),
     "pr-closed": ParkKind("owner", "PR was closed", "Review PR", "P0"),
     "head-moved": ParkKind("owner", "PR head moved during merge", "Review PR", "P0"),

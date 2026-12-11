@@ -163,8 +163,8 @@ def prove_uncited(world):
           "the reason and the question, the worker exits idle, no third session")
 
 
-def prove_refused_park_keeps_words(world):
-    """Five earlier failures and then a refused citation trip the backstop: the park's reason ends with the refused
+def prove_refused_close_keeps_words(world):
+    """Five earlier failures and then a refused citation trip the backstop: the close's reason ends with the refused
     session's own words, as every park's does."""
     root = Root(world, "refused-parked")
     seen = world.stand_in(UNCITED)
@@ -178,12 +178,12 @@ def prove_refused_park_keeps_words(world):
     again = world.stand_in(UNCITED)
     result = root.worker()
     require_exit(result, 0, "refused-parked")
-    require(result.stdout == f"park {root.identifier} answer\nidle\n", f"the worker printed {result.stdout!r}")
+    require(result.stdout == f"closed {root.identifier} answer\nidle\n", f"the worker printed {result.stdout!r}")
     state, kind, code, reason = root.claims()[-1]
-    require((state, kind, code) == ("released", "owner", "run-cap") and "; the session said: " in reason and len(reason) <= 1000,
-            f"the park's reason lost the session's words: {root.claims()[-1]}")
+    require((state, kind, code) == ("released", "owner", "closed") and "; the session said: " in reason and len(reason) <= 1000,
+            f"the close's reason lost the session's words: {root.claims()[-1]}")
     root.require_clean("refused-parked", seen, again)
-    print("PASS a run-cap park over a refused answer ends its reason with the refused session's words")
+    print("PASS a close over a refused answer ends its reason with the refused session's words")
 
 
 def prove_refusal_retried(world):
@@ -631,7 +631,7 @@ def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     require(shutil.which("node", path=str(Path(sys.executable).parent)) is None, "a Node tool is on PATH")
     world = World(scratch)
-    for case in (prove_answer, prove_silent_session, prove_codex_only_answer, prove_uncited, prove_refused_park_keeps_words, prove_refusal_retried, prove_session_unknown, prove_broken_stream, prove_failed_result, prove_probe_down, prove_probe_pinned, prove_killed_worker, prove_plain_show, prove_unusable_session_paths, prove_one_worker_per_slot, prove_usage_hold):
+    for case in (prove_answer, prove_silent_session, prove_codex_only_answer, prove_uncited, prove_refused_close_keeps_words, prove_refusal_retried, prove_session_unknown, prove_broken_stream, prove_failed_result, prove_probe_down, prove_probe_pinned, prove_killed_worker, prove_plain_show, prove_unusable_session_paths, prove_one_worker_per_slot, prove_usage_hold):
         case(world)
     prove_probe_pinned(world, tool_call=True)
     side_root, side = side_world(scratch / "commits")

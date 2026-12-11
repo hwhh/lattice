@@ -13,7 +13,7 @@ from lattice.cli.audit import add_audit
 from lattice.cli.deploy import run as deploy
 from lattice.cli.eval import add_eval
 from lattice.cli.gate import add_gate
-from lattice.cli.followup import follow_up
+from lattice.cli.followup import follow_up, retry_closed
 from lattice.cli.host import Refused, check_root, load_host, load_project, load_repos
 from lattice.cli import service
 from lattice.cli.listing import cost_lines, issue_lines, outcome_lines, result_lines, structure_lines, worker_lines
@@ -148,9 +148,13 @@ def _followup(args: argparse.Namespace) -> None:
         raise Refused("--root: no database here; run init first")
     queue = _queue(root, DEFAULT_REPO, {})
     earlier = queue.show(args.identifier)
-    description = follow_up(args.text, earlier, asyncio.run(queue.runs(args.identifier)), QUESTION.limit)
+    reply = queue.closure(args.identifier) if earlier["status"] == "canceled" else None
+    if reply is None:
+        ask, description = FOLLOW_UP, follow_up(args.text, earlier, asyncio.run(queue.runs(args.identifier)), QUESTION.limit)
+    else:
+        ask, description = CHANGE, retry_closed(args.text, earlier, reply, CHANGE.limit)
     title = args.text.strip().splitlines()[0][:TITLE_CHARS]
-    print(queue.file(earlier["projectId"], stage=FOLLOW_UP.stage, title=title, description=description))
+    print(queue.file(earlier["projectId"], stage=ask.stage, title=title, description=description))
 
 
 def _show(args: argparse.Namespace) -> None:
@@ -163,6 +167,8 @@ def _show(args: argparse.Namespace) -> None:
     print(f"status: {printable_line(issue['status'])}\nstage: {printable_line(issue['stage'] or 'none')}")
     for line in result_lines(runs):
         print(line)
+    if (reply := queue.closure(args.identifier)) is not None and issue["status"] == "canceled":
+        print(f"closed: {printable_line(reply)}")
     for line in outcome_lines(runs[-1]) if runs and issue["status"] != "canceled" else ():
         print(line)
     for line in structure_lines(queue, issue):

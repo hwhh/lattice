@@ -5,6 +5,7 @@ from typing import cast
 
 from ..domain.summary import tidied_result
 from .result_json import MAX_RESULT_BYTES
+from .park import CLOSED
 from .settlement import BlockedDiscovery, OracleAnswer, ReleaseQuestion, StageReleaseRequest, _answered_record
 from .completion_inputs import _result_size
 from .discovery_inputs import discovery_items
@@ -94,6 +95,20 @@ def _kept(value: object, questions: list[ReleaseQuestion] | None) -> dict:
     return kept
 
 
+def _code(value: object) -> str:
+    code = request_text(value, field="code")
+    if not _PARK_CODE.fullmatch(code):
+        raise refuse("code")
+    return code
+
+
+def _closing(result: dict) -> None:
+    """The release that closes an ask as failed is an owner release of one question, the reply, and a reason beginning `closed:`."""
+    if (result["kind"] != "owner" or len(result.get("questions", ())) != 1 or "oracle" in result or "record" in result
+            or not result["reason"].startswith(f"{CLOSED}:")):
+        raise refuse("code", "closed is an owner release of one question, the reply, with a reason beginning closed:")
+
+
 def release_input(value: object) -> StageReleaseRequest:
     kind = value.get("kind") if isinstance(value, dict) else None
     if not isinstance(kind, str) or kind not in _KIND_FIELDS:
@@ -103,10 +118,7 @@ def release_input(value: object) -> StageReleaseRequest:
     result = {"token": request_text(fields["token"], field="token"),
               "reason": request_text(fields["reason"], 1000, trim=True, field="reason"), "kind": kind}
     if "code" in fields:
-        code = request_text(fields["code"], field="code")
-        if not _PARK_CODE.fullmatch(code):
-            raise refuse("code")
-        result["code"] = code
+        result["code"] = _code(fields["code"])
     if kind == "blocked":
         result["blocked"] = _blocked(fields["blocked"])
     questions = None
@@ -121,4 +133,6 @@ def release_input(value: object) -> StageReleaseRequest:
         result["record"] = _kept(fields["record"], questions) if kind == "owner" else tidied_result(fields["record"])
         if _result_size(result["record"]) > MAX_RESULT_BYTES:
             raise refuse("record", "is too large to store")
+    if result.get("code") == CLOSED:
+        _closing(result)
     return cast(StageReleaseRequest, result)

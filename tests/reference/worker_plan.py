@@ -782,18 +782,18 @@ def shared(files):
     return plan(chunk("one", files), chunk("two", files))
 
 
-def prove_same_rule_parks(scratch):
-    """Plan-check refusals for the same rule on other files are one failure: the second parks run-cap, and each next planner is
+def prove_same_rule_closes(scratch):
+    """Plan-check refusals for the same rule on other files are one failure: the second closes the ask as failed, and each next planner is
     still told the full reasons. A second refusal that adds a rule, its reason past the stored clip, is another failure."""
     world, root = world_and_root(scratch, "same-rule")
     claims = [(scope(), planning(shared([f"a{n}.py"])), planning(shared([f"b{n}.py"]))) for n in range(2)]
     scripted(world, *(session for claim in claims for session in claim))
     result = root.worker()
     require_exit(result, 0, "same-rule")
-    require(result.stdout == "retry LAT-1 plan\npark LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
+    require(result.stdout == "retry LAT-1 plan\nclosed LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
     require(taken(world) == 6, f"{taken(world)} sessions were taken, not two scope, planner and fix sessions")
     first, park = root.claims()
-    require(park[:3] == ("released", "owner", "run-cap") and "shared-file" in park[3], f"claims {root.claims()}")
+    require(park[:3] == ("released", "owner", "closed") and "shared-file" in park[3], f"claims {root.claims()}")
     require("b0.py" in first[3] and json.dumps(first[3]) in prompt(world, 4), f"the next planner was not told {first[3]!r}")
     root.require_clean("same-rule")
 
@@ -806,7 +806,7 @@ def prove_same_rule_parks(scratch):
     require(root.claims()[-1][3].startswith("plan-check: rules [shared-file,unused-criterion]; plan-check: shared-file:"),
             f"the second reason is {root.claims()[-1][3]!r}")
     root.require_clean("same-rule-added")
-    print("PASS two plan-check refusals for one rule on other files park run-cap on the second, each next planner told the full "
+    print("PASS two plan-check refusals for one rule on other files close the ask as failed on the second, each next planner told the full "
           "reasons; a second that adds a rule past the stored clip is a retry")
 
 
@@ -1707,7 +1707,7 @@ def installed(scratch):
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,
                  prove_cuts, prove_asked, prove_asked_decided,
-                 prove_same_rule_parks, prove_resume, prove_resume_fresh, prove_redirect_fresh), scratch)
+                 prove_same_rule_closes, prove_resume, prove_resume_fresh, prove_redirect_fresh), scratch)
 
 
 if __name__ == "__main__":

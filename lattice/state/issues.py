@@ -160,6 +160,15 @@ def _change_status(tx: Context, issue: dict, status: Status) -> None:
         _reopen_resolved_ancestors(tx, issue["id"])
 
 
+def cancel_open(tx: Context, issue_ids: list[str]) -> None:
+    """Cancel each open issue of `issue_ids`, revoking its claim. The caller names the whole set (a failed ask's, with the asks that
+    depend on it), so there are no dependents left to send back to planning."""
+    now = iso_timestamp(tx.now())
+    for issue_id in issue_ids:
+        _set_status(tx, issue_id, "canceled", now)
+        emit_issue_updated(tx, issue_id, ["status"])
+
+
 def _set_status(tx: Context, issue_id: str, status: Status, now: str) -> None:
     if status != "in_progress":
         revoke_claim(tx, issue_id, f"Status changed to {status}")

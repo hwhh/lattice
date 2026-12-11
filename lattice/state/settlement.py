@@ -8,13 +8,14 @@ from typing import Literal, NotRequired, TypedDict
 from ..domain.planning import MAX_PLAN_DEPTH, plan_depth
 from ..domain.timeline import assess_plan_timeline
 from .assignments import NativeCompletion, published_origin, record_assignment, record_provenance
+from .closure import close_failed
 from .comments import notify_backlog_overlap_in_tx
 from .dependencies import insert_dependency
 from .discovery import DiscoveryItem, file_blockers, file_discoveries
 from .errors import conflict, invalid_field
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp, sqlite_text
 from .issues import assert_acyclic, insert_issue
-from .park import PREVERIFY_WAITS, PreverifyReceipt, tabled
+from .park import CLOSED, PREVERIFY_WAITS, PreverifyReceipt, tabled
 from .queue import (
     DispatchConfig, QueueScope, _assert_scoped_live, _claim_unknown, assert_live, find_claim, find_scoped_claim, landed,
 )
@@ -473,6 +474,18 @@ def _blocked_release(tx: Context, claim: sqlite3.Row, blocked: BlockedDiscovery)
     return kind
 
 
+def _leave_issue(tx: Context, issue_id: str, kind: str, code: str | None, questions: list | None, now: str) -> None:
+    """What a released claim leaves its issue as: closed as failed (its one question is the reply), parked or waiting in the
+    backlog, or back in todo."""
+    if code == CLOSED:
+        close_failed(tx, issue_id, questions[0]["q"])  # ty: ignore[not-subscriptable]
+    elif kind in ("owner", "wait"):
+        tx.db.execute("UPDATE issues SET status = 'backlog', updated_at = ? WHERE id = ?", (now, issue_id))
+        emit_issue_updated(tx, issue_id, ["status"])
+    else:
+        return_to_todo(tx, issue_id)
+
+
 def release_stage_job(
     ctx: Context, issue_ref: str, request: StageReleaseRequest, *,
     machine: tuple[DispatchConfig, QueueScope] | None = None,
@@ -531,11 +544,7 @@ def release_stage_job(
             tx.db.execute("UPDATE claims SET result = ? WHERE id = ?", (result, claim_id))
 
         park = kind == "owner"
-        if park or kind == "wait":
-            tx.db.execute("UPDATE issues SET status = 'backlog', updated_at = ? WHERE id = ?", (now, issue_id))
-            emit_issue_updated(tx, issue_id, ["status"])
-        else:
-            return_to_todo(tx, issue_id)
+        _leave_issue(tx, issue_id, kind, code, questions, now)
         identifier = get_issue(tx.db, issue_id)["identifier"]
         emit(tx, QUEUE_TOPIC, issue_id, "job.released", {
             "issueId": issue_id, "identifier": identifier, "agent": claim["agent"],

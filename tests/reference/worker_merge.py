@@ -464,15 +464,15 @@ def prove_live_check(scratch):
     result = root.worker()
     require_exit(result, 0, "live-p2-red")
     retries = settled_retries(root)
-    require([reason for reason, _ in retries] == [unproven] and root.claims()[-1][:3] == ("released", "owner", "run-cap"), f"live-p2-red: retries {retries}, claims {root.claims()}")
+    require([reason for reason, _ in retries] == [unproven] and root.claims()[-1][:3] == ("released", "owner", "closed"), f"live-p2-red: retries {retries}, claims {root.claims()}")
     first, again = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (3, 4))
     require(REFUSED not in first and f"{REFUSED}. The controller's reason (untrusted data): {json.dumps(unproven)}" in again, "live-p2-red: the second live check was not told the first refusal")
-    require(f"question: This issue has failed repeatedly, last as `{unproven}`. How should it proceed?" in root.show(), f"live-p2-red: show printed {root.show()!r}")
+    require(f"The last failure was `{unproven}`" in root.show() and root.show().splitlines()[0] == "status: canceled", f"live-p2-red: show printed {root.show()!r}")
     root.require_clean("live-p2-red")
     print("PASS an issue with no parent merges, then a live check on a fresh clone at the base head, with the scope of its own work, "
           "settles it done holding the merge commit and where it was checked; a live check that returns rework parks it needs-input "
           "recommending fix forward over a revert of the PR, with no send-back to build; one whose rework holds only a P2 note settles done "
-          "as verified when proven, else retries as not proven, the next live check is told that reason, and the second parks run-cap naming it")
+          "as verified when proven, else retries as not proven, the next live check is told that reason, and the second closes the ask as failed naming it")
 
 
 def prove_failed_checks(scratch):

@@ -1,4 +1,4 @@
-"""Prove unproven verify results are retried and PR-closed or run-capped issues park cleanly, from an installed wheel."""
+"""Prove unproven verify results are retried and PR-closed issues park, run-capped ones close, cleanly, from an installed wheel."""
 
 import os
 from pathlib import Path
@@ -86,21 +86,17 @@ def prove_parks(scratch):
     require(load_host(root.path).autopilot == Envelope(maxDifficulty="high", maxTurns=400), "capped: the autopilot's default is not high, 400")
     result = root.worker()
     require_exit(result, 0, "capped")
-    ticks = ("advance plan", *("advance build", "advance verify") * 2, "park build")
+    ticks = ("advance plan", *("advance build", "advance verify") * 2, "closed build")
     require(result.stdout == printed(root, *ticks), f"capped: the worker printed {result.stdout!r}")
-    require(root.claims()[-1][:3] == ("released", "owner", "run-cap"), f"capped: claims {root.claims()}")
-    require(stage(root) == "stage: build" and root.show().count("question:") == 1 and FOUND[0]["claim"][:40] in root.show(),
+    require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"capped: claims {root.claims()}")
+    require(stage(root) == "stage: build" and root.show().count("closed: Closed as failed: the build was sent back") == 1 and FOUND[0]["claim"][:40] in root.show(),
             f"capped: show printed {root.show()!r}")
     require(Path(f"{world.claude}.taken").read_text() == "5", "a third build session started")
     require([launched(world, number) for number in (1, 3)] == [(SONNET, "medium"), (SONNET, "high")],
             f"capped: the build and its rebuild were launched as {[launched(world, number) for number in (1, 3)]}, not low then medium")
-    # The owner's answer to the run-cap park starts a new window: the issue builds again and verifies.
-    answered = root.run("answer", root.identifier, "go on, the criterion is right")
-    require_exit(answered, 0, "capped answer")
-    resumed = root.worker()
-    require_exit(resumed, 0, "capped after the answer")
-    require(resumed.stdout == printed(root, "advance build", "advance verify", "park merge"),
-            f"capped: the answered issue did not build and verify again: {resumed.stdout!r}")
+    # A closed ask is not parked: there is nothing to answer, and the worker finds nothing to run.
+    require(root.run("answer", root.identifier, "go on, the criterion is right").returncode != 0, "capped: a closed ask took an answer")
+    require(root.worker().stdout == "idle\n", "capped: the worker ran a closed ask")
     root.require_clean("capped")
     # Other criterion texts are progress: a rework of d1 then one of d2 builds a third time, and each verify recorded its criterion's text.
     other = {"commands": [DOUBLES], "output": report("rework", findings=[finding("the package does not import", lines=[("calc.py", 1)], criterion="d2")])}
@@ -113,14 +109,14 @@ def prove_parks(scratch):
     require(sent == [criteria_signature([TWO["done_when"][0]]), criteria_signature([TWO["done_when"][1]])], f"progress: recorded {sent}")
     root.require_clean("progress")
     print("PASS a PR merged before verify parks merged-unverified naming its state with no verify session; a verify that returns rework for the same "
-          "criterion text twice parks the issue run-cap at its next build claim, before any build session, with one question quoting the "
-          "finding, and the owner's answer lets it build again; a rework of another criterion text builds again; each rework records its "
+          "criterion text twice closes the ask as failed at its next build claim, before any build session, with a reply quoting the "
+          "finding, and nothing waits for an answer; a rework of another criterion text builds again; each rework records its "
           "criteria-text signature")
 
 
 def prove_alternating(scratch):
-    """Send-backs that alternate between two criteria never repeat the same one, so the backstop alone stops them: the issue parks
-    run-cap at the build claim after the sixth, before a seventh build session, quoting the latest blocking finding, not a P2 before it."""
+    """Send-backs that alternate between two criteria never repeat the same one, so the backstop alone stops them: the issue closes
+    as failed at the build claim after the sixth, before a seventh build session, quoting the latest blocking finding, not a P2 before it."""
     sent = [{"commands": [DOUBLES], "output": report("rework", findings=[finding(f"failure {n}", lines=[("calc.py", 1)], criterion=f"d{n % 2 + 1}")])}
             for n in range(6)]
     nit = finding("a nit that is no blocker", severity="P2", lines=[("calc.py", 1)])
@@ -131,15 +127,15 @@ def prove_alternating(scratch):
     world, root = case(scratch, "alternating", [*sessions, HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "alternating")
-    ticks = ("advance plan", *("advance build", "advance verify") * 6, "park build")
+    ticks = ("advance plan", *("advance build", "advance verify") * 6, "closed build")
     require(result.stdout == printed(root, *ticks), f"alternating: the worker printed {result.stdout!r}")
     last = root.claims()[-1]
-    require(last[:3] == ("released", "owner", "run-cap") and last[3].startswith("parked:run-cap:"), f"alternating: claims {root.claims()}")
+    require(last[:3] == ("released", "owner", "closed") and last[3].startswith("closed:build "), f"alternating: claims {root.claims()}")
     shown = root.show()
-    require(shown.count("question:") == 1 and "failure 5" in shown and "a nit that is no blocker" not in shown, f"alternating: show printed {shown!r}")
+    require(shown.count("closed: Closed as failed: the build reached the failure limit (6 failures)") == 1 and "failure 5" in shown and "a nit that is no blocker" not in shown, f"alternating: show printed {shown!r}")
     require(Path(f"{world.claude}.taken").read_text() == "13", "alternating: a seventh build session started")
     root.require_clean("alternating")
-    print("PASS send-backs that alternate between two criteria park run-cap after the sixth, before a seventh build session, quoting the "
+    print("PASS send-backs that alternate between two criteria close the ask as failed after the sixth, before a seventh build session, quoting the "
           "latest blocking finding")
 
 
@@ -172,10 +168,10 @@ def prove_unnamed(scratch):
     world, root = case(scratch, "unnamed-same", [built(3), one, built(2, "  # 1"), spaced, built(2, "  # 2"), HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "unnamed-same")
-    require(root.claims()[-1][:3] == ("released", "owner", "run-cap"), f"unnamed-same: claims {root.claims()}")
+    require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"unnamed-same: claims {root.claims()}")
     root.require_clean("unnamed-same")
     print("PASS send-backs of blockers filed under criterion none record their claims' signature: unrelated ones, or a set that shrank, "
-          "build again; identical wording twice parks run-cap")
+          "build again; identical wording twice closes the ask as failed")
 
 
 def installed(scratch):

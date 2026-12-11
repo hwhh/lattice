@@ -147,8 +147,8 @@ def prove_patched_in_flight(scratch):
     resolved = {"model": "claude-opus-5-5", "effort": "xhigh"}
     world, root = medium(scratch, "patched-flight", [{"commands": FIRST, "output": OPENED, **resolved}, {"output": INFRA, **resolved}])
     code, stdout, stderr = while_scope_holds(world, root, lambda: patch(world, root, difficulty="medium", model="opus", effort="xhigh"))
-    # The build's persistent infra failure parks its issue and the worker heals and ends 0; it never stays paused for every issue.
-    require(code == 0 and "park LAT-1 verify" in stdout, f"the worker exited {code}: {stdout!r} {stderr!r}")
+    # The build's persistent infra failure closes its ask as failed and the worker heals and ends 0; it never stays paused for every issue.
+    require(code == 0 and "closed LAT-1 verify" in stdout, f"the worker exited {code}: {stdout!r} {stderr!r}")
     require(launched(world, 1) == ("opus", "xhigh"), f"the build launched {launched(world, 1)} after a PATCH made while the worker ran")
     print("PASS a PATCH of medium to opus at xhigh made while the worker runs is carried by its next launch in the same process")
 

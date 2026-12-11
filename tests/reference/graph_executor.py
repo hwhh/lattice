@@ -260,19 +260,19 @@ async def prove_refused_settlement(scratch):
         OTHER: Advance("build", "scoped", {}),
     })
     words = [await worker.tick(planner) for _ in range(6)]
-    require(words == ["advance"] * 4 + ["retry", "park"], f"the refused plan did not settle as failed runs: {words}")
+    require(words == ["advance"] * 4 + ["retry", "closed"], f"the refused plan did not settle as failed runs: {words}")
     require(worker.children(p4) == [(ROUTE, "build"), (p5, "plan")], f"the depth 4 plan did not publish: {worker.children(p4)}")
     refused = worker.rows("""SELECT c.kind, c.code, c.end_reason FROM claims c JOIN issues i ON i.id = c.issue_id
                              WHERE i.title = ? ORDER BY c.claimed_at, c.rowid""", p5)
-    require([row[:2] for row in refused] == [("retry", None), ("owner", "run-cap")]
+    require([row[:2] for row in refused] == [("retry", None), ("owner", "closed")]
             and refused[0][2] and "depth_cap" in refused[0][2] and "plan depth 5" in refused[0][2]
             and worker.children(p5) == [], f"the refusal is not the recorded reason, or it published: {refused}")
     (parked,) = worker.rows("""SELECT c.kind, c.code, c.end_reason FROM claims c JOIN issues i ON i.id = c.issue_id
                                WHERE i.title = ? ORDER BY c.claimed_at DESC, c.rowid DESC LIMIT 1""", p5)
-    require(parked[:2] == ("owner", "run-cap") and "depth_cap" in parked[2], f"the park lost the cause: {parked}")
-    require(worker.state(p5) == ("backlog", "plan") and "paused" not in worker.journal(), "the slot was paused")
+    require(parked[:2] == ("owner", "closed") and "depth_cap" in parked[2], f"the close lost the cause: {parked}")
+    require(worker.state(p5) == ("canceled", "plan") and "paused" not in worker.journal(), "the slot was paused")
     print("PASS through the real tick, a plan the queue refuses inside its transaction is a failed run whose reason is "
-          "the queue's code and message; the worker keeps ticking, and the second identical refusal parks run-cap with "
+          "the queue's code and message; the worker keeps ticking, and the second identical refusal closes it as failed with "
           "that cause while the slot keeps running")
 
 
