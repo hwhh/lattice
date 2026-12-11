@@ -85,7 +85,7 @@ OTHER_KIND = "needs-input:test_login failed"
 
 
 def question(providers, stage="verify", said="no net"):
-    return infra_question(stage, said, providers, lambda *words: " ".join(["lattice", *words]), "LAT-1")
+    return infra_question(stage, said, providers, lambda *words: " ".join(["lattice", *words]))
 
 
 def infra(provider, words="", block=VERIFY_INFRA_BLOCK, stage="verify"):
@@ -182,7 +182,7 @@ ROWS = [
      lambda: failure_window(history(retry(), retry(), SECOND_OWNER), CLAIM), []),
     ("an oracle answer to the second question alone does not reset the window",
      lambda: len(failure_window(history(retry(), retry(), {**SECOND_OWNER, **ORACLE_SECOND}), CLAIM)), 2),
-    ("an answered run-cap park resets the window", lambda: failure_window(history(retry(), retry(), RUN_CAP_ANSWERED), CLAIM), []),
+    ("an answered park of the stored code run-cap (no longer emitted) resets the window", lambda: failure_window(history(retry(), retry(), RUN_CAP_ANSWERED), CLAIM), []),
     ("an answered legacy rework-cap park resets the window", lambda: failure_window(history(retry(), LEGACY_REWORK_CAP_ANSWERED), CLAIM), []),
     ("an answered head-moved park does not reset the window",
      lambda: len(failure_window(history(retry(), retry(), HEAD_MOVED_ANSWERED), CLAIM)), 2),
@@ -267,15 +267,14 @@ ROWS = [
      ("backstop", {"codex"})),
     # The park's question offers the provider switch only when every report came from one non-Claude provider.
     ("one Codex reporter may be switched off",
-     lambda: "To switch provider, run `lattice provider claude on` then `lattice provider codex off`, then answer."
+     lambda: "To switch provider, run `lattice provider claude on` then `lattice provider codex off`, then follow up to try again."
      in question({"codex"})["q"], True),
     ("a Claude reporter is not offered a switch", lambda: "switch" in question({"claude"})["q"], False),
     ("two providers are not offered a switch", lambda: "switch" in question({"claude", "codex"})["q"], False),
     ("an unknown reporter is not offered a switch", lambda: "switch" in question({"codex", ""})["q"], False),
-    ("the question names the words, the stage and the dismiss command",
-     lambda: [part in question({"claude"}, stage="build")["q"]
-              for part in ("build attempts could not run", "It said: no net", "run `lattice dismiss LAT-1`")], [True] * 3),
-    ("the question is one Retry option", lambda: question({"codex"}, said="x" * 300)["options"], ["Retry"]),
+    ("the question names the words and the stage",
+     lambda: [part in question({"claude"}, stage="build")["q"] for part in ("build attempts could not run", "It said: no net")], [True] * 2),
+    ("the question offers no dismiss command", lambda: "dismiss" in question({"claude"})["q"], False),
     # Infrastructure streak: the failure that trips the breaker pauses instead of parking.
     ("streak below the breaker retries", lambda: failure_outcome(False, 0), FailureOutcome(False, False, 1)),
     ("spent window below the breaker parks", lambda: failure_outcome(True, 0), FailureOutcome(True, False, 1)),

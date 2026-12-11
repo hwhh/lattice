@@ -262,6 +262,15 @@ class LocalQueue:
     def show(self, identifier: str) -> dict:
         return self._run(lambda ctx: get_issue(ctx.db, identifier))
 
+    def closure(self, identifier: str) -> str | None:
+        """The reply Lattice closed the ask with (its latest system closure comment), None when Lattice did not close it."""
+        def read(ctx: Context) -> str | None:
+            replies = [comment["body"] for comment in list_comments(ctx.db, identifier)
+                       if (comment["kind"], comment["authorRole"]) == ("closure", "system")]
+            return replies[-1] if replies else None
+
+        return self._run(read)
+
     def answer(self, identifier: str, text: str) -> dict | None:
         """Answer the issue's park with one text, given to every question, for the command line, and requeue it: the issue's
         identifier, status and stage as the answer left them when it requeued it, None for a replay. State errors propagate as

@@ -19,7 +19,7 @@ from lattice.runner.rundir import (
 )
 from lattice.state.park import HEAD_CONVERGENCE_SECONDS, PublishedPush
 from lattice.worker.oracle import Continuation
-from lattice.worker.ladder import BACKSTOP_CAP, BUILD_INFRA_BLOCK, UNKNOWN, Stall, run_cap_evidence, stalled_send_back
+from lattice.worker.ladder import BACKSTOP_CAP, BUILD_INFRA_BLOCK, UNKNOWN, Stall, failure_evidence, stalled_send_back
 from lattice.worker.profile import branch_for
 from lattice.worker.routing import provider_of
 from lattice.team import builder_resume, shepherd
@@ -30,20 +30,20 @@ from . import facts
 from .guarded import GuardedStage
 from .prerequisites import Fact, park as park_prerequisites, workflow_refusal
 from .handoff import SentBack, sent_back
-from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Outcome, Park, Retry
+from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Closed, Outcome, Retry
 from .prompts import TIER, build_prompt
-from .results import BuildResult, github_failed, owner_park, park, question, summarized
+from .results import BuildResult, github_failed, owner_park, park, summarized
 
 
-def _no_progress(runs: tuple, stall: Stall) -> Park:
+def _no_progress(runs: tuple, stall: Stall) -> Closed:
     back = sent_back(runs)
     blocker = next((item for item in back.findings if item.get("severity") != "P2"), None) if back else None
     why = ("was sent back to the builder twice for the same reason" if stall.by == "same"
-           else f"reached the failure limit ({BACKSTOP_CAP} failures since the last owner answer)")
-    # The ask comes first: settle cuts a long question, and the cut must only shorten the finding.
-    ask = (f"This change {why} ({stall.previous.signature}, {stall.current.signature}) and made no progress. How should it proceed?"
-           + (f" Latest finding: {blocker['claim']}" if blocker else ""))
-    return Park("run-cap", f"parked:{run_cap_evidence(stall.previous, stall.current)}", question(ask))
+           else f"reached the failure limit ({BACKSTOP_CAP} failures)")
+    # The stage and the cause come first: settle cuts a long reply, and the cut must only shorten the finding.
+    reply = (f"Closed as failed: the build {why} ({stall.previous.signature}, {stall.current.signature}) and made no progress."
+             + (f" Latest finding: {blocker['claim']}" if blocker else "") + " Follow up to try again.")
+    return Closed(f"build {failure_evidence(stall.previous, stall.current)}", reply)
 
 
 @dataclass(frozen=True)

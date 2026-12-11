@@ -343,9 +343,9 @@ def prove_ci_after_wait(scratch):
             if count < 2:
                 require(url in Path(f"{world.claude}.prompt-{count + 1}").read_text() and int(taken.read_text()) == count + 2,
                         "red CI should only launch the builder with the job URL")
-        require(root.claims()[-1][:3] == ("released", "owner", "run-cap") and taken.read_text() == "3",
+        require(root.claims()[-1][:3] == ("released", "owner", "closed") and taken.read_text() == "3",
                 "waiting for CI reset the same-reason cap")
-    print("PASS replacement head parks, red CI sends the builder its job URL, and a second red for the same check after a wait parks run-cap before a second builder")
+    print("PASS replacement head parks, red CI sends the builder its job URL, and a second red for the same check after a wait closes the ask as failed before a second builder")
 
 
 def prove_no_ci(scratch):

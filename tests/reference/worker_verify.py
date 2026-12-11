@@ -4,9 +4,10 @@ to build with its finding, the rebuild keeps the same PR, and a verify of the fi
 with the verified head; the verify prompt holds the diff's comparison and the criteria and no PR body, and no `pr view` asks for one.
 A verify result the controller cannot bear out, a hidden edit to the work tree or evidence that leaves a criterion
 bare or names another head, is retried and never reaches merge; a PR merged before verify parks with no session started,
-and the second rework for the same criteria parks at build with no further session."""
+and the second rework for the same criteria closes the ask at build with no further session."""
 
 from contextlib import closing
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -27,8 +28,11 @@ from worker_scope import SCOPE, query
 
 from lattice.cli import worker as cli_worker
 from lattice.stages.handoff import with_refusal
+from lattice.state.database import open_db
 from lattice.state.park import PREVERIFY_CI
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
+from lattice.state.trace import get_trace
+from lattice.state.workflow import Context
 from lattice.worker.ladder import criteria_signature
 from lattice.worker.skills import SKILLS
 
@@ -227,6 +231,14 @@ def settled_retries(root):
     return [(reason, json.loads(result) if result else None) for reason, result in rows]
 
 
+def closing_view(root):
+    """The trace of a closed ask: its closing run's view and its story events, as the owner's pages read them."""
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        trace = get_trace(Context(db, lambda: datetime.now(UTC), "owner"), root.identifier)
+    run = next(run for run in trace["runs"] if run["id"] == trace["latestRunId"])  # a closed ask's last run is its closing one
+    return run["view"], trace["story"]
+
+
 def require_dropped(record, claims, case):
     """The record of a retry lists exactly these claims, each rejected for its anchors."""
     dropped = record["dropped"]
@@ -257,7 +269,7 @@ def prove_evidenced(scratch):
 
 def prove_unevidenced(scratch):
     """A rework none of whose P0/P1 findings has an anchor that checks never reaches build: it retries with the fixed reason and
-    the drops stay readable from the settled claim; the second such retry parks at the run cap with no build or merge after it."""
+    the drops stay readable from the settled claim; the second such retry closes the ask as failed with no build or merge after it."""
     p2 = finding("a nicety", severity="P2")
     # The verify that passes leaves no room under the queue's cap for the Done when: it still advances, without it.
     full = {**HONEST, "output": near_limit(HONEST["output"], pr=1, head="@HEAD")}
@@ -276,15 +288,15 @@ def prove_unevidenced(scratch):
             "unevidenced: a build ran after the unevidenced rework")
     root.require_clean("unevidenced")
     # A P0/P1 finding of 40 anchors whose first four do not check (a quote not in the diff, a path outside the repository, a line past the
-    # end) is dropped naming the failed anchor, not for its count; the drop is one failure to the run cap, so the second parks and no build or merge follows.
+    # end) is dropped naming the failed anchor, not for its count; the drop is one failure to the run cap, so the second closes the ask and no build or merge follows.
     huge = finding("c-forty", quotes=["return x * 7 is nowhere in the diff"], lines=[("../../etc/passwd", 1), ("calc.py", 99), *[("calc.py", 1)] * 37])
     world, root = case(scratch, "unevidenced-cap", [built(3), reworked_by(huge), reworked_by(huge), HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "unevidenced-cap")
-    require(result.stdout == printed(root, "advance plan", "advance build", "retry verify", "park verify"),
+    require(result.stdout == printed(root, "advance plan", "advance build", "retry verify", "closed verify"),
             f"unevidenced-cap: the worker printed {result.stdout!r}")
     retries = settled_retries(root)
-    require([reason for reason, _ in retries] == [UNBLOCKED] and root.claims()[-1][:3] == ("released", "owner", "run-cap"), f"unevidenced-cap: claims {root.claims()}")
+    require([reason for reason, _ in retries] == [UNBLOCKED] and root.claims()[-1][:3] == ("released", "owner", "closed"), f"unevidenced-cap: claims {root.claims()}")
     require_dropped(retries[0][1], ["c-forty"], "unevidenced-cap")
     require("is not in the text it cites" in retries[0][1]["dropped"][0]["reason"] and "more than" not in retries[0][1]["dropped"][0]["reason"],
             f"unevidenced-cap: the drop names {retries[0][1]['dropped']}, not the failed first anchor")
@@ -302,7 +314,7 @@ def prove_unevidenced(scratch):
     root.require_clean("unevidenced-bool")
     print("PASS a rework with no finding whose path whose path, line or quote checks (a path missing at the head, a line past the end, a quote "
           "not in the diff, none, a path outside the repository, a short quote), also one of 40 anchors whose first four fail, retries with the "
-          "fixed reason and the drops in the settled claim's result, runs no build, and the second such retry parks at the run cap; a verify that then passes "
+          "fixed reason and the drops in the settled claim's result, runs no build, and the second such retry closes the ask as failed; a verify that then passes "
           "with no room under the queue's cap for the Done when advances without one")
 
 

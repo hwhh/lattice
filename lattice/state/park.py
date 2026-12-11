@@ -31,6 +31,7 @@ PARK_RECURRING_HINTS = {
     "depth-cap": f"Its plan is as deep as plans may go. {_STUCK_AGAIN}",
 }
 FIX_FORWARD, REVERT = "fix forward", "revert"  # its options
+CLOSED = "closed"  # the release that closes an ask as failed: it never waits for an owner
 PREVERIFY_CI = "preverify-ci"
 PREVERIFY_HEAD = "preverify-head"
 PREVERIFY_WAITS = frozenset((PREVERIFY_CI, PREVERIFY_HEAD))
@@ -89,9 +90,8 @@ PARKS = {
     "needs-input": ParkKind("owner", "agent has a question", ANSWER, "P1"),
     "blocked": ParkKind("owner", "blocked with no evidenced prerequisite", ANSWER, "P1"),
     "unanswered": ParkKind("owner", "the question could not be answered with citations", ANSWER, "P1"),
-    "run-cap": ParkKind("owner", "made no progress", ANSWER, "P1"),
     "over-budget": ParkKind("owner", "ask is over its token budget", ANSWER, "P1"),
-    "turn-ceiling": ParkKind("owner", "used all its turns twice", "Split the ask", "P1"),
+    CLOSED: ParkKind("closed", "closed as failed", "Follow up", "P1"),
     "pr-identity": ParkKind("owner", "PR does not match its branch", "Review PR", "P0"),
     "pr-closed": ParkKind("owner", "PR was closed", "Review PR", "P0"),
     "head-moved": ParkKind("owner", "PR head moved during merge", "Review PR", "P0"),
@@ -275,10 +275,10 @@ def current_park(ctx: Context, issue: dict) -> dict:
     if issue["status"] != "backlog":
         return {}
     row = ctx.db.execute(
-        """SELECT id, stage, kind, end_reason, state FROM claims WHERE issue_id = ?
+        """SELECT id, stage, kind, end_reason, state, code FROM claims WHERE issue_id = ?
            ORDER BY claimed_at DESC, rowid DESC LIMIT 1""", (issue["id"],),
     ).fetchone()
-    if row is None or (row[2], row[4]) != ("owner", "released"):
+    if row is None or (row[2], row[4]) != ("owner", "released") or row[5] == CLOSED:  # a closure is an outcome, never a park
         return {}
     return {"parkStage": row[1], "parkReason": row[3], "parkClaimId": row[0]}
 

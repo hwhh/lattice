@@ -28,7 +28,7 @@ So the repo needs one CI job that runs the whole gate on every pull request and 
 - **Check runs, not commit statuses.** Both checks above are read from check runs. A check reported only as a commit status is not seen.
 - **Merge state.** GitHub must report the pull request as clean (all branch rules met, no conflict, not behind the base branch, not a draft, no changes requested), and no review thread may stay unresolved.
 - **Evidence.** Lattice itself adds the `evidence/verified` status and a verdict comment before it asks if the pull request is ready. The repo does not provide them.
-- **No asynchronous merge.** Lattice calls a squash merge and then expects to read the pull request as merged. A repo that merges later (a merge queue, say) is not handled: the issue retries and then parks `run-cap`. Not yet checked.
+- **No asynchronous merge.** Lattice calls a squash merge and then expects to read the pull request as merged. A repo that merges later (a merge queue, say) is not handled: the issue retries and then closes as failed. Not yet checked.
 - **Changes that need the owner.** A pull request that changes an `ownerPaths` entry parks `approve-merge` until the owner answers that park with the line `approve <head>`, naming the head Lattice would merge. Lattice then merges that head, passing `pr-ready` the head-bound `--owner-approved-gate-change` flag. A change to `.github/workflows/`, `.github/actions/` or a CODEOWNERS file is merged this way (in every mode of section 0) only when `ownerPaths` covers it; for one it does not cover, the approval does not carry the flag and the PR parks `not-ready`.
 
 ## 3. The main workflow

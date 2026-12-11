@@ -1,4 +1,4 @@
-"""Prove verify infra-block parking, Codex provider switching, recorded difficulty floors, autopilot escalation and builder
+"""Prove verify infra-block closing, Codex provider switching, recorded difficulty floors, autopilot escalation and builder
 continuation from an installed wheel."""
 
 from contextlib import closing
@@ -55,9 +55,9 @@ def recorded(scratch, name, edit, model):
     return launched(world, 2)
 
 
-def parked_infra(scratch, name, spans=None, unrelated=(), legacy=False):
+def closed_infra(scratch, name, spans=None, unrelated=(), legacy=False):
     """A verify that reports an infra block with different words each time: the `unrelated` outputs first (each a retry of
-    its own kind), then two blocks and (the worker's streak cleared by hand, as a success between would) a third that parks.
+    its own kind), then two blocks and (the worker's streak cleared by hand, as a success between would) a third that closes the ask.
     The stand-in's sessions are always Claude; `spans` is what their spans are then edited to say, as a claim that held a
     session of another provider would. With `legacy` the two stored retries are rewritten as ones from before a provider was
     recorded, the first with free text that mimics a provider's attribution."""
@@ -74,27 +74,19 @@ def parked_infra(scratch, name, spans=None, unrelated=(), legacy=False):
             conn.execute("UPDATE claims SET end_reason = ? || '; the session said: relay down; the codex session said: gone' "
                          "WHERE kind = 'retry' AND stage = 'verify'", (BLOCK,))
     write_journal(root.state / "journal.json", {**root.journal(), "infraStreak": 0})
-    require(root.ticks(1) == [f"park {root.identifier} verify"], f"{name}: the third report did not park")
+    require(root.ticks(1) == [f"closed {root.identifier} verify"], f"{name}: the third report did not close the ask")
     reasons = [reason for state, kind, code, reason in root.claims() if kind == "retry" and reason.startswith(BLOCK)]
     require(legacy or reasons == [BLOCK + "; the claude session said:", BLOCK + "; the claude session said: sandbox still down [hidden]"],
             f"{name}: the retries ended {reasons} of {root.claims()}")
-    (park,) = [json.loads(result) for (result,) in query(root, "SELECT result FROM claims WHERE code = 'run-cap'")]
+    (closed,) = [json.loads(result) for (result,) in query(root, "SELECT result FROM claims WHERE code = 'closed'")]
     root.require_clean(name)
-    return root, park["questions"][0], root.claims()[-1][3]
-
-
-def dismissed_by_its_command(root, text):
-    """The dismiss command, as the question prints it, run against the parked issue."""
-    printed_cmd = re.findall(r"`([^`]+)`", text)[-1]
-    done = root.run_printed(printed_cmd)
-    require_exit(done, 0, f"the printed command {printed_cmd!r}")
-    require(root.show().splitlines()[0] == "status: canceled", f"show printed {root.show()!r}")
+    return root, closed["questions"][0], root.claims()[-1][3]
 
 
 def prove_infra_legacy(scratch):
     """Two stored retries from before the provider was recorded, whose free text mimics `; the codex session said:`, are
-    reports of no known provider: the park neither blames codex nor offers the switch."""
-    root, question, _ = parked_infra(scratch, "infra-legacy", unrelated=UNRELATED, legacy=True)
+    reports of no known provider: the close neither blames codex nor offers the switch."""
+    root, question, _ = closed_infra(scratch, "infra-legacy", unrelated=UNRELATED, legacy=True)
     text = question["q"]
     require("Reported by: claude (the reporter" in text and "codex" not in text and "switch" not in text, f"legacy: question {text!r}")
     print("PASS stored infra retries without a recorded provider are not attributed to a provider their free text names, and earn no switch step")
@@ -120,8 +112,8 @@ def codex_verify(path, claims):
 
 
 def prove_codex_switch(scratch):
-    """Verify sessions on Codex report the infra block until the park, whose question prints the switch. Its two provider
-    commands, run as printed, turn Claude on and Codex off; answering Retry then sends the next verify to Claude."""
+    """Verify sessions on Codex report the infra block until the ask closes, whose reply prints the switch. Its two provider
+    commands, run as printed, turn Claude on and Codex off."""
     world, root = case(scratch, "codex-switch", [built(2), {**HONEST, "model": SONNET}], scoped=MEDIUM)
     codex = world.host / "codex"
     codex_verify(codex, SAID)
@@ -137,48 +129,42 @@ def prove_codex_switch(scratch):
     require(root.run("provider", "codex", "on").returncode == 0, "codex-switch: Codex did not come back on")
     require(len(root.ticks(2)) == 2, "the first reports did not run")
     write_journal(root.state / "journal.json", {**root.journal(), "infraStreak": 0})  # as a success between would
-    require(root.ticks(1) == [f"park {root.identifier} verify"], f"codex-switch: the third report did not park: {root.claims()}")
+    require(root.ticks(1) == [f"closed {root.identifier} verify"], f"codex-switch: the third report did not close: {root.claims()}")
     runs = (codex.parent / "codex.runs").read_text().splitlines()
     require(len(runs) == 3, f"codex-switch: Codex verified {len(runs)} times")
-    text = json.loads(query(root, "SELECT result FROM claims WHERE code = 'run-cap'")[0][0])["questions"][0]["q"]
-    require("Reported by: codex" in text, f"codex-switch: question {text!r}")
+    text = json.loads(query(root, "SELECT result FROM claims WHERE code = 'closed'")[0][0])["questions"][0]["q"]
+    require("Reported by: codex" in text and f"closed: {text}" in root.show(), f"codex-switch: question {text!r}")
     switch = re.findall(r"`([^`]+)`", text)[:2]
     require(len(switch) == 2 and switch[0].endswith("provider claude on") and switch[1].endswith("provider codex off"), f"codex-switch: commands {switch}")
     for printed_cmd, said in zip(switch, ("claude -> on\n", "codex -> off\n")):
         done = root.run_printed(printed_cmd)
         require_exit(done, 0, f"the printed command {printed_cmd!r}")
         require(done.stdout == said, f"{printed_cmd!r} printed {done.stdout!r}")
-    answered = root.run("answer", root.identifier, "Retry")
-    require_exit(answered, 0, "answer Retry")
-    require(root.ticks(1) == [f"advance {root.identifier} verify"], f"codex-switch: the retried verify did not advance: {root.claims()}")
-    require(len((codex.parent / "codex.runs").read_text().splitlines()) == 3, "codex-switch: the next verify went to Codex")
-    require(launched(world, 2) == (SONNET, "high"), f"codex-switch: the next verify launched {launched(world, 2)}")
+    require(root.show().splitlines()[0] == "status: canceled", f"codex-switch: show printed {root.show()!r}")
     root.require_clean("codex-switch")
-    print("PASS Codex-only infra reports park with a switch step; its printed provider commands, run as printed, turn Claude on and "
-          "Codex off, and the retried verify runs on Claude and advances")
+    print("PASS Codex-only infra reports close the ask as failed with a switch step; its printed provider commands, run as printed, turn "
+          "Claude on and Codex off")
 
 
-def prove_infra_park(scratch):
-    """Verify reports of an infra block, in different words, are one failure that the infra streak governs, never the same-failure cap: the backstop parks run-cap, after three unrelated failures and two reports, with a question
-    that names the words, the reporter and the way out, and `show` prints it with its one option. The reporter is the
+def prove_infra_close(scratch):
+    """Verify reports of an infra block, in different words, are one failure that the infra streak governs, never the same-failure cap: the backstop closes the ask, after three unrelated failures and two reports, with a reply
+    that names the words, the reporter and the way out, and `show` prints it. The reporter is the
     provider each retry recorded, not the spans the claim holds: a Codex span beside the Claude reports is not named, and
-    a Claude reporter has no switch step (a Codex-only one is in the ladder table). The infra question is chosen under the
-    backstop, and the printed dismiss command, run as printed, cancels the parked issue."""
+    a Claude reporter has no switch step (a Codex-only one is in the ladder table). The infra reply is chosen under the
+    backstop, and the closed ask is canceled with no dismiss step."""
     for name, spans, unrelated in (("infra-claude", None, UNRELATED), ("infra-spans", CODEX, UNRELATED)):
-        root, question, reason = parked_infra(scratch, name, spans, unrelated)
+        root, question, reason = closed_infra(scratch, name, spans, unrelated)
         text = question["q"]
-        require(question["options"] == ["Retry"] and question["recommendation"] == "", f"{name}: question {question}")
-        for part in ("The latest verify attempts produced no verdict", f"It said: {LONG_SHOWN}.", "Reported by: claude (the reporter"):
+        for part in ("Closed as failed.", "The latest verify attempts produced no verdict", f"It said: {LONG_SHOWN}.", "Reported by: claude (the reporter"):
             require(part in text, f"{name}: {part!r} is not in {text!r}")
         require("switch" not in text and "codex" not in text, f"{name}: a switch step or another provider in {text!r}")
         require(reason.count("sandbox gone") == 1 and reason.endswith(f"; the claude session said: {LONG_SHOWN}") and len(reason) <= 1000,
                 f"{name}: reason {reason!r}")
         shown = root.show()
-        require(f"question: {text}" in shown and "option: Retry" in shown, f"{name}: show printed {shown!r}")
+        require(f"closed: {text}" in shown and shown.splitlines()[0] == "status: canceled" and "dismiss" not in text, f"{name}: show printed {shown!r}")
         require(TOKEN[:10] not in shown + text + reason + repr(root.claims()), f"{name}: the session's token reached show, the question or a claim")
-        dismissed_by_its_command(root, text)
-    print("PASS verify infra-block reports in different words park run-cap at the backstop, never as a repeat: the question "
-          "names the session's words and the provider each report recorded, never a span's, and a dismiss command that works as printed")
+    print("PASS verify infra-block reports in different words close the ask at the backstop, never as a repeat: the reply "
+          "names the session's words and the provider each report recorded, never a span's")
 
 
 def prove_recorded_floor(scratch):
@@ -302,7 +288,7 @@ def prove_continuation(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_infra_park, prove_infra_legacy, prove_codex_switch, prove_recorded_floor, prove_autopilot, prove_retry_ceiling, prove_continuation):
+    for prove in (prove_infra_close, prove_infra_legacy, prove_codex_switch, prove_recorded_floor, prove_autopilot, prove_retry_ceiling, prove_continuation):
         prove(scratch)
 
 

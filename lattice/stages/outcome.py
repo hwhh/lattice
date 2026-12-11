@@ -75,6 +75,15 @@ class Park:
 
 
 @dataclass(frozen=True, slots=True)
+class Closed:
+    """Recovery is spent: the ask closes as failed. `why` is the short reason the claim is released with, `reply` what the owner
+    reads: what was tried and why Lattice stopped. Nothing waits on the owner, who may follow up to try again."""
+
+    why: str
+    reply: str
+
+
+@dataclass(frozen=True, slots=True)
 class Blocked:
     """The session reported a missing prerequisite. The queue files an evidenced blocker as a new issue that the claimed
     issue waits on; with none evidenced, it parks the claimed issue for the owner."""
@@ -92,7 +101,7 @@ class TurnLimit(Exception):
         self.limit = limit
 
 
-type Outcome = Advance | Done | Retry | Usage | Park | Blocked
+type Outcome = Advance | Done | Retry | Usage | Park | Blocked | Closed
 
 
 @dataclass(frozen=True, slots=True)

@@ -3,7 +3,7 @@ stand-in sessions, a fake `gh` and a local origin standing in for GitHub. The se
 commits and writes a bundle; the controller checks it, pushes the profile's branch as its own login, leased on the
 branch's commit when the build started, opens the PR and only then moves the issue to stage verify. A bundle that is not the claim, a thread
 that is not open, a branch that moved or a head that does not descend from the branch's commit is retried, and refused three
-times parks run-cap; GitHub refusing the push, or an open PR another login made or into another base, parks; a build that
+times closes the ask as failed; GitHub refusing the push, or an open PR another login made or into another base, parks; a build that
 cannot proceed parks naming its blocker."""
 
 import json
@@ -309,23 +309,23 @@ def pushed(world):
 
 
 def prove_refusals_count_to_the_issue(scratch):
-    # A bundle whose head is not the claim, refused twice in a row, is the issue's own failure: it parks run-cap and the slot stays open.
+    # A bundle whose head is not the claim, refused twice in a row, is the issue's own failure: it closes the ask as failed and the slot stays open.
     other = {"commands": FIRST, "output": {**OPENED, "head": "0" * 40}}
     world, root = case(scratch, "refused", [other] * 2)
     result = root.worker()
     require_exit(result, 0, "two refusals")
     lat = root.identifier
-    require(result.stdout.splitlines() == [f"advance {lat} plan", f"retry {lat} build", f"park {lat} build", "idle"],
+    require(result.stdout.splitlines() == [f"advance {lat} plan", f"retry {lat} build", f"closed {lat} build", "idle"],
             f"the worker printed {result.stdout!r}")
     require([claim[3] for claim in root.claims()[1:2]] == ["build check failed: head"], f"claims {root.claims()}")
     require(root.journal()["infraStreak"] == 0 and not root.journal().get("paused"), f"journal {root.journal()}")
-    require(root.claims()[-1][:3] == ("released", "owner", "run-cap"), f"claims {root.claims()}")
+    require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"claims {root.claims()}")
     require(pushed(world) == "" and gh_state(world)["prs"] == [], "a refused bundle was pushed or opened")
-    # Only a session's infra-block report earns a named question: any other refusal keeps the generic one.
-    require("question: This issue has failed repeatedly, last as `build check failed: head`. How should it proceed?" in root.show(), f"show printed {root.show()!r}")
+    require(root.show().splitlines()[0] == "status: canceled" and "closed: Closed as failed: the build stage failed the same way repeatedly. The last failure was `build check failed: head`"
+            in root.show(), f"show printed {root.show()!r}")
     root.require_clean("two refusals")
     print("PASS a bundle whose head is not the claimed head is retried as `build check failed: head`, never pushed; two such "
-          "refusals count toward the issue's run cap only: it parks run-cap on the second and the slot never pauses")
+          "refusals count toward the issue's failure window only: it closes as failed on the second and the slot never pauses")
 
 
 def prove_threads_refused(scratch):
@@ -508,36 +508,33 @@ def prove_pr_identity(scratch):
           "or into another base, even beside Lattice's own PR from the branch, parks pr-identity naming it, with nothing pushed and no retry; the App's own open PR (`<slug>[bot]` to REST) is pushed to and kept")
 
 
-def prove_build_infra_park(scratch):
-    """Two build reports of an infra block park nothing; the third, in different words, parks run-cap with the named question and a
-    dismiss command that runs as printed (the worker's streak cleared by hand, as a success between would)."""
+def prove_build_infra_close(scratch):
+    """Two build reports of an infra block close nothing; the third, in different words, closes the ask as failed with a reply that names
+    the stage, the words and the provider (the worker's streak cleared by hand, as a success between would)."""
     said = ("registry unreachable", "registry still unreachable", "registry down", "registry is down", "registry offline", "registry gone")
     blocks = [{"commands": [], "output": {"status": "infra-block", "questions": [{"q": words, "options": [], "recommendation": "", "blocking": True}]}}
               for words in said]
     world, root = case(scratch, "build-infra", blocks)
     require(len(root.ticks(3)) == 3, "the plan and first two build reports did not run")
-    require(not query(root, "SELECT 1 FROM claims WHERE code = 'run-cap'"), "two reports parked the issue")
+    require(not query(root, "SELECT 1 FROM claims WHERE code = 'closed'"), "two reports closed the issue")
     write_journal(root.state / "journal.json", {**root.journal(), "infraStreak": 0})
-    require(root.ticks(1) == [f"park {root.identifier} build"], f"build-infra: the third report did not park: {root.claims()}")
-    (park,) = [json.loads(result) for (result,) in query(root, "SELECT result FROM claims WHERE code = 'run-cap'")]
-    text = park["questions"][0]["q"]
-    for part in ("The latest build attempts could not run", "It said: registry down.", "Reported by: claude (the reporter"):
+    require(root.ticks(1) == [f"closed {root.identifier} build"], f"build-infra: the third report did not close: {root.claims()}")
+    (closed,) = [json.loads(result) for (result,) in query(root, "SELECT result FROM claims WHERE code = 'closed'")]
+    text = closed["questions"][0]["q"]
+    for part in ("Closed as failed.", "The latest build attempts could not run", "It said: registry down.", "Reported by: claude (the reporter"):
         require(part in text, f"build-infra: {part!r} is not in {text!r}")
     require("switch" not in text, f"build-infra: a switch step in {text!r}")
     require(root.claims()[-1][3].endswith("; the claude session said: registry down"), f"build-infra: reason {root.claims()[-1]}")
-    printed = re.findall(r"`([^`]+)`", text)[-1]
-    done = root.run_printed(printed)
-    require_exit(done, 0, f"the printed command {printed!r}")
-    require(root.show().splitlines()[0] == "status: canceled", f"build-infra: show printed {root.show()!r}")
+    require(root.show().splitlines()[0] == "status: canceled" and f"closed: {text}" in root.show(), f"build-infra: show printed {root.show()!r}")
     root.require_clean("build-infra")
-    print("PASS the third build infra-block report in different words parks run-cap (two do not) with a question that names the words and the provider, and "
-          "its dismiss command runs as printed")
+    print("PASS the third build infra-block report in different words closes the ask as failed (two do not) with a reply that names the stage, the "
+          "words and the provider")
 
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     for prove in (prove_built, prove_local_quota_fallback, prove_stripped_cache_fails_the_session, prove_local_contradictory_answer, prove_init_refusals, prove_blocked, prove_decided, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
-                  prove_pr_identity, prove_build_infra_park):
+                  prove_pr_identity, prove_build_infra_close):
         prove(scratch)
 
 

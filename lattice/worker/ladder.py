@@ -18,7 +18,6 @@ INFRA_PAUSE_STREAK = 3
 
 OVER_BUDGET = "over-budget"
 TURN_LIMIT = "turn-limit"
-TURN_CEILING = "turn-ceiling"
 _NON_RESETTING_PARKS = PREVERIFY_WAITS | {OVER_BUDGET}
 
 # The two reasons of a session that claims its environment broke; `infra_said` follows them with the reporting provider and the
@@ -237,11 +236,11 @@ def failure_outcome(window_spent: bool, streak: int) -> FailureOutcome:
                           next_streak >= INFRA_PAUSE_STREAK, next_streak)
 
 
-def run_cap_evidence(previous: Evidence, current: Evidence) -> str:
+def failure_evidence(previous: Evidence, current: Evidence) -> str:
     before = scrub(_normalize(previous.reason))
     if len(before) > 300:
         before = before[:299].rstrip(" ") + "…"
-    return (f"run-cap:{previous.signature} {current.signature} previous: {before}"
+    return (f"{previous.signature} {current.signature} previous: {before}"
             f" current: {scrub(_normalize(current.reason))}")
 
 
@@ -266,8 +265,8 @@ def infra_reporters(runs: Sequence[Run], claim_id: str, stage: str, reason: str,
     return {_reporter(run.get("endReason")) for run in window} | {"" if provider == UNKNOWN else provider}
 
 
-def infra_question(stage: str, said: str, providers: set[str], owner_command: Callable[..., str], identifier: str) -> dict[str, Any]:
-    """A run-cap park over a session that keeps reporting an infra block: its words, who reported, the way out, each as a
+def infra_question(stage: str, said: str, providers: set[str], owner_command: Callable[..., str]) -> dict[str, Any]:
+    """The words of an infra-block close, as a question's: its words, who reported, the way out, each as a
     command from `owner_command`. Only reports all from one non-Claude provider can be cured by switching it off (Claude is
     the only build provider); turning Claude on first makes the step work whatever its state."""
     named = sorted(providers - {""})
@@ -279,6 +278,5 @@ def infra_question(stage: str, said: str, providers: set[str], owner_command: Ca
         text += f" Reported by: {', '.join(named)} (the reporter, not necessarily the cause)."
     if len(named) == 1 and len(providers) == 1 and named != ["claude"]:
         text += (f" To switch provider, run `{owner_command('provider', 'claude', 'on')}` then"
-                 f" `{owner_command('provider', named[0], 'off')}`, then answer.")
-    text += f" To drop the issue instead, run `{owner_command('dismiss', identifier)}`."
+                 f" `{owner_command('provider', named[0], 'off')}`, then follow up to try again.")
     return {"q": text, "options": ["Retry"], "recommendation": "", "blocking": True}

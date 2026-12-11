@@ -9,10 +9,10 @@ from lattice.domain.scrub import scrub, scrub_all
 from lattice.domain.summary import summary_of
 from lattice.runner.github import MAX_THREADS, GithubError
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
-from lattice.worker.ladder import TURN_CEILING, TURN_LIMIT, turn_limit_hit
+from lattice.worker.ladder import TURN_LIMIT, turn_limit_hit
 
 from .anchors import MAX_ANCHORS, Line, refusal, rejected
-from .outcome import INFRA_STREAK_GITHUB, Outcome, Park, Retry
+from .outcome import INFRA_STREAK_GITHUB, Closed, Outcome, Park, Retry
 
 
 class Question(BaseModel):
@@ -218,9 +218,9 @@ def github_failed(error: GithubError) -> Retry:
 
 
 def turn_limit(runs: Sequence[Mapping[str, Any]], claim_id: str, stage: str, limit: int) -> Outcome:
-    """A first turn-limit hit at a stage is retried (the next session gets twice the turns); a second one parks."""
+    """A first turn-limit hit at a stage is retried (the next session gets twice the turns); a second one closes the ask."""
     before = turn_limit_hit(runs, claim_id, stage)
     if before is None:
         return Retry(f"{TURN_LIMIT}:{limit}")
     hits = f"hit its turn limit twice, at {before} and {limit} turns"
-    return Park(TURN_CEILING, f"parked:{TURN_CEILING}:{hits}", question(f"This change {hits}. How should it proceed?"))
+    return Closed(f"{stage} {hits}", f"Closed as failed: the {stage} session {hits}, so the work is too large for one session. Follow up with a smaller ask to try again.")
