@@ -184,12 +184,20 @@ def _list(args: argparse.Namespace) -> None:
         print(line)
 
 
+def _load_problem(root: Path) -> str | None:
+    try:
+        load_repos(root)
+    except Refused as error:
+        return printable_line("; ".join(error.args))
+    return None
+
+
 def _worker(args: argparse.Namespace) -> int:
     pin_environment()
     root = check_root(args.root)
     host = load_host(root)
-    if args.repo is None:
-        watch_repos(root / "repos")  # first: a file that lands while loading restarts the worker
+    if args.service and args.repo is None:  # only launchd relaunches the exit a change causes
+        watch_repos(root / "repos", lambda: _load_problem(root))  # first: a file that lands while loading restarts the worker
     projects = [load_project(root, args.repo)] if args.repo is not None else load_repos(root)
     if not _database(root).is_file():
         raise Refused("--root: no database here; run init first")

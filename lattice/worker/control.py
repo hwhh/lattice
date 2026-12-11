@@ -1,6 +1,6 @@
 """Canonical slot ownership."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from errno import EAGAIN, EWOULDBLOCK, errorcode
 import fcntl
@@ -23,7 +23,7 @@ class Superseded(RuntimeError):
     profile finds `repos/` changed since it loaded."""
 
 
-_watched: list[tuple[Path, list[tuple[str, int, int]]]] = []
+_watched: list[tuple[Path, list[tuple[str, int, int]], Callable[[], str | None]]] = []
 
 
 def _profiles(repos: Path) -> list[tuple[str, int, int]]:
@@ -38,9 +38,10 @@ def _profiles(repos: Path) -> list[tuple[str, int, int]]:
     return found
 
 
-def watch_repos(repos: Path) -> None:
-    """Record `repos/` as the worker is about to load it, so `require_current` sees a later change."""
-    _watched[:] = [(repos, _profiles(repos))]
+def watch_repos(repos: Path, problem: Callable[[], str | None]) -> None:
+    """Record `repos/` as the worker is about to load it, so `require_current` sees a later change. `problem` is the loader's
+    check of the changed folder: why it does not load, or None."""
+    _watched[:] = [(repos, _profiles(repos), problem)]
 
 
 def pin_environment() -> None:
@@ -56,9 +57,15 @@ def pin_environment() -> None:
 
 def require_current() -> None:
     """Between runs only: raise when a `current` link beside this environment names another one, or when the watched `repos/` changed."""
-    for repos, loaded in _watched:
-        if _profiles(repos) != loaded:
-            raise Superseded(f"{repos} changed")
+    for repos, loaded, problem in _watched:
+        seen = _profiles(repos)
+        if seen == loaded:
+            continue
+        if reason := problem():  # a restart would exit on it and be relaunched in a loop: keep serving, and look again only when it changes
+            print(f"error: {repos} changed and does not load, still serving what it loaded: {reason}", file=sys.stderr, flush=True)
+            _watched[:] = [(repos, seen, problem)]
+            return
+        raise Superseded(f"{repos} changed")
     prefix = Path(sys.prefix)
     current = prefix.parent / "current"
     if current.is_symlink() and current.resolve() != prefix.resolve():

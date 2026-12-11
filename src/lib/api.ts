@@ -202,14 +202,25 @@ export const useCreateProject = () =>
     request<{ project: Project }>("/projects", { method: "POST", body: input }).then((r) => r.project),
   );
 
-/** Adds a local folder as a project; the server writes its profile file, which the worker picks up between runs. */
-export const useAddFolder = () =>
-  useApiMutation(
+/** Adds a local folder as a project; the server writes its profile file, which the worker picks up between runs. The new project joins the cached
+ * lists before they are refetched, so a failed refetch leaves a list that holds it. */
+export const useAddFolder = () => {
+  const queryClient = useQueryClient();
+  const add = (project: RepoProject) => {
+    for (const kind of ["projects", "layout-projects"]) {
+      queryClient.setQueryData<RepoProject[]>([kind], (list) => (list?.some((p) => p.key === project.key) ? list : list && [...list, project]));
+    }
+  };
+  return useApiMutation(
     (input: { path: string; name: string; key: string }) =>
-      request<{ project: Project }>("/projects/folders", { method: "POST", body: input }).then((r) => r.project),
+      request<{ project: RepoProject }>("/projects/folders", { method: "POST", body: input }).then((r) => {
+        add(r.project);
+        return r.project;
+      }),
     undefined,
     true,
   );
+};
 
 /** The project's fields the owner may change; its key never does. */
 type ProjectEdit = { key: string; name: string; description: string; color: string; executionSettings?: ExecutionSettings | null };

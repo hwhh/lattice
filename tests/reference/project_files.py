@@ -592,23 +592,33 @@ def prove_catalog(world):
 def prove_restart_on_new_profile(world, root, folder):
     """A worker serving every profile goes on while `repos/` is as it loaded it, and once a profile file appears it finishes the step it
     is on and exits RESTART_EXIT, which the service relaunches."""
-    worker = subprocess.Popen(root.command("worker"), cwd=world.scratch, env=root.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    worker = subprocess.Popen(root.command("worker", "--service"), cwd=world.scratch, env=root.env(), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         # Two idle ticks, a wait between them: nothing changed, so it is still serving.
         ticks = [worker.stdout.readline().strip() for _ in range(2)]
         require(ticks == ["idle", "idle"] and worker.poll() is None, f"the worker did not idle on an unchanged repos/: {ticks} {worker.poll()}")
+        # Bad input: a hand edit that is no JSON does not restart it into a relaunch loop; it goes on serving.
+        write(root, "bad", "{not json")
+        ticks = [worker.stdout.readline().strip() for _ in range(3)]
+        require(ticks == ["idle"] * 3 and worker.poll() is None, f"the worker did not keep serving after a bad profile: {ticks} {worker.poll()}")
         other = world.scratch / "folder-new"
         git(world.home, world.scratch, "clone", str(world.origin), str(other))
         git(world.home, other, "config", "remote.origin.url", "https://github.com/example-owner/other.git")
         (root.path / "repos/other.json").write_text(json.dumps({"project": "OTH", "branchPrefix": "lattice", "paths": [str(other)]}))
         (root.path / "repos/other.json").chmod(0o600)
+        (root.path / "repos/bad.json").unlink()
         code = worker.wait(timeout=30)
         require(code == RESTART_EXIT, f"the worker exited {code} after a new profile appeared, not {RESTART_EXIT}")
+        errors = [line for line in worker.stderr.read().splitlines() if line.startswith("error:")]
+        require(len(errors) == 1 and "bad.json" in errors[0], f"the bad profile was reported {errors}")
     finally:
         worker.kill()
         worker.wait()
         worker.stdout.close()
+        worker.stderr.close()
         (root.path / "repos/other.json").unlink(missing_ok=True)
+        (root.path / "repos/bad.json").unlink(missing_ok=True)
 
 
 def prove_folder_refusals(root, post, profiles, good, member, bare, local):
@@ -622,6 +632,15 @@ def prove_folder_refusals(root, post, profiles, good, member, bare, local):
     post({**good, "path": str(root.path / "repos")}, 400)
     post({**good, "path": str(root.path.parent)}, 400)
     post({**good, "path": "/\ud800"}, 400)
+    post({**good, "path": "/\udc80"}, 400)
+    post({**good, "path": "/\udc80/x"}, 400)
+    # A link beside the Lattice root, outside it, that leads into it.
+    link = root.path.with_name(f"{root.path.name}-link")
+    link.symlink_to(root.path / "repos")
+    try:
+        post({**good, "path": str(link)}, 400)
+    finally:
+        link.unlink()
     shouted = root.path.with_name(root.path.name.upper())
     if shouted.exists() and shouted.samefile(root.path):  # a case-insensitive volume spells the root another way
         post({**good, "path": str(shouted)}, 400)
@@ -632,7 +651,7 @@ def prove_folder_refusals(root, post, profiles, good, member, bare, local):
     require("no work tree" in refused and str(bare) in refused, f"the refusal was {refused!r}")
     refused = post({**good, "path": str(local)}, 422)["error"]["message"]
     require("no origin remote" in refused and str(local) in refused, f"the refusal was {refused!r}")
-    # A busy database after the file is written: 503 and no file, so the retry is not a conflict.
+    # A busy database: 503 before any file is written (the row comes first), so the retry is not a conflict.
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as busy:
         busy.execute("BEGIN IMMEDIATE")
         post(good, 503)

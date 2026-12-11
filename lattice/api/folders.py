@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from ..cli.host import _within
 from ..state.errors import DomainError, conflict, invalid_request
-from ..state.projects import create_project
+from ..state.projects import create_project, delete_project
 from ..state.workflow import Context
 from ..worker.profile import NAME, ProfileError
 from ..worker.discovery import discover
@@ -21,7 +21,7 @@ _MAX_PATH = 4096
 
 def _encodable(path: str) -> bool:
     try:
-        os.fsencode(path)
+        path.encode("utf-8")  # strictly: fsencode lets a lone low surrogate through, and the error reply that names it could not be sent
     except UnicodeEncodeError:
         return False
     return True
@@ -46,8 +46,8 @@ def _stem(name: str) -> str:
 
 
 def _outside(root: Path, path: str) -> None:
-    folder = Path(path)
     try:
+        folder, root = Path(path).resolve(), root.resolve()  # a link outside the root may lead into it
         inside = _within(folder, root) or _within(root, folder)
     except OSError:
         return  # no such folder: `_members` refuses it
@@ -93,16 +93,21 @@ def add_folder(
     _members(fields["path"])
     if key in repos:
         raise conflict("key_taken", f"Project key {key} is already in use")
+    if (repos_dir / f"{stem}.json").exists():
+        raise conflict("profile_exists", f"A project file named {stem} already exists")
     profile = {"project": fields["key"], "branchPrefix": "lattice", "paths": [fields["path"]], "name": fields["name"]}
-    target = _write(repos_dir, stem, profile)
+    project = create_project(ctx, {"name": fields["name"], "key": fields["key"]})  # first: a busy database fails before any file shows
+    target = None
     try:
+        target = _write(repos_dir, stem, profile)
         try:
             project_named(stem, repos_dir)
         except ProfileError as error:
             raise DomainError(422, "invalid_folder", str(error)) from None
-        project = create_project(ctx, {"name": fields["name"], "key": fields["key"]})
     except BaseException:
-        target.unlink()
+        if target is not None:
+            target.unlink()
+        delete_project(ctx, key)
         raise
     repos[key] = stem
-    return {"project": project}
+    return {"project": {**project, "repo": stem}}
