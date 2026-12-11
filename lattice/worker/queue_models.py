@@ -73,6 +73,7 @@ class Issue(RelatedIssue):
     discoveryDepth: OptionalField[Annotated[WireInteger, Field(ge=0, le=2)]] = None
     discovery: OptionalField[Discovery] = None
     skill: OptionalField[SkillName] = None  # the skill the owner forced (executionSettings.skill)
+    inheritedSkill: OptionalField[SkillName] = None  # the skill a Lattice-filed issue was filed carrying
     stage: Stage
 
 

@@ -153,7 +153,7 @@ def _items(value: object) -> tuple[str, ...]:
 def parse_scope(value: object, *, historical: bool = False) -> Scope:
     if not isinstance(value, dict) or value.keys() - {"question", "kind", "change", "skill"} != set(_SCOPE_KEYS) or type(value["plan"]) is not bool:
         raise InvalidScopeOutput("Invalid scope output")
-    if "skill" in value and value["skill"] not in SKILL_NAMES:
+    if ("skill" in value or not historical) and value.get("skill") not in SKILL_NAMES:  # a stored scope from before skills has none
         raise InvalidScopeOutput("Invalid scope output")
     if (value.get("kind") == "mixed") != ("change" in value):
         raise InvalidScopeOutput("Invalid scope output")
