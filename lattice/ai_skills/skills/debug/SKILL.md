@@ -16,8 +16,7 @@ PR, evidence and result format stay as the build skill sets them. This playbook 
    renames. Never fix a bug by weakening what caught it: do not loosen an assertion, delete a failing test or edit a check.
 4. **Prove it.** Re-run the exact reproduction from step 1: it must now pass. Add a regression check that fails at base
    (the commit you started from) and passes with the fix; if you cannot make it fail at base it is not testing the bug.
-   Exercise the failure sequence the mechanism can affect: repeated failures and recovery, concurrent calls, child
-   processes surviving cleanup.
+   When the mechanism involves retries, concurrency or child processes, the regression check drives that sequence.
 5. **Strip what you added to look.** Debug prints, extra log lines, temporary flags, hardcoded values, sleeps. Read
    `git diff` and keep only lines that are part of the fix.
 

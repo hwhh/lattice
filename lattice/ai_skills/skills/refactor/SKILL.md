@@ -3,7 +3,7 @@
 This task is a behaviour-preserving cleanup. The branch, commits, PR, evidence and result format stay as the build skill
 sets them. This playbook only governs how you change the code.
 
-1. **Capture current behaviour first.** Before editing, run the proofs and checks that cover the code you will touch and
+1. **Capture current behaviour first.** Before editing, run the focused proofs and checks that cover the code you will touch and
    record their exits. If the behaviour you must preserve has no proof through a real entry point, add one first, on the
    unchanged code, and see it pass. A refactor with nothing pinning it is a rewrite.
 2. **Small moves.** One kind of change at a time (extract, inline, rename, move, delete), each leaving the checks green.

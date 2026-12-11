@@ -14,8 +14,8 @@ skill sets them. This playbook only governs which tests you write.
    with its expected failure, not only the happy path.
 5. **Do not pin wording or implementation.** Assert outcomes, state and exits, not message text, call order or private
    structure. No test that mirrors the code, repeats another, or exists to raise coverage.
-6. **No production changes.** If a behaviour cannot be tested without changing the code, stop and list it under
-   `discovered` as a follow-up; do not change the code to suit a test. If a test exposes a defect, record it the same
+6. **No production changes.** If a behaviour cannot be tested without changing the code, leave it untested and list
+   it under `discovered` as a follow-up; do not change the code to suit a test. If a test exposes a defect, record it the same
    way and do not fix it here.
 
 Nobody is there to ask. If the behaviour to pin is ambiguous, test what the code and docs currently promise and list the
