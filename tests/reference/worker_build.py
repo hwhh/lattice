@@ -393,12 +393,13 @@ BOUNDARY = "Only change the web client. Do not edit the API. " * 40
 def prove_state_keeps_exclusions(scratch):
     """Long non-ASCII done_when items are cut to fit; the decider's state stays valid JSON and keeps the full exclusions and boundary."""
     asked = asking_about("Touch the CI workflow too?", ["touch it", "leave it"])
+    boundary = BOUNDARY + "é" * 2500  # fits STATE_CHARS as text, not once json.dumps escapes each é to six characters
     world, root = case(scratch, "state-cut", [{"commands": [], "output": asked}, deciding("leave it", 0.5)],
-                       scoped={**SCOPE, "done_when": ["é" * 500] * 4, "scope": BOUNDARY, "out_of_scope": EXCLUDED})
+                       scoped={**SCOPE, "done_when": ["é" * 500] * 4, "scope": boundary, "out_of_scope": EXCLUDED})
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], f"state-cut: claims {root.claims()}")
     state = decided_state(world, 2)
     require(state["out_of_scope"] == EXCLUDED and state["recommendation"] == "A", f"state-cut: the decider's state is {state}")
-    require(state["scope"] == BOUNDARY and "redirect" not in state, f"state-cut: the decider's state is {state}")
+    require(state["scope"] == boundary and "redirect" not in state, f"state-cut: the decider's state is {state}")
     root.require_clean("state-cut")
     print("PASS long non-ASCII done_when items are cut before the decider's state is serialised: valid JSON holding the full exclusions")
 
