@@ -18,7 +18,7 @@ from lattice.worker.profile import RepoProfile
 
 from .consult import consulted
 from .handoff import with_owner_answers, with_pictures, with_refusal
-from .outcome import Attempt, Park, TurnLimit
+from .outcome import Attempt, Outcome, Park, TurnLimit
 
 DEADLINE_MS = 60 * 60 * 1000
 
@@ -35,8 +35,8 @@ class GuardedStage:
     # The host's `autopilot` setting: control laws that may move a launch's choice; see lattice/team/autopilot.py.
     autopilot: Autopilot = field(kw_only=True)
 
-    async def _consulted(self, attempt: Attempt, park: Park) -> Park:
-        """A park whose questions all have options goes to decide() before the owner."""
+    async def _consulted(self, attempt: Attempt, park: Park) -> Outcome:
+        """A stage stop that asks a question is settled by decide() or the ladder before it can reach the owner."""
         return await consulted(Decider(self.root, self.runner), attempt, park)
 
     def _turns(self, attempt: Attempt, choice: Choice) -> Choice:

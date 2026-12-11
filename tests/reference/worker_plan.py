@@ -45,6 +45,7 @@ from lattice.runner.guarded import TOOLS
 from lattice.runner.review_handoff import publish_handoff
 from lattice.runner.session import Controller
 from lattice.stages.anchors import normal, refusal, rejected, with_drops
+from lattice.stages.consult import OWNER_ONLY
 from lattice.stages.critic import _Finding, _passages, critic_prompt, open_question
 from lattice.stages.plan import _rendered
 from lattice.stages.publication import parent_scope, published
@@ -81,9 +82,10 @@ def require_inputs_rule(given, what, ask=None):
 
 
 def scripted(world, *sessions):
-    """The next launches of the stand-in answer with these sessions in order."""
+    """The next launches of the stand-in answer with these sessions in order, then a decider that leaves a question to the owner: a
+    stop that asks one is decided before it parks, and a proof that does not script that decision parks as owner-only."""
     Path(f"{world.claude}.taken").unlink(missing_ok=True)
-    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": list(sessions)}))
+    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [*sessions, deciding(OWNER_ONLY, 0.9)]}))
 
 
 def scope():
@@ -419,9 +421,10 @@ def prove_open_must_fix(scratch):
     result = root.worker()
     require_exit(result, 0, "open")
     require(result.stdout == "park LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
-    require(taken(world) == 5, f"{taken(world)} sessions were taken")
+    require(taken(world) == 6, f"{taken(world)} sessions were taken")
     (claim,) = root.claims()
-    require(claim[:3] == ("released", "owner", "needs-input"), f"claims {root.claims()}")
+    require(claim[:3] == ("released", "owner", "needs-input") and claim[3].endswith(":owner-only"), f"claims {root.claims()}")
+    require(rows(root, "SELECT oracle_verdict FROM claims") == [("owner-only",)], "the park does not record the owner-only verdict")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     (asked,) = json.loads(stored)["questions"]
     require("page uses api's endpoint with no edge" in asked["q"] and asked["recommendation"] == "page depends on api",
@@ -645,9 +648,9 @@ def prove_cut_out_deep(scratch):
     second = sub_plan("insights-wide", chunk("w1", ["lattice/w1.py"]), w2, done_when=["check wide"])
     third = sub_plan("insights-w2", chunk("deep", ["lattice/w2.py", *CONTRACT]), done_when=["check w2"])
     third["plan"] = {**third["plan"], "depth": 3, "parent": "insights-wide"}
-    park = building({"commands": [], "output": blocked(1)})
-    scripted(world, scope(), planning(plan(chunk("contract", CONTRACT), wide)), planning(review("pass")), park,
-             planning(second), planning(review("pass")), park, planning(third), planning(third))
+    park = [building({"commands": [], "output": blocked(1)}), deciding(OWNER_ONLY, 0.9)]
+    scripted(world, scope(), planning(plan(chunk("contract", CONTRACT), wide)), planning(review("pass")), *park,
+             planning(second), planning(review("pass")), *park, planning(third), planning(third))
     ticks = root.ticks(5)
     require(ticks == ["advance LAT-1 plan", "park LAT-2 build", "advance LAT-3 plan", "park LAT-4 build", "retry LAT-5 plan"],
             f"the claims are {ticks} {root.claims()}")
@@ -912,7 +915,7 @@ def prove_anchors(scratch):
              | {one[2]: "stale-chunk" for one in stale} | {claim: fragment for _, claim, _, fragment in unseen})
     require(critic.keys() == named.keys() and all(entry["disposition"] == "rejected" and named[claim] in entry["reason"]
                                                 for claim, entry in critic.items()), f"citation refusals are {list(critic.values())}")
-    require(taken(world) == 4 and "effective incomplete" in asked and "Further rejected claims omitted" in asked,
+    require(taken(world) == 5 and "effective incomplete" in asked and "Further rejected claims omitted" in asked,
             f"mixed claims did not park with a bounded explanation: {asked}")
     root.require_clean("anchor-rejections")
     whole = defect()
@@ -946,7 +949,7 @@ def prove_replan_dropped(scratch):
     require(root.ticks(1) == ["park LAT-1 plan"], f"an uncorrected replan did not park: {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims WHERE state = 'released' AND kind = 'owner'")
     require("submitted replan, effective incomplete" in stored and "challenge: cut it by layer" in stored
-            and "../../etc/passwd:1" in stored and taken(world) == 7, "the unresolved replan explanation or bound was lost")
+            and "../../etc/passwd:1" in stored and taken(world) == 8, "the unresolved replan explanation or bound was lost")
     root.require_clean("replan-dropped")
 
     world, root = world_and_root(scratch, "replan-mixed")
@@ -973,7 +976,7 @@ def prove_replan_dropped(scratch):
     scripted(world, scope(), planning(defect()), planning(fix), planning(defect(["api"])),
              planning(review("replan", challenges=[(escape[0], escape[1], [PAGE])])))
     require(root.ticks(1) == ["park LAT-1 plan"], f"a replan after a repair did not park: {root.claims()}")
-    require(taken(world) == 5, f"{taken(world)} sessions were taken")
+    require(taken(world) == 6, f"{taken(world)} sessions were taken")
     require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     require("answers" in json.loads(stored) and "resume" not in json.loads(stored), f"the answered replan park holds {stored[:300]}")
@@ -1011,7 +1014,7 @@ def prove_citation_correction(scratch):
         world, root = world_and_root(scratch, name)
         scripted(world, scope(), planning(first), planning(bad), planning(corrected))
         asked = review_park(root)
-        require(taken(world) == 4 and f"SHA-256 {candidate_digest(first)}" in asked and reason in asked
+        require(taken(world) == 5 and f"SHA-256 {candidate_digest(first)}" in asked and reason in asked
                 and "submitted fix, effective incomplete" in asked and finding[2] in asked and "more than 4 quotes and lines" in asked,
                 f"{name} did not preserve the malformed blocking decision: {asked}")
         root.require_clean(name)
@@ -1021,15 +1024,15 @@ def prove_citation_correction(scratch):
     host = root.path / "host.json"
     host.write_text(json.dumps({**json.loads(host.read_text()), "providerProbe": False}))
     scripted(world, scope(), planning(first), planning(bad), {**planning(None), "turn_limit": True},
-             scope(), planning(first), planning(review("pass")))
+             deciding(OWNER_ONLY, 0.9), scope(), planning(first), planning(review("pass")))
     asked = review_park(root)
-    require(taken(world) == 4 and all(text in asked for text in (
+    require(taken(world) == 5 and all(text in asked for text in (
         candidate_digest(first), "submitted fix, effective incomplete", "P1", finding[2], "more than 4 quotes and lines",
     )), asked)
     claims = rows(root, "SELECT kind,state,end_reason,result FROM claims")
     idle = root.worker()
     require_exit(idle, 0, name)
-    require(idle.stdout == "idle\n" and taken(world) == 4
+    require(idle.stdout == "idle\n" and taken(world) == 5
             and rows(root, "SELECT kind,state,end_reason,result FROM claims") == claims,
             "the next tick reopened the rejected Claude review")
     root.require_clean(name)
@@ -1060,7 +1063,7 @@ def prove_citation_correction(scratch):
         scripted(world, scope(), *(planning(item) for item in reviews))
         asked = review_park(root)
         require("round 2 is incomplete" in asked and candidate_digest(repaired) in asked and
-                ("already used" if correction_taken else "also rejected") in asked and taken(world) == 6,
+                ("already used" if correction_taken else "also rejected") in asked and taken(world) == 7,
                 f"{name} exceeded one correction or missed the unresolved recheck: {asked}")
         root.require_clean(name)
     print("PASS oversized and forged citations preserve an incomplete verdict; the only citation correction is bound to the "
@@ -1098,12 +1101,12 @@ def prove_required_review_receipt(scratch):
         if case == "clean-eof-citation-correction":
             permit_clean_exit(world)
         scripted(world, scope(), planning(first), planning(bad), correction,
-                 scope(), planning(first), planning(review("pass")))
+                 deciding(OWNER_ONLY, 0.9), scope(), planning(first), planning(review("pass")))
         asked = review_park(root)
         require(all(text in asked for text in (candidate_digest(first), "submitted fix, effective incomplete", claim,
                                               "no quotes or lines", reason)), asked)
         idle = root.worker()
-        require(idle.returncode == 0 and taken(world) == 4 and rows(root, "SELECT count(*) FROM issues") == [(1,)] and
+        require(idle.returncode == 0 and taken(world) == 5 and rows(root, "SELECT count(*) FROM issues") == [(1,)] and
                 rows(root, "SELECT count(*) FROM claims") == [(1,)], f"{case}: a later tick reopened the rejected candidate")
         root.require_clean(case)
 
@@ -1114,7 +1117,7 @@ def prove_required_review_receipt(scratch):
     world, root = world_and_root(scratch, "unfittable-review-receipt")
     scripted(world, scope(), *(planning(item) for item in (first, bad, good, repaired, review("pass"))))
     asked = review_park(root)
-    require(taken(world) == 6 and all(text in asked for text in (candidate_digest(first), claim, "no quotes or lines",
+    require(taken(world) == 7 and all(text in asked for text in (candidate_digest(first), claim, "no quotes or lines",
             "submitted fix, effective incomplete", "corrected to fix", str(MAX_RESULT_BYTES))), asked)
     root.require_clean("unfittable-review-receipt")
     print("PASS an empty, failed or missing correction stays parked on the next worker run, and a corrected plan that cannot store "
@@ -1127,7 +1130,8 @@ def codex_failed_correction(scratch, *, all_routes_eof):
     candidate = defect()
     claim = "Page already assumes the API exists."
     bad = review("fix", ("P1", "page", claim, "Make page depend on api.", []))
-    payloads = [bad, None] if all_routes_eof else [scope()["output"], candidate, bad, None, scope()["output"], candidate, review("pass")]
+    owner_only = deciding(OWNER_ONLY, 0.9)["output"]  # the park's decision: Codex takes it only when Claude is disabled
+    payloads = [bad, None] if all_routes_eof else [scope()["output"], candidate, bad, None, owner_only, scope()["output"], candidate, review("pass")]
     provider = world.host / "codex"
     provider.write_text(
         f"#!{sys.executable}\nimport json, pathlib, sys\n"
@@ -1169,10 +1173,10 @@ def codex_failed_correction(scratch, *, all_routes_eof):
                                           "P1", claim, "no quotes or lines", "the session failed to deliver a usable result")), asked)
     idle = root.worker()
     require_exit(idle, 0, name)
-    require(idle.stdout == "idle\n" and int(calls.read_text()) == (2 if all_routes_eof else 4)
+    require(idle.stdout == "idle\n" and int(calls.read_text()) == (2 if all_routes_eof else 5)
             and rows(root, "SELECT count(*) FROM claims") == [(1,)], "the next tick reopened the rejected Codex review")
     if all_routes_eof:
-        require(taken(world) == 3 and "citation correction" in prompt(world, 2).lower(), "Claude did not try the same correction")
+        require(taken(world) == 4 and "citation correction" in prompt(world, 2).lower(), "Claude did not try the same correction, then decide")
     root.require_clean(name)
 
 
@@ -1389,27 +1393,25 @@ def deciding(option, confidence):
 
 
 def prove_asked(scratch):
-    """A planner's questions go to decide() first; a verdict it is not sure of leaves the issue parked for the owner with every
-    question asked, and the worker idle; a token in a question is in no stored byte and not in the decide prompt."""
+    """A planner's questions go to decide() first; a verdict it is not sure of is a retry that binds nothing and parks nothing, and
+    a second question at the stage closes the ask with no second decision; a token in a question is in no stored byte, in the
+    decide prompt or in the closing reply."""
     token = "gh" + "p_" + "A1b2" * 9
     world, root = world_and_root(scratch, "asked")
-    scripted(world, scope(), planning(asking(f" {token}")), deciding("web", 0.5))
+    scripted(world, scope(), planning(asking(f" {token}")), deciding("web", 0.5), scope(), planning(asking(f" {token}")))
     result = root.worker()
     require_exit(result, 0, "asked")
-    require(result.stdout == "park LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
-    require(taken(world) == 3, f"a planner's question took {taken(world)} sessions, not the scope's, the planner's and one decision")
-    require(root.claims()[0][:3] == ("released", "owner", "needs-input"), f"claims {root.claims()}")
-    ((stored,),) = rows(root, "SELECT result FROM claims")
-    parked = json.loads(stored)
-    asked = parked["questions"]
-    require([(one["options"], one["recommendation"]) for one in asked] == [(["web", "ios"], "web"), (["yes", "no"], "no")]
-            and "[hidden]" in asked[0]["q"] and "answeredBy" not in parked and "resume" not in parked, f"the park holds {parked}")
-    require_hidden(root, token, "park question")
+    require(result.stdout == "retry LAT-1 plan\nclosed LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
+    require(taken(world) == 5, f"the questions took {taken(world)} sessions, not two scopes, two planners and one decision")
+    require(root.claims()[0][:3] == ("released", "retry", None) and root.claims()[0][3].startswith("undecided question: "), f"claims {root.claims()}")
+    require(not rows(root, "SELECT 1 FROM claims WHERE kind = 'owner' AND code != 'closed'"), f"a question parked for the owner: {root.claims()}")
+    ((reply,),) = rows(root, "SELECT body FROM issue_comments WHERE kind = 'closure'")
+    require("plan" in reply and "which platform first" in reply, f"the closing reply is {reply!r}")
+    require_hidden(root, token, "undecided question")
     require(token[:30] not in prompt(world, 2), "the decide prompt holds the token")
-    require("LAT-1 parked plan needs-input" in root.run("list").stdout, "list does not show the parked plan")
     root.require_clean("asked")
-    print("PASS a planner's questions decide() is not sure of park the issue for the owner with every question and its options, "
-          "the worker idle after, a token hidden from the store and the decide prompt")
+    print("PASS a planner's question decide() is not sure of is retried with nothing decided, a second question closes the ask with no second "
+          "decision and no owner park, a token hidden from the store, the decide prompt and the reply")
 
 
 def prove_asked_decided(scratch):
@@ -1469,6 +1471,10 @@ def answered_park(scratch, name):
     require(root.ticks(1) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
     require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
     ((park,),) = rows(root, "SELECT id FROM claims WHERE kind = 'owner'")
+    # The fixture is a park from before the ladder bounded questions: its reason does not mark it owner-only, so a resumed run that
+    # parks again is a park of its own, which is what these proofs read.
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE claims SET end_reason = 'parked:needs-input:plan' WHERE kind = 'owner'")
     saved = scratch / f"{name}-answered.sqlite"
     with closing(sqlite3.connect((root.path / "db/lattice.sqlite").as_uri() + "?mode=ro", uri=True)) as source, closing(sqlite3.connect(saved)) as copy:
         source.backup(copy)
@@ -1495,12 +1501,12 @@ def wide_finding(world, root, saved, park, locked, wide):
     require((round_["submittedVerdict"], round_["verdict"]) == ("replan", "pass"), f"the receipt is {round_}")
     restored(root, saved)
     scripted(world, planning(locked), planning(review("replan", ("P1", "page", "page must be redone", "redo it", [PAGE]))))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 2, f"a replan on a reviewed part did not park: {root.claims()}")
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 3, f"a replan on a reviewed part did not park: {root.claims()}")
 
     # a resumed run that parks again keeps its finding as written and the parts it may change (not every chunk)
     restored(root, saved)
     scripted(world, planning(answered()), planning(wide), planning(answered()), planning(wide))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 4, f"the wide finding did not park: {root.claims()}")
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 5, f"the wide finding did not park: {root.claims()}")
     ((again,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner' AND id != ?", (park,))
     kept_again = json.loads(again)["resume"]
     require((kept_again["findings"][0]["where"], kept_again["scope"]) == ("chunks,done_when", ["done_when", "page"]), f"the new park keeps {again[:400]}")
@@ -1533,7 +1539,7 @@ def resume_scope(world, root, saved, park, retried):
     # `done_when` blocks after a first finding on it; one on `done_when` after a first finding on `page` (in scope, but neither found first nor changed) does not
     restored(root, saved)
     scripted(world, planning(answered()), planning(done_when), planning(answered()), planning(done_when))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 4, f"a repeated finding on done_when did not park: {root.claims()}")
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 5, f"a repeated finding on done_when did not park: {root.claims()}")
     restored(root, saved)
     scripted(world, planning(answered()), planning(page), planning(answered()), planning(done_when))
     require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 4, f"a finding on an untouched done_when blocked: {root.claims()}")
@@ -1557,7 +1563,7 @@ def resume_scope(world, root, saved, park, retried):
     citing = answered()
     citing = with_chunks(citing, [{**item, "criteria": [*item["criteria"], "page"]} if item["id"] == "contract" else item for item in chunks])
     scripted(world, planning(citing), planning(both), planning(citing), planning(both))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 4, f"the second park did not park: {root.claims()}")
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 5, f"the second park did not park: {root.claims()}")
     ((second,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner' AND id != ?", (park,))
     require(json.loads(second)["resume"]["scope"] == ["done_when", "page"], f"the second park keeps {second[:300]}")
     require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
@@ -1605,7 +1611,7 @@ def prove_resume(scratch):
     again = review("fix", ("P1", "done_when", "the done_when does not say the endpoint", "name it", ["the page lists runs"]))
     restored(root, saved)
     scripted(world, planning(answered()), planning(again), planning(answered()), planning(again))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 4, f"an unchanged done_when passed: {root.claims()}")
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 5, f"an unchanged done_when passed: {root.claims()}")
     require(rows(root, "SELECT count(*) FROM issues") == [(1,)] and sum(claim[1] == "owner" for claim in root.claims()) == 2,
             "an unchanged done_when published")
     ((reparked,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner' AND id != ?", (park,))

@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from lattice.domain.scrub import cut, scrub
 from lattice.state.park import ANSWER, PREVERIFY_WAITS, park_kind
-from lattice.state.worker_history import owner_pairs
+from lattice.state.worker_history import decided_pairs, owner_pairs
 
 from .profile import _JS_SPACE
 
@@ -18,6 +18,10 @@ INFRA_PAUSE_STREAK = 3
 
 OVER_BUDGET = "over-budget"
 TURN_LIMIT = "turn-limit"
+# The reason of a retry whose question decide() could not settle; `asked_before` finds it again by this prefix.
+UNDECIDED = "undecided question"
+# decide() picked the owner-only option: the oracle verdict, and the end of the park's reason, which is how a run history shows it.
+OWNER_ONLY_VERDICT = "owner-only"
 _NON_RESETTING_PARKS = PREVERIFY_WAITS | {OVER_BUDGET}
 
 # The two reasons of a session that claims its environment broke; `infra_said` follows them with the reporting provider and the
@@ -193,6 +197,29 @@ def turn_limit_hit(runs: Sequence[Run], claim_id: str, stage: str) -> int | None
         if hit := _TURN_LIMIT_RETRY.fullmatch(run.get("endReason") or ""):
             return int(hit[1])
     return None
+
+
+def _question_stop(run: Run) -> bool:
+    """Whether the run stopped on a question that decide() settled, parked as owner-only, or could not settle."""
+    if run.get("state") != "released":
+        return False
+    reason = str(run.get("endReason") or "")
+    if run.get("kind") == "retry":
+        return reason.startswith(UNDECIDED)
+    return run.get("kind") == "owner" and (reason.endswith(f":{OWNER_ONLY_VERDICT}") or bool(decided_pairs(run.get("result"))))
+
+
+def asked_before(runs: Sequence[Run], claim_id: str, stage: str) -> bool:
+    """Whether a session at `stage` already asked a question that was decided, parked as owner-only or left undecided since the
+    stage last completed, whatever the owner has answered since: a second question at the stage is not decided again."""
+    for run in _newest(runs, claim_id):
+        if run.get("stage") != stage:
+            continue
+        if run.get("state") == "completed":
+            return False
+        if _question_stop(run):
+            return True
+    return False
 
 
 def _evidence(run: Run) -> Evidence:

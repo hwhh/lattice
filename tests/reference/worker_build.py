@@ -27,6 +27,7 @@ from worker_scope import BUILD_MODEL as SONNET, CHANGE, SCOPE, SCOPE_MODEL, quer
 from lattice.cli import worker as cli_worker
 from lattice.runner.guarded import TOOLS
 from lattice.runner.rundir import PushRefused, refusal_text
+from lattice.stages.consult import OWNER_ONLY, PROCEED
 from lattice.stages.prerequisites import Fact, park as park_prerequisites, workflow_refusal
 from lattice.state.executors import write_quota_cache
 from lattice.worker.journal import write_journal
@@ -239,18 +240,37 @@ def blocked(count):
     return {"status": "blocked", "pr": None, "head": None, "questions": questions, "discovered": discovered}
 
 
+def deciding(option, confidence=0.9):
+    """A decider's tool-free session answering `option`."""
+    return {"effort": "medium", "tools": [], "output": {"option": option, "confidence": confidence, "reason": "the ask settles it"}}
+
+
+def asking_about(question, options, recommendation="A"):
+    return {"status": "needs-input", "pr": None, "head": None, "discovered": [],
+            "questions": [{"q": question, "options": options, "recommendation": recommendation, "blocking": True}]}
+
+
+def owner_parks(root):
+    """The parks that wait for the owner: owner releases that are neither answered by Lattice nor a closing."""
+    return query(root, "SELECT code, oracle_verdict FROM claims WHERE kind = 'owner' AND code != 'closed' AND oracle_verdict IS NOT 'answered'")
+
+
 def prove_blocked(scratch):
-    world, root = case(scratch, "blocked", [{"commands": [], "output": blocked(1)}])
-    result = root.worker()
-    require_exit(result, 0, "blocked")
-    require(result.stdout == f"advance {root.identifier} plan\npark {root.identifier} build\nidle\n", f"the worker printed {result.stdout!r}")
-    require(stage(root) == "stage: build" and "pr:" not in root.show(), f"show printed {root.show()!r}")
-    (stored,) = query(root, "SELECT result FROM claims WHERE state = 'released' AND kind = 'owner'")
-    asked = json.loads(stored[0])["questions"]
-    require(asked[0]["blocking"] and "no network" in asked[0]["q"], f"the first question is {asked[0]}")
-    require(Path(f"{world.claude}.taken").read_text() == "2", "blocked: a question with no options started a decider session")
+    """k19: a build `blocked` with no evidenced blocker is decided like a question, offered the one option to proceed and the
+    owner-only one, and creates no owner park: the rebuild is told the decision as binding and opens its PR. (An evidenced
+    blocker still files its issue: agent_summary.py.)"""
+    world, root = case(scratch, "blocked", [{"commands": [], "output": blocked(0)}, deciding(PROCEED), {"commands": FIRST, "output": OPENED}])
+    lat = root.identifier
+    require(root.ticks(3) == [f"advance {lat} plan", f"park {lat} build", f"advance {lat} build"], f"blocked: claims {root.claims()}")
+    require(owner_parks(root) == [] and lat not in root.run("list", "--parked").stdout, f"blocked: a park waits for the owner: {owner_parks(root)}")
+    require(stage(root) == "stage: verify", f"blocked: show printed {root.show()!r}")
+    asked = Path(f"{world.claude}.prompt-2").read_text()
+    require(PROCEED in asked and OWNER_ONLY in asked and "no network" in asked, "blocked: the decider was not offered the proceed and owner-only options")
+    rebuild = Path(f"{world.claude}.prompt-3").read_text()
+    require("The decision is binding" in rebuild and f"Answer: {PROCEED}" in rebuild, "blocked: the rebuild's prompt lacks the binding decision")
     root.require_clean("blocked")
-    print("PASS a blocked build parks naming its blocker first and never reaches verify or retries")
+    print("PASS a blocked build with no evidenced blocker is decided like a question and parks nothing for the owner: the rebuild is "
+          "told the decision as binding")
 
 
 def prove_decided(scratch):
@@ -261,8 +281,7 @@ def prove_decided(scratch):
     asked = {"status": "needs-input", "pr": None, "head": None, "discovered": [],
              "questions": [{"q": "Use A or B?", "options": ["A", "B", leaking], "recommendation": "A", "blocking": True}]}
     first_try = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": [], "usage_limit": True}
-    unanswerable = {**asked, "questions": [{**asked["questions"][0], "options": []}]}  # the rebuild asks again, with no options to choose from
-    world, root = case(scratch, "decided", [{"commands": [], "output": asked}, first_try, {"commands": [], "output": unanswerable}])
+    world, root = case(scratch, "decided", [{"commands": [], "output": asked}, first_try, {"commands": [], "output": asked}])  # the rebuild asks again
     codex = world.host / "codex"
     codex.write_text(
         f"#!{sys.executable}\nimport json, sys\n"
@@ -284,18 +303,62 @@ def prove_decided(scratch):
     require(("error", 0) in spans and ("ok", 7) in spans, f"decided: the attempted sessions' usage was {spans}")
     result = root.worker()
     require_exit(result, 0, "decided")
+    require(result.stdout == f"closed {root.identifier} build\nidle\n", f"decided: the worker printed {result.stdout!r}")
     require(Path(f"{world.claude}.taken").read_text() == "4", "decided: not scope, build, rate-limited Claude decision and the rebuild")
     first, second = query(root, "SELECT result FROM claims WHERE state = 'released' AND kind = 'owner' ORDER BY rowid")
-    decided, asked_again = json.loads(first[0]), json.loads(second[0])
-    require(token[:30] not in repr(root.claims()) + first[0], f"decided: the park stored the token: {first[0]}")
-    require("answeredBy" not in asked_again, f"decided: a question with no options was answered: {asked_again}")
-    require("Answer: B" in Path(f"{world.claude}.prompt-3").read_text(), "decided: the rebuild's prompt lacks the decided answer")
+    decided, closing = json.loads(first[0]), json.loads(second[0])
+    require(token[:30] not in repr(root.claims()) + first[0] + second[0], f"decided: a park stored the token: {first[0]}")
+    require(root.claims()[-1][:3] == ("released", "owner", "closed") and "build" in closing["questions"][0]["q"] and "Use A or B?" in closing["questions"][0]["q"],
+            f"decided: the repeat did not close the ask naming the stage and question: {closing}")
+    require(owner_parks(root) == [], f"decided: a park waits for the owner: {owner_parks(root)}")
+    require("The decision is binding" in Path(f"{world.claude}.prompt-3").read_text() and "Answer: B" in Path(f"{world.claude}.prompt-3").read_text(),
+            "decided: the rebuild's prompt lacks the binding decision")
     require(decided["answeredBy"] == "oracle" and decided["answers"] == [{"index": 0, "answer": "B"}], f"decided: the park holds {decided}")
     (record,) = [json.loads(line) for line in (root.state / "team.jsonl").read_text().splitlines()]
     require(record["kind"] == "decide" and record["verdict"]["option"] == "B" and f"decide:{record['id']}" in decided["evidence"][0]["cites"], f"decided: the log holds {record}")
     root.require_clean("decided")
-    print("PASS a rate-limited Claude consultation falls back to restricted Codex, records both sessions, and logs the accepted option; "
-          "a question with no options starts no session")
+    print("PASS k4: a rate-limited Claude consultation falls back to restricted Codex, records both sessions, and logs the one accepted option; "
+          "the rebuild is told it as binding and, asking again, closes the ask before a second decision")
+
+
+def prove_undecided(scratch):
+    """k5: a question decided below 0.8 is released as a retry that binds nothing, whatever the session recommended: the next prompt
+    holds no decision block, a second question at the stage closes the ask, and no owner park forms."""
+    asked = asking_about("Which credentials should the deploy use?", ["A", "B"], recommendation="A: edit the production deploy credentials")
+    world, root = case(scratch, "undecided", [{"commands": [], "output": asked}, deciding("A", 0.5), {"commands": [], "output": asked}])
+    lat = root.identifier
+    result = root.worker()
+    require_exit(result, 0, "undecided")
+    require(result.stdout.splitlines() == [f"advance {lat} plan", f"retry {lat} build", f"closed {lat} build", "idle"], f"undecided: the worker printed {result.stdout!r}")
+    require(Path(f"{world.claude}.taken").read_text() == "4", "undecided: not scope, build, one decision and the second build")
+    rebuild = Path(f"{world.claude}.prompt-3").read_text()
+    require("lattice-decision" not in rebuild and "production deploy credentials" not in rebuild and "binding" not in rebuild, "undecided: the next prompt holds a decision block")
+    require(root.claims()[1][1] == "retry" and root.claims()[1][3].startswith("undecided question: ") and owner_parks(root) == [], f"undecided: claims {root.claims()}")
+    require(len(query(root, "SELECT 1 FROM issue_comments WHERE kind = 'closure'")) == 1, "undecided: the ask has no closing reply")
+    root.require_clean("undecided")
+    print("PASS k5: a question decided below 0.8 is a retry with no decision block, a second question at the stage closes the ask, and no owner park forms")
+
+
+def prove_owner_only(scratch):
+    """k6: a question decide maps to the owner-only option parks once, with oracle verdict owner-only; the owner's answer re-runs the
+    stage, and the resumed session asking for the same thing closes the ask instead of parking a second time."""
+    asked = asking_about("The deploy needs the production API key: wait or mock it?", ["wait", "mock it"], recommendation="mock it")
+    world, root = case(scratch, "owner-only", [{"commands": [], "output": asked}, deciding(OWNER_ONLY), {"commands": [], "output": asked}])
+    lat = root.identifier
+    require(root.ticks(2) == [f"advance {lat} plan", f"park {lat} build"], f"owner-only: claims {root.claims()}")
+    require(owner_parks(root) == [("needs-input", "owner-only")], f"owner-only: parks {owner_parks(root)}")
+    again = root.worker()
+    require_exit(again, 0, "owner-only")
+    require(again.stdout == "idle\n" and Path(f"{world.claude}.taken").read_text() == "3" and len(owner_parks(root)) == 1, f"owner-only: a second run printed {again.stdout!r}")
+    require_exit(root.run("answer", lat, "wait: the key is in the CI secrets, use it there"), 0, "owner-only answer")
+    resumed = root.worker()
+    require_exit(resumed, 0, "owner-only resumed")
+    require(resumed.stdout == f"closed {lat} build\nidle\n" and Path(f"{world.claude}.taken").read_text() == "4", f"owner-only: the resumed worker printed {resumed.stdout!r}")
+    require("owner-answer" in Path(f"{world.claude}.prompt-3").read_text(), "owner-only: the rebuild was not told the owner's answer")
+    require(owner_parks(root) == [("needs-input", "owner-only")] and root.claims()[-1][:3] == ("released", "owner", "closed"), f"owner-only: claims {root.claims()}")
+    root.require_clean("owner-only")
+    print("PASS k6: the owner-only option parks once with oracle verdict owner-only, the owner's answer re-runs the build, and the same request "
+          "again closes the ask instead of a second park")
 
 
 def gh_state(world):
@@ -401,7 +464,7 @@ def prove_push_refused(scratch):
     `prerequisites` naming workflow-push. A classic login's park clears only when its token reads the `workflow` scope; the
     App's, only when a fresh token of the installation carries `workflows: write`. Any other refusal, even one naming a workflow
     file, is a plain retry with GitHub's words."""
-    world, root = case(scratch, "push-refused", [{"commands": WORKFLOW_LONG, "output": OPENED}, {"commands": [], "output": blocked(0)}], merge={"scopes": "repo"})
+    world, root = case(scratch, "push-refused", [{"commands": WORKFLOW_LONG, "output": OPENED}, {"commands": [], "output": blocked(0)}, deciding(OWNER_ONLY)], merge={"scopes": "repo"})
     (world.origin / "hooks/pre-receive").write_text(PAT_REFUSAL_LONG)
     lat = root.identifier
     require(root.ticks(2) == [f"advance {lat} plan", f"park {lat} build"], f"push-refused: claims {root.claims()}")
@@ -533,7 +596,7 @@ def prove_build_infra_close(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_built, prove_local_quota_fallback, prove_stripped_cache_fails_the_session, prove_local_contradictory_answer, prove_init_refusals, prove_blocked, prove_decided, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
+    for prove in (prove_built, prove_local_quota_fallback, prove_stripped_cache_fails_the_session, prove_local_contradictory_answer, prove_init_refusals, prove_blocked, prove_decided, prove_undecided, prove_owner_only, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
                   prove_pr_identity, prove_build_infra_close):
         prove(scratch)
 
