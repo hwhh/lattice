@@ -62,6 +62,7 @@ class ReadOnlyAnswerActor:
             protocol=self.protocol, ask=issue.title, questions=[issue.description], decisions=[], head=head,
             date=datetime.now(UTC).date().isoformat(), history=self._history(base),
             members=None if base.solo else {key: member.head for member in base.members if (key := member.target.key) is not None},
+            skill=_skill(attempt.runs),
         ), base=base)
         try:  # the stream no longer checks the output, so a session off the answer schema is still a failed run
             _parse(artifact.output)
@@ -94,6 +95,13 @@ class ReadOnlyAnswerActor:
 
     async def cleanup(self, state: Path, request_id: str) -> None:
         await self.session.cleanup(state, request_id)
+
+
+def _skill(runs: Sequence[Mapping[str, Any]]) -> str:
+    """The skill the route recorded; "" for a record from before skills."""
+    record = mixed.routed(runs)
+    skill = record.get("skill") if isinstance(record, dict) else None
+    return skill if isinstance(skill, str) else ""
 
 
 def _pull_exists(controller: Controller, github: str, number: int) -> bool:

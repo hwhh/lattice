@@ -11,9 +11,18 @@ SKILLS: Path = Path(__file__).resolve().parent.parent / "ai_skills"
 type SkillName = Literal["build", "debug", "answer", "audit", "refactor", "tests"]
 SKILL_NAMES: tuple[str, ...] = get_args(SkillName.__value__)
 READ_ONLY = ("answer", "audit")  # answered from the code; never a build
+# The playbook a skill layers after its route's own skill (build or answer), which keeps owning delivery; build and answer add none.
+PLAYBOOKS = {"debug": "skills/debug/SKILL.md", "refactor": "skills/refactor/SKILL.md", "tests": "skills/tests/SKILL.md",
+             "audit": "skills/answer/audit.md"}
 
 # Held from the last successful check, so a PIN.json rewritten later on disk cannot launder a changed file.
 _pinned: list[tuple[Path, dict[str, str]]] = []
+
+
+def playbook(skill: str) -> tuple[str, ...]:
+    """The prompt section quoting `skill`'s pinned playbook, or none ("" is a record from before skills)."""
+    path = PLAYBOOKS.get(skill)
+    return () if path is None else (f"--- {path} ---\n{(SKILLS / path).read_text(encoding='utf-8').strip()}",)
 
 
 class PinError(RuntimeError):
