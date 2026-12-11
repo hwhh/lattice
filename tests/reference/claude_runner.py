@@ -291,6 +291,8 @@ async def prove_same_failure_closes(scratch, repo, head, cut):
     require([claim[1:3] for claim in claims] == [("retry", None)] * 2 + [("owner", "closed")], f"A's claims were {claims}")
     require(slot.issue(first) == ("canceled", "answer") and len(json.loads(claims[-1][4])["questions"]) == 1,
             "A was not closed with one reply")
+    reply = json.loads(claims[-1][4])["questions"][0]["q"]
+    require("failed the same way repeatedly" in reply and "twice" not in reply, f"the reply says how often it failed: {reply!r}")  # three, not two, closed it
     require("pauseReason" not in slot.journal(), "one issue's cap paused the slot")
     print("PASS A's identical session failures do not close it twice in a row; the third closes it as failed with one reply "
           "and never pauses the slot")

@@ -29,7 +29,7 @@ def close_failed(tx: Context, issue_id: str, reply: str) -> None:
     pending = [root]
     while pending:
         ask = pending.pop()
-        for member in (ask, *graph.descendants(ask)):
+        for member in _open_tree(graph, rows, ask):  # a completed member's output exists: what depends on it can run
             for dependent in graph.dependents(member):
                 if rows[dependent]["status"] in RESOLVED_STATUSES:
                     continue

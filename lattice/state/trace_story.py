@@ -10,7 +10,7 @@ from ..domain.waits import milliseconds, run_interval
 from ..worker.scope import carried_scope
 from ..worker.scope_playback import _playback_body, played_back
 from .board import _clean, _park_reason
-from .park import _TRIM, LIVE_CHECK_FAILED, parse_park_record
+from .park import _TRIM, CLOSED, LIVE_CHECK_FAILED, parse_park_record
 from .result_json import iter_result_json
 from .worker_history import decided_whys
 
@@ -157,6 +157,8 @@ def classify_run(run: dict) -> dict:
 
 def _park_event(run, part, at):
     record = _record(run) or {}
+    if run["code"] == CLOSED:
+        return {"at": at, "part": part, "runId": run["id"], "stage": run["stage"], "kind": "closed", "why": record["questions"][0]["q"]}
     answered = bool(record.get("answers") and record.get("answeredAt"))
     answers = {row["index"]: row["answer"] for row in record.get("answers", ())} if answered else {}
     whys = decided_whys(record) if answered else {}
@@ -345,7 +347,7 @@ def owner_wait(runs, cut, end_at) -> int:
     ordered = sorted(runs, key=lambda run: milliseconds(run["claimedAt"]) or 0)
     total = 0
     for index, run in enumerate(ordered):
-        if run["kind"] != "owner" or not run["endedAt"]:
+        if run["kind"] != "owner" or run["code"] == CLOSED or not run["endedAt"]:
             continue
         record = _record(run) or {}
         end = record.get("answeredAt") if record.get("answers") else None

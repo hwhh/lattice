@@ -61,6 +61,7 @@ export type StoryEvent = {
   | { kind: "merged"; at: string; part: StoryPart; runId: string; pr: number | null }
   | { kind: "live-check"; at: string; part: StoryPart; runId: string; outcome: "open" | "passed" | "failed"; why: string | null }
   | { kind: "answered-question"; at: string; part: StoryPart; runId: string }
+  | { kind: "closed"; at: string; part: StoryPart; runId: string; stage: Stage; why: string }
   | { kind: "canceled" | "done"; at: string; part: StoryPart }
 );
 

@@ -543,13 +543,13 @@ def release_stage_job(
                 raise invalid_field("queue request", "oracle.answers", "is too large to store; shorten the answers")
             tx.db.execute("UPDATE claims SET result = ? WHERE id = ?", (result, claim_id))
 
-        park = kind == "owner"
+        park = kind == "owner" and code != CLOSED  # a closure is the outcome, not a question for the owner
         _leave_issue(tx, issue_id, kind, code, questions, now)
         identifier = get_issue(tx.db, issue_id)["identifier"]
         emit(tx, QUEUE_TOPIC, issue_id, "job.released", {
             "issueId": issue_id, "identifier": identifier, "agent": claim["agent"],
             "reason": reason, "park": park, "claimId": claim_id,
-            "questions": len(questions) if questions is not None else 0,
+            "questions": len(questions) if questions is not None and code != CLOSED else 0,
         })
         if answered is not None:
             as_oracle = replace(tx, actor="oracle")

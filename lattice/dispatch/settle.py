@@ -213,7 +213,7 @@ async def failed_run(
                          **({"record": record} if record else {})}
     said = infra_said(provider, detail) if infra else f"; the session said: {detail}" if detail else ""
     why = failure_evidence(window.previous, Evidence(signature_text(failure), reason))  # ty: ignore[invalid-argument-type, missing-union-attribute]
-    cause = "failed the same way twice" if window.by == "same" else f"reached the failure limit ({BACKSTOP_CAP} failures)"  # ty: ignore[missing-union-attribute]
+    cause = "failed the same way repeatedly" if window.by == "same" else f"reached the failure limit ({BACKSTOP_CAP} failures)"  # ty: ignore[missing-union-attribute]
     reply = f"Closed as failed: the {run['stage']} stage {cause}. The last failure was `{line(reason, 300)}`{said}. Follow up to try again."
     if (reporters := infra_reporters(runs, run["claimId"], run["stage"], reason, provider)) is not None:
         reply = "Closed as failed. " + infra_question(run["stage"], detail, reporters, partial(command, worker.root))["q"]

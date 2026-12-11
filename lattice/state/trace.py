@@ -16,7 +16,7 @@ from .board import (
 from .dispatcher import dispatcher_status
 from .events import iso_timestamp
 from .issue_runs import read_runs
-from .park import park_priority, parse_park_record
+from .park import CLOSED, park_priority, parse_park_record
 from .projects import get_project
 from .result_json import MAX_RESULT_BYTES, iter_result_json
 from .rows import get_issue, get_issues_by_id, load_graph
@@ -323,7 +323,7 @@ def _assemble(ctx: Context, ref: str) -> dict:
                  "running" if issue["claim"] else "queued"},
         "pr": latest_pr(issue_history), "now": now_at,
         "leadTimeMs": max(0, end_ms - start_ms) if start_ms is not None and end_ms is not None else None,
-        **timing, "neededOwner": max(sum(run["kind"] == "owner" for run in runs),
+        **timing, "neededOwner": max(sum(run["kind"] == "owner" and run["code"] != CLOSED for run in runs),
                                     sum(row["class"] == "parked" for row in timing["waits"])),
         "tokens": totals, "tokenCoverage": {"covered": len(measured), "of": len(runs)}, "runs": traced,
         # `runs` is in clock order; the controller's latest claim is the last inserted, which a clock that stepped back moves.

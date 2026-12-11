@@ -321,7 +321,7 @@ def prove_refusals_count_to_the_issue(scratch):
     require(root.journal()["infraStreak"] == 0 and not root.journal().get("paused"), f"journal {root.journal()}")
     require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"claims {root.claims()}")
     require(pushed(world) == "" and gh_state(world)["prs"] == [], "a refused bundle was pushed or opened")
-    require(root.show().splitlines()[0] == "status: canceled" and "closed: Closed as failed: the build stage failed the same way twice. The last failure was `build check failed: head`"
+    require(root.show().splitlines()[0] == "status: canceled" and "closed: Closed as failed: the build stage failed the same way repeatedly. The last failure was `build check failed: head`"
             in root.show(), f"show printed {root.show()!r}")
     root.require_clean("two refusals")
     print("PASS a bundle whose head is not the claimed head is retried as `build check failed: head`, never pushed; two such "

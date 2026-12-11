@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from datetime import UTC, datetime
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
@@ -22,7 +23,11 @@ from worker_verify import HONEST, REWORK, TWO, built, case, printed
 
 from lattice.cli import worker as cli_worker
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
+from lattice.state.database import open_db
+from lattice.state.insights import get_insights
 from lattice.state.queue import DispatchConfig, QueueScope
+from lattice.state.trace import get_trace
+from lattice.state.workflow import Context
 
 SCRIPT = Path(__file__).resolve()
 CLOSURES = "SELECT i.number, c.author_role, c.kind, c.body FROM issue_comments c JOIN issues i ON i.id = c.issue_id ORDER BY i.number, c.rowid"
@@ -54,6 +59,11 @@ def replayed(root, claim_token, issue):
     return asyncio.run(queue.release(issue, claim_token, body))
 
 
+def read(root, action, *args):
+    with closing(open_db(database(root))) as db:
+        return action(Context(db, lambda: datetime.now(UTC), "owner"), *args)
+
+
 def prove_closed(scratch):
     """k1: the closed ask is canceled with one system closure comment naming the stage and the finding, its last claim released
     owner/closed, and it is on no desk; the same release replayed changes nothing."""
@@ -72,6 +82,13 @@ def prove_closed(scratch):
             f"capped: the reply {body!r}")
     require(sql(root, STATUSES) == [(1, "canceled")], f"capped: statuses {sql(root, STATUSES)}")
     require(root.show().splitlines()[0] == "status: canceled" and f"closed: {body}" in root.show().splitlines(), f"capped: show printed {root.show()!r}")
+    # The closure is the outcome, not a question: no owner wait, no "asked" event, no question park in the insights.
+    trace = read(root, get_trace, root.identifier)
+    closed = [row for row in trace["story"] if row["kind"] == "closed"]
+    require(trace["neededOwner"] == 0 and not any(row["class"] == "parked" for row in trace["waits"])
+            and not any(row["kind"] == "asked" for row in trace["story"]) and trace["waitingOnOwnerMs"] == 0
+            and len(closed) == 1 and closed[0]["why"] == body and closed[0]["stage"] == "build", f"capped: the trace {trace['story']} needed the owner {trace['neededOwner']}")
+    require(all(row["of"] == 0 for row in read(root, get_insights, "24h")["oracle"]), "capped: the closure counted as a question park")
     require(root.identifier not in root.run("list", "--parked").stdout and root.identifier not in root.run("decisions").stdout,
             "capped: a closed ask is on the desk")
     require(root.worker().stdout == "idle\n", "capped: the worker ran a closed ask")
@@ -163,9 +180,37 @@ def prove_dependents(scratch):
           "prerequisite and no claim; an unrelated ask stays open; the closing release replayed leaves one reply per ask")
 
 
+def prove_completed_child(scratch):
+    """A completed sub-issue's output exists: when its ask closes, an ask depending only on that sub-issue stays open and keeps its
+    claim, while the ask depending on the failing sibling closes with its reply."""
+    world, root = capped(scratch, "completed")
+    failing = root.identifier
+    ask, done, on_done, on_failing = (root.run("change", "--repo", "lattice", f"Ask {n}").stdout.strip() for n in range(4))
+    numbers = {name: int(name.split("-")[1]) for name in (failing, ask, done, on_done, on_failing)}
+    with closing(sqlite3.connect(database(root), autocommit=True)) as db:
+        ids = {name: db.execute("SELECT id FROM issues WHERE number = ?", (number,)).fetchone()[0] for name, number in numbers.items()}
+        db.execute("UPDATE issues SET status = 'backlog' WHERE id = ?", (ids[ask],))  # the ask holding both children: never claimed itself
+        db.execute("UPDATE issues SET parent_id = ? WHERE id = ?", (ids[ask], ids[failing]))
+        db.execute("UPDATE issues SET parent_id = ?, status = 'done' WHERE id = ?", (ids[ask], ids[done]))
+        db.execute("UPDATE issues SET status = 'in_progress' WHERE id = ?", (ids[on_done],))  # held by another worker
+        db.executemany("INSERT INTO dependencies (issue_id, depends_on_id, created_at) VALUES (?, ?, '2026-01-01T00:00:00.000Z')",
+                       [(ids[on_done], ids[done]), (ids[on_failing], ids[failing])])
+        db.execute("INSERT INTO claims (id, issue_id, agent, token, state, claimed_at, lease_seconds, lease_expires_at) "
+                   "VALUES ('held', ?, 'lattice', 'held-token', 'active', '2026-01-01T00:00:00.000Z', 3600, '2099-01-01T00:00:00.000Z')", (ids[on_done],))
+    require_exit(root.worker(), 0, "completed")
+    states = dict(sql(root, STATUSES))
+    require([states[numbers[name]] for name in (failing, ask, on_failing)] == ["canceled"] * 3
+            and [states[numbers[name]] for name in (done, on_done)] == ["done", "in_progress"], f"completed: statuses {states}")
+    require({row[0] for row in sql(root, CLOSURES)} == {numbers[ask], numbers[on_failing]}, f"completed: comments {sql(root, CLOSURES)}")
+    require(sql(root, "SELECT state FROM claims WHERE id = 'held'") == [("active",)], "completed: the completed sub-issue's dependent lost its claim")
+    root.require_clean("completed")
+    print("PASS closing an ask leaves open an ask that depends only on a completed sub-issue, its claim kept, and closes the one that depends "
+          "on the failing sibling")
+
+
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_closed, prove_followup, prove_turn_ceiling, prove_dependents):
+    for prove in (prove_closed, prove_followup, prove_turn_ceiling, prove_dependents, prove_completed_child):
         prove(scratch)
 
 
