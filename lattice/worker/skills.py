@@ -3,8 +3,14 @@
 import hashlib
 import json
 from pathlib import Path
+from typing import Literal, get_args
 
 SKILLS: Path = Path(__file__).resolve().parent.parent / "ai_skills"
+
+# The skills an ask routes by: the owner may force one (an issue's executionSettings.skill), else scope picks one.
+type SkillName = Literal["build", "debug", "answer", "audit", "refactor", "tests"]
+SKILL_NAMES: tuple[str, ...] = get_args(SkillName.__value__)
+READ_ONLY = ("answer", "audit")  # answered from the code; never a build
 
 # Held from the last successful check, so a PIN.json rewritten later on disk cannot launder a changed file.
 _pinned: list[tuple[Path, dict[str, str]]] = []

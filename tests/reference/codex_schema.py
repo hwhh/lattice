@@ -130,7 +130,7 @@ HONEST_PLAN = {"summary": None, "status": "needs-input", "prose": None, "plan": 
 PLAN = {**HONEST_PLAN, "status": "candidate", "prose": "# Plan: s", "plan": plan(chunk("c1", ["a.py"]))["plan"], "questions": []}
 HONEST = {
     "scope": {"goal": "g", "done_when": ["d"], "scope": "s", "out_of_scope": [], "plan": False, "build": {"difficulty": "low", "maxTurns": 5},
-              "verify": {"difficulty": "low", "maxTurns": 5}, "kind": "change", "change": "c", "question": None, "summary": None},
+              "verify": {"difficulty": "low", "maxTurns": 5}, "kind": "change", "skill": "debug", "change": "c", "question": None, "summary": None},
     "plan": HONEST_PLAN,
     "critic": {"verdict": "pass", "findings": [], "challenges": []},
     "build": BUILD, "verify": VERIFY,
@@ -158,7 +158,10 @@ def prove_checked():
             "asks a question with one option")
     require(finished("plan", PLAN)["status"] == "candidate", "a valid plan with a prose was refused")
     refused("plan", {**PLAN, "prose": "  "}, "has a blank prose")
-    print("PASS an answer that breaks a rule the strict copy drops (a conditional branch, a bound) is refused")
+    refused("scope", {**HONEST["scope"], "skill": "deploy"}, "names a skill outside the six")
+    refused("scope", {key: value for key, value in HONEST["scope"].items() if key != "skill"}, "names no skill")
+    print("PASS an answer that breaks a rule the strict copy drops (a conditional branch, a bound) is refused, and a scope naming no skill "
+          "or one outside the six is refused at the provider boundary")
 
 
 def prove_cache_write():

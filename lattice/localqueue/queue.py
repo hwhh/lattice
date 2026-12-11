@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from lattice.domain.graph import RESOLVED_STATUSES, Status
 from lattice.domain.scrub import scrub_all
-from lattice.domain.timeline import ScopePolicy, resolve_policy
+from lattice.domain.timeline import ScopePolicy, parse_execution_settings, resolve_policy
 from lattice.state.assignments import Landed, LeafAssignment, NativeCompletion, for_stage, landed_members
 from lattice.state.attachments import pictures_for
 from lattice.state.board import history_by_issue, parked_at, result_object
@@ -423,6 +423,6 @@ class LocalQueue:
             ).fetchall()
             if not rows:
                 return ScopePolicy()
-            issue_override = next((r[0] for r in rows if r[0]), None)
+            issue_override = next((r[0] for r in rows if parse_execution_settings(r[0])), None)
             return resolve_policy(issue_override, rows[0][1])
         return await self._call(read)
