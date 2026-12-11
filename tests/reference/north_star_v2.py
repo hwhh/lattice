@@ -60,7 +60,7 @@ from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.workflow import Context
 from lattice.team.pm import ProjectManager
 from lattice.worker.oracle import (
-    Continuation, InvalidOracleOutput, OracleProtocolError, OracleSessionFailed, OracleTurnLimit, OracleUsageLimit, Session,
+    ORACLE_TOOLS, Continuation, InvalidOracleOutput, OracleProtocolError, OracleSessionFailed, OracleTurnLimit, OracleUsageLimit, Session,
 )
 from lattice.worker.oracle_process import OracleProcessError
 from lattice.worker.provider_usage import ANTIGRAVITY_LOGIN, ANTIGRAVITY_PROFILE, codex_reading
@@ -463,13 +463,32 @@ async def _check_forced_skill(client: httpx.AsyncClient, db_file: Path) -> None:
     sized = await client.patch("/api/projects/LAT", json={"executionSettings": {"scopeMode": "fixed", "maxBlocks": 1, "maxDepth": 1}})
     child = await client.post("/api/issues", json={**ask, "parentId": root["id"], "executionSettings": {"skill": "debug"}})  # as publication copies it
     wide = await client.post("/api/issues", json={**ask, "executionSettings": {"skill": "debug", "maxBlocks": 5}})
-    require(sized.status_code == 200 and child.status_code == wide.status_code == 201, f"set-up failed: {child.text} {wide.text}")
+    under = await client.post("/api/issues", json={**ask, "parentId": wide.json()["issue"]["id"], "executionSettings": {"skill": "debug"}})
+    require(sized.status_code == 200 and child.status_code == wide.status_code == under.status_code == 201,
+            f"set-up failed: {child.text} {wide.text} {under.text}")
     queue = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"), github=GITHUB)
-    policies = [astuple(await queue.scope_policy(one["id"])) for one in (root, child.json()["issue"], wide.json()["issue"])]
-    require(policies == [("fixed", 1, 1), ("fixed", 1, 1), ("auto", 5, 3)],  # a sizing row is the whole policy, as before
-            f"a skill-only row overrode the project's sizing, or a skill beside maxBlocks lost it: {policies}")
-    for one in (child.json()["issue"], wide.json()["issue"], root):
+    made = [root, child.json()["issue"], wide.json()["issue"], under.json()["issue"]]
+    policies = [astuple(await queue.scope_policy(one["id"])) for one in made]
+    require(policies == [("fixed", 1, 1), ("fixed", 1, 1), ("auto", 5, 3), ("auto", 5, 3)],  # a sizing row is the whole policy, as before
+            f"a skill-only row overrode the project's or its parent's sizing, or a skill beside maxBlocks lost it: {policies}")
+    for one in reversed(made):
         await client.delete(f"/api/issues/{one['identifier']}")
+
+
+async def _check_forced_patch(root: Root) -> None:
+    """A PATCH may edit a forced ask's sizing but never drop its skill: replacing or clearing executionSettings keeps it."""
+    client, _ = _asgi_client(root.path, root.path / "db/lattice.sqlite")
+    async with client:
+        ask = {"projectId": "LAT", "title": "Audit", "description": "Which function opens the issue database?", "status": "todo",
+               "stage": "plan", "executionSettings": {"skill": "audit"}}
+        made = await client.post("/api/issues", json=ask)
+        require(made.status_code == 201, f"the forced audit was not filed: {made.text}")
+        stored = []
+        for settings in (None, {"maxBlocks": 3}):
+            edited = await client.patch("/api/issues/LAT-1", json={"executionSettings": settings})
+            stored.append((edited.status_code, edited.json()["issue"].get("executionSettings")))
+        require(stored == [(200, {"skill": "audit"}), (200, {"maxBlocks": 3, "skill": "audit"})],
+                f"a PATCH of the sizing dropped the forced skill: {stored}")
 
 
 def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
@@ -525,8 +544,19 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     require(owner.ticks(1) == ["advance LAT-1 plan"], "the owner's split-shaped ask was not planned")
     skills = [json.loads(text)["scope"].get("skill") for (text,) in query(owner, "SELECT description FROM issues WHERE number > 1")]
     require(skills == ["build"] * 2, f"an owner's ask chose its children's skill by pasting a published description: {skills}")
+    patched = Root(world, "forced-patched", None)
+    asyncio.run(_check_forced_patch(patched))
+    cited = {"verdict": "answered", "findings": [],
+             "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
+    scripted(world, {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited})
+    answered = patched.worker()
+    require_exit(answered, 0, "forced-patched")
+    require(answered.stdout == "advance LAT-1 plan\ndone LAT-1 answer\nidle\n"
+            and query(patched, "SELECT stage, next_stage FROM claims ORDER BY claimed_at, rowid") == [("plan", "answer"), ("answer", None)],
+            f"the forced audit whose sizing was edited did not go straight to answer: {answered.stdout!r}")
     print("PASS Pillar 3: 5-block multi-wave plan, issue executionSettings CRUD, policy inheritance, and recursive depth=2 sub-planning verified; "
-          "a forced skill is taken only at creation at stage plan, never by a project, and a row holding only it keeps the project's sizing; "
+          "a forced skill is taken only at creation at stage plan, never by a project, survives a PATCH of the sizing, and a row holding "
+          "only it keeps the project's or its parent's sizing; "
           "the root's picked skill reaches every published and split child, and an owner's split-shaped ask naming debug gets build")
 
 

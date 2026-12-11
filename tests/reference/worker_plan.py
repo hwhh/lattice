@@ -1221,17 +1221,18 @@ def prove_budget(scratch):
     require(root.ticks(1) == ["advance LAT-1 plan"], f"a plan with oversized findings did not publish: {root.claims()}")
     stored = stored_plan(root)
     require(stored["proseCut"] is True and candidate["prose"].startswith(stored["prose"]) and stored["prose"]
-            and result_size(stored) <= MAX_RESULT_BYTES, "the prose was not cut beside the dropped findings")
+            and result_size(stored) <= MAX_RESULT_BYTES and (stored["skill"], stored["skillForced"]) == ("build", False),
+            "the prose was not cut beside the dropped findings, or the route's skill was dropped before them")
     require([(one["round"], one["verdict"], one["mustFix"], one["findings"], one["repaired"]) for one in stored["rounds"]]
             == [(1, "fix", 1, [], []), (2, "pass", 0, [], ["page"])], f"the rounds are {stored['rounds']}")
     root.require_clean("budget-drop")
 
-    # A plan whose own result fills the cap publishes as it was: nothing of the display record fits.
+    # A plan whose own result fills the cap publishes as it was: nothing of the display record, the route's skill included, fits.
     world, root = world_and_root(scratch, "budget-full")
     head, _ = goal_history(world)
     nominate(root, GOAL)
     exact = {**defect(), "prose": "# Plan"}
-    record = {"projectGoal": {"path": GOAL, "commit": head, "available": True}, "skill": "build", "skillForced": False}
+    record = {"projectGoal": {"path": GOAL, "commit": head, "available": True}}
     exact["plan"]["challenges_checked"] = "g" * (MAX_RESULT_BYTES - result_size({**exact["plan"], **record, "challenges_checked": ""}))
     require(result_size({**exact["plan"], **record}) == MAX_RESULT_BYTES, "the base result is not exactly at the cap")
     scripted(world, scope(), planning(exact), planning(review("pass")))

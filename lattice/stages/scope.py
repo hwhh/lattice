@@ -22,7 +22,7 @@ from .plan import Parent, PlanStage, resumable, split_parent
 from .publication import published
 from .readonly import ReadOnlyBase, ReadOnlySession
 from .resume import Kept
-from .results import displayed, owner_park, summarized
+from .results import displayed, owner_park, routed, summarized
 
 RESUME_HEADROOM = 16_384  # the owner's answers are stored beside the kept candidate
 
@@ -41,15 +41,11 @@ def _fitting(kind: str, skill: str) -> str:
     return skill if skill and (skill in READ_ONLY) == reads else ("answer" if reads else "build")
 
 
-def _routing(skill: str, forced: bool) -> dict:
-    """What the plan run records of the route's skill, for the trace and the answer worker."""
-    return {"skill": skill, "skillForced": forced}
-
-
-def _carried_skill(issue: Issue) -> str:
-    """The skill a split chunk's description carries; an owner's ask cannot choose one by pasting a published description."""
+def _carried(issue: Issue) -> str:
+    """The skill a Lattice-published child's description carries, else ""; an owner's ask cannot choose one by pasting a published
+    description."""
     scope = carried_scope(issue.description) if mixed.filed_by_lattice(issue) else None
-    return _fitting("change", scope.skill if scope else "")
+    return scope.skill if scope else ""
 
 
 def _forced_answer(issue: Issue, skill: str) -> Outcome:
@@ -58,7 +54,7 @@ def _forced_answer(issue: Issue, skill: str) -> Outcome:
     if not issue.description.strip() or len(issue.description) > MAX_QUESTION:
         return owner_park("needs-input", f"This ask is set to the {skill} skill, which answers the question in its text, and its text is "
                                          f"empty or over {MAX_QUESTION} characters. Edit the text to hold the question, then answer here.")
-    return Advance("answer", f"skill:{skill}", _routing(skill, True))
+    return Advance("answer", f"skill:{skill}", routed({}, skill, True))
 
 
 class ScopeStage:
@@ -84,9 +80,9 @@ class ScopeStage:
                 policy=attempt.scope_policy, parent=parent,
             )
             record = {key: value for key, value in base.with_record(planned.plan).items() if key != "resumed"}  # only the controller says
-            record |= _routing(skill, forced)
             if planned.resumed:
                 record["resumed"] = planned.resumed
+            record = routed(record, skill, forced)
             result = displayed(summarized(record, planned.summary), planned.prose, planned.rounds)
             if planned.citation_history and "rounds" not in result:
                 result = displayed(record, planned.prose, planned.rounds)
@@ -124,7 +120,7 @@ class ScopeStage:
             return _forced_answer(issue, forced)
         base = await asyncio.to_thread(self._session.capture_base)
         if (parent := split_parent(issue.description)) is not None:
-            return await self._planned(attempt, base, forced or _carried_skill(issue), bool(forced),
+            return await self._planned(attempt, base, forced or _fitting("change", _carried(issue)), bool(forced),
                                        replace(parent, redirected=redirected(attempt.runs)))
         if isinstance(kept := resumable(attempt, base, issue.description, attempt.scope_policy, None), Kept):
             # scope chose to plan before the park; a fresh scope session must not overrule it
@@ -144,29 +140,31 @@ class ScopeStage:
         if forced and scope.kind in ("question", "mixed"):
             return owner_park("needs-input", f"This ask is set to the {forced} skill, which changes code, but it reads as a question. "
                                              "Answer here with the change to make, or file it again without the skill.")
-        scope = replace(scope, skill=forced or _fitting(scope.kind, scope.skill))
-        carried = base.with_record({"scope": scope.as_wire(), "head": head, **_routing(scope.skill, bool(forced))})
+        scope = replace(scope, skill=forced or _fitting(scope.kind, _carried(issue) or scope.skill))  # a published child keeps its skill
+        carried = base.with_record({"scope": scope.as_wire(), "head": head})
         if scope.kind == "question" and (scope.done_when or scope.plan):
             return Retry("a question has no done_when and no plan: scope a change with kind change")
         if scope.kind == "question" and len(issue.description) > MAX_QUESTION:
             return owner_park("needs-input", f"This reads as a question and is over {MAX_QUESTION} characters, too long to answer. File it again shorter "
                                              "with the question command, or answer here that it is a change to make.")
         if scope.kind == "question":
-            return Advance("answer", f"scoped@{head}", summarized(carried, said))
+            return Advance("answer", f"scoped@{head}", summarized(routed(carried, scope.skill, bool(forced)), said))
         if scope.kind == "mixed":
-            return mixed.scoped(scope, issue, carried, head, said)
+            return mixed.scoped(scope, issue, carried, head, said, bool(forced))
         if scope.kind != "change":
             return Retry("scope did not say whether the ask is a question or a change")
-        return await self._change(attempt, base, scope, carried, head, said)
+        return await self._change(attempt, base, scope, carried, head, said, bool(forced))
 
-    async def _change(self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, carried: dict, head: str, said: str | None) -> Outcome:
+    async def _change(
+        self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, carried: dict, head: str, said: str | None, forced: bool,
+    ) -> Outcome:
         if not base.can_deliver:  # before the done_when check: an empty done_when or a question must not slip past it
             return _undeliverable(base)
         if not scope.done_when and (scope.question or not scope.plan):
             return owner_park("needs-input", scope.question) if scope.question else Retry("scope has no done_when")
         if scope.plan or not base.solo:  # a project of several members plans every change: only a plan names the member
-            return await self._planned(attempt, base, scope.skill, carried["skillForced"])
-        return Advance("build", f"scoped@{head}", summarized(carried, said))
+            return await self._planned(attempt, base, scope.skill, forced)
+        return Advance("build", f"scoped@{head}", summarized(routed(carried, scope.skill, forced), said))
 
     async def cleanup(self, state: Path, request_id: str) -> None:
         await self._session.cleanup(state, request_id)
