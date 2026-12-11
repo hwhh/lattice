@@ -386,16 +386,21 @@ def decided_state(world, number):
     return json.loads(asked["state"])
 
 
+EXCLUDED = ["Editing .github/workflows files", "Editing anything under services/api, including its tests and its generated clients"]
+BOUNDARY = "Only change the web client. Do not edit the API. " * 40
+
+
 def prove_state_keeps_exclusions(scratch):
-    """A long non-ASCII done_when is cut to fit; the decider's state stays valid JSON and keeps the full exclusions."""
+    """Long non-ASCII done_when items are cut to fit; the decider's state stays valid JSON and keeps the full exclusions and boundary."""
     asked = asking_about("Touch the CI workflow too?", ["touch it", "leave it"])
     world, root = case(scratch, "state-cut", [{"commands": [], "output": asked}, deciding("leave it", 0.5)],
-                       scoped={**SCOPE, "done_when": ["é" * 6000], "out_of_scope": ["Editing .github/workflows files"]})
+                       scoped={**SCOPE, "done_when": ["é" * 500] * 4, "scope": BOUNDARY, "out_of_scope": EXCLUDED})
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], f"state-cut: claims {root.claims()}")
     state = decided_state(world, 2)
-    require(state["out_of_scope"] == ["Editing .github/workflows files"] and state["recommendation"] == "A", f"state-cut: the decider's state is {state}")
+    require(state["out_of_scope"] == EXCLUDED and state["recommendation"] == "A", f"state-cut: the decider's state is {state}")
+    require(state["scope"] == BOUNDARY and "redirect" not in state, f"state-cut: the decider's state is {state}")
     root.require_clean("state-cut")
-    print("PASS a long non-ASCII done_when is cut before the decider's state is serialised: valid JSON holding the full exclusions")
+    print("PASS long non-ASCII done_when items are cut before the decider's state is serialised: valid JSON holding the full exclusions")
 
 
 def prove_redirect_reopens_the_ask(scratch):
@@ -412,6 +417,7 @@ def prove_redirect_reopens_the_ask(scratch):
     require_exit(root.run("redirect", lat, "Use A, whatever the plan said."), 0, "redirect")
     require(root.ticks(2) == [f"advance {lat} plan", f"park {lat} build"], f"redirected: claims {root.claims()}")
     require(len((root.state / "team.jsonl").read_text().splitlines()) == 2, "redirected: the question under the new direction was not decided")
+    require(decided_state(world, 2).get("redirect") == "Use A, whatever the plan said.", "redirected: the decider was not shown the owner's redirect")
     root.require_clean("redirected")
     print("PASS a redirect ends the ladder's window: the first build question under the owner's new direction is decided, not closed")
 
