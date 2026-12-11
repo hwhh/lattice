@@ -7,6 +7,7 @@ bare or names another head, is retried and never reaches merge; a PR merged befo
 and the second rework for the same criteria closes the ask at build with no further session."""
 
 from contextlib import closing
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -27,8 +28,11 @@ from worker_scope import SCOPE, query
 
 from lattice.cli import worker as cli_worker
 from lattice.stages.handoff import with_refusal
+from lattice.state.database import open_db
 from lattice.state.park import PREVERIFY_CI
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
+from lattice.state.trace import get_trace
+from lattice.state.workflow import Context
 from lattice.worker.ladder import criteria_signature
 from lattice.worker.skills import SKILLS
 
@@ -225,6 +229,14 @@ def settled_retries(root):
     """The (end reason, result) of each retried claim, oldest first."""
     rows = query(root, "SELECT end_reason, result FROM claims WHERE state = 'released' AND kind = 'retry' ORDER BY claimed_at, rowid")
     return [(reason, json.loads(result) if result else None) for reason, result in rows]
+
+
+def closing_view(root):
+    """The trace of a closed ask: its closing run's view and its story events, as the owner's pages read them."""
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        trace = get_trace(Context(db, lambda: datetime.now(UTC), "owner"), root.identifier)
+    run = next(run for run in trace["runs"] if run["id"] == trace["latestRunId"])  # a closed ask's last run is its closing one
+    return run["view"], trace["story"]
 
 
 def require_dropped(record, claims, case):

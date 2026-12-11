@@ -19,7 +19,7 @@ from http_oracle import require
 from support.project_http import install_wheel
 from support.worker_world import require_exit
 from worker_scope import SCOPE
-from worker_verify import HONEST, REWORK, TWO, built, case, printed
+from worker_verify import HONEST, REWORK, TWO, built, case, closing_view, printed
 
 from lattice.cli import worker as cli_worker
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
@@ -88,6 +88,8 @@ def prove_closed(scratch):
     require(trace["neededOwner"] == 0 and not any(row["class"] == "parked" for row in trace["waits"])
             and not any(row["kind"] == "asked" for row in trace["story"]) and trace["waitingOnOwnerMs"] == 0
             and len(closed) == 1 and closed[0]["why"] == body and closed[0]["stage"] == "build", f"capped: the trace {trace['story']} needed the owner {trace['neededOwner']}")
+    view, _ = closing_view(root)
+    require(view == {"class": "closed", "label": "Closed as failed", "action": None}, f"capped: the closing run reads {view}")
     require(all(row["of"] == 0 for row in read(root, get_insights, "24h")["oracle"]), "capped: the closure counted as a question park")
     require(root.identifier not in root.run("list", "--parked").stdout and root.identifier not in root.run("decisions").stdout,
             "capped: a closed ask is on the desk")

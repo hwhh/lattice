@@ -133,7 +133,7 @@ def park_remedy(code: str | None, record: dict | None) -> tuple[str | None, str,
     """Return the cause label, owner action, and first relevant unanswered question."""
     kind = park_kind(code)
     label = kind.label or None
-    if record is not None and "answers" not in record:
+    if record is not None and "answers" not in record and code != CLOSED:  # a closure's question is its reply, not one to answer
         questions = record["questions"]
         question = next((item for item in questions if item["blocking"]), questions[0])
         return label, ANSWER, question["q"]

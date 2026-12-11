@@ -216,6 +216,8 @@ def source_story(issue, part, children, runs, cut, now) -> list[dict]:
             attempt = None
             why = _sentence(result["reason"]) if isinstance(result.get("reason"), str) else None
             events.append(base | {"kind": "replanned", "why": why})
+        elif run["code"] == CLOSED:
+            events.append(_park_event(run, part, at))
         elif stage == "verify" and live and (state in ("active", "completed") or run["kind"] == "owner"):
             outcome = {"active": "open", "completed": "passed"}.get(state, "failed")
             asked = _object(_first(_object(_record(run)).get("questions"))).get("q")

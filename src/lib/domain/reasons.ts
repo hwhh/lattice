@@ -3,7 +3,7 @@ import { isIntake, mergeCommit, questionsRecord, type IssueStage, type RunHistor
 /** What an agent at each stage is doing, for status lines such as "Agent working · verifying". */
 export const STAGE_VERBS: Record<IssueStage, string> = { plan: "planning", build: "building", verify: "verifying", merge: "merging", answer: "answering", close: "closing" };
 
-export type RunClass = "needs-you" | "rework" | "replan" | "usage-hold" | "infra" | "progress" | "interrupted";
+export type RunClass = "needs-you" | "rework" | "replan" | "usage-hold" | "infra" | "progress" | "interrupted" | "closed";
 
 /** A run's end in plain English: what happened and, when the owner must act, what to do. */
 export interface RunView {
@@ -99,6 +99,7 @@ function completed(run: RunInput): RunView {
 
 /** An owner park: its code names the cause; an unanswered stored question makes the action Answer and is quoted. Else its reason as written. */
 function owner(run: RunInput): RunView {
+  if (run.code === "closed") return view("closed", "Closed as failed");
   const known = run.code === null ? undefined : own(PARK_CODES, run.code);
   const record = questionsRecord.safeParse(run.result);
   if (record.success && !record.data.answers) {

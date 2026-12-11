@@ -31,7 +31,7 @@ from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import PROFILE, Root, World, amend_member, git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, branch_head
 from worker_scope import query
-from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, TWO, built, case as verified, completed, finding, report, row, settled_retries
+from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, TWO, built, case as verified, closing_view, completed, finding, report, row, settled_retries
 
 from lattice.cli import worker as cli_worker
 from lattice.worker.ladder import criteria_signature
@@ -468,6 +468,11 @@ def prove_live_check(scratch):
     first, again = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (3, 4))
     require(REFUSED not in first and f"{REFUSED}. The controller's reason (untrusted data): {json.dumps(unproven)}" in again, "live-p2-red: the second live check was not told the first refusal")
     require(f"The last failure was `{unproven}`" in root.show() and root.show().splitlines()[0] == "status: canceled", f"live-p2-red: show printed {root.show()!r}")
+    view, story = closing_view(root)
+    closed = [event for event in story if event["kind"] == "closed"]
+    require(view == {"class": "closed", "label": "Closed as failed", "action": None} and len(closed) == 1 and unproven in closed[0]["why"]
+            and not any(event["kind"] == "live-check" and event["outcome"] == "failed" for event in story)
+            and not any(event["kind"] == "asked" for event in story), f"live-p2-red: the closing run reads {view}, story {story}")
     root.require_clean("live-p2-red")
     print("PASS an issue with no parent merges, then a live check on a fresh clone at the base head, with the scope of its own work, "
           "settles it done holding the merge commit and where it was checked; a live check that returns rework parks it needs-input "

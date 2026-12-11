@@ -12,7 +12,7 @@ from unicodedata import iter_graphemes
 from lattice.domain.merged import is_merge
 
 from .dispatcher import dispatcher_report, report_is_live
-from .park import _TRIM, park_remedy, parse_park_record
+from .park import _TRIM, CLOSED, park_remedy, parse_park_record
 from .projects import get_project
 from .queue import _rank
 from .result_json import MAX_RESULT_BYTES
@@ -32,6 +32,8 @@ def _clean(text: str, limit: int = 120) -> str:
 
 
 def _park_reason(run) -> dict:
+    if run["code"] == CLOSED:  # a closure is an outcome with a reply, never a question to answer
+        return {"class": "closed", "label": "Closed as failed", "action": None}
     label, action, question = park_remedy(run["code"], parse_park_record(run["result"]))
     if label is None:
         label = _clean(run["end_reason"] or "") or "parked"
