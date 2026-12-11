@@ -125,16 +125,28 @@ def run(args: argparse.Namespace) -> None:
         install(root, args.repo)
 
 
-def kick(root: Path) -> None:
-    """After a resume, start the worker the service left down. A root with no installed plist never reaches launchd."""
+def _kickstart(root: Path, *flags: str) -> str | None:
+    """Kickstart the root's loaded service; its error text, or None when it started or none is loaded. A root with no installed
+    plist never reaches launchd."""
     if sys.platform != "darwin" or not plist_path(root).exists():
-        return
+        return None
     label = label_for(root)
     if not _loaded(label):
-        return
-    result = _launchctl("kickstart", f"{_domain()}/{label}")
-    if result.returncode:
-        raise Refused(f"service: the pause is cleared but the service did not start: {result.stderr.strip()}")
+        return None
+    result = _launchctl("kickstart", *flags, f"{_domain()}/{label}")
+    return result.stderr.strip() if result.returncode else None
+
+
+def kick(root: Path) -> None:
+    """After a resume, start the worker the service left down."""
+    if (error := _kickstart(root)) is not None:
+        raise Refused(f"service: the pause is cleared but the service did not start: {error}")
+
+
+def restart(root: Path) -> None:
+    """Restart the running worker so it loads `repos/` again; its leased runs resume as after any crash."""
+    if (error := _kickstart(root, "-k")) is not None:
+        raise Refused(f"service: the worker did not restart: {error}")
 
 
 def unserved_notice(root: Path, name: str) -> str | None:

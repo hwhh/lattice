@@ -44,9 +44,10 @@ from .issue_path import (
 )
 from .issue_runs import create_issue_runs_router
 from .paths import (
-    ISSUE_LIST_PATH, PROJECT_LIST_PATH, PROJECT_PATH, _raw_path, is_issue_list_path, is_project_list_path,
+    ISSUE_LIST_PATH, PROJECT_FOLDER_PATH, PROJECT_LIST_PATH, PROJECT_PATH, _raw_path, is_issue_list_path, is_project_list_path,
     is_project_reference,
 )
+from .folders import add_folder, folder_input
 from .project_inputs import project_create, project_update
 from .ui import create_ui_router
 from .work import create_work_router
@@ -69,6 +70,7 @@ def create_app(
     ui_dir: Path | None = None,
     host_config: Path | None = None,
     app_return: str | None = None,
+    repos_dir: Path | None = None,
 ) -> FastAPI:
     """Each authorized request owns and closes the connection returned by open_issue_db."""
     app = FastAPI(openapi_url=None, redirect_slashes=False)
@@ -231,6 +233,15 @@ def create_app(
         await run_in_threadpool(owner, request)
         fields = project_create(await read_json(request))
         return await run_in_threadpool(mutate, request, lambda ctx: {"project": create_project(ctx, fields)}, status=201)
+
+    @app.post(PROJECT_FOLDER_PATH)
+    async def project_folder_post(request: Request) -> Response:
+        if _raw_path(request, required=True) != PROJECT_FOLDER_PATH.encode():
+            return _route_not_found()
+        require_origin(request)
+        await run_in_threadpool(owner, request)
+        fields = folder_input(await read_json(request))
+        return await run_in_threadpool(mutate, request, lambda ctx: add_folder(ctx, repos_dir, repos, fields), status=201)
 
     @app.patch(PROJECT_PATH + "{ref:path}")
     async def project_patch(request: Request, ref: str) -> Response:

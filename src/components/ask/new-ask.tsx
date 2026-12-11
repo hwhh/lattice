@@ -1,11 +1,12 @@
 "use client";
 
-import { ArrowUp, ChevronDown, FolderClosed, Paperclip, X } from "lucide-react";
+import { ArrowUp, ChevronDown, FolderClosed, FolderPlus, Paperclip, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
+import { AddFolderDialog } from "@/components/ask/add-folder-dialog";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import { MAX_ATTACHMENTS } from "@/contract/attachments";
 import { inlineError, useAsk, useHydrated, useProjects } from "@/lib/api";
@@ -61,6 +62,7 @@ function Composer({ from, projectKey }: { from: string | null; projectKey?: stri
   const last = useStored(LAST_PROJECT);
   const [text, setText] = useState(from ? `Follow-up to ${from}\n\n` : "");
   const [chosen, setChosen] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const [size, setSize] = useState<(typeof SIZES)[number] | null>(null);
   const [pictures, setPictures] = useState<{ key: string; file: File }[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -190,6 +192,11 @@ function Composer({ from, projectKey }: { from: string | null; projectKey?: stri
                       </DropdownMenuGroup>
                     ))}
                   </DropdownMenuRadioGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => setAdding(true)}>
+                    <FolderPlus aria-hidden />
+                    Add folder…
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
               <input ref={fileInput} type="file" multiple hidden accept={PICTURE_ACCEPT}
@@ -216,6 +223,7 @@ function Composer({ from, projectKey }: { from: string | null; projectKey?: stri
             </div>
             {failure && <p role="alert" className="px-2 text-sm [overflow-wrap:anywhere] text-destructive">{failure}</p>}
           </form>
+          <AddFolderDialog open={adding} onOpenChange={setAdding} onAdded={(added) => setChosen(added.id)} />
           </>
         )}
         {hydrated && !projects.data && inlineError(projects.error) && (

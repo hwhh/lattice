@@ -202,6 +202,15 @@ export const useCreateProject = () =>
     request<{ project: Project }>("/projects", { method: "POST", body: input }).then((r) => r.project),
   );
 
+/** Adds a local folder as a project; the server writes its profile file and restarts the worker to serve it. */
+export const useAddFolder = () =>
+  useApiMutation(
+    (input: { path: string; name: string; key: string }) =>
+      request<{ project: Project }>("/projects/folders", { method: "POST", body: input }).then((r) => r.project),
+    undefined,
+    true,
+  );
+
 /** The project's fields the owner may change; its key never does. */
 type ProjectEdit = { key: string; name: string; description: string; color: string; executionSettings?: ExecutionSettings | null };
 

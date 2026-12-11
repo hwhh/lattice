@@ -1,0 +1,89 @@
+"""Add a local folder as a project: a profile file in the root's `repos/`, checked by the worker's own loader before a row is made."""
+
+from collections.abc import MutableMapping
+import json
+import os
+from pathlib import Path
+import re
+from uuid import uuid4
+
+from ..cli import service
+from ..cli.host import Refused
+from ..state.errors import DomainError, conflict, invalid_request
+from ..state.projects import create_project
+from ..state.workflow import Context
+from ..worker.profile import NAME, ProfileError
+from ..worker.project import project_named
+from .project_inputs import project_create
+
+_MAX_PATH = 4096
+
+
+def folder_input(value: object) -> dict[str, str]:
+    """`{path, name, key}`: an absolute path, and the project's name and key under the project rules."""
+    if not isinstance(value, dict) or value.keys() != {"path", "name", "key"}:
+        raise invalid_request("Expected exactly path, name and key")
+    path = value["path"]
+    if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path or len(path) > _MAX_PATH:
+        raise invalid_request("Folder path must be an absolute path")
+    project = project_create({"name": value["name"], "key": value["key"]})
+    return {"path": os.path.normpath(path), "name": project["name"], "key": project["key"]}
+
+
+def _stem(name: str) -> str:
+    stem = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:32].rstrip("-")
+    if not NAME.fullmatch(stem):
+        raise invalid_request("Name must start with a letter, to name the project's file")
+    return stem
+
+
+def _outside(root: Path, path: str) -> None:
+    folder, held = Path(path).resolve(), root.resolve()
+    if folder == held or folder.is_relative_to(held) or held.is_relative_to(folder):
+        raise invalid_request("Folder must not be inside the Lattice root or hold it")
+
+
+def _write(repos_dir: Path, stem: str, profile: dict) -> Path:
+    """Complete before it has its name, and never over a file already there."""
+    target, temp = repos_dir / f"{stem}.json", repos_dir / f".{stem}.{uuid4().hex}.tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w") as file:
+            json.dump(profile, file)
+        try:
+            os.link(temp, target)
+        except FileExistsError:
+            raise conflict("profile_exists", f"A project file named {stem} already exists") from None
+    finally:
+        temp.unlink()
+    return target
+
+
+def add_folder(
+    ctx: Context, repos_dir: Path | None, repos: MutableMapping[str, str], fields: dict[str, str],
+) -> dict:
+    """The profile, the project row and the API's repo map, all or none; then the running worker is restarted to serve it."""
+    if repos_dir is None or repos_dir.name != "repos":
+        raise conflict("no_repos_dir", "Adding a folder needs the API started with --repos-dir <root>/repos")
+    root, key = repos_dir.parent, fields["key"].upper()
+    stem = _stem(fields["name"])
+    _outside(root, fields["path"])
+    if key in repos:
+        raise conflict("key_taken", f"Project key {key} is already in use")
+    profile = {"project": fields["key"], "branchPrefix": "lattice", "paths": [fields["path"]], "name": fields["name"]}
+    target = _write(repos_dir, stem, profile)
+    try:
+        try:
+            project_named(stem, repos_dir)
+        except ProfileError as error:
+            raise DomainError(422, "invalid_folder", str(error)) from None
+        project = create_project(ctx, {"name": fields["name"], "key": fields["key"]})
+    except DomainError:
+        target.unlink()
+        raise
+    repos[key] = stem
+    try:
+        service.restart(root)
+    except Refused as error:
+        return {"project": project, "notice": str(error)}
+    return {"project": project}

@@ -12,14 +12,16 @@ import shutil
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
-from time import sleep
+from time import sleep, time
 from pathlib import Path
 
 from http_oracle import require
 from lattice.eval.any_repo import measure
 from lattice.eval.evidence import TIME_FORMAT
 from lattice.worker.project import project_named
-from support.api_server import api_start, available_port, get, serve
+from lattice.auth.store import AuthStore
+from lattice.cli import service
+from support.api_server import api_start, available_port, get, request, serve
 from support.worker_world import PROFILE, Root, World, git, project_file, require_exit
 
 
@@ -586,6 +588,92 @@ def prove_catalog(world):
           "of github, baseBranch or local is refused naming the field; onboard --member reads that member; a local member beside others cannot deliver")
 
 
+FAKE_LAUNCHCTL = """
+import sys
+from lattice.cli import service
+from lattice.api import __main__ as api
+
+service.LAUNCHCTL = sys.argv.pop(1)
+api.main()
+"""
+
+
+def fake_service(world, root):
+    """A launchctl that logs its arguments and succeeds, and the plist that makes the root's service installed for an API whose HOME is the scratch folder."""
+    fake, log = world.scratch / "fake-launchctl", world.scratch / "launchctl.log"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexit 0\n')
+    fake.chmod(0o700)
+    plist = world.scratch / "Library/LaunchAgents" / f"{service.label_for(root.path)}.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(b"")
+    return fake, log
+
+
+def prove_add_folder(world):
+    """The API adds a local folder as a project: a profile file the loader accepts, a row, and the repo map, so the list groups it at once;
+    a folder that is no work tree leaves nothing behind; the owner on the same origin alone may, and a bad path, key or folder is refused."""
+    root = Root(world, "add-folder", kind=None)
+    folder = world.scratch / "folder-add" / "notes"
+    git(world.home, world.scratch, "clone", str(world.origin), str(folder))
+    git(world.home, folder, "config", "remote.origin.url", "https://github.com/example-owner/notes.git")
+    bare = world.scratch / "folder-bare"
+    bare.mkdir()
+    fake, log = fake_service(world, root)
+    port = available_port()
+    command, env, owner, session = api_start(root, world.scratch, port)
+    command = [command[0], "-I", "-B", "-c", FAKE_LAUNCHCTL, str(fake), *command[5:]]
+    store = AuthStore(world.scratch / f"auth-{port}" / "auth.sqlite")
+    require(store.admit_member(session, "202", clock=time) is not None, "admit a member")
+    cookie = next(iter(owner["cookies"]))
+    member = {**owner, "cookies": {cookie: store.create_session(202, now=int(time()), ttl=900)}}
+    origin = "https://" + owner["host"]
+
+    def post(body, expected, who=owner, *, origin=origin):
+        _, raw = request(port, "POST", "/api/projects/folders", expected, host=who["host"], cookies=who["cookies"], origin=origin, body=body)
+        return json.loads(raw)
+
+    def profiles():
+        return sorted(path.name for path in (root.path / "repos").iterdir())
+
+    good = {"path": str(folder), "name": "My Notes", "key": "NOTE"}
+    with serve(command, world.scratch, env, port, [session]):
+        before = profiles()
+        # Bad input: signed out, a member, another origin, a relative path, a key in use, and a folder in or around the root.
+        request(port, "POST", "/api/projects/folders", 401, host=owner["host"], origin=origin, body=good)
+        post(good, 403, member)
+        post(good, 403, origin="https://elsewhere.test")
+        post({**good, "path": "notes"}, 400)
+        post({**good, "key": "LAT"}, 409)
+        post({**good, "path": str(root.path / "repos")}, 400)
+        post({**good, "path": str(root.path.parent)}, 400)
+        require(profiles() == before and keys(root) == ["LAT"], f"a refused request left {profiles()} {keys(root)}")
+        # A folder with no work tree: refused with the loader's words, nothing left.
+        refused = post({**good, "path": str(bare)}, 422)["error"]["message"]
+        require("no work tree" in refused and str(bare) in refused, f"the refusal was {refused!r}")
+        require(profiles() == before and keys(root) == ["LAT"], f"a folder with no work tree left {profiles()} {keys(root)}")
+        require(not log.exists(), "the worker was restarted for a refused folder")
+        # A work tree: the profile, the row, the grouping and the restart.
+        created = post(good, 201)["project"]
+        require(created["key"] == "NOTE" and created["name"] == "My Notes", f"created {created}")
+        file = root.path / "repos/my-notes.json"
+        require(file.stat().st_mode & 0o777 == 0o600, "the profile is not 0600")
+        shape = {"project": "NOTE", "branchPrefix": "lattice", "paths": [str(folder)], "name": "My Notes"}
+        require(json.loads(file.read_text()) == shape, f"the profile is {file.read_text()!r}")
+        require(project_named("my-notes", root.path / "repos").title == "My Notes", "the loader does not read the profile")
+        projects = {project["key"]: project["repo"] for project in get(port, owner, "/api/projects")["projects"]}
+        require(projects == {"LAT": "lattice", "NOTE": "my-notes"}, f"the API named the projects {projects}")
+        require(profiles() == sorted([*before, "my-notes.json"]), f"the repos folder holds {profiles()}")
+        if sys.platform == "darwin":
+            require(log.read_text().splitlines()[-1].startswith("kickstart -k gui/"), f"launchctl was called {log.read_text()!r}")
+        # The same key, and the same name under another key, are refused and the first project stands.
+        post(good, 409)
+        post({**good, "key": "NOTE2"}, 409)
+        require(profiles() == sorted([*before, "my-notes.json"]) and keys(root) == ["LAT", "NOTE"], "a refusal changed the projects")
+    print("PASS the API adds a folder as a project: 0600 profile the loader reads, a row, grouped under its file's name at once, the worker "
+          "restarted; a folder with no work tree is refused with the loader's words and leaves nothing; a member, another origin, a relative path, "
+          "a used key or name and a path in or around the root are refused")
+
+
 def main():
     with TemporaryDirectory() as raw:
         world = World(Path(raw).resolve())
@@ -603,6 +691,7 @@ def main():
         prove_taken_member_left_one(world)
         prove_catalog(world)
         prove_reviewer_optional(world)
+        prove_add_folder(world)
 
 
 if __name__ == "__main__":
