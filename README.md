@@ -70,7 +70,7 @@ require a browser session.
 
 ## The UI
 
-**New ask** (`/`, and `/projects/<KEY>` for one project) is one composer with a project chip and pictures; `?from=<ref>` (a follow-up) prefills it. The sidebar has a project
+**New ask** (`/`, and `/projects/<KEY>` for one project) is one composer with a project chip and pictures; `?from=<ref>` (a follow-up) prefills it. Lattice picks each ask's skill, or type `/` at the start of the text to force one: Plan & build (`build`), Debug (`debug`), Answer (`answer`), Audit (`audit`, a cited read-only review), Refactor (`refactor`) or Tests (`tests`). Arrow keys move, Enter, Tab or a click picks, and Escape closes; the pick shows as a removable pill and is sent as the issue's `executionSettings.skill`. An unmatched `/word` stays text. The ask page says which skill runs and whether you chose it or Lattice picked it. The sidebar has a project
 switcher and lists asks as Needs you, Running and Done, and opens Settings as a sheet.
 
 Every ask has one page (`/issues/<ref>`): its title, one status line, the owner's words ("You asked"), any card waiting for you,

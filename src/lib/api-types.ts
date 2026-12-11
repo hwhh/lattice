@@ -4,7 +4,7 @@
  */
 import type { IssueStage, ReleaseQuestion, RunHistoryEntry, Stage } from "@/contract/dispatch";
 import type { PHASES } from "@/contract/telemetry";
-import type { Dependency, Issue, IssueView, Priority, Project, Status } from "@/lib/domain/model";
+import type { Dependency, Issue, IssueView, Priority, Project, SkillName, Status } from "@/lib/domain/model";
 import type { PlanSummary } from "@/lib/domain/planner-output";
 import type { NextStep, RunClass, RunView } from "@/lib/domain/reasons";
 import type { StoryEvent } from "@/lib/domain/story";
@@ -328,6 +328,8 @@ export interface Trace {
   /** Dependencies among the descendants, as among `children`: `issue` waits on `dependsOn`. A cycle between children is not an edge, it is `linked`. */
   edges: { issue: string; dependsOn: string }[];
   timeline?: PlanTimeline | null;
+  /** The skill the issue runs, as its route recorded it: `forced` when the owner chose it. Null before routing or for an old record. */
+  skill: { name: SkillName; forced: boolean } | null;
   /** One event per state change in the tree, oldest first. */
   story: StoryEvent[];
   /** The newest thing an agent said about the ask, by when its run finished. */

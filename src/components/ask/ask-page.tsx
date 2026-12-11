@@ -13,7 +13,7 @@ import { WorkPanel } from "@/components/ask/work-panel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError, useIssue, useTrace, type Trace } from "@/lib/api";
-import { STATUS_LABELS } from "@/lib/domain/model";
+import { SKILLS, STATUS_LABELS } from "@/lib/domain/model";
 import { cn } from "@/lib/utils";
 import { projectHref } from "@/components/workspace/sidebar-asks";
 import { forget } from "@/components/workspace/sidebar-lists";
@@ -98,6 +98,9 @@ function Page({ trace, stale }: { trace: Trace; stale: boolean }) {
         {!panel && <Button variant="outline" className="self-end" onClick={() => setPanel(true)}>Show the work</Button>}
         {stale && <p role="status" className="text-sm text-muted-foreground">Showing the last seen state. The request could not refresh.</p>}
         <h1 className="text-[26px] leading-[1.15] font-semibold tracking-[-0.025em] [overflow-wrap:anywhere] sm:text-[32px]">{issue.title}</h1>
+        {trace.skill && <p className="-mt-4 text-sm text-muted-foreground">
+          {SKILLS[trace.skill.name]} · {trace.skill.forced ? "chosen by you" : "picked by Lattice"}
+        </p>}
         <NowCard trace={trace} stale={stale} />
         <Tabs trace={trace} />
       </div>

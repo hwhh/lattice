@@ -15,6 +15,10 @@ export const STATUS_LABELS: Record<Status, string> = {
   canceled: "Canceled",
 };
 
+/** The skills an ask routes by (lattice/worker/skills.py), with the name the owner sees. */
+export const SKILLS = { build: "Plan & build", debug: "Debug", answer: "Answer", audit: "Audit", refactor: "Refactor", tests: "Tests" } as const;
+export type SkillName = keyof typeof SKILLS;
+
 // Linear's convention: 0 = no priority, 1 = urgent … 4 = low.
 export const PRIORITIES = [0, 1, 2, 3, 4] as const;
 export type Priority = (typeof PRIORITIES)[number];
