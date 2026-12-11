@@ -10,6 +10,7 @@ import { inlineError, useAsk, useRuns, useTrace, type Trace } from "@/lib/api";
 import { STATUS_LABELS } from "@/lib/domain/model";
 import { entersSubmit } from "@/lib/enter-submits";
 import { store, useStored } from "@/lib/stored";
+import { useSingleFlight } from "@/lib/use-single-flight";
 
 const answerRun = (trace: Trace) => trace.runs.findLast((run) => run.stage === "answer" && run.state === "completed");
 
@@ -32,6 +33,7 @@ function FixIt({ askRef, projectId }: { askRef: string; projectId: string }) {
   const key = `lattice.fix.${askRef}`;
   const fixing = useStored(key);
   const ask = useAsk();
+  const once = useSingleFlight();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const disabled = !draft.trim() || ask.isPending;
@@ -40,13 +42,14 @@ function FixIt({ askRef, projectId }: { askRef: string; projectId: string }) {
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (disabled) return;
-    ask.mutate({ projectId, text: `Follow-up to ${askRef}\n\n${draft}`, files: [] }, {
+    once((done) => ask.mutate({ projectId, text: `Follow-up to ${askRef}\n\n${draft}`, files: [] }, {
       onSuccess: (issue) => {
         store(key, issue.identifier);
         setDraft("");
         setOpen(false);
       },
-    });
+      onSettled: done,
+    }));
   };
 
   return <div className="grid gap-3">
