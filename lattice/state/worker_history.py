@@ -1,5 +1,7 @@
 """Answers recorded on a parked run."""
+from collections.abc import Mapping
 import re
+from typing import Any
 
 # The one writer, lattice/stages/consult.py, cites `decide:` and the 12-hex log id (lattice/team/log.py); a reason that starts the same way is not a marker.
 _DECIDE_MARKER = re.compile(r"decide:[0-9a-f]{12}")
@@ -7,6 +9,15 @@ _DECIDE_MARKER = re.compile(r"decide:[0-9a-f]{12}")
 
 def _wire_text(value: str) -> str:
     return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+def redirect_of(run: Mapping[str, Any]) -> str | None:
+    """The direction the owner redirected this released owner run with, if it was one: the boundary of every window of this issue's history."""
+    if run.get("state") != "released" or run.get("kind") != "owner":
+        return None
+    result = run.get("result")
+    direction = result.get("redirect") if isinstance(result, dict) else None
+    return direction if isinstance(direction, str) else None
 
 
 def owner_pairs(record: object) -> list[tuple[int, str, str]]:

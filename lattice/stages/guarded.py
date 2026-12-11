@@ -15,6 +15,7 @@ from lattice.worker.oracle import Continuation, OracleArtifact, OracleTurnLimit
 from lattice.worker.difficulty import DEFAULT_BUILD, MAX_TURNS, Choice
 from lattice.worker.ladder import turn_limit_hit
 from lattice.worker.profile import RepoProfile
+from lattice.worker.scope import Scope
 
 from .consult import consulted
 from .handoff import with_owner_answers, with_pictures, with_refusal
@@ -35,9 +36,9 @@ class GuardedStage:
     # The host's `autopilot` setting: control laws that may move a launch's choice; see lattice/team/autopilot.py.
     autopilot: Autopilot = field(kw_only=True)
 
-    async def _consulted(self, attempt: Attempt, park: Park) -> Outcome:
+    async def _consulted(self, attempt: Attempt, park: Park, scope: Scope) -> Outcome:
         """A stage stop that asks a question is settled by decide() or the ladder before it can reach the owner."""
-        return await consulted(Decider(self.root, self.runner), attempt, park)
+        return await consulted(Decider(self.root, self.runner), attempt, park, scope)
 
     def _turns(self, attempt: Attempt, choice: Choice) -> Choice:
         """`choice`, or with twice the hit limit (capped at MAX_TURNS, never below the recorded limit) when a session of this stage stopped at its limit."""

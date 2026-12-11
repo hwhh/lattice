@@ -785,6 +785,17 @@ def shared(files):
     return plan(chunk("one", files), chunk("two", files))
 
 
+def prove_decide_sees_active_scope(scratch):
+    """The first planning run has no completed scope run yet: the decider is still handed the scope that run parsed, exclusions included."""
+    world, root = world_and_root(scratch, "active-scope")
+    one = {**asking(), "questions": asking()["questions"][:1]}
+    scripted(world, {**scope(), "output": {**scope()["output"], "out_of_scope": ["Anything touching the iOS app"]}}, planning(one), deciding("web", 0.9))
+    require(root.ticks(1) == ["park LAT-1 plan"], f"the question did not park: {root.claims()}")
+    require("Anything touching the iOS app" in prompt(world, 2), f"the decide prompt lacks the active scope's exclusion: {prompt(world, 2)[:600]!r}")
+    root.require_clean("active-scope")
+    print("PASS the decider of a first planning question is handed the scope that run parsed, with its exclusions")
+
+
 def prove_same_rule_closes(scratch):
     """Plan-check refusals for the same rule on other files are one failure: the second closes the ask as failed, and each next planner is
     still told the full reasons. A second refusal that adds a rule, its reason past the stored clip, is another failure."""
@@ -1738,7 +1749,7 @@ def installed(scratch):
                  prove_cut_out_parks, prove_cut_out_capped, prove_refused, prove_repair_fixed, prove_anchors,
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,
-                 prove_cuts, prove_asked, prove_asked_decided,
+                 prove_cuts, prove_asked, prove_asked_decided, prove_decide_sees_active_scope,
                  prove_same_rule_closes, prove_resume, prove_decided_resume, prove_resume_fresh, prove_redirect_fresh), scratch)
 
 

@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from lattice.domain.scrub import cut, scrub
 from lattice.state.park import ANSWER, PREVERIFY_WAITS, park_kind
-from lattice.state.worker_history import owner_pairs, was_decided
+from lattice.state.worker_history import owner_pairs, redirect_of, was_decided
 
 from .profile import _JS_SPACE
 
@@ -211,8 +211,11 @@ def _question_stop(run: Run) -> bool:
 
 def asked_before(runs: Sequence[Run], claim_id: str, stage: str) -> bool:
     """Whether a session at `stage` already asked a question that was decided, parked as owner-only or left undecided since the
-    stage last completed, whatever the owner has answered since: a second question at the stage is not decided again."""
+    stage last completed or the owner last redirected the issue, whatever the owner has answered since: a second question at the
+    stage is not decided again."""
     for run in _newest(runs, claim_id):
+        if redirect_of(run) is not None:
+            return False
         if run.get("stage") != stage:
             continue
         if run.get("state") == "completed":

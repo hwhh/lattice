@@ -8,7 +8,7 @@ from typing import Any
 from lattice.domain.scrub import cut, scrub
 from lattice.team.decide import Decider
 from lattice.worker.ladder import OWNER_ONLY_VERDICT, UNDECIDED, asked_before
-from lattice.worker.scope import carried_scope, latest_scope
+from lattice.worker.scope import Scope, carried_scope, latest_scope
 
 from .bounds import questions as bounded
 from .outcome import Attempt, Closed, Outcome, Park, Retry
@@ -22,21 +22,34 @@ OWNER_ONLY = ("Only the owner can settle this: it needs a secret or a sign-in, a
               "the repo's AGENTS.md, a merge of an ownerPaths file, or more budget")
 
 
-def _state(attempt: Attempt, question: Mapping[str, Any]) -> str:
-    """What decide may know of the issue: its ask, the assigned scope and what it excludes, the question's recommendation, the
-    description unless it carries the scope, and the context left for it. The JSON is cut from its end, so the bulkiest fields go last."""
+def _fit(known: dict[str, Any], key: str, value: Any) -> dict[str, Any]:
+    """`known` with `value` under `key`, cut from its end until the whole JSON fits, or without it when none of it does."""
+    while len(json.dumps({**known, key: value})) > STATE_CHARS:
+        if not value:
+            return known
+        value = value[:len(value) // 2] if isinstance(value, str) else value[:-1]
+    return {**known, key: value}
+
+
+def _state(attempt: Attempt, question: Mapping[str, Any], active: Scope | None) -> str | None:
+    """What decide may know of the issue: its ask, the scope that governs the stage and what it excludes, the question's
+    recommendation, the description unless it carries the scope, and the context left for it. The title, the recommendation, the
+    goal and the exclusions are kept whole, else None (nothing fits to decide on); each other field is cut to what is left, in
+    priority order, so the JSON is always valid and the exclusions are never cut."""
     issue = attempt.job.issue
     carried = carried_scope(issue.description)
-    scope = latest_scope(attempt.runs) or carried
-    known = {
-        "title": issue.title,
-        **({"goal": scope.goal, "done_when": list(scope.done_when), "out_of_scope": list(scope.out_of_scope),
-                                   "scope": cut(scope.scope, 2000)} if scope else {}),
-        "recommendation": question["recommendation"],
-        **({} if carried else {"description": cut(issue.description, 2000)}),
-        "context": list(attempt.context),
-    }
-    return json.dumps(known)[:STATE_CHARS]
+    scope = active or latest_scope(attempt.runs) or carried
+    known: dict[str, Any] = {"title": issue.title, "recommendation": question["recommendation"]}
+    if scope:
+        known |= {"goal": scope.goal, "out_of_scope": list(scope.out_of_scope)}
+    if len(json.dumps(known)) > STATE_CHARS:
+        return None
+    if scope:
+        known = _fit(known, "done_when", [cut(item, 500) for item in scope.done_when])
+        known = _fit(known, "scope", cut(scope.scope, 2000))
+    if not carried:
+        known = _fit(known, "description", cut(issue.description, 2000))
+    return json.dumps(_fit(known, "context", list(attempt.context)))
 
 
 def _options(question: Mapping[str, Any]) -> list[str]:
@@ -55,12 +68,13 @@ def _closed(stage: str, question: str) -> Closed:
                   f"settled or parked one at this stage, so it is not decided again. The question: {asked} Follow up to try again.")
 
 
-async def consulted(decider: Decider, attempt: Attempt, park: Park) -> Outcome:
+async def consulted(decider: Decider, attempt: Attempt, park: Park, scope: Scope | None = None) -> Outcome:
     """What a stage stop that asks a question becomes. A second question at the stage closes the ask (the ladder). Otherwise every
     question is decided in turn (run `<request id>-d<index>`) among its own options, or PROCEED when it has fewer than two, and
     OWNER_ONLY: all accepted is the park answered, so the stage re-runs with each decision binding; OWNER_ONLY is the park for
     the owner, once; any verdict not accepted is a retry that binds nothing. The questions are decided as the queue will store
-    them (cut by `bounded`), so an answer is always a stored option."""
+    them (cut by `bounded`), so an answer is always a stored option. `scope` is the one the stage runs under, when it has parsed or
+    been given one; else the decider's state rebuilds it from the issue's runs and description."""
     if park.code not in ("needs-input", "blocked"):
         return park
     try:
@@ -75,7 +89,9 @@ async def consulted(decider: Decider, attempt: Attempt, park: Park) -> Outcome:
     answers = []
     for index, question in enumerate(questions):
         name = f"{attempt.request_id}-d{index}"
-        logged, decided = await decider.decide(attempt.state, name, question["q"], _options(question), _state(attempt, question), attempt.sessions, attempt.job.issue.id)
+        if (state := _state(attempt, question, scope)) is None:
+            return Retry(f"{UNDECIDED}: {_asked(question['q'])} (the scope does not fit the decider's state)")
+        logged, decided = await decider.decide(attempt.state, name, question["q"], _options(question), state, attempt.sessions, attempt.job.issue.id)
         if decided.refused is not None:
             return Retry(f"{UNDECIDED}: {_asked(question['q'])} ({decided.refused})")
         if decided.option == OWNER_ONLY:

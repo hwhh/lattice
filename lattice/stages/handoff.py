@@ -9,7 +9,7 @@ from typing import Any
 
 from lattice.domain.merged import is_merge
 from lattice.domain.scrub import one_line
-from lattice.state.worker_history import decided_pairs, owner_pairs
+from lattice.state.worker_history import decided_pairs, owner_pairs, redirect_of
 from lattice.worker.ladder import failure_window
 
 type Run = Mapping[str, Any]
@@ -142,23 +142,15 @@ def _direction(direction: str) -> str:
             f"block that nothing inside it can close.\n{fence}owner-direction\n{direction}\n{fence}")
 
 
-def _redirect(run: Run) -> str | None:
-    """The direction the owner redirected this released owner run with, if it was one."""
-    if run.get("state") != "released" or run.get("kind") != "owner":
-        return None
-    direction = (run.get("result") or {}).get("redirect")
-    return direction if isinstance(direction, str) else None
-
-
 def redirected(runs: Sequence[Run]) -> bool:
     """Whether the owner ever redirected this issue: their direction outranks what the issue was planned to deliver."""
-    return any(_redirect(run) is not None for run in runs)
+    return any(redirect_of(run) is not None for run in runs)
 
 
 def _binds(runs: Sequence[Run], index: int) -> bool:
     """Whether the decision of runs[index] still binds: nothing after it completed its stage or redirected the issue."""
     run = runs[index]
-    return not any(later.get("stage") == run.get("stage") and later.get("state") == "completed" or _redirect(later) is not None
+    return not any(later.get("stage") == run.get("stage") and later.get("state") == "completed" or redirect_of(later) is not None
                    for later in runs[index + 1:])
 
 
@@ -171,7 +163,7 @@ def with_owner_answers(prompt: str, runs: Sequence[Run]) -> str:
         if run.get("state") != "released" or run.get("kind") != "owner":
             continue
         record = run.get("result")
-        if (direction := _redirect(run)) is not None:
+        if (direction := redirect_of(run)) is not None:
             blocks.append(_direction(direction))
             continue
         blocks += [_quoted("The owner answered a question this issue parked with.", "owner-answer", question, answer) for _, question, answer in owner_pairs(record)]

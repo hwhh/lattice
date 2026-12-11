@@ -379,6 +379,43 @@ def prove_decision_sees_exclusions(scratch):
     print("PASS the decider's input carries the assigned scope's exclusions and the rule against choosing an option outside it")
 
 
+def decided_state(world, number):
+    """The state the decider was handed in its prompt: JSON inside the JSON the prompt quotes."""
+    prompt = Path(f"{world.claude}.prompt-{number}").read_text()
+    asked, _ = json.JSONDecoder().raw_decode(prompt[prompt.index('{"question"'):])
+    return json.loads(asked["state"])
+
+
+def prove_state_keeps_exclusions(scratch):
+    """A long non-ASCII done_when is cut to fit; the decider's state stays valid JSON and keeps the full exclusions."""
+    asked = asking_about("Touch the CI workflow too?", ["touch it", "leave it"])
+    world, root = case(scratch, "state-cut", [{"commands": [], "output": asked}, deciding("leave it", 0.5)],
+                       scoped={**SCOPE, "done_when": ["é" * 6000], "out_of_scope": ["Editing .github/workflows files"]})
+    require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], f"state-cut: claims {root.claims()}")
+    state = decided_state(world, 2)
+    require(state["out_of_scope"] == ["Editing .github/workflows files"] and state["recommendation"] == "A", f"state-cut: the decider's state is {state}")
+    root.require_clean("state-cut")
+    print("PASS a long non-ASCII done_when is cut before the decider's state is serialised: valid JSON holding the full exclusions")
+
+
+def prove_redirect_reopens_the_ask(scratch):
+    """The owner redirects a build parked as owner-only; the build under the new direction asks again and that question is decided,
+    not closed: a redirect ends the window the ladder counts questions in."""
+    asked = asking_about("Use A or B?", ["A", "B"])
+    world, root = case(scratch, "redirected", [{"commands": [], "output": asked}, deciding(OWNER_ONLY)])
+    lat = root.identifier
+    require(root.ticks(2) == [f"advance {lat} plan", f"park {lat} build"], f"redirected: claims {root.claims()}")
+    tag = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": SCOPE}
+    build = {"model": SONNET, "tools": list(TOOLS), "commands": [], "output": asked}
+    Path(f"{world.claude}.taken").unlink()
+    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [tag, build, {"model": SONNET, **deciding("A")}]}))
+    require_exit(root.run("redirect", lat, "Use A, whatever the plan said."), 0, "redirect")
+    require(root.ticks(2) == [f"advance {lat} plan", f"park {lat} build"], f"redirected: claims {root.claims()}")
+    require(len((root.state / "team.jsonl").read_text().splitlines()) == 2, "redirected: the question under the new direction was not decided")
+    root.require_clean("redirected")
+    print("PASS a redirect ends the ladder's window: the first build question under the owner's new direction is decided, not closed")
+
+
 def prove_overridden_decision(scratch):
     """An owner's override of the decided answer does not make the stage's next question a first one: it closes the ask."""
     asked = asking_about("Use A or B?", ["A", "B"])
@@ -631,7 +668,7 @@ def prove_build_infra_close(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_built, prove_local_quota_fallback, prove_stripped_cache_fails_the_session, prove_local_contradictory_answer, prove_init_refusals, prove_blocked, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
+    for prove in (prove_built, prove_local_quota_fallback, prove_stripped_cache_fails_the_session, prove_local_contradictory_answer, prove_init_refusals, prove_blocked, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
                   prove_pr_identity, prove_build_infra_close):
         prove(scratch)
 
