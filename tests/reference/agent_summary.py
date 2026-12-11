@@ -183,7 +183,8 @@ def prove_answer(world):
 def prove_mixed_near_cap(world):
     """A mixed scope adds its change and ask digest after the scope is written, so the summary must fit the whole record: with
     a summary or without, a record near the cap advances to answer, and the summary is stored only when it fits."""
-    for name, total, want in (("tight", 64_290, None), ("roomy", 30_000, CLEAN)):
+    # tight leaves room for the routing record ({skill, skillForced} and scope.skill) but not the summary
+    for name, total, want in (("tight", 64_230, None), ("roomy", 30_000, CLEAN)):
         output = {**sized(total), "kind": "mixed", "done_when": [], "change": "Then rename it. " * 70, "summary": SAID}
         root = asked(world, f"mixed-{name}", output)
         ticks = root.ticks(1)

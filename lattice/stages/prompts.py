@@ -9,7 +9,7 @@ from typing import Any
 from lattice.domain.summary import SUMMARY_RULE
 from lattice.runner.github import SHIPYARD_BOT, SHIPYARD_FINDING, CheckRun, check_detail, check_head
 from lattice.worker.scope import Scope, scope_header
-from lattice.worker.skills import SKILLS
+from lattice.worker.skills import SKILLS, playbook
 
 from .design import ENGINE, Design
 from .handoff import SentBack
@@ -157,6 +157,7 @@ def build_prompt(
         STAGING,
         *_build_rules(gate_check, base, base_head),
         f"--- skills/build/SKILL.md ---\n{skill_text()}",
+        *playbook(scope.skill),
         f"Branch: {branch} is the only branch for this issue; do not create or switch branches or force-push.",
         _DELIVERY.format(branch=branch, base_head=base_head),
         f"Run: build --headless --brief {brief_path}",
