@@ -413,11 +413,11 @@ export const useStageWritePending = () => useIsMutating({ mutationKey: STAGE_WRI
  */
 export const useAsk = () =>
   useApiMutation(
-    async ({ projectId, text, files, executionSettings }: { projectId: string; text: string; files: File[]; executionSettings?: ExecutionSettings }) => {
+    async ({ projectId, text, files }: { projectId: string; text: string; files: File[] }) => {
       const create = (status: "todo" | "backlog") =>
         request<{ issue: IssueDetail["issue"] }>("/issues", {
           method: "POST",
-          body: { projectId, title: askTitle(text), description: text, status, stage: "plan", ...(executionSettings ? { executionSettings } : {}) },
+          body: { projectId, title: askTitle(text), description: text, status, stage: "plan" },
         }).then((r) => r.issue);
       if (files.length === 0) return create("todo");
       // Prepared before anything is saved: a picture the browser cannot read stops the ask here.

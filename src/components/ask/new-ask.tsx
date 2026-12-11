@@ -34,13 +34,6 @@ function PicturePreview({ file }: { file: File }) {
   return <img ref={preview} alt={file.name} className="size-14 rounded-lg border object-cover" />;
 }
 
-/** What a size chip asks of the planner (the settings an ask's own `executionSettings` override); no chip leaves the project's. */
-const SIZES = [
-  { id: "quick", label: "Quick fix", hint: "One part, one PR.", settings: { scopeMode: "fixed", maxBlocks: 1, maxDepth: 1 } },
-  { id: "feature", label: "Feature", hint: "Up to 3 parts.", settings: { scopeMode: "fixed", maxBlocks: 3, maxDepth: 1 } },
-  { id: "big", label: "Big build", hint: "Up to 7 parts, which can split further.", settings: { scopeMode: "auto", maxBlocks: 7, maxDepth: 3 } },
-] as const;
-
 /** `projectKey` is the project page's. */
 export function NewAsk({ projectKey }: { projectKey?: string }) {
   return <Composer key={projectKey} projectKey={projectKey} />;
@@ -58,7 +51,6 @@ function Composer({ projectKey }: { projectKey?: string }) {
   const last = useStored(LAST_PROJECT);
   const [text, setText] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
-  const [size, setSize] = useState<(typeof SIZES)[number] | null>(null);
   const [pictures, setPictures] = useState<{ key: string; file: File }[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   // Until the page has hydrated the projects are unknown, so Send stays disabled and no notice shows.
@@ -84,7 +76,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
     if (disabled || !project) return;
     once((done) =>
       ask.mutate(
-        { projectId: project.id, text, files: pictures.map((picture) => picture.file), executionSettings: size?.settings },
+        { projectId: project.id, text, files: pictures.map((picture) => picture.file) },
         {
           onSuccess: (issue) => {
             store(LAST_PROJECT, project.id);
@@ -198,14 +190,6 @@ function Composer({ projectKey }: { projectKey?: string }) {
                 onClick={() => fileInput.current?.click()} disabled={ask.isPending || pictures.length >= MAX_ATTACHMENTS}>
                 <Paperclip aria-hidden />
               </Button>
-              <div role="group" aria-label="Size" className="flex flex-wrap gap-1.5">
-                {SIZES.map((option) => (
-                  <Button key={option.id} type="button" size="sm" className="rounded-full" variant={size === option ? "default" : "outline"} aria-pressed={size === option}
-                    disabled={ask.isPending} onClick={() => setSize(size === option ? null : option)}>
-                    {option.label}
-                  </Button>
-                ))}
-              </div>
               <span className="flex-1" />
               <Button type="submit" size="icon-lg" className="rounded-full" aria-label={ask.isPending ? "Sending" : "Send"} disabled={disabled}>
                 <ArrowUp aria-hidden />
@@ -221,7 +205,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
             <Button type="button" variant="outline" onClick={() => projects.refetch()}>Retry</Button>
           </p>
         )}
-        {list && list.length > 0 && <p className="text-center text-sm text-muted-foreground">{size ? `${size.label}: ${size.hint}` : "Ask for a change or ask a question. Lattice works out which."}</p>}
+        {list && list.length > 0 && <p className="text-center text-sm text-muted-foreground">Ask for a change or ask a question. Lattice works out which.</p>}
       </div>
     </>
   );

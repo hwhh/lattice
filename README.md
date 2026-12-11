@@ -70,8 +70,7 @@ require a browser session.
 
 ## The UI
 
-**New ask** (`/`, and `/projects/<KEY>` for one project) is one composer with a project chip, pictures and three size chips
-(Quick fix, Feature, Big build) that set the planning limits. The sidebar has a project
+**New ask** (`/`, and `/projects/<KEY>` for one project) is one composer with a project chip and pictures. The sidebar has a project
 switcher and lists asks as Needs you, Running and Done, and opens Settings as a sheet.
 
 Every ask has one page (`/issues/<ref>`): its title, one status line, the owner's words ("You asked"), any card waiting for you,
