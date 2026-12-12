@@ -40,13 +40,14 @@ from lattice.cli.printable import printable_line
 from lattice.stages.handoff import with_owner_answers
 from lattice.stages.publication import parent_scope
 from lattice.state.database import open_db
-from lattice.state.comments import add_comment
+from lattice.state.comments import notify_backlog_overlap
 from lattice.state.dependencies import add_dependency
 from lattice.state.issues import create_issue, delete_issue, update_issue
 from lattice.state.dropped import NOTE
 from lattice.state.planner import send_to_planner
 from lattice.localqueue.queue import LOCAL_AGENT
-from lattice.state.park import LIVE_CHECK_FAILED, PREVERIFY_CI
+from lattice.worker.scope import SCOPE_TOOLS
+from lattice.state.park import answer_park, LIVE_CHECK_FAILED, PREVERIFY_CI
 from lattice.state.workflow import Context
 
 SCRIPT = Path(__file__).resolve()
@@ -273,6 +274,14 @@ def prove_dropped_subtree(scratch):
     print("PASS a dependent inside the cancelled subtree is cancelled with it, not re-planned")
 
 
+def grooming(*decisions):
+    return {"match": "triaging backlog items", "model": "claude-sonnet-5-5", "tools": [],
+            "output": {"decisions": [{"identifier": ref, "action": action, "why": "Not needed."} for ref, action in decisions]}}
+
+
+REPLYING = {"match": "You answer one message from the owner", "model": "claude-sonnet-5-5", "tools": list(SCOPE_TOOLS), "output": {"reply": "It waits."}}
+
+
 def prove_groom_refused(scratch):
     """The always-on PM's close of a parked published block whose dependent cannot go back is refused and recorded, and the
     worker carries on."""
@@ -280,7 +289,8 @@ def prove_groom_refused(scratch):
     require(root.worker().stdout == "park LAT-3 build\nidle\n", "the contract block's build did not park")
     require_exit(root.run("change", "--repo", "lattice", "other ask"), 0, "file other ask")
     owner(root, add_dependency, "LAT-4", "LAT-3")
-    owner(root, lambda ctx: add_comment(ctx, "LAT-3", author_role="owner", author="owner", body="Still needed?"))
+    cited = next(chunk for chunk in PLAN["chunks"] if chunk["id"] == "contract")["files"][0]
+    require(owner(root, notify_backlog_overlap, "LAT", [cited], "PR #9") == ["LAT-3"], "the overlap did not notify the parked block")
     sidecar = Path(f"{world.claude}.json")
     taken, sessions = int(Path(f"{world.claude}.taken").read_text()), json.loads(sidecar.read_text())["sessions"]
     groom = {"model": "claude-sonnet-5-5", "tools": [],
@@ -296,6 +306,41 @@ def prove_groom_refused(scratch):
     require(root.ticks(1) == ["advance LAT-5 plan"], f"the unrelated ask was not claimed: {root.claims()}")
     print("PASS the PM's close of a parked published block whose dependent cannot go back is recorded as refused, the block "
           "stays open, and the worker carries on and claims the next ask")
+
+
+def prove_message_on_a_question(scratch):
+    """An owner message on an ask parked on a question is answered, and the PM, woken by another item, cannot act on the ask."""
+    world, root = world_and_root(scratch, "message-park")
+    scripted(world, scoping(), planning(asking("x" * 600)))
+    require(root.worker().stdout == "park LAT-1 plan\nidle\n", f"the question did not park: {root.claims()}")
+    require_exit(root.run("comment", "LAT-1", "Go with web?"), 0, "comment")
+    local_queue(root).file("LAT", stage="plan", title="audit other", description="Due at once.", status="backlog")
+    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [
+        grooming(("LAT-1", "promote"), ("LAT-1", "close")), {**REPLYING, "output": {"reply": "Use the buttons of the question."}},
+        grooming(("LAT-1", "comment")), REPLYING, grooming(("LAT-1", "comment")), REPLYING]}))
+    require_exit(root.worker(), 0, "a message on a question")
+    prompts = [Path(f"{world.claude}.prompt-{entry}").read_text() for entry in (0, 1)]
+    require("LAT-1" not in prompts[0] and "LAT-2" in prompts[0], "the parked ask was put to the PM")
+    require(all(text in prompts[1] for text in ("which platform first", '"options": ["web", "ios"], "recommendation": "web"', "Go with web?")), "the reply prompt lacks the question or the message")
+    ((stored,),) = query(root, "SELECT result FROM claims WHERE kind = 'owner'")
+    require(issue_row(root, 1)[:2] == ("plan", "backlog") and "answers" not in json.loads(stored), f"LAT-1 is {issue_row(root, 1)[:2]}: {stored}")
+    require(rows(root, "SELECT body FROM issue_comments WHERE reply_to IS NOT NULL") == [("Use the buttons of the question.",)], "the message has no reply")
+    require_exit(root.run("comment", "LAT-1", "Still web?"), 0, "comment again")
+    require(local_queue(root).backlog_due("LAT") == [], "the owner's message alone put the parked ask to the PM")
+    owner(root, notify_backlog_overlap, "LAT", ["insights"], "PR #9")
+    require([item["identifier"] for item in local_queue(root).backlog_due("LAT")] == ["LAT-1"], "a merge overlap notice no longer reaches the PM")
+    require_exit(root.worker(), 0, "a message and an overlap notice on a question")
+    prompt = Path(f"{world.claude}.prompt-2").read_text()
+    require("PR #9" in prompt and not any(text in prompt for text in ("Go with web?", "Still web?", "Use the buttons")),
+            "the PM lacks the notice, or reads the owner's messages or their replies")
+    ((parked,),) = query(root, "SELECT id FROM claims WHERE kind = 'owner'")
+    owner(root, answer_park, "LAT-1", parked, [{"index": 0, "answer": "web\ud800"}])  # the API stores an answer's lone surrogate
+    owner(root, update_issue, "LAT-1", {"status": "backlog"})
+    require_exit(root.run("comment", "LAT-1", "And now?"), 0, "comment after the answer")
+    require_exit(root.worker(), 0, "a message after an answer with a lone surrogate")
+    require(rows(root, "SELECT body FROM issue_comments WHERE reply_to IS NOT NULL ORDER BY rowid")[1:] == [("It waits.",)] * 2, "a later message has no reply")
+    print("PASS a message on an ask parked on a question gets its reply, and the ask stays parked and unanswered though the PM proposes promote and close; a merge overlap notice still puts it to the PM, "
+          "and an answer with a lone surrogate does not stop the next reply")
 
 
 def direction_in(prompt, direction):
@@ -611,7 +656,7 @@ def prove_stale_decisions():
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_question_park, prove_build_park, prove_dropped, prove_dropped_split,
-                 prove_dropped_subtree, prove_groom_refused, prove_redirect, prove_redirect_split, prove_redirect_split_child,
+                 prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_redirect, prove_redirect_split, prove_redirect_split_child,
                  prove_redirect_wait, prove_redirect_merged, prove_fix_forward, prove_many_findings,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
 
