@@ -30,7 +30,7 @@ function eventLine(event: StoryEvent, live: boolean): Line {
       if (event.outcome === "passed") return line("done", "live check passed");
       return line(live ? "running" : "queued", "live check started");
     case "answered-question": return line("done", "answered");
-    case "asked": case "scoped": case "answered": return line("blocked", "asked", event.why ?? event.items[0]?.q);
+    case "asked": case "scoped": case "answered": return event.items.length > 0 ? line("blocked", "asked", event.items[0].q) : line("blocked", "stopped", event.why);
     case "closed": return line("blocked", "closed", event.why);
     case "canceled": return line("blocked", "canceled");
     case "done": return line("done", "done");

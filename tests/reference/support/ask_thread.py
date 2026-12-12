@@ -6,11 +6,13 @@ k6: the request, the plan line, what happened, messages, a reply and an open que
 opens on the question; a click answers it there and the answer stays. A finished ask's answer and a backlog ask's Queue work and Close are
 in the thread; the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
 holding a script tag is text; at 375 px a 400-character reply is readable to its end above the box and nothing overflows sideways.
-k7: a draft survives a reload; a reader who scrolled up is not moved by a new row but is taken to their own message, one at the end follows. Bad input: a 503 keeps the
+k7: a draft survives a reload; a reader who scrolled up is not moved by a new row, nor by rows above them that go or change, but is taken to their own
+message or answer; one at the end follows. Bad input: a 503 keeps the
 draft and says so; a double Enter sends once, Shift+Enter is a new line and an Enter that confirms an IME composition sends nothing.
 k8: a message owed a reply says Replying…, or that the team is paused or stopped, until the reply arrives in the open page. Bad input: a
 member's session sees the thread with no box and no buttons, and its POST is a 403. Run by live_ui.py, which needs out/index.html."""
 
+import asyncio
 import json
 import re
 from threading import Thread
@@ -120,8 +122,15 @@ def one_thread(tab, world, ask, shoot):
         settled(tab)
         shoot(tab, name)
     require(tab.evaluate("document.documentElement.scrollWidth") <= 375, "the page overflows sideways at 375 px")
+    require("2 of 3 parts done, 1 waiting for you." in tab.evaluate(TEXT), "the line above the box does not say that a part waits for the owner")
+    for number in range(4):
+        world.reply(world.say(ask, f"Meanwhile {number}"), LONG_REPLY)
+    until(tab, f"({TEXT}).split('THEEND').length", 6, "the messages after the question never arrived")
+    tab.evaluate("document.querySelector('[data-asks]').scrollIntoView()")
+    settled(tab)
     tab.evaluate(f"""[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText.startsWith('7 days')).click()""")
     until(tab, f"/You answered\\s+{re.escape(QUESTION)}\\s+7 days/.test({TEXT})", True, "the answer did not stay in the thread")
+    until(tab, shown(QUESTION), True, "the owner's answer, with messages after its question, was not brought into view")
 
 
 def readable_reply(tab, world, ask, shoot):
@@ -151,6 +160,34 @@ def following(tab, world, ask):
     require(settled(tab) == before == 100, f"a new row moved a reader who had scrolled up from {before} to {tab.evaluate('scrollY')}")
 
 
+def held(tab, world):
+    """k7: rows above a reader in the middle go or change, and what they read stays where it is on screen."""
+    seed = world.seed
+    ask = seed.ask(seed.project("HARBOR", "Ferry times"), "Show the next ferry", "build")
+    queue, claim = seed.claim(ask, "build")
+    early = world.say(ask, "An early message")
+    for number in range(8):
+        world.reply(world.say(ask, f"Question {number}"), LONG_REPLY)
+    size(tab, 1440)
+    opened(tab, ask, "Question 7")
+    reading = f"[...{THREAD}.querySelectorAll('p')].find((p) => p.innerText === 'Question 4')"
+    until(tab, f"({TEXT}).includes('Replying…')", True, "the early message was not owed a reply")
+    tab.evaluate(f"{reading}.scrollIntoView({{ block: 'center' }})")
+    settled(tab)
+    place = f"Math.round({reading}.getBoundingClientRect().top)"
+    before = tab.evaluate(place)
+    rows = f"[...{THREAD}.querySelectorAll('[data-row]')].map((row) => row.innerText)"
+    require(tab.evaluate(f"{rows}[0]") == "Building", "the running build is not the first row")
+    asyncio.run(queue.complete(ask["id"], claim.token, "advanced", "advanced", {"pr": 31}, next_stage="verify"))
+    until(tab, f"{rows}.at(-1)", "Built", "the finished build did not move to the end")
+    settled(tab)
+    require(abs(tab.evaluate(place) - before) <= 1, f"a row above the reader moved away and took them from {before} to {tab.evaluate(place)}")
+    world.reply(early, "A late reply")
+    until(tab, f"({TEXT}).includes('Replying…')", False, "the early message's line stayed after its reply")
+    settled(tab)
+    require(abs(tab.evaluate(place) - before) <= 1, f"a line above the reader went away and took them from {before} to {tab.evaluate(place)}")
+
+
 def sending(tab, world, ask, proxy):
     """k7: the draft through a reload and a 503, then one message for a double Enter."""
     box = f"{BOX}?.value"
@@ -176,6 +213,9 @@ def sending(tab, world, ask, proxy):
     sleep(0.5)
     until(tab, shown(draft), True, "the owner's own message, sent while scrolled up, was not brought into view")
     require(world.sent(ask) == [*before, draft], f"a double Enter sent {world.sent(ask)[len(before):]!r}")
+    typed(tab, "By the button")
+    tab.evaluate("(() => { const send = document.querySelector('[aria-label=Send]'); send.focus(); send.click(); })()")
+    until(tab, f"[{box}, document.activeElement === {BOX}]", ["", True], "Send took the focus from the box")
 
 
 def owed(tab, world, ask, proxy, shoot):
@@ -202,12 +242,19 @@ def owed(tab, world, ask, proxy, shoot):
 
 
 def other_asks(tab, world, proxy, owner, shoot):
-    """k6: a backlog ask's buttons (none for a member), then a finished question's answer and a finished change, each in its thread."""
+    """k6: a backlog ask's buttons (none for a member), then finished questions' answers (no Fix it for a member) and a finished change, each in its thread."""
     seed = world.seed
     saved = seed.ask(world.folder, "Add a dark theme", "build", status="backlog")
     opened(tab, saved, "Add a dark theme")
     sleep(0.5)
     require(tab.evaluate(BUTTONS) == [], "a member was offered the backlog buttons")
+    long = seed.ask(world.folder, "How does billing work?", "answer")
+    seed.finish(long, "answer", {"verdict": "answered", "answers": [{"answer": LONG_REPLY * 8, "evidence": ["src/billing.ts:1"]}]})
+    opened(tab, long, "src/billing.ts:1")
+    settled(tab)
+    require(tab.evaluate(BUTTONS) == [], f"a member was offered {tab.evaluate(BUTTONS)!r} on a finished question")
+    top = tab.evaluate("document.querySelector('section[aria-label=Answer]').getBoundingClientRect().top")
+    require(60 < top < 120, f"a long answer opened with its start at {top}")
     proxy.session = owner
     finished = seed.ask(world.folder, "Which cache does the sidebar read?", "answer")
     seed.finish(finished, "answer", {"verdict": "answered", "answers": [{
@@ -243,6 +290,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 tab.authority = proxy.authority
                 one_thread(tab, world, ask, shoot)
                 readable_reply(tab, world, ask, shoot)
+                held(tab, world)
                 following(tab, world, ask)
                 sending(tab, world, ask, proxy)
                 owner = owed(tab, world, ask, proxy, shoot)
@@ -253,5 +301,6 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
     print("PASS k6 the request, plan, parts, messages, reply and question read in time order in one thread with no tab of its own and the box in view; "
           "the question was answered in it, a finished question's answer and the backlog buttons are in it; markup stayed text and a "
           "400-character reply was readable to its end at 375 px")
-    print("PASS k7 the draft survived a reload and a 503, a double Enter sent once, a new row moved only the reader who was at the end, and the owner's own message came into view")
+    print("PASS k7 the draft survived a reload and a 503, a double Enter sent once, a new row moved only the reader who was at the end, rows that went or changed above a "
+          "reader did not move them, and the owner's own message and answer came into view")
     print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came; a member saw no box or buttons and its POST was a 403")

@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowUp } from "lucide-react";
-import type { FormEvent } from "react";
+import { useRef, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { inlineError, useAddComment } from "@/lib/api";
@@ -13,6 +13,7 @@ import { useSingleFlight } from "@/lib/use-single-flight";
 export function Composer({ issueRef, onSent }: { issueRef: string; onSent: () => void }) {
   const key = `lattice.draft.${issueRef}`;
   const draft = useStored(key) ?? "";
+  const box = useRef<HTMLTextAreaElement>(null);
   const add = useAddComment();
   const once = useSingleFlight();
   const failure = inlineError(add.error);
@@ -21,6 +22,7 @@ export function Composer({ issueRef, onSent }: { issueRef: string; onSent: () =>
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (disabled) return;
+    box.current?.focus(); // the button is about to be disabled, which would drop its focus
     // mutateAsync, not mutate's onSuccess: a message saved after the owner left the page must still clear its draft.
     once((done) => add.mutateAsync({ ref: issueRef, body: draft.trim(), notifyPm: true }).then(() => { store(key, ""); onSent(); }, () => undefined).finally(done));
   };
@@ -28,6 +30,7 @@ export function Composer({ issueRef, onSent }: { issueRef: string; onSent: () =>
   return <form onSubmit={submit} aria-label="Message" className="flex flex-col gap-2">
     <div className="flex items-end gap-2 rounded-3xl border bg-background py-1.5 pr-1.5 pl-4 shadow-[0_1px_2px_rgba(13,13,13,0.04),0_12px_32px_rgba(13,13,13,0.06)] has-[textarea:focus-visible]:border-ring">
       <Textarea
+        ref={box}
         aria-label="Message the team"
         rows={1}
         value={draft}

@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { AskAnswer } from "@/components/ask/answer";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { answerRun, AskAnswer } from "@/components/ask/answer";
 import { Composer } from "@/components/ask/composer";
 import { EventLine } from "@/components/ask/event-line";
 import { ParkAnswer } from "@/components/ask/park-answer";
@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StationGlyph } from "@/components/workspace/route";
 import { WaitingCard } from "@/components/workspace/waiting-card";
-import { useIssue, useLayoutWork, useSession, useUpdateIssue, type IssueComment, type Trace } from "@/lib/api";
+import { useIssue, useLayoutWork, useRuns, useSession, useUpdateIssue, type IssueComment, type Trace } from "@/lib/api";
 import type { TracePark } from "@/lib/api-types";
 import { partView, runHref } from "@/lib/domain/route";
 import { askStatus, firstSentence, outcome, parkWord } from "@/lib/domain/story";
@@ -20,31 +20,58 @@ import { cn } from "@/lib/utils";
 
 /** How close to the end, in pixels, a reader counts as following along. */
 const NEAR = 120;
+/** Where a row starts clear of the sticky header: `scroll-mt-20`. */
+const TOP = 80;
+
+const atEnd = (thread: HTMLElement) => Math.abs(thread.getBoundingClientRect().bottom - window.innerHeight) < NEAR;
+const toEnd = (thread: HTMLElement) => thread.scrollIntoView({ block: "end" });
+const rowsOf = (thread: HTMLElement) => [...thread.querySelectorAll("[data-row]")];
+const inView = (thread: HTMLElement) => rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight);
 
 /**
- * Where the page stands as the conversation opens and grows: it opens on a question waiting for the owner, else on the latest row, and then
- * keeps the latest in view only for a reader who is already there. The returned function takes the reader there: their own message brings them along.
+ * Where the page stands as the conversation opens and changes. It opens on a question waiting for the owner, else on the latest row: all of it, or its
+ * start when it is too long to fit. Then a reader at the end follows new rows, and for anyone else the rows in view stay where they are on screen.
+ * The browser's own scroll anchoring cannot do that (Safari has none, Chrome anchors to the sidebar, which never moves), so the thread opts out of it.
+ * The returned function takes the reader to the end: what they send or answer brings them along.
  */
 function useFollow(thread: RefObject<HTMLElement | null>, latest: string | null) {
   const near = useRef(true);
-  const opened = useRef(false);
+  const last = useRef<string | null>(null);
+  const seen = useRef<ReturnType<typeof inView>>([]);
   useEffect(() => {
-    const track = () => { near.current = Math.abs(thread.current!.getBoundingClientRect().bottom - window.innerHeight) < NEAR; };
+    const look = () => { seen.current = inView(thread.current!); };
+    const track = () => { near.current = atEnd(thread.current!); look(); };
     window.addEventListener("scroll", track, { passive: true });
-    return () => window.removeEventListener("scroll", track);
+    window.addEventListener("resize", look);
+    return () => {
+      window.removeEventListener("scroll", track);
+      window.removeEventListener("resize", look);
+    };
   }, [thread]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (latest === null) return;
-    const question = opened.current ? null : thread.current!.querySelector("[data-asks]");
-    opened.current = true;
-    question?.scrollIntoView({ block: "start" });
-    // On a stacked page a question near the end would scroll past the message box to the panel under it.
-    const past = thread.current!.getBoundingClientRect().bottom < window.innerHeight;
-    if (question ? past : near.current) thread.current!.scrollIntoView({ block: "end" });
-  }, [thread, latest]);
+    const page = thread.current!;
+    if (last.current === null) {
+      const target = page.querySelector("[data-asks]") ?? rowsOf(page).at(-1);
+      target?.scrollIntoView({ block: "start" });
+      // A row that fits would leave a gap, or on a stacked page the panel, under the message box.
+      if (!target || page.getBoundingClientRect().bottom < window.innerHeight) toEnd(page);
+      near.current = atEnd(page);
+    } else if (near.current && latest !== last.current) {
+      toEnd(page);
+    } else {
+      // The smallest move, because a row in view may itself have moved to the end.
+      const [moved] = seen.current.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
+      if (moved) window.scrollBy(0, moved);
+    }
+    last.current = latest;
+    seen.current = inView(page);
+  });
   return () => {
     near.current = true; // the new row may render only after this
-    thread.current?.scrollIntoView({ block: "end" });
+    if (!thread.current) return;
+    toEnd(thread.current);
+    seen.current = inView(thread.current); // a render before the scroll event would otherwise put them back
   };
 }
 
@@ -93,24 +120,24 @@ function Answered({ items, by }: { items: { q: string; answer: string }[]; by: s
   </section>;
 }
 
-/** A question, or a P0 park, waits for the owner; any other park with nothing to answer is stopped. P3 clears by itself: its cause is the headline and it offers no action beyond a send-back's Retry. */
+/** A park that clears by itself has its cause as the headline and offers no action beyond a send-back's Retry. */
 function parkCard(park: TracePark) {
   const word = parkWord(park);
   if (word === "Waiting") return { passive: true, label: "Waiting · clears by itself" };
-  return { label: word === "Needs you" || park.questions.length > 0 ? "Waiting for you" : "Stopped" };
+  return { label: word === "Needs you" ? "Waiting for you" : word };
 }
 
-type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void };
+type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void; follow: () => void };
 
 /** One open park, answered here against its own issue and claim. Once answered it shows the answer, until the trace carries it as a decision. */
-function Question({ park, trace, stale, owner, report }: View & { park: TracePark }) {
+function Question({ park, trace, stale, owner, report, follow }: View & { park: TracePark }) {
   const [given, setGiven] = useState<{ index: number; answer: string }[] | null>(null);
   if (given) return <Answered by="You answered" items={park.questions.map(({ q }, index) => ({ q, answer: given.find((answer) => answer.index === index)?.answer ?? "" }))} />;
   const card = parkCard(park);
   const running = !stale && trace.liveness === "live" && trace.leaves.some((leaf) => leaf.state === "running");
   return <div className="scroll-mt-20" data-asks={park.questions.length > 0 && !card.passive ? "" : undefined}>
     <WaitingCard park={park} part={park.identifier === trace.issue.identifier ? undefined : park.title} {...card} running={running} report={report}>
-      {owner && park.questions.length > 0 && !card.passive && <ParkAnswer park={park} stale={stale} onAnswered={setGiven} />}
+      {owner && park.questions.length > 0 && !card.passive && <ParkAnswer park={park} stale={stale} onAnswered={(answers) => { setGiven(answers); follow(); }} />}
     </WaitingCard>
   </div>;
 }
@@ -135,7 +162,7 @@ function Row({ row, ...view }: View & { row: ThreadRow }) {
     case "message": return <Message comment={row.comment} />;
     case "question": return <Question park={row.park} {...view} />;
     case "answered": return <Answered items={row.decision.items} by={row.decision.answeredBy === "owner" ? "You answered" : "Lattice decided"} />;
-    case "answer": return <AskAnswer trace={trace} />;
+    case "answer": return <AskAnswer trace={trace} owner={view.owner} />;
     case "plan": {
       const parts = row.event.parts.length;
       return <p className="[overflow-wrap:anywhere]">
@@ -159,14 +186,17 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   const failed = !detail.data && (detail.isError || detail.failureCount > 0);
   const rows = detail.data || failed ? threadRows(trace, detail.data?.comments ?? []) : null;
   const triage = owner && trace.issue.status === "backlog" && !trace.parks.some((park) => park.identifier === trace.issue.identifier);
-  const follow = useFollow(thread, rows && `${rows.length} ${rows.at(-1)?.key}`);
+  // A finished question's answer is a request of its own: the page takes its place once the answer has its full length.
+  const runs = useRuns(answerRun(trace) ? trace.issue.identifier : null);
+  const loading = !!answerRun(trace) && !runs.data && !runs.isError && runs.failureCount === 0;
+  const follow = useFollow(thread, rows && !loading ? `${rows.length} ${rows.at(-1)?.key}` : null);
 
-  return <section ref={thread} aria-label="Conversation" className="flex flex-1 flex-col">
+  return <section ref={thread} aria-label="Conversation" className="flex flex-1 flex-col [overflow-anchor:none]">
     <div role="log" className="flex flex-1 flex-col pb-8">
       {trace.words && <Bubble><Words text={trace.words} /></Bubble>}
       {!rows && <Skeleton aria-label="Loading" className="mt-6 h-16" />}
-      {rows?.map((row, index) => <div key={row.key} data-row={row.kind} className={cn("min-w-0", row.kind === "event" && rows[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
-        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} />
+      {rows?.map((row, index) => <div key={row.key} data-row={row.kind} className={cn("min-w-0 scroll-mt-20", row.kind === "event" && rows[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
+        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} />
       </div>)}
       {failed && <p role="alert" className="mt-6 text-sm text-destructive">Couldn’t load the messages.</p>}
       {triage && <div className="mt-6"><BacklogTriage trace={trace} /></div>}
