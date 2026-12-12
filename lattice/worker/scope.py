@@ -29,6 +29,13 @@ _SKILL_RULE = (
     "refactor for restructuring that keeps behaviour, tests for adding or fixing tests. "
     f"{' and '.join(READ_ONLY)} go with question or mixed, none and the other modes with change."
 )
+_PLAN_RULE = (
+    "Set plan true when the work needs more than one independently mergeable PR, when its approach is unknown, or when it is "
+    "risky even as one PR: it migrates stored data, changes the shape of a public API, handles money, changes sign-in, "
+    "permissions or another security control, adds a dependency or service, or must keep concurrent processes or separate stores "
+    "(a database and a file, say) consistent. Judge what the change does, not where it is: a wording, style or test-only edit "
+    "beside such code is not risky. Otherwise one builder does it in one PR: plan false."
+)
 _SCOPE_KEYS = ("goal", "done_when", "scope", "out_of_scope", "plan", "build", "verify")
 _HEADING_SPACE = re.escape(_JS_SPACE)
 _AGREED_HEADING = re.compile(rf"##[{_HEADING_SPACE}]+agreed scope", re.IGNORECASE | re.ASCII)
@@ -80,7 +87,7 @@ def scope_prompt(*, protocol: str, title: str, description: str, skill: str = ""
     ]
     lines.extend((
         "Return the goal, the observable done_when conditions, what the work touches (scope) and what it leaves alone (out_of_scope).",
-        "Set plan true only when the work needs more than one independently mergeable PR, or its approach is unknown. Otherwise one builder does it in one PR: plan false.",
+        _PLAN_RULE,
         "Rate the build and verify separately. Pick the lowest difficulty likely to succeed: low for questions and small fixes, medium for most changes, high for big or risky changes, xhigh for complex changes spanning systems, max for the hardest reasoning problems.",
         "The verify is never below the build in difficulty: a lower verify rating launches at the build's.",
         f"Choose maxTurns (1 to {MAX_TURNS}) for each: the most agent turns that phase may take before it is stopped, enough for the work and no more.",
@@ -124,10 +131,7 @@ def scope_transport_schema() -> dict:
             },
             "scope": {**text, "description": "What the work touches"},
             "out_of_scope": {"type": "array", "items": text},
-            "plan": {
-                "type": "boolean",
-                "description": "true only when the work needs more than one independently mergeable PR, or its approach is unknown",
-            },
+            "plan": {"type": "boolean", "description": _PLAN_RULE},
             "build": _choice_schema(),
             "verify": _choice_schema(),
             "kind": {"type": "string", "enum": ["question", "change", "mixed"], "description": _KIND_RULE},
