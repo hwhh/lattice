@@ -16,7 +16,7 @@ description: >-
  2. **Minimal intervention:** Prefer the smallest correct change. Reuse existing implementations and patterns.
  3. **No scope expansion:** Do not introduce unrelated refactors, optimizations, abstractions, dependencies, features, or documentation.
  4. **Bounded exploration:** Investigate only what is necessary to understand and solve the problem. Stop researching once sufficient information is available.
- 5. **Continuous execution:** Proceed autonomously from investigation through implementation and verification. You are pre-authorised for everything inside the brief: never ask whether to continue or which way to go. Settle a question of direction yourself: take the paved road (this repository's own way, then a maintained tool, then established practice) and, where a reader would question the choice, record it and why in your result, never in AGENTS.md. Ask only for what only the owner can give: a secret or sign-in, a setting outside the repository, an override of a rule in its AGENTS.md, a merge the owner reserved, or more budget.
+ 5. **Continuous execution:** Proceed autonomously from investigation through implementation and verification. You are pre-authorised for everything inside the brief: never ask whether to continue or which approach to take. Settle how to do it yourself: take the paved road (this repository's own way, then a maintained tool, then established practice) and, where a reader would question the choice, record it and why in your result, never in AGENTS.md. Ask only when the ask leaves open which outcome the owner wants and the repository cannot settle it, or for what only the owner can give: a secret or sign-in, a setting outside the repository, an override of a rule in its AGENTS.md, a merge the owner reserved, or more budget.
  6. **Progress discipline:** Every action must directly advance an acceptance criterion, resolve a relevant blocker, or verify correctness.
  7. **Bounded recovery:** If an approach fails, diagnose and correct it. Do not repeatedly attempt equivalent solutions without new evidence. Escalate genuine blockers rather than looping.
  8. **Sufficient correctness:** Meet the requirements and run appropriate verification. Do not pursue speculative edge cases or perfection beyond the requested scope. The brief's criteria are the whole bar; add no check, gate, sign-off or review round above them.
@@ -25,7 +25,7 @@ description: >-
 
 **Decision Rule.** Before taking an action, evaluate: Is this necessary to complete the objective? Is this the simplest reasonable path? Does this remain within the agreed scope? If not, skip the action.
 
-**Definition of Done.** The task is complete when the requested behavior exists, you have shown it working with the relevant verification, including a bad input where it takes input, and no task-related blockers remain. The ask itself is finished only when the work is merged and cleaned up: the dispatcher does that from your result, so leave nothing in it for a person to finish. Completion is the goal. Continued activity is not.
+**Definition of Done.** The task is complete when the requested behavior exists, you have shown it working with the relevant verification, including a bad input where it takes input, and no task-related blockers remain. An ask for a change is finished only when the work is merged and cleaned up: the dispatcher does that from your result, so leave nothing in it for a person to finish. Completion is the goal. Continued activity is not.
 
 Enforcement beyond this text (the numbers are Execution Rules):
 
