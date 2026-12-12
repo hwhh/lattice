@@ -36,6 +36,7 @@ _GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 _RECEIVE = "git -c receive.denyCurrentBranch=refuse receive-pack"
 _GIT_DEADLINE_MS = 120_000
 _GIT_OUTPUT_BYTES = 1024 * 1024
+_POINTER_BYTES = 4096  # four times the longest path macOS opens
 _BUNDLE_BYTES = 64 * 1024 * 1024
 _CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a folder has checked out
 _CAPTURED = "captured"  # under `clones`: the copies of the folders that have no git
@@ -251,18 +252,28 @@ def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
         old.rename(clone)
 
 
+def _pointed(file: Path) -> str:
+    """The path a file of git's holds, read no further than one can be: the folder's owner, or a program, may have made it any size."""
+    with file.open("rb") as opened:
+        text = opened.read(_POINTER_BYTES + 1)
+    if len(text) > _POINTER_BYTES:
+        raise RunDirError(f"its {file.name} is too long to name a git directory")
+    return os.fsdecode(text).rstrip("\r\n")
+
+
 def _git_dirs(folder: Path) -> list[Path]:
     """Where a folder's `.git` leads: its git directory, which a file there may name, and the one a linked work tree shares. None without one."""
     git_dir = folder / ".git"
     if git_dir.is_file():
-        git_dir = folder / os.fsdecode(git_dir.read_bytes()).removeprefix("gitdir: ").rstrip("\r\n")
+        git_dir = folder / _pointed(git_dir).removeprefix("gitdir: ")
     shared = git_dir / "commondir"
-    found = [git_dir, git_dir / os.fsdecode(shared.read_bytes()).rstrip("\r\n")] if shared.is_file() else [git_dir]
+    found = [git_dir, git_dir / _pointed(shared)] if shared.is_file() else [git_dir]
     return [place for place in found if place.exists()]
 
 
 def _protected(controller: Controller, folder: str) -> set[tuple[int, int]]:
-    """What no session may read, once neither the folder nor its git directory is in it: either may lead elsewhere since it was opened."""
+    """What no session may read, once neither the folder nor its git directory is in it: either may lead elsewhere since it was opened.
+    Git then opens the path itself, so a program that swaps the folder in between is not caught: it runs as the owner, and can read those places without Lattice."""
     if controller.protected is None:
         raise RunDirError("what is private on this Mac is not known, so it is not read")
     try:
