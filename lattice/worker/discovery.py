@@ -25,7 +25,8 @@ def _read(folder: Path, name: str) -> str:
     try:
         return (folder / ".git" / name).read_text(encoding="utf-8", errors="replace")
     except OSError:
-        raise ProfileError(f"{folder}: .git/{name} is missing or cannot be read") from None
+        hint = " (run `git remote set-head origin --auto`)" if name == "refs/remotes/origin/HEAD" else ""
+        raise ProfileError(f"{folder}: .git/{name} is missing or cannot be read{hint}") from None
 
 
 def _origin_urls(config: str) -> list[str]:

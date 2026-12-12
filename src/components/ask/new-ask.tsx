@@ -1,10 +1,11 @@
 "use client";
 
-import { ArrowUp, ChevronDown, FolderClosed, Paperclip, X } from "lucide-react";
+import { ArrowUp, ChevronDown, FolderClosed, FolderPlus, Paperclip, X } from "lucide-react";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
+import { AddFolderDialog } from "@/components/ask/add-folder-dialog";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import { MAX_ATTACHMENTS } from "@/contract/attachments";
 import { inlineError, useAsk, useHydrated, useProjects } from "@/lib/api";
@@ -68,6 +69,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
   const last = useStored(LAST_PROJECT);
   const [text, setText] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const [skill, setSkill] = useState<SkillName | null>(null);
   const [active, setActive] = useState(0);
   const [menuClosed, setMenuClosed] = useState(false);
@@ -76,11 +78,12 @@ function Composer({ projectKey }: { projectKey?: string }) {
   // Until the page has hydrated the projects are unknown, so Send stays disabled and no notice shows.
   const list = hydrated ? projects.data : undefined;
   const repos = [...new Set(list?.map((candidate) => candidate.repo))];
+  // A chosen project missing from the list (deleted since) leaves none, never another one.
   const project =
-    list?.find((candidate) => candidate.id === chosen) ??
-    // An address that names a project never falls back to the last-used one: an unknown key starts at the first project.
-    list?.find((candidate) => (wanted ? candidate.key === wanted : candidate.id === last)) ??
-    list?.[0];
+    chosen !== null
+      ? list?.find((candidate) => candidate.id === chosen)
+      : // An address that names a project never falls back to the last-used one: an unknown key starts at the first project.
+        (list?.find((candidate) => (wanted ? candidate.key === wanted : candidate.id === last)) ?? list?.[0]);
   const failure = inlineError(ask.error);
   const tooLong = text.length > MAX_CHARS;
   const disabled = !text.trim() || tooLong || ask.isPending || !project;
@@ -121,9 +124,16 @@ function Composer({ projectKey }: { projectKey?: string }) {
   return (
     <>
       <PageHeader>New ask</PageHeader>
+      <AddFolderDialog open={adding} onOpenChange={setAdding} onAdded={(added) => setChosen(added.id)} />
       <div className="mx-auto flex w-full max-w-[880px] flex-col gap-7 px-5 pt-8 pb-12 sm:px-8 sm:pt-[18vh]">
         {list?.length === 0 ? (
-          <p role="alert" className="text-center text-[15px] text-muted-foreground">Add a project in Settings to start an ask.</p>
+          <div className="flex flex-col items-center gap-4">
+            <p role="alert" className="text-center text-[15px] text-muted-foreground">Add a folder, or a project in Settings, to start an ask.</p>
+            <Button type="button" variant="outline" onClick={() => setAdding(true)}>
+              <FolderPlus aria-hidden />
+              Add folder…
+            </Button>
+          </div>
         ) : (
           <>
           <h1 className="text-center text-[28px] leading-[1.15] font-semibold tracking-[-0.025em] sm:text-[34px]">{project ? `What should we build in ${project.name}?` : "What do you want done?"}</h1>
@@ -222,9 +232,9 @@ function Composer({ projectKey }: { projectKey?: string }) {
             <div className="flex flex-wrap items-center gap-2">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button type="button" variant="outline" className="h-9 min-w-0 shrink rounded-full px-3 text-sm" disabled={ask.isPending || !project} aria-label={project ? `Project: ${project.name} (${project.key})` : "Project: loading"} title={project?.key}>
+                  <Button type="button" variant="outline" className="h-9 min-w-0 shrink rounded-full px-3 text-sm" disabled={ask.isPending || !list} aria-label={project ? `Project: ${project.name} (${project.key})` : list ? "Choose a project" : "Project: loading"} title={project?.key}>
                     <FolderClosed aria-hidden />
-                    <span className="truncate">{project?.name}</span>
+                    <span className="truncate">{project?.name ?? (list && "Choose a project")}</span>
                     <ChevronDown aria-hidden />
                   </Button>
                 </DropdownMenuTrigger>
@@ -243,6 +253,11 @@ function Composer({ projectKey }: { projectKey?: string }) {
                       </DropdownMenuGroup>
                     ))}
                   </DropdownMenuRadioGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => setAdding(true)}>
+                    <FolderPlus aria-hidden />
+                    Add folder…
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
               <input ref={fileInput} type="file" multiple hidden accept={PICTURE_ACCEPT}
