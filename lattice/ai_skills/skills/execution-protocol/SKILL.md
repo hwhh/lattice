@@ -25,7 +25,7 @@ description: >-
 
 **Decision Rule.** Before taking an action, evaluate: Is this necessary to complete the objective? Is this the simplest reasonable path? Does this remain within the agreed scope? If not, skip the action.
 
-**Definition of Done.** The task is complete when the requested behavior exists, you have shown it working with the relevant verification, including a bad input where it takes input, and no task-related blockers remain. An ask for a change is finished only when the work is merged and cleaned up: the dispatcher does that from your result, so leave nothing in it for a person to finish. Completion is the goal. Continued activity is not.
+**Definition of Done.** The task is complete when the requested behavior exists, you have shown it working with the relevant verification, including a bad input where it takes input, and no task-related blockers remain. An ask for a change is finished only when the work is merged and cleaned up. In a dispatched session the dispatcher does that from your result; otherwise you do. Leave nothing for a person to finish. Completion is the goal. Continued activity is not.
 
 Enforcement beyond this text (the numbers are Execution Rules):
 
