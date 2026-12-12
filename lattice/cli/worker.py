@@ -339,24 +339,27 @@ class Served(NamedTuple):
 
 async def _keep_replying(
     state: Path, worker: Worker, served: list[Served], until_idle: bool, idle: asyncio.Event,
-) -> int:
+) -> int | None:
     """Answer the owner's messages one at a time beside the stages. Ends with a STOP_EXIT: at a usage limit under `until_idle`, or
-    once the stages are `idle` and no message can be answered."""
+    once the stages are `idle` and no message is owed; with None when a reply ran meanwhile or a pause came: the stages look again."""
     sessions = {repo.pm.project: repo.replies for repo in served if repo.pm is not None and repo.replies is not None}
+    ran = False
     while True:
         try:
             word, line = await reply.reply_next(state, worker, served[0].queue, sessions)
         except QueueBusy:
-            word, line = "retry", None
+            await asyncio.sleep(WAIT_SECONDS["retry"])
+            continue
         if line is not None:
             print(line, flush=True)
-        if word in STOP_EXIT and (idle.is_set() or (until_idle and word == "usage")):
-            if word == "paused":  # no tick is left to take the owner's request
-                take_pause_request(worker.journal)
+        if until_idle and word == "usage":
             return STOP_EXIT[word]
         if word not in STOP_EXIT:
+            ran = True
             await asyncio.sleep(WAIT_SECONDS.get(word, 0))
             continue
+        if idle.is_set():
+            return None if ran or word == "paused" else STOP_EXIT[word]
         with suppress(TimeoutError):
             await asyncio.wait_for(idle.wait(), WAIT_SECONDS[word])
 
@@ -574,7 +577,7 @@ class _Slots:
         self.failure = self.failure or error
         self.worker.admitting = False
 
-    def replied(self, replies: asyncio.Task[int]) -> None:
+    def replied(self, replies: asyncio.Task[int | None]) -> None:
         if not replies.cancelled() and isinstance(error := replies.exception(), Exception):
             self.fail(error)
 
@@ -711,14 +714,19 @@ async def _ticks(
     after the wait the tick asks for. A stop clears `worker.admitting` and the loop drains: the steps in flight finish
     and settle (nothing is cancelled), then the first stop's exit code is the worker's, a failure of a step or of the replies, or an error of the loop's own work, is raised, and
     a pause is given the chance to heal. With until_idle the worker ends when every slot has been idle since the last
-    tick that did work and every owed reply is written."""
+    tick that did work and the last reply, and no reply is owed."""
     outbox = Outbox(state, push_url) if push_url is not None else None
     starts = await _recover_stranded(root, [(SLOT, state), *stranded], worker, served, outbox)
     await sweep_pm(root, controller.runs, controller.agent, state)  # no PM or reply session runs yet: a PM directory now is a crashed one's
     slots = _Slots({SLOT: state, **dict(lanes)}, worker, until_idle, starts, last)
     idle = asyncio.Event()
-    replies = asyncio.create_task(_keep_replying(state, worker, served, until_idle, idle))
-    replies.add_done_callback(slots.replied)
+
+    def reply_beside() -> asyncio.Task[int | None]:
+        task = asyncio.create_task(_keep_replying(state, worker, served, until_idle, idle))
+        task.add_done_callback(slots.replied)
+        return task
+
+    replies = reply_beside()
     try:
         while True:
             [error] = await asyncio.gather(_advance(slots, root, served, outbox, lock, uptime), return_exceptions=True)
@@ -733,7 +741,12 @@ async def _ticks(
             if code is None:
                 continue
             idle.set()
-            return code or await replies
+            code = code or await replies
+            if code is not None:
+                return code
+            idle.clear()
+            slots.reopen()
+            replies = reply_beside()
     finally:
         for task in (*slots.running, replies):
             task.cancel()

@@ -375,7 +375,7 @@ class ProjectManager:
                     expected_updated_at=revisions[ident],
                 )
             except DomainError as error:
-                if error.code != "dependent_not_replannable":
+                if error.code not in ("dependent_not_replannable", "invalid_request"):  # the latter is text the queue refuses
                     raise
                 applied.append({"identifier": ident, "action": "refused", "reason": str(error)})
                 continue

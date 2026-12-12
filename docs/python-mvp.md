@@ -292,7 +292,7 @@ What to do about a park: `pr-identity` (at merge: the PR now targets another bra
 
   | Exit | Meaning |
   | --- | --- |
-  | 0 | `--until-idle` only: the worker reached `idle`, nothing is claimable and no reply is owed. Without the flag the worker waits (5 seconds after `idle` or `retry`, 5 minutes after `usage`) and goes on. |
+  | 0 | `--until-idle` only: the worker reached `idle`: nothing was claimable when the stages last looked (an ask filed during a PM session after that waits for the next start) and no reply is owed. Without the flag the worker waits (5 seconds after `idle` or `retry`, 5 minutes after `usage`) and goes on. |
   | 1 | A tick raised. One `error:` line on stderr (printable, cut at 300 characters) gives the error's type and message: a leftover run directory the sweep refuses names that directory, but a cleanup that stays unproven (`WorkerCleanupError: Worker attempt cleanup remains unproven`) names neither the directory nor the process group. The worker never loops on an error. A defect in Lattice itself inside a stage's work shows its traceback and pauses the slot as `worker-defect`; a defect in the sweep before a claim (a `PermissionError`, say) shows its traceback and exits 1 without a pause. |
   | 2 | Refused input, as for every command. |
   | 3 | The slot is paused and the worker does not clear it by itself (below). |

@@ -464,8 +464,8 @@ def prove_replies_beside_a_build(scratch: Path) -> None:
     )
     worker = quick_worker(root, "--until-idle")
     wait_for(launched(world, 1, "held", "-0").exists, "the build was never held")
-    first, second, blank = asyncio.run(post_messages(root, "LAT-1", f"How is it going? {TOKEN}", "And now?", " \n "))
-    require(blank.status_code == 400 and len(tries(root)) == 2, f"a blank message was {blank.status_code}, owed {tries(root)}")
+    first, second, *bad = asyncio.run(post_messages(root, "LAT-1", f"How is it going? {TOKEN}", "And now?", " \n ", "\0x", "a\0b"))
+    require([post.status_code for post in bad] == [400] * 3 and len(tries(root)) == 2, f"blank and NUL messages were {bad}, owed {tries(root)}")
     comment = first.json()["comment"]
     require(second.status_code == 201 and comment["replyOwed"] and comment["body"] == "How is it going? [hidden]", f"the message came back as {comment}")
     wait_for(launched(world, 3, "held", "-0").exists, "the second reply never started beside the held build")
@@ -501,8 +501,8 @@ def prove_replies_beside_a_build(scratch: Path) -> None:
 def prove_reply_tries(scratch: Path) -> None:
     """A kill during the third try, and three malformed outputs, each leave one system line and no fourth launch."""
     world, root, ask = quiet_root(scratch, "reply-tries")
-    bad = [replying("x" * 401), replying(" "), replying("", output={"answer": "x"})]
-    reply_script(world, *bad[:2], replying("lost", hold=True), *bad, replying("a launch too many"))
+    bad = [replying("\0x"), replying("x" * 401), replying(" "), replying("", output={"answer": "x"})]
+    reply_script(world, *bad[:2], replying("lost", hold=True), *bad[1:], replying("a launch too many"))
     asyncio.run(post_messages(root, ask, "first", "second"))
     worker = quick_worker(root, "--until-idle")
     wait_for(launched(world, 2, "held", "-0").exists, "the third try never started")
@@ -538,24 +538,26 @@ def prove_reply_holds(scratch: Path) -> None:
     ended_with(worker, 3, "a pause during a reply")
     require(tries(root)[2] == ("message 3 of twelve", 0), f"the stopped reply kept its try: {tries(root)}")
     root.require_clean("reply-holds")
-    reply_script(world, replying("lost", hold=True), replying("The third.", hold=True))
+    reply_script(world, replying("The third.", hold=True), replying("The fourth.", hold=True))
     ended_with(quick_worker(root, "--until-idle"), 3, "a paused worker")
     require(not launched(world, 0).exists(), "a paused worker launched a reply")
     require_exit(root.run("resume"), 0, "resume")
     worker = quick_worker(root, "--until-idle")
     wait_for(launched(world, 0, "held", "-0").exists, "the resumed worker did not reply")
+    asyncio.run(post_messages(root, ask, "one more"))
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite", autocommit=True)) as db:
         db.execute("BEGIN IMMEDIATE")  # past the writer's busy wait of 5 s: the reply cannot be stored
         launched(world, 0, "release", "-0").touch()
         sleep(7)
         db.execute("ROLLBACK")
     wait_for(launched(world, 1, "held", "-0").exists, "a busy database ended the replies")
+    require(tries(root)[2:] == [("message 3 of twelve", 1), ("one more", 1)], f"a reply a busy database refused was asked for again: {tries(root)}")
     wait_for(lambda: query(root, "SELECT state FROM dispatcher_status ORDER BY seen_at DESC LIMIT 1") == [("idle",)], "the stages never went idle")
     require_exit(root.run("pause"), 0, "pause the last reply")
     launched(world, 1, "release", "-0").touch()
     ended_with(worker, 3, "a pause once the stages are idle")
     require_exit(root.run("resume"), 0, "resume after the last reply")
-    require(replies(root)[2:] == [("message 3 of twelve", "pm", "The third.")], f"after the resume the replies are {replies(root)}")
+    require(replies(root)[2:] == [("message 3 of twelve", "pm", "The third."), ("one more", "pm", "The fourth.")], f"after the resume the replies are {replies(root)}")
     print("PASS replies: a usage limit exits 4 or waits and is answered, a pause stops one, neither spends a try, and a busy database is waited out")
 
 
@@ -577,6 +579,36 @@ def prove_old_comments_stay_silent(scratch: Path) -> None:
     require(replies(root) == [("a new message\ufffd", "pm", "The new one.")], f"the replies are {replies(root)}")
     require("x" * 980 in prompt and TOKEN[:8] not in prompt, "the old comment's token, or part of it, is in the prompt")
     print("PASS replies: a version-29 database's comments stay silent beside a new message, and an old token is in no prompt")
+
+
+def prove_ask_during_the_last_reply(scratch: Path) -> None:
+    """An ask filed while --until-idle waits for the last reply, or for the PM after one, is worked before the worker exits 0."""
+    world, root, ask = quiet_root(scratch, "reply-last")
+    closing = {"match": "You scope one ticket", **scope(), "output": {**SCOPE, "done_when": [], "close": "No repo holds it."}}
+    reply_script(world, replying("Nothing runs.", hold=True), closing)
+    asyncio.run(post_messages(root, ask, "Anything running?"))
+    worker = quick_worker(root, "--until-idle")
+    wait_for(launched(world, 0, "held", "-0").exists, "the reply never started")
+    wait_for(lambda: query(root, "SELECT state FROM dispatcher_status ORDER BY seen_at DESC LIMIT 1") == [("idle",)], "the stages never went idle")
+    require_exit(root.run("change", "--repo", "lattice", "second ask"), 0, "file a second ask")
+    launched(world, 0, "release", "-0").touch()
+    ended_with(worker, 0, "an ask during the last reply")
+    require(len(replies(root)) == 1 and [claim[2] for claim in root.claims()] == ["closed"], f"replies {replies(root)}, claims {root.claims()}")
+
+    local_queue(root).file("LAT", stage="plan", title="audit other", description="Due at once.", status="backlog")
+    reply_script(world, replying("Still nothing.", hold=True), closing,
+                 {"match": "triaging backlog items", "model": "claude-sonnet-5-5", "tools": [], "output": {"decisions": []}, "hold": True})
+    asyncio.run(post_messages(root, ask, "And now?"))
+    worker = quick_worker(root, "--until-idle")
+    wait_for(lambda: launched(world, 0, "held", "-0").exists() and launched(world, 2, "held", "-0").exists(), "the reply and the PM never ran together")
+    launched(world, 0, "release", "-0").touch()
+    wait_for(lambda: len(replies(root)) == 2, "the reply was not written")
+    require_exit(root.run("change", "--repo", "lattice", "third ask"), 0, "file a third ask")
+    launched(world, 2, "release", "-0").touch()
+    ended_with(worker, 0, "an ask after the last reply, beside the PM")
+    require([claim[2] for claim in root.claims()] == ["closed", "closed"], f"the ask filed beside the PM has no claim: {root.claims()}")
+    root.require_clean("reply-last")
+    print("PASS replies: an ask filed during the last reply, or after it beside the PM, is worked before --until-idle exits 0")
 
 
 def prove_fatal_reply_beside_a_build(scratch: Path) -> None:
@@ -1735,7 +1767,7 @@ def _installed(scratch: Path) -> None:
     prove_pillar1_merge_and_ci(scratch)
     asyncio.run(_run_pillar2(scratch))
     prove_worker_merge_groom_and_wake(scratch)
-    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_holds, prove_old_comments_stay_silent, prove_fatal_reply_beside_a_build,
+    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
                   prove_reply_about_an_answer):
         prove(scratch)
     prove_pillar3_scope_and_timeline(scratch)
