@@ -11,8 +11,8 @@ from lattice.worker.queue_models import Issue
 from lattice.worker.scope import Scope
 
 from .bounds import line
-from .outcome import Advance, Done, Outcome, Retry
-from .results import owner_park, routed, summarized
+from .outcome import Advance, Closed, Done, Outcome, Retry
+from .results import routed, summarized
 
 
 EDITED = "change not filed: the ask was edited after scope"
@@ -27,6 +27,11 @@ def filed_by_lattice(issue: Issue) -> bool:
     return issue.origin == "publication" or issue.discovery is not None
 
 
+def too_long() -> Closed:
+    return Closed("question too long to answer", f"Closed as failed: this reads as a question and is over {MAX_QUESTION} characters, too long to "
+                  "answer. File it again shorter with the question command, or file the change to make with the change command.")
+
+
 def scoped(scope: Scope, issue: Issue, carried: dict[str, Any], head: str, said: object, forced: bool) -> Outcome:
     """What scope does with a `mixed` kind: answer the question first, carrying the change in the scope claim's result. The summary
     goes on last, so its room is checked against the whole record."""
@@ -35,8 +40,7 @@ def scoped(scope: Scope, issue: Issue, carried: dict[str, Any], head: str, said:
     if filed_by_lattice(issue):
         return Retry("an issue Lattice filed is never mixed")
     if len(issue.description) > MAX_QUESTION:
-        return owner_park("needs-input", f"This reads as a question and is over {MAX_QUESTION} characters, too long to answer. File it again shorter "
-                                         "with the question command, or answer here that it is a change to make.")
+        return too_long()
     record = routed({**carried, "change": scope.change, "askDigest": _ask_digest(issue)}, scope.skill, forced)
     return Advance("answer", f"scoped@{head}", summarized(record, said))
 

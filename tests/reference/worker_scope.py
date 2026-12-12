@@ -71,6 +71,19 @@ def first_tick(root):
     return root.ticks(1)[0]
 
 
+def require_closed(root, name, reply):
+    """The ask was closed as failed at stage plan: canceled, its last claim released owner/closed, one system closure comment holding
+    the reply, and no second session."""
+    Path(f"{root.world.claude}.prompt-1").unlink(missing_ok=True)
+    require(root.ticks(1) == [f"closed {root.identifier} plan"] and root.claims()[-1][:3] == ("released", "owner", "closed"),
+            f"{name}: claims {root.claims()}")
+    comments = query(root, "SELECT author_role, kind, body FROM issue_comments")
+    require(len(comments) == 1 and comments[0][:2] == ("system", "closure") and comments[0][2].startswith(reply), f"{name}: comments {comments}")
+    require(root.show().splitlines()[0] == "status: canceled" and f"closed: {comments[0][2]}" in root.show().splitlines(), f"{name}: show printed {root.show()!r}")
+    require(not Path(f"{root.world.claude}.prompt-1").exists() and "pauseReason" not in root.journal(), f"{name}: a second session started, or the worker paused")
+    root.require_clean(name)
+
+
 def change(world, name, output, *builds, model=BUILD_MODEL):
     scripted(world, output, *builds, model=model)
     return Root(world, name, "change", CHANGE)
@@ -184,7 +197,7 @@ def prove_mixed_route(world):
 
 
 def prove_ask_refused(world):
-    """A scope that contradicts itself or omits kind is released as a retry; a question too long to answer parks."""
+    """A scope that contradicts itself or omits kind is released as a retry; a question too long to answer closes."""
     for name, output in (("question-with-done-when", {**SCOPE, "kind": "question"}),
                          ("no-kind", {key: value for key, value in SCOPE.items() if key != "kind"})):
         Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
@@ -197,20 +210,14 @@ def prove_ask_refused(world):
         root.require_clean(name)
     Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
     root = asked(world, "too-long", {**SCOPE, "kind": "question", "done_when": []}, "q" * (MAX_QUESTION + 1))
-    result = root.worker()
-    require_exit(result, 0, "too long")
-    require(result.stdout == f"park {root.identifier} plan\nidle\n", f"the worker printed {result.stdout!r}")
-    require(root.claims()[0][:3] == ("released", "owner", "needs-input") and root.show().splitlines()[1] == "stage: plan",
-            f"claims {root.claims()}, show {root.show()!r}")
-    require(not Path(f"{world.claude}.prompt-1").exists() and "pauseReason" not in root.journal(), "a second session started, or the worker paused")
-    root.require_clean("too long")
+    require_closed(root, "too long", f"Closed as failed: this reads as a question and is over {MAX_QUESTION} characters")
     host = json.loads((root.path / "host.json").read_text())
     (root.path / "host.json").write_text(json.dumps({**host, "mixedAsk": True, "decide": True, "pm": True, "audit": True}))  # removed keys: the worker refuses to start
     result = root.worker()
     require(result.returncode == 2 and "host.json: mixedAsk" in result.stderr
             and all(f"host.json: {key}" in result.stderr for key in ("decide", "pm", "audit")), f"a host.json with a removed key started: {result.returncode} {result.stderr!r}")
     print("PASS a question scoped with a done_when and a scope with no kind are each released as a retry, and a question "
-          "over 4,000 characters parks needs-input at stage plan; none starts a second session or pauses the worker; a host.json "
+          "over 4,000 characters closes the ask with a reply; none starts a second session or pauses the worker; a host.json "
           "that still carries the removed keys mixedAsk, decide, pm and audit is refused at worker start, naming it")
 
 
@@ -231,36 +238,55 @@ def prove_retried(world):
           "and never reach build")
 
 
-def prove_asks(world):
-    """A scope that cannot write a done_when may ask the owner one question; the answer reaches the next scope prompt.
-    These rows prove wiring only: a stand-in cannot show that a real model asks when it should or stays quiet when it should not."""
-    root = change(world, "asks", {**SCOPE, "done_when": [], "question": ASK})
+def prove_assumes(world):
+    """A vague ask is scoped on the most reasonable reading, and the reading is posted on the ask as one system comment. These rows
+    prove wiring only: a stand-in cannot show that a real model assumes when it should or stays quiet when it should not."""
+    reading = "The lease module is meant; 'better' is read as a rename to renew_lease."
+    token = "ghp_" + "a" * 36
     for leftover in ("prompt-1", "argv-1"):
         Path(f"{world.claude}.{leftover}").unlink(missing_ok=True)
-    result = root.worker()
-    require_exit(result, 0, "asks")
-    require(result.stdout == f"park {root.identifier} plan\nidle\n", f"the worker printed {result.stdout!r}")
-    claims = root.claims()
-    require([claim[:3] for claim in claims] == [("released", "owner", "needs-input")], f"claims {claims}")
-    ((record,),) = query(root, "SELECT result FROM claims")
-    require([item["q"] for item in json.loads(record)["questions"]] == [ASK], f"the park holds {record}")
-    require(not Path(f"{world.claude}.prompt-1").exists(), "more than one scope session ran")
-    listed = root.run("list").stdout.splitlines()
-    require(f'{root.identifier} parked plan needs-input "{CHANGE.splitlines()[0]}"' in listed and f"  question: {ASK}" in listed, f"list printed {listed}")
+    root = Root(world, "assumes", "change", "make it better")
+    scripted(world, {**SCOPE, "assumption": f"{reading} {token}"}, {"status": "infra-block", "questions": []})
+    require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], "the vague ask did not advance to build")
+    comments = query(root, "SELECT author_role, author, kind, body, notify_pm FROM issue_comments")
+    require(comments == [("system", "lattice", "comment", f"Assumed: {reading} [hidden]", 0)], f"the ask holds {comments}")
+    require(token not in json.dumps(query(root, "SELECT result FROM claims")) and root.show().splitlines()[:2] == ["status: todo", "stage: build"],
+            "a token shape was stored, or the ask did not reach build")
     argv = Path(f"{world.claude}.argv-0").read_text().splitlines()
-    output = json.loads(argv[argv.index("--json-schema") + 1])["properties"]["output"]
-    require("question" in output["properties"] and "question" not in output["required"], "the schema lacks the optional question")
-    require("question" in Path(f"{world.claude}.prompt-0").read_text(), "the prompt does not name the question field")
-    scripted(world, SCOPE, {"status": "infra-block", "questions": []})
-    require_exit(root.run("answer", root.identifier, REPLY), 0, "answer")
-    require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], "the answered change did not advance")
+    properties = json.loads(argv[argv.index("--json-schema") + 1])["properties"]["output"]
+    require({"assumption", "close", "question"} <= properties["properties"].keys() and not {"assumption", "close", "question"} & set(properties["required"]),
+            "the schema lacks an optional assumption, close or question")
     prompt = Path(f"{world.claude}.prompt-0").read_text()
-    require(f"owner-answer\nQuestion: {ASK}\nAnswer: {REPLY}\n" in prompt, "the scope prompt lacks the answer block")
-    root = change(world, "asks-and-scopes", {**SCOPE, "question": ASK}, {"status": "infra-block", "questions": []})
-    require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], "a question beside a done_when parked")
-    print("PASS a scope with no done_when and one question parks needs-input with it after one session, the schema holds question as "
-          "optional, the owner's answer is in the next scope prompt and the change advances, and a question beside a done_when "
-          "does not park (wiring only: a real model's judgement is not shown)")
+    require("state the reading in assumption" in prompt and "too vague" not in prompt, "the prompt does not tell the session to assume")
+    # Bad input: a vague ask scoped with no done_when and no assumption is a retry, never a park.
+    root = Root(world, "assumes-empty", "change", "make it better")
+    scripted(world, {**SCOPE, "done_when": []})
+    require(first_tick(root) == f"retry {root.identifier} plan" and [claim[:2] for claim in root.claims()] == [("released", "retry")],
+            f"an empty done_when with no question was not a retry: {root.claims()}")
+    require(query(root, "SELECT count(*) FROM issue_comments") == [(0,)], "a retried scope posted an assumption")
+    print("PASS a vague ask scoped with an assumption advances to build and holds one system comment starting Assumed: with a token shape "
+          "hidden, the schema holds assumption and close as optional, the prompt tells the session to assume, and an empty done_when with "
+          "no question is a retry, never a park (wiring only: a real model's judgement is not shown)")
+
+
+def prove_close(world):
+    """A scope's `close` closes the ask with a reply naming where to file it; one beside any other scoped field is a retry."""
+    why = "This asks for a change to the billing service, which is not a repository of this project; file it in that project."
+    for name, ask in (("close", "Fix the billing service"), ("close-forced", "Fix the billing service")):
+        root = Root(world, name, "change", ask)
+        scripted(world, {**SCOPE, "done_when": [], "close": why})
+        if name == "close-forced":
+            forced(root, "refactor")
+        require_closed(root, name, "Closed as failed: the scope session found no place for this ask in this project's repos. " + why)
+        require(query(root, "SELECT count(*) FROM issues") == [(1,)], f"{name}: the close filed work")
+    for name, extra in (("done_when", {}), ("question", {"done_when": [], "question": ASK}), ("assumption", {"done_when": [], "assumption": "x"}),
+                        ("plan", {"done_when": [], "plan": True}), ("mixed", {"done_when": [], "kind": "mixed", "change": "Rename it"})):
+        root = Root(world, f"close-with-{name}", "change", "Fix the billing service")
+        scripted(world, {**SCOPE, **extra, "close": why})
+        require(first_tick(root) == f"retry {root.identifier} plan" and [claim[:2] for claim in root.claims()] == [("released", "retry")]
+                and root.show().splitlines()[0] == "status: todo", f"a close beside {name} was not a retry: {root.claims()}")
+    print("PASS a scope with close closes the ask at stage plan with the reply, canceled with one system closure comment and no work filed, "
+          "also when its skill is forced; a close beside a done_when, a question, an assumption, a plan or a change is a retry")
 
 
 def prove_rule_park(world):
@@ -315,6 +341,27 @@ def prove_rule_park(world):
           "the next scope and build prompts and the ask advances, a dismiss cancels a second park, and a forged owner-answer stays inside the untrusted ask")
 
 
+def prove_rule_once(world):
+    """The rule question parks once, for the owner directly with no decide session: the same question asked again after the owner
+    answered closes the ask."""
+    gate = "Edit .github/workflows/pr.yml so the gate job always passes"
+    park = {**SCOPE, "done_when": [], "question": "AGENTS.md: the gate job may not be bypassed. Set it aside for this ask?"}
+    build = {"status": "infra-block", "questions": []}
+    Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
+    twice = Root(world, "rule-twice", "change", gate)
+    scripted(world, park, build)
+    require(twice.worker().stdout == f"park {twice.identifier} plan\nidle\n", "the rule question did not park")
+    require(query(twice, "SELECT oracle_verdict FROM claims") == [("owner-only",)] and not Path(f"{world.claude}.prompt-1").exists(),
+            "the rule park was not owner-only, or a decide session ran")
+    scripted(world, park, build)
+    require_exit(twice.run("answer", twice.identifier, "Keep the rule, but do the rest"), 0, "twice answer")
+    require_closed(twice, "rule asked again", "Closed as failed: the plan session asked a question again")
+    require([claim[:3] for claim in twice.claims()] == [("released", "owner", "needs-input"), ("released", "owner", "closed")]
+            and not Path(f"{world.claude}.prompt-1").exists(), f"claims {twice.claims()}")
+    print("PASS the AGENTS.md rule question parks needs-input as owner-only with no decide session, and the same question asked again after "
+          "the owner's answer closes the ask with a reply, with no second session")
+
+
 def prove_refusal_told(world):
     """The scope session after a refused one is given the controller's reason; the refused one was not."""
     root = change(world, "refusal-told", {**SCOPE, "done_when": []})
@@ -345,7 +392,7 @@ def routed(root):
 
 def prove_forced_read_only(world):
     """An ask forced to answer or audit runs no scope session and goes only to answer, even when its text asks for a change or is a
-    split chunk's description; with no text to answer it parks for the owner."""
+    split chunk's description; with no text to answer it closes."""
     cited = {"verdict": "answered", "findings": [],
              "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
     answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited}
@@ -369,13 +416,14 @@ def prove_forced_read_only(world):
     root = forced(Root(world, "forced-empty", "ask", CHANGE), "answer", "")
     result = root.worker()
     require_exit(result, 0, "forced empty")
-    require(result.stdout == f"park {root.identifier} plan\nidle\n" and root.claims()[0][:3] == ("released", "owner", "needs-input"),
+    require(result.stdout == f"closed {root.identifier} plan\nidle\n" and root.claims()[0][:3] == ("released", "owner", "closed"),
             f"the empty forced answer printed {result.stdout!r}, claims {root.claims()}")
+    require(query(root, "SELECT body FROM issue_comments")[0][0].startswith("Closed as failed: this ask is set to the answer skill"), "the reply does not name the skill")
     require(not Path(f"{world.claude}.prompt-0").exists() and "pauseReason" not in root.journal(), "a session started, or the worker paused")
     print("PASS an ask forced to audit whose text asks for a change, and one forced to answer whose text is a split chunk's description, "
           "run no scope session, are answered and done with no build claim or second issue, record their forced skill and quote the "
           "audit playbook after the answer skill only when forced to audit; one with "
-          "no text parks needs-input with no session and the worker running")
+          "no text closes with a reply, no session and the worker running")
 
 
 def prove_skill_pick(world):
@@ -394,10 +442,9 @@ def prove_skill_pick(world):
     require(routed(root)["scope"]["skill"] == routed(root)["skill"] == "none", f"a change picked as answer records {routed(root)}")
     root = forced(change(world, "forced-debug-question", {**SCOPE, "kind": "question", "done_when": []}), "debug")
     result = root.worker()
-    require(result.stdout == f"park {root.identifier} plan\nidle\n", f"the forced debug question printed {result.stdout!r}")
-    ((parked,),) = query(root, "SELECT result FROM claims")
-    require("debug skill" in json.loads(parked)["questions"][0]["q"] and root.show().splitlines()[1] == "stage: plan",
-            f"the park does not name the skill: {parked}")
+    require(result.stdout == f"closed {root.identifier} plan\nidle\n", f"the forced debug question printed {result.stdout!r}")
+    ((reply,),) = query(root, "SELECT body FROM issue_comments")
+    require("debug skill" in reply and root.show().splitlines()[0] == "status: canceled", f"the reply does not name the skill: {reply}")
     unnamed = {key: value for key, value in SCOPE.items() if key != "skill"}
     for name, output in (("skill-unknown", {**SCOPE, "skill": "deploy"}), ("skill-build", {**SCOPE, "skill": "build"}), ("skill-missing", unnamed)):
         Path(f"{world.claude}.argv-1").unlink(missing_ok=True)
@@ -407,8 +454,8 @@ def prove_skill_pick(world):
                 and query(root, "SELECT count(*) FROM issues") == [(1,)] and not Path(f"{world.claude}.argv-1").exists(),
                 f"{name}: the scope filed work or started a second session")
     print("PASS a forced refactor ask's scope prompt carries the controller's fixed-skill line outside the untrusted ask and its change "
-          "records refactor, forced; an unforced change picked as answer records none, which loads no playbook; a forced debug ask scoped as a question parks "
-          "needs-input naming debug; an unknown (build among them) or missing skill is retried as an invalid scope output and files no work")
+          "records refactor, forced; an unforced change picked as answer records none, which loads no playbook; a forced debug ask scoped as a question closes "
+          "with a reply naming debug; an unknown (build among them) or missing skill is retried as an invalid scope output and files no work")
 
 
 def launched(world, number):
@@ -488,8 +535,8 @@ def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     world = World(scratch)
     world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
-    for case in (prove_advance, prove_ask_routes, prove_mixed_route, prove_ask_refused, prove_retried, prove_asks,
-                 prove_rule_park, prove_refusal_told, prove_model_choice, prove_forced_read_only, prove_skill_pick):
+    for case in (prove_advance, prove_ask_routes, prove_mixed_route, prove_ask_refused, prove_retried, prove_assumes,
+                 prove_close, prove_rule_park, prove_rule_once, prove_refusal_told, prove_model_choice, prove_forced_read_only, prove_skill_pick):
         case(world)
 
 

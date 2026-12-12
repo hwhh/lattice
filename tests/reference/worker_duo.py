@@ -108,11 +108,11 @@ def prove_refused(fixture):
     for case, cite in (("wrong head", f"b/extra.txt:1@{a}"), ("wrong member", f"b/only-a.txt:1@{b}"), ("unqualified", f"extra.txt:1@{b}")):
         identifier, result = question(fixture, [cite])
         require_exit(result, 0, case)
-        require(result.stdout == f"retry {identifier} answer\npark {identifier} answer\nidle\n", f"{case}: the worker printed {result.stdout!r}")
+        require(result.stdout == f"retry {identifier} answer\nclosed {identifier} answer\nidle\n", f"{case}: the worker printed {result.stdout!r}")
         shown = fixture.root.run("show", identifier).stdout
-        require("park: parked:unanswered" in shown and "evidence:" not in shown, f"{case}: show printed {shown!r}")
+        require("closed: could not answer with citations: " in shown and "evidence:" not in shown, f"{case}: show printed {shown!r}")
     print("PASS a citation at the other member's head, a path only in the other member, and an unqualified path are each refused and retried once, "
-          "then the question parks unanswered")
+          "then the question closes with the diagnostic")
 
 
 def prove_change(fixture):
@@ -206,7 +206,7 @@ def prove_github_recovery(fixture):
 
 
 def prove_read_only_project(fixture):
-    """A project none of whose members can deliver: a question is answered over both, a change parks once for the owner with the
+    """A project none of whose members can deliver: a question is answered over both, a change closes with a reply naming the
     delivery settings each member lacks (also when the scope asked a question instead, or a split chunk was filed), the project's own
     budget applies, and a member whose origin is gone fails the worker's probe."""
     (fixture.root.path / "repos/one.json").unlink()
@@ -234,10 +234,10 @@ def launched(fixture):
     return len(list(fixture.world.claude.parent.glob("claude.prompt-*")))
 
 
-def park_of(fixture, identifier):
-    """What `show` says of an issue parked for the owner: it must say the settings both members lack, the remedy before the members."""
+def closed_of(fixture, identifier):
+    """What `show` says of an issue closed for the owner: it must say the settings both members lack, the remedy before the members."""
     shown = fixture.root.run("show", identifier).stdout
-    require("parked:needs-input" in shown and "a: missing installCmd" in shown and "b: missing installCmd" in shown, f"show printed {shown!r}")
+    require("status: canceled" in shown and "closed: Closed as failed" in shown and "a: missing installCmd" in shown and "b: missing installCmd" in shown, f"show printed {shown!r}")
     require(shown.index("Add the missing settings") < shown.index("restart the worker") < shown.index("Members:"), f"the park lists the members before the remedy: {shown!r}")
 
 
@@ -252,12 +252,12 @@ def prove_change_parks(fixture):
         identifier = filed.stdout.strip()
         result = fixture.worker()
         require_exit(result, 0, name)
-        require(result.stdout == f"park {identifier} plan\nidle\n", f"{name}: the worker printed {result.stdout!r} and {result.stderr!r}")
+        require(result.stdout == f"closed {identifier} plan\nidle\n", f"{name}: the worker printed {result.stdout!r} and {result.stderr!r}")
         require(launched(fixture) == sessions, f"{name}: {launched(fixture)} sessions ran")
-        park_of(fixture, identifier)
+        closed_of(fixture, identifier)
         again = fixture.worker()
         require(again.stdout == "idle\n", f"{name}: a second worker printed {again.stdout!r}")
-    print("PASS a change on a project with no delivering member parks needs-input once, the remedy before the members, whether the scope planned, "
+    print("PASS a change on a project with no delivering member closes once with a reply, the remedy before the members, whether the scope planned, "
           "asked a question or the ask was a split chunk (which launches no session), and the next worker run is idle")
 
 

@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 
-from lattice.state.completion_inputs import MAX_DESCRIPTION
+from lattice.state.completion_inputs import MAX_ASSUMPTION, MAX_DESCRIPTION
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.team.decide import Decider
 from lattice.worker.oracle import MAX_QUESTION
@@ -13,26 +13,26 @@ from lattice.worker.scope import InvalidScopeOutput, Scope, parse_scope_output, 
 from lattice.worker.skills import READ_ONLY
 
 from . import mixed
-from .bounds import questions as bounded
-from .consult import consulted
+from .bounds import line, questions as bounded
+from .consult import consulted, owner_asked
 from .critic import PlanQuestion, PlanRefused
 from .handoff import redirected
-from .outcome import Advance, Attempt, Outcome, Park, Retry
+from .outcome import Advance, Attempt, Closed, Outcome, Park, Retry
 from .plan import Parent, Planned, PlanStage, resumable, split_parent
 from .publication import published
 from .readonly import ReadOnlyBase, ReadOnlySession
 from .resume import Kept
-from .results import displayed, owner_park, routed, summarized
+from .results import displayed, routed, summarized
 
 RESUME_HEADROOM = 16_384  # the owner's answers are stored beside the kept candidate
 
 
-def _undeliverable(base: ReadOnlyBase) -> Park:
-    """The remedy comes first and the members last, so the park's clip only ever loses the tail of the member list."""
-    return owner_park("needs-input", "This asks for a change, and no member of this project can deliver one yet. Add the missing settings to each member "
-                                     "in the project file (init --repo <key> lists them), restart the worker so it reads them (pause, then resume once it has "
-                                     "stopped; a worker started by hand: run its command again), then answer here, or file the ask again as a question. "
-                                     f"Members: {'; '.join(base.read_only)}.")
+def _undeliverable(base: ReadOnlyBase) -> Closed:
+    """The remedy comes first and the members last, so the reply's clip only ever loses the tail of the member list."""
+    return Closed("no member can deliver a change", "Closed as failed: this asks for a change, and no member of this project can deliver one yet. "
+                  "Add the missing settings to each member in the project file (init --repo <key> lists them), restart the worker so it reads them "
+                  "(pause, then resume once it has stopped; a worker started by hand: run its command again), then file the ask again, or file it "
+                  f"as a question. Members: {'; '.join(base.read_only)}.")
 
 
 def _fitting(kind: str, skill: str) -> str:
@@ -58,8 +58,8 @@ def _forced_answer(issue: Issue, skill: str) -> Outcome:
     """A forced read-only skill answers the ask's text with no scope session, so it can never reach build; the record has no
     `change`, so the answer files nothing."""
     if not issue.description.strip() or len(issue.description) > MAX_QUESTION:
-        return owner_park("needs-input", f"This ask is set to the {skill} skill, which answers the question in its text, and its text is "
-                                         f"empty or over {MAX_QUESTION} characters. Edit the text to hold the question, then answer here.")
+        return Closed("forced answer skill has no usable question", f"Closed as failed: this ask is set to the {skill} skill, which answers the "
+                      f"question in its text, and its text is empty or over {MAX_QUESTION} characters. File it again with the question in its text.")
     return Advance("answer", f"skill:{skill}", routed({}, skill, True))
 
 
@@ -132,7 +132,8 @@ class ScopeStage:
         return await self._scoped(attempt, base, forced)
 
     async def _scoped(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
-        """One scope session routes the ask by its kind; a forced change skill holds the kind to change."""
+        """One scope session routes the ask by its kind, or turns it down; a forced change skill holds the kind to change. An
+        assumption the session states travels with whatever the stage advances to, and is posted on the ask as it settles."""
         issue = attempt.job.issue
         _, head, artifact = await self._session.run(attempt, lambda head: scope_prompt(
             protocol=self._protocol, title=issue.title, description=issue.description, skill=forced,
@@ -141,16 +142,29 @@ class ScopeStage:
             scope, said = parse_scope_output(artifact.output)
         except InvalidScopeOutput:
             return Retry("invalid scope output")
+        if scope.close:
+            return Closed("scope found no repo that holds the ask", "Closed as failed: the scope session found no place for this ask in this "
+                          f"project's repos. {scope.close} File it again where it belongs, or reworded to fit this project.")
         if forced and scope.kind in ("question", "mixed"):
-            return owner_park("needs-input", f"This ask is set to the {forced} skill, which changes code, but it reads as a question. "
-                                             "Answer here with the change to make, or file it again without the skill.")
+            return Closed("forced change skill on a question", f"Closed as failed: this ask is set to the {forced} skill, which changes code, but it "
+                          "reads as a question. File it again without the skill, or with the change to make.")
+        outcome = await self._routed(attempt, base, scope, forced, head, said)
+        if not isinstance(outcome, Advance) or not scope.assumption:
+            return outcome
+        try:
+            assumption = line(scope.assumption, MAX_ASSUMPTION)
+        except UnicodeEncodeError:
+            return Retry("agent text is not valid unicode")
+        return replace(outcome, publication={**(outcome.publication or {}), "assumption": assumption})
+
+    async def _routed(self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, forced: str, head: str, said: str | None) -> Outcome:
+        issue = attempt.job.issue
         scope = replace(scope, skill=forced or _fitting(scope.kind, issue.inheritedSkill or scope.skill))  # a published child keeps its skill
         carried = base.with_record({"scope": scope.as_wire(), "head": head})
         if scope.kind == "question" and (scope.done_when or scope.plan):
             return Retry("a question has no done_when and no plan: scope a change with kind change")
         if scope.kind == "question" and len(issue.description) > MAX_QUESTION:
-            return owner_park("needs-input", f"This reads as a question and is over {MAX_QUESTION} characters, too long to answer. File it again shorter "
-                                             "with the question command, or answer here that it is a change to make.")
+            return mixed.too_long()
         if scope.kind == "question":
             return Advance("answer", f"scoped@{head}", summarized(routed(carried, scope.skill, bool(forced)), said))
         if scope.kind == "mixed":
@@ -165,7 +179,9 @@ class ScopeStage:
         if not base.can_deliver:  # before the done_when check: an empty done_when or a question must not slip past it
             return _undeliverable(base)
         if not scope.done_when and (scope.question or not scope.plan):
-            return owner_park("needs-input", scope.question) if scope.question else Retry("scope has no done_when")
+            if not scope.question:
+                return Retry("scope has no done_when")
+            return owner_asked(attempt, scope.question, "scope found a rule in AGENTS.md that the ask would break")
         if scope.plan or not base.solo:  # a project of several members plans every change: only a plan names the member
             return await self._planned(attempt, base, scope.skill, forced, scope=scope)
         return Advance("build", f"scoped@{head}", summarized(routed(carried, scope.skill, forced), said))

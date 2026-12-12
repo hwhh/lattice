@@ -20,7 +20,7 @@ from lattice.worker.routing import provider_of
 
 from . import mixed
 from .handoff import last_refusal
-from .outcome import Attempt, Outcome, Park, Retry
+from .outcome import Attempt, Closed, Outcome, Retry
 from .readonly import MemberBase, ReadOnlyBase, ReadOnlySession
 
 
@@ -133,14 +133,10 @@ def _answered(issue: Issue, runs: Sequence[Mapping[str, Any]], head: str, decisi
     return mixed.answered(issue, runs, f"answered@{head}", result, decision.summary)
 
 
-def _unanswered(issue: Issue, decision: AnswerDecision) -> Outcome:
-    diagnostic = decision.adjudication_reason
-    recommendation = diagnostic or "; ".join(decision.findings) or "No answer."
-    reason = f"parked:unanswered:{decision.verdict}"
-    if diagnostic:
-        reason = f"{reason}: {diagnostic}"
-    question = {"q": issue.title, "options": [], "recommendation": recommendation, "blocking": True}
-    return Park("unanswered", reason, [question])
+def _unanswered(decision: AnswerDecision) -> Closed:
+    """The question closes with the diagnostic the controller wrote, never a session's own words about a citation."""
+    diagnostic = decision.adjudication_reason or "; ".join(decision.findings) or "No answer."
+    return Closed(f"unanswered:{decision.verdict}", f"could not answer with citations: {diagnostic}")
 
 
 REFUSED = "answer refused: "  # the reason of a retry after the controller refused what a session returned
@@ -164,10 +160,10 @@ class AnswerStage:
         if decision.verdict == "answered":
             return _answered(issue, attempt.runs, answered.head, decision)
         # A refusal (a citation in the wrong format) can be one session's slip: the next session is told why, once.
-        # The session's own `unknown`, and a second refusal in a row, park for the owner.
+        # The session's own `unknown`, and a second refusal in a row, close the question.
         if decision.adjudication_reason and not (last_refusal(attempt.runs, attempt.claim_id) or "").startswith(REFUSED):
             return Retry(f"{REFUSED}{decision.adjudication_reason}", detail=decision.reason or "")
-        return _unanswered(issue, decision)
+        return _unanswered(decision)
 
     async def cleanup(self, state: Path, request_id: str) -> None:
         await self._actor.cleanup(state, request_id)

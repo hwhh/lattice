@@ -61,6 +61,8 @@ class Scope:
     kind: str = ""
     change: str = ""
     skill: str = ""  # the effective skill once routed; "" in a record from before skills, which reads as the kind's default
+    assumption: str = ""  # the reading the session took of a vague ask: the stage posts it on the ask, so the wire does not keep it
+    close: str = ""  # the reply for an ask no repository of the project can hold; with it, nothing else is scoped
 
     def as_wire(self) -> dict:
         """Represent the validated scope for completion result or a subsequent phase."""
@@ -91,13 +93,14 @@ def scope_prompt(*, protocol: str, title: str, description: str, skill: str = ""
         "Rate the build and verify separately. Pick the lowest difficulty likely to succeed: low for questions and small fixes, medium for most changes, high for big or risky changes, xhigh for complex changes spanning systems, max for the hardest reasoning problems.",
         "The verify is never below the build in difficulty: a lower verify rating launches at the build's.",
         f"Choose maxTurns (1 to {MAX_TURNS}) for each: the most agent turns that phase may take before it is stopped, enough for the work and no more.",
-        "If the ask is too vague to write done_when conditions someone could check without guessing what the owner wants, and no owner answer below settles it, return done_when empty and put the one question whose answer would let you write them in question; the work then waits for the owner.",
+        "If the ask is vague, take the most reasonable reading of it that these repositories support, write done_when conditions for that reading, and state the reading in assumption: one or two sentences saying what you took the ask to mean. Always scope a vague ask this way; never leave done_when empty or ask the owner. Leave assumption out when the ask is clear.",
+        "Only when no reading of the ask fits these repositories, such as an ask for another repository or product, return close: one or two sentences telling the owner why and where to file it, with done_when empty, plan false and no question, assumption or change. Never close an ask because it is hard, large or vague; scope it.",
         "Read AGENTS.md at the root of each repository in your checkout. If doing the ask would break a rule written there, and no quoted owner answer or owner direction below sets that rule aside, return kind change with done_when empty and put in question the rule, quoted with its path, and the one choice the owner must make; scope other risky work, such as a migration or a gate change the rules allow, as usual. In every other case leave question out.",
         _KIND_RULE,
         _SKILL_RULE,
         *((f"The owner fixed this ask's skill to {skill}: return kind change and skill {skill}.",) if skill else ()),
         "For question or mixed, return empty done_when and plan false. For mixed, put the conditional follow-up in change, written as a standalone ask.",
-        "You always return a scope; you never reject the ask.",
+        "You always return a scope; the only way to turn an ask down is close.",
         f"Add summary: {SUMMARY_RULE}",
     ))
     prompt = "\n".join(lines)
@@ -137,7 +140,9 @@ def scope_transport_schema() -> dict:
             "kind": {"type": "string", "enum": ["question", "change", "mixed"], "description": _KIND_RULE},
             "skill": {"type": "string", "enum": list(SKILL_NAMES), "description": _SKILL_RULE},
             "change": {**text, "maxLength": MAX_CHANGE_TEXT, "description": "Only with kind mixed: the standalone change contingent on the answer"},
-            "question": {**text, "description": "Only when done_when cannot be written without guessing, or the ask breaks a written AGENTS.md rule: the one question for the owner"},
+            "question": {**text, "description": "Only when the ask would break a written AGENTS.md rule: the rule and the one choice the owner must make"},
+            "assumption": {**text, "description": "Only for a vague ask: the reading taken of it, which the done_when conditions are written for"},
+            "close": {**text, "description": "Only when no reading of the ask fits these repositories: the reply telling the owner why and where to file it. Nothing else is scoped"},
             "summary": {"description": SUMMARY_RULE},
         },
     }
@@ -156,7 +161,7 @@ def _items(value: object) -> tuple[str, ...]:
 
 
 def parse_scope(value: object, *, historical: bool = False) -> Scope:
-    if not isinstance(value, dict) or value.keys() - {"question", "kind", "change", "skill"} != set(_SCOPE_KEYS) or type(value["plan"]) is not bool:
+    if not isinstance(value, dict) or value.keys() - {"question", "kind", "change", "skill", "assumption", "close"} != set(_SCOPE_KEYS) or type(value["plan"]) is not bool:
         raise InvalidScopeOutput("Invalid scope output")
     if ("skill" in value or not historical) and value.get("skill") not in SKILL_NAMES:  # a stored scope from before skills has none
         raise InvalidScopeOutput("Invalid scope output")
@@ -167,10 +172,22 @@ def parse_scope(value: object, *, historical: bool = False) -> Scope:
         verify = parse_choice(value["verify"], historical=historical)
     except ValueError:
         raise InvalidScopeOutput("Invalid scope output") from None
-    return Scope(_text(value["goal"]), _items(value["done_when"]), _text(value["scope"]),
-                 _items(value["out_of_scope"]), value["plan"], build, verify,
-                 _text(value["question"]) if "question" in value else "", value["kind"] if value.get("kind") in ("question", "change", "mixed") else "",
-                 _change(value["change"]) if "change" in value else "", value.get("skill", ""))
+    scope = Scope(_text(value["goal"]), _items(value["done_when"]), _text(value["scope"]),
+                  _items(value["out_of_scope"]), value["plan"], build, verify,
+                  _text(value["question"]) if "question" in value else "", value["kind"] if value.get("kind") in ("question", "change", "mixed") else "",
+                  _change(value["change"]) if "change" in value else "", value.get("skill", ""),
+                  _stated(value["assumption"]) if "assumption" in value else "", _stated(value["close"]) if "close" in value else "")
+    if scope.close and (scope.done_when or scope.question or scope.assumption or scope.change or scope.plan):
+        raise InvalidScopeOutput("Invalid scope output")  # an ask is either scoped or turned down
+    return scope
+
+
+def _stated(value: object) -> str:
+    """Text the session states for the owner to read: not blank."""
+    text = _text(value)
+    if not text.strip(TRIM):
+        raise InvalidScopeOutput("Invalid scope output")
+    return text
 
 
 def _change(value: object) -> str:
