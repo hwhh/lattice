@@ -56,6 +56,8 @@ def insert_comment(
     clean_body = scrub(sqlite_text(body)).strip() if isinstance(body, str) else ""
     if not 1 <= len(clean_body) <= MAX_COMMENT_CHARS:
         raise invalid_request(f"Expected comment body of 1 to {MAX_COMMENT_CHARS} characters")
+    if "\0" in clean_body:  # SQLite's length() ends at it, so the table's own check would fail
+        raise invalid_request("Expected comment body without a NUL character")
     clean_author = (author.strip() if isinstance(author, str) else "")[:64] or author_role
     issue = get_issue(tx.db, ref)
     comment_id = str(uuid4())

@@ -464,8 +464,8 @@ def prove_replies_beside_a_build(scratch: Path) -> None:
     )
     worker = quick_worker(root, "--until-idle")
     wait_for(launched(world, 1, "held", "-0").exists, "the build was never held")
-    first, second, blank = asyncio.run(post_messages(root, "LAT-1", f"How is it going? {TOKEN}", "And now?", " \n "))
-    require(blank.status_code == 400 and len(tries(root)) == 2, f"a blank message was {blank.status_code}, owed {tries(root)}")
+    first, second, *bad = asyncio.run(post_messages(root, "LAT-1", f"How is it going? {TOKEN}", "And now?", " \n ", "\0x", "a\0b"))
+    require([post.status_code for post in bad] == [400] * 3 and len(tries(root)) == 2, f"blank and NUL messages were {bad}, owed {tries(root)}")
     comment = first.json()["comment"]
     require(second.status_code == 201 and comment["replyOwed"] and comment["body"] == "How is it going? [hidden]", f"the message came back as {comment}")
     wait_for(launched(world, 3, "held", "-0").exists, "the second reply never started beside the held build")

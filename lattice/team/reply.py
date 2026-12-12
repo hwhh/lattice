@@ -94,8 +94,8 @@ def _reply(raw: bytes) -> str:
     except (ValueError, RecursionError):
         found = None
     reply = found["reply"] if isinstance(found, dict) and set(found) == {"reply"} else None
-    if not isinstance(reply, str) or not 0 < len(reply.strip()) <= REPLY_CHARS or "\0" in reply:  # SQLite's length() ends at a NUL
-        raise InvalidOracleOutput(f"not one reply of 1 to {REPLY_CHARS} characters, none of them NUL")
+    if not isinstance(reply, str) or not 0 < len(reply.strip()) <= REPLY_CHARS:
+        raise InvalidOracleOutput(f"not one reply of 1 to {REPLY_CHARS} characters")
     return reply
 
 
