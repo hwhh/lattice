@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useCreateProject } from "@/lib/api";
 
-const deriveKey = (name: string) =>
+export const deriveKey = (name: string) =>
   name
     .split(/\s+/)
     .filter(Boolean)

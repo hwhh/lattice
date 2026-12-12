@@ -236,7 +236,7 @@ def main() -> None:
         app = create_app(
             store, github, open_issue_db=lambda: _open_issue_db(issue_path),
             default_repo=DEFAULT_REPO, project_repos=repos, ui_dir=ui_dir, host_config=host_config,
-            app_return=_native_return(host_config),
+            app_return=_native_return(host_config), repos_dir=args.repos_dir,
         )
         try:
             store.check_ready()
