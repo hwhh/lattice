@@ -23,7 +23,7 @@ const NEAR = 120;
 
 /**
  * Where the page stands as the conversation opens and grows: it opens on a question waiting for the owner, else on the latest row, and then
- * keeps the latest in view only for a reader who is already there.
+ * keeps the latest in view only for a reader who is already there. The returned function takes the reader there: their own message brings them along.
  */
 function useFollow(thread: RefObject<HTMLElement | null>, latest: string | null) {
   const near = useRef(true);
@@ -42,6 +42,10 @@ function useFollow(thread: RefObject<HTMLElement | null>, latest: string | null)
     const past = thread.current!.getBoundingClientRect().bottom < window.innerHeight;
     if (question ? past : near.current) thread.current!.scrollIntoView({ block: "end" });
   }, [thread, latest]);
+  return () => {
+    near.current = true; // the new row may render only after this
+    thread.current?.scrollIntoView({ block: "end" });
+  };
 }
 
 /** Text as written, never markup; a very long one opens on its first lines. */
@@ -89,11 +93,11 @@ function Answered({ items, by }: { items: { q: string; answer: string }[]; by: s
   </section>;
 }
 
-/** The card says what the status line says: P0 waits for the owner, P1 is stopped but still asks its question, P3 clears by itself: its cause is the headline and it offers no action beyond a send-back's Retry. */
+/** A question, or a P0 park, waits for the owner; any other park with nothing to answer is stopped. P3 clears by itself: its cause is the headline and it offers no action beyond a send-back's Retry. */
 function parkCard(park: TracePark) {
   const word = parkWord(park);
   if (word === "Waiting") return { passive: true, label: "Waiting · clears by itself" };
-  return { label: word === "Needs you" ? "Waiting for you" : "Stopped" };
+  return { label: word === "Needs you" || park.questions.length > 0 ? "Waiting for you" : "Stopped" };
 }
 
 type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void };
@@ -155,7 +159,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   const failed = !detail.data && (detail.isError || detail.failureCount > 0);
   const rows = detail.data || failed ? threadRows(trace, detail.data?.comments ?? []) : null;
   const triage = owner && trace.issue.status === "backlog" && !trace.parks.some((park) => park.identifier === trace.issue.identifier);
-  useFollow(thread, rows && `${rows.length} ${rows.at(-1)?.key}`);
+  const follow = useFollow(thread, rows && `${rows.length} ${rows.at(-1)?.key}`);
 
   return <section ref={thread} aria-label="Conversation" className="flex flex-1 flex-col">
     <div role="log" className="flex flex-1 flex-col pb-8">
@@ -173,7 +177,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
         <StationGlyph state={partView(trace, trace.leaf, trace.liveness === "live", (id) => id).glyph} className="mt-1 size-3" />
         {askStatus(trace)}
       </p>
-      {owner && <Composer issueRef={trace.issue.identifier} />}
+      {owner && <Composer issueRef={trace.issue.identifier} onSent={follow} />}
     </div>
   </section>;
 }

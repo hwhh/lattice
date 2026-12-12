@@ -10,7 +10,7 @@ import { store, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
 /** The owner's message box. The draft is kept per ask in this browser until its message is saved. */
-export function Composer({ issueRef }: { issueRef: string }) {
+export function Composer({ issueRef, onSent }: { issueRef: string; onSent: () => void }) {
   const key = `lattice.draft.${issueRef}`;
   const draft = useStored(key) ?? "";
   const add = useAddComment();
@@ -22,7 +22,7 @@ export function Composer({ issueRef }: { issueRef: string }) {
     event.preventDefault();
     if (disabled) return;
     // mutateAsync, not mutate's onSuccess: a message saved after the owner left the page must still clear its draft.
-    once((done) => add.mutateAsync({ ref: issueRef, body: draft.trim(), notifyPm: true }).then(() => store(key, ""), () => undefined).finally(done));
+    once((done) => add.mutateAsync({ ref: issueRef, body: draft.trim(), notifyPm: true }).then(() => { store(key, ""); onSent(); }, () => undefined).finally(done));
   };
 
   return <form onSubmit={submit} aria-label="Message" className="flex flex-col gap-2">

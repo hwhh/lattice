@@ -6,7 +6,7 @@ k6: the request, the plan line, what happened, messages, a reply and an open que
 opens on the question; a click answers it there and the answer stays. A finished ask's answer and a backlog ask's Queue work and Close are
 in the thread; the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
 holding a script tag is text; at 375 px a 400-character reply is readable to its end above the box and nothing overflows sideways.
-k7: a draft survives a reload; a reader who scrolled up is not moved by a new row, one at the end follows it. Bad input: a 503 keeps the
+k7: a draft survives a reload; a reader who scrolled up is not moved by a new row but is taken to their own message, one at the end follows. Bad input: a 503 keeps the
 draft and says so; a double Enter sends once, Shift+Enter is a new line and an Enter that confirms an IME composition sends nothing.
 k8: a message owed a reply says Replying…, or that the team is paused or stopped, until the reply arrives in the open page. Bad input: a
 member's session sees the thread with no box and no buttons, and its POST is a 403. Run by live_ui.py, which needs out/index.html."""
@@ -87,6 +87,12 @@ def size(tab, width, height=900):
     tab.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=2, mobile=width < 768)
 
 
+def shown(words):
+    """JS: whether the thread's paragraph of exactly these words is in the window, above the box."""
+    return (f"(({{ top, bottom }}) => top >= 0 && bottom <= {BOX}.getBoundingClientRect().top)([...{THREAD}.querySelectorAll('p')]"
+            f".findLast((p) => p.innerText === {json.dumps(words)})?.getBoundingClientRect() ?? {{ top: -1 }})")
+
+
 def in_order(tab, *wanted):
     text = tab.evaluate(TEXT)
     places = [text.find(line) for line in wanted]
@@ -137,8 +143,7 @@ def following(tab, world, ask):
     opened(tab, ask, "And a really big one?")
     settled(tab)
     world.say(ask, "First new row")
-    until(tab, f"(({{ bottom }}) => bottom <= {BOX}.getBoundingClientRect().top)([...{THREAD}.querySelectorAll('p')].findLast((p) => p.innerText === 'First new row')"
-               "?.getBoundingClientRect() ?? { bottom: Infinity })", True, "a reader at the end did not follow the new row")
+    until(tab, shown("First new row"), True, "a reader at the end did not follow the new row")
     tab.evaluate("scrollTo(0, 100)")
     before = settled(tab)
     world.say(ask, "Second new row")
@@ -163,10 +168,13 @@ def sending(tab, world, ask, proxy):
     until(tab, f"({TEXT}).includes('Preview fault: this call fails')", True, "a refused message said nothing")
     require(tab.evaluate(box) == draft and world.sent(ask) == before, "a 503 lost the draft or stored a message")
     proxy.options.failing = None
+    tab.evaluate("scrollTo(0, 100)")
+    require(settled(tab) == 100, "the thread did not scroll up before the message was sent")
     press(tab, "Enter")
     press(tab, "Enter")
     until(tab, box, "", "a sent message stayed in the box")
     sleep(0.5)
+    until(tab, shown(draft), True, "the owner's own message, sent while scrolled up, was not brought into view")
     require(world.sent(ask) == [*before, draft], f"a double Enter sent {world.sent(ask)[len(before):]!r}")
 
 
@@ -245,5 +253,5 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
     print("PASS k6 the request, plan, parts, messages, reply and question read in time order in one thread with no tab of its own and the box in view; "
           "the question was answered in it, a finished question's answer and the backlog buttons are in it; markup stayed text and a "
           "400-character reply was readable to its end at 375 px")
-    print("PASS k7 the draft survived a reload and a 503, a double Enter sent once, and a new row moved only the reader who was at the end")
+    print("PASS k7 the draft survived a reload and a 503, a double Enter sent once, a new row moved only the reader who was at the end, and the owner's own message came into view")
     print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came; a member saw no box or buttons and its POST was a 403")
