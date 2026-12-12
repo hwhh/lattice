@@ -347,7 +347,48 @@ HEIGHTS = f"[...document.querySelectorAll('{DIALOG} ul button, {DIALOG} button[a
 FITS = f"(() => {{ const d = document.querySelector('{DIALOG}'); return d.scrollWidth <= d.clientWidth && document.documentElement.scrollWidth <= innerWidth; }})()"
 UP_OFF = f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').disabled"
 OPENABLE = f"!document.querySelector('{DIALOG} button[type=submit]').disabled"
+SUBMIT_FITS = f"(() => {{ const r = document.querySelector('{DIALOG} button[type=submit]').getBoundingClientRect(), d = document.querySelector('{DIALOG}').getBoundingClientRect(); return r.left >= d.left && r.right <= d.right; }})()"
+# The Open button is reachable: scrolled to, it is inside the window.
+SUBMIT_REACHED = f"(() => {{ const b = document.querySelector('{DIALOG} button[type=submit]'); b.scrollIntoView({{ block: 'nearest' }}); const r = b.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }})()"
 LONG_NAME = "quarterly-planning-" + "x" * 60
+WORK = sorted(["notes-app", "zebra", "spaced", "spaced ", *(f"m{n}" for n in range(1, 7))], key=lambda name: (name.casefold(), name))
+
+
+def opened_dialog(tab):
+    tab.evaluate("""document.querySelector('button[aria-label^="Folder: "]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))""")
+    until(tab, clicked('[role="menuitem"]', "Open folder…"), True, "the picker has no Open folder item")
+
+
+def typed_path(tab, text):
+    tab.evaluate("document.getElementById('folder-path').focus()")
+    tab.call("Input.dispatchKeyEvent", type="keyDown", key="a", code="KeyA", commands=["selectAll"])
+    tab.call("Input.dispatchKeyEvent", type="keyUp", key="a", code="KeyA")
+    tab.call("Input.insertText", text=text)
+
+
+def browsed_on(tab, home):
+    # A name that ends in a space is opened as it is, not trimmed to its neighbour; a refused open's message goes once the owner browses on.
+    opened_dialog(tab)
+    until(tab, ROW_NAMES, [LONG_NAME, "work"], "the dialog did not open on home again")
+    typed_path(tab, f"{home}/missing")
+    tab.evaluate(f"document.querySelector('{DIALOG} button[type=submit]').click()")
+    until(tab, f"document.querySelector('{DIALOG} [role=alert]')?.innerText.includes('There is no folder')", True, "a missing typed folder showed no refusal")
+    tab.evaluate(clicked(f"{DIALOG} ul button", "work"))
+    until(tab, f"[document.getElementById('folder-path').value, !!document.querySelector('{DIALOG} [role=alert]')]", [f"{home}/work", False], "the refusal stayed after browsing on")
+    until(tab, ROW_NAMES, [name.strip() for name in WORK], "work was not listed again")
+    tab.evaluate(f"[...document.querySelectorAll('{DIALOG} ul button')].find((row) => row.querySelector('span').textContent === 'spaced ').click()")
+    until(tab, "document.getElementById('folder-path').value", f"{home}/work/spaced ", "the path field did not follow into the name ending in a space")
+    tab.evaluate(f"document.querySelector('{DIALOG} button[type=submit]').click()")
+    until(tab, f"!!document.querySelector('{DIALOG}')", False, "Open did not close the dialog for the name ending in a space")
+    listed = tab.call("Runtime.evaluate", expression="fetch('/api/projects').then((r) => r.json())", awaitPromise=True, returnByValue=True)["result"]["value"]
+    require(f"{home}/work/spaced " in [p.get("folder") for p in listed["projects"]], f"the folder with the trailing space was not opened: {listed}")
+
+
+def landscape(tab, shoot):
+    viewport(tab, 667, 375)
+    until(tab, SUBMIT_REACHED, True, "in a landscape phone window the Open button cannot be reached")
+    shoot(tab, "landscape")
+    viewport(tab, 375, 812)
 
 
 def folder_walk(scratch, binary, shoot=lambda tab, name: None):
@@ -358,7 +399,7 @@ def folder_walk(scratch, binary, shoot=lambda tab, name: None):
     (scratch / "folder-walk").mkdir()
     world = World(scratch / "folder-walk")
     root = Root(world, "walk", kind=None)
-    for name in ("gone", LONG_NAME, "work/notes-app", "work/zebra"):
+    for name in ("gone", f"{LONG_NAME}/inner", *(f"work/{name}" for name in WORK)):
         (world.home / name).mkdir(parents=True)
     (world.home / "notes.txt").touch()
     with served(world, root, host=True) as proxy, browser.launched(binary) as chrome:
@@ -366,11 +407,16 @@ def folder_walk(scratch, binary, shoot=lambda tab, name: None):
         viewport(tab, 375, 812)
         tab.go(f"http://{proxy.authority}/")
         until(tab, "!!document.querySelector('button[aria-label^=\"Folder: \"]')", True, "the picker never loaded")
-        tab.evaluate("""document.querySelector('button[aria-label^="Folder: "]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))""")
-        until(tab, clicked('[role="menuitem"]', "Open folder…"), True, "the picker has no Open folder item")
+        opened_dialog(tab)
         until(tab, ROW_NAMES, ["gone", LONG_NAME, "work"], "home was not listed as its folders only")
         require(tab.evaluate(FITS) and not tab.evaluate(OPENABLE) and min(tab.evaluate(HEIGHTS)) >= 44, f"home: fits {tab.evaluate(FITS)}, heights {tab.evaluate(HEIGHTS)}")
         shoot(tab, "home")
+        tab.evaluate(clicked(f"{DIALOG} ul button", LONG_NAME))
+        until(tab, ROW_NAMES, ["inner"], "the long-named folder was not listed")
+        require(tab.evaluate(FITS) and tab.evaluate(SUBMIT_FITS), "inside a long folder name the dialog's contents were pushed out of it")
+        shoot(tab, "long-name")
+        tab.evaluate(f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').click()")
+        until(tab, ROW_NAMES, ["gone", LONG_NAME, "work"], "Up did not bring back home from the long name")
         (world.home / "gone").rmdir()
         tab.evaluate(clicked(f"{DIALOG} ul button", "gone"))
         until(tab, f"document.querySelector('{DIALOG} [role=alert]')?.innerText.includes('There is no folder')", True, "a removed folder showed no refusal")
@@ -384,7 +430,8 @@ def folder_walk(scratch, binary, shoot=lambda tab, name: None):
         until(tab, ROW_NAMES, [LONG_NAME, "work"], "Up from work did not bring back home")
         until(tab, f"[{UP_OFF}, {OPENABLE}]", [True, False], "Up and Open were not both off at home after Up from work")
         tab.evaluate(clicked(f"{DIALOG} ul button", "work"))
-        until(tab, ROW_NAMES, ["notes-app", "zebra"], "work was not listed")
+        until(tab, ROW_NAMES, [name.strip() for name in WORK], "work was not listed in order")
+        landscape(tab, shoot)
         tab.evaluate(clicked(f"{DIALOG} ul button", "notes-app"))
         until(tab, FOCUSED, f"Folders in {world.home}/work/notes-app", "focus did not go to the list of notes-app")
         until(tab, "document.getElementById('folder-path').value", f"{world.home}/work/notes-app", "the path field did not follow")
@@ -395,6 +442,7 @@ def folder_walk(scratch, binary, shoot=lambda tab, name: None):
         until(tab, "document.querySelector('button[aria-label^=\"Folder: \"]').getAttribute('aria-label')", "Folder: notes-app", "the picker did not choose the opened folder")
         listed = tab.call("Runtime.evaluate", expression="fetch('/api/projects').then((r) => r.json())", awaitPromise=True, returnByValue=True)["result"]["value"]
         require([p["folder"] for p in listed["projects"] if p["name"] == "notes-app"] == [f"{world.home}/work/notes-app"], f"the projects were {listed}")
+        browsed_on(tab, world.home)
         require(tab.navigations() == 1, "the page was navigated")
 
 
