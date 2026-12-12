@@ -210,7 +210,7 @@ def _clones_locked(folder: Path) -> Generator[None]:
 
 
 def takes_files(place: Path) -> bool:
-    """Whether the disk still takes what git writes in `place`."""
+    """Whether the disk still takes what git writes in `place`. The files already in there are not asked: only the controller writes them."""
     try:
         with tempfile.TemporaryFile(dir=place) as file:
             file.write(bytes(1024 * 1024))
@@ -239,7 +239,7 @@ def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
     old = clone.with_name(f"local-{Path(folder).name}")
     if clone.exists() or not old.exists():
         return
-    if _git(controller, old, "config", "--default", "", "--get", "remote.origin.url", git_dir=old) == folder:
+    if _git(controller, old, "config", "--default", "", "--get", "remote.origin.url", git_dir=old, strip=False).removesuffix("\n") == folder:
         old.rename(clone)
 
 
@@ -254,7 +254,7 @@ def _fetch(controller: Controller, url: str, clone: Path) -> None:
     if not clone.exists():
         _git(controller, clone.parent, "clone", "--bare", url, clone.name)
         return
-    remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone)
+    remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
     if remote != url:
         raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
     _git(controller, clone, "fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone)
@@ -273,6 +273,11 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
         if checked_out:
             _git(controller, clone, "fetch", "origin", f"+HEAD:{_CHECKED_OUT}", git_dir=clone)
     return clone
+
+
+def require_git(root: Path, controller: Controller) -> None:
+    """Controller git starts, whatever it is then asked to read."""
+    _git(controller, root, "version")
 
 
 def base_head(clone: Path, controller: Controller, branch: str) -> str:

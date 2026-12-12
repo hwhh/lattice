@@ -300,7 +300,7 @@ def prove_full_disk(scratch):
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
     folder = repository(world, "full")
-    folder = folder.rename(folder.with_name("f" * 240))  # the clone's name, which adds to it, must still fit the disk
+    folder = folder.rename(folder.with_name("f" * 239 + " "))  # its clone's name, which adds to it, must still fit the disk, and the space is its own
     cited = commit(world, folder, "full")
     opened(root, "full", folder)
     question, issue = ask(root, "full")
@@ -317,6 +317,10 @@ def prove_full_disk(scratch):
             f"{result.returncode} {result.stdout!r} {result.stderr!r}")
     result = root.run("worker", "--repo", "full", "--until-idle")
     require("resumed\n" in result.stdout and f"done {issue} answer" in result.stdout, f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    question, issue = ask(root, "full")  # read through the clone there is now
+    script(world, (question, cited, {}))
+    result = root.run("worker", "--repo", "full", "--until-idle")
+    require(result.stdout == f"done {issue} answer\nidle\n", f"{result.returncode} {result.stdout!r} {result.stderr!r}")
     print("PASS a place of the controller's that takes no files pauses the worker until it does, and parks no ask of a folder")
 
 

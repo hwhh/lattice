@@ -41,8 +41,11 @@ async def _tail(session: OracleProcessSession) -> str:
 
 def _is_or_holds(outer: Path, inner: Path) -> bool:
     """Whether `outer` is `inner` or one of its parents, by file identity: on a case-insensitive volume a path spelled in another
-    letter case reaches the same folder, and a string comparison misses it."""
-    return outer.exists() and inner.exists() and any(os.path.samefile(outer, path) for path in (inner, *inner.parents))
+    letter case reaches the same folder, and a string comparison misses it. Not when either is gone, or goes meanwhile."""
+    try:
+        return any(os.path.samefile(outer, path) for path in (inner, *inner.parents))
+    except OSError:
+        return False
 
 
 @dataclass(frozen=True)
