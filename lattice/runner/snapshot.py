@@ -47,6 +47,15 @@ def within(path: Path, protected: set[tuple[int, int]]) -> bool:
     return any(_identity(step.stat()) in protected for step in (place, *place.parents))
 
 
+def _elsewhere(entry: os.DirEntry[str]) -> bool:
+    """Whether macOS keeps only the name here, as of a file in iCloud: to read it waits for a download, while every other folder waits for this."""
+    try:
+        info = entry.stat(follow_symlinks=False)
+    except FileNotFoundError:  # gone since it was listed: what opens it says so
+        return False
+    return bool(getattr(info, "st_flags", 0) & stat.SF_DATALESS)
+
+
 @dataclass
 class _Copy:
     protected: set[tuple[int, int]]
@@ -71,7 +80,7 @@ class _Copy:
                 return
             for entry in self._listed(source):
                 key, is_folder = entry.name.casefold(), entry.is_dir(follow_symlinks=False)
-                if _PRIVATE.match(key) or (is_folder and key in _BUILT):
+                if _PRIVATE.match(key) or (is_folder and key in _BUILT) or _elsewhere(entry):
                     continue
                 if is_folder:
                     self.folder(entry.name, target / entry.name, source)

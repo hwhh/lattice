@@ -170,7 +170,7 @@ def _stages(
 ) -> list[Stage]:
     if project.fault is not None:
         _warn(f"project {project.name}: {project.fault}")
-        return [FaultStage(name, project.fault, root, controller.runs, controller.agent) for name in CLAIM_ORDER]  # ty: ignore[invalid-explicit-return]
+        return [FaultStage(name, project.fault, project.paths, root, controller.runs, controller.agent) for name in CLAIM_ORDER]  # ty: ignore[invalid-explicit-return]
     if host.impeccableBin is None:
         raise Refused("host.json: impeccableBin: required to run the design check of a verify")
     try:  # the guarded sessions quote and run the pinned skills: refuse now if they differ from PIN.json
@@ -470,9 +470,9 @@ async def _recover_stranded(
     root: Path, slots: Sequence[tuple[int, Path]], worker: Worker, served: list[Served], outbox: Outbox | None,
 ) -> dict[int, int]:
     """Recover the run each slot's journal names, one slot at a time, before the first claim: a past worker's leftover, on
-    the repo its run names or else the first served. A higher slot's run of another slot, or on a repo not served, is a
-    refused input: it is not that slot's to recover, or its replay would claim in the wrong repo's queue; slot 0 falls
-    back to the first served repo. Slot 0's is the worker's own journal; a pause a higher slot's journal
+    the repo its run names or else the first served: a run that holds its claim is only cleaned up and released, which any
+    repo's queue does, though its project was removed since. A higher slot's run of another slot, or one with no claim yet on a repo
+    not served, is a refused input: it is not that slot's to recover, or its replay would claim in the wrong repo's queue. Slot 0's is the worker's own journal; a pause a higher slot's journal
     carries (only an older worker or a hand edit writes one there) is the worker's, so it is copied to the worker journal
     first, then cleared from the slot. Returns, for each slot that recovered a run, the repo its next turn starts at."""
     starts = {}
@@ -481,7 +481,7 @@ async def _recover_stranded(
         journal = read_journal(path)
         run = journal.get("run", {})
         named = run.get("repo")
-        if slot and ((run and request_slot(run["requestId"]) != slot) or (named and all(repo.repo != named for repo in served))):
+        if slot and ((run and request_slot(run["requestId"]) != slot) or (named and "token" not in run and all(repo.repo != named for repo in served))):
             raise Refused(f"{path}: its run belongs to another slot or names a repo this worker does not serve")
         paused = path != worker.journal and bool(journal.get("paused"))
         if paused:

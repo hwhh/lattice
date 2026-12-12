@@ -12,7 +12,7 @@ from lattice.domain.scrub import from_cut, tail
 from lattice.eval.accept import ACCEPT_MS
 from lattice.runner.confined import Hidden, confined_argv, confined_env
 from lattice.runner.phase import cleanup_phase
-from lattice.runner.rundir import GitLoginError, RunDirError, base_head, checked_out, in_history, prepare, push_fast_forward, refreshed_base, run_at
+from lattice.runner.rundir import GitLoginError, RunDirError, base_head, checked_out, in_history, prepare, push_fast_forward, refreshed_base, run_at, without_paths
 from lattice.runner.session import Controller
 from lattice.stages.handoff import latest
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Retry
@@ -73,7 +73,7 @@ class LocalMergeStage:
         await cleanup_phase(run_at(self.root, self.controller.runs, request_id), state, self.controller.agent)
 
     def _rework(self, head: str, target: str) -> Advance:
-        reason = f"{self.profile.base_branch} in {self.profile.origin} is at {target}, which this branch does not contain: merge {self.profile.base_branch} into it"
+        reason = f"{self.profile.base_branch} in {Path(self.profile.origin).name} is at {target}, which this branch does not contain: merge {self.profile.base_branch} into it"
         return Advance("build", f"rework@{head}:{reason}", {"reasons": [reason], "threads": [], "head": head})
 
     def _where(self, head: str) -> tuple[Path, str, Literal["merged", "diverged", "ahead"]]:
@@ -109,7 +109,7 @@ class LocalMergeStage:
         profile = self.profile
         if not checked_out(self.controller, clone, profile.origin, profile.base_branch):
             return None
-        return owner_park("blocked", f"{profile.origin} has {profile.base_branch} checked out, so Lattice will not move it. "
+        return owner_park("blocked", f"{Path(profile.origin).name} has {profile.base_branch} checked out, so Lattice will not move it. "
                           "Check out another branch there, then answer.")
 
     def _deliver(self, head: str) -> Outcome:
@@ -124,7 +124,7 @@ class LocalMergeStage:
                 push_fast_forward(self.controller, clone, profile.origin, head, profile.base_branch)
                 return Done(f"merged@{head}", {"head": head, "merge": head})
             except RunDirError as error:
-                refusal = str(error).splitlines()[0][:200]
+                refusal = without_paths(str(error).splitlines()[0], [profile.origin])[:200]
             clone, target, where = self._where(head)
         if where == "merged":
             return Done(f"merged@{head}", {"head": head, "merge": head})
@@ -139,7 +139,7 @@ class LocalMergeStage:
         try:
             await asyncio.to_thread(self.check)
         except LocalRefused as error:
-            return folder_park(str(error))
+            return folder_park(str(error), self.profile.origin)
         head = verified["head"]
         _, target, where = await asyncio.to_thread(self._where, head)
         if where == "diverged":

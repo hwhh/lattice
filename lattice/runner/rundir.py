@@ -1,6 +1,6 @@
 """The run directory of one phase: a throwaway clone, an empty GitHub config directory and room for settings."""
 
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -55,6 +55,10 @@ class GitLoginError(RunDirError):
 
 class FolderError(RunDirError):
     """Git could not read a local folder. It is that folder's trouble alone, so its ask parks and the worker is not struck."""
+
+    def __init__(self, folder: str, why: str):
+        super().__init__(f"{folder}: {why}")
+        self.folder = folder
 
 
 class PushRefused(RunDirError):
@@ -188,6 +192,15 @@ def is_folder(origin: str) -> bool:
     return origin.startswith("/")
 
 
+def without_paths(text: str, folders: Iterable[str]) -> str:
+    """`text` as an ask may record it, which members read: each of `folders` is its name alone, as spelled or with its links followed. Any
+    other absolute path (a linked work tree's repository, or one a cut left short) goes, with what follows it: nothing says where it ends."""
+    spelled = {path: os.path.basename(folder) for folder in folders for path in (folder, os.path.realpath(folder))}
+    for path in sorted(spelled, key=len, reverse=True):
+        text = re.sub(re.escape(path), lambda _, name=spelled[path]: name, text, flags=re.IGNORECASE)
+    return re.sub(r"(?<![\w.])/.*", "(path not shown)", text, flags=re.DOTALL)
+
+
 def _location(root: Path, origin: str) -> tuple[str, Path]:
     """Where an origin is fetched from and where the controller keeps its bare clone."""
     if is_folder(origin):
@@ -214,7 +227,7 @@ def _clones_locked(folder: Path) -> Generator[None]:
 
 
 @contextmanager
-def _folder_failures(origin: str) -> Generator[None]:
+def folder_failures(origin: str) -> Generator[None]:
     """A failure of git while it reads a local folder is a FolderError naming it; GitHub's, or of the login, stays what it is."""
     try:
         yield
@@ -223,7 +236,7 @@ def _folder_failures(origin: str) -> Generator[None]:
     except RunDirError as error:
         if not is_folder(origin):
             raise
-        raise FolderError(f"{origin}: {str(error).splitlines()[0]}") from error
+        raise FolderError(origin, str(error).splitlines()[0]) from error
 
 
 def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
@@ -308,7 +321,7 @@ def _commit_files(controller: Controller, files: Path, repo: Path, captures: Pat
     newest = max(captures.iterdir(), key=lambda capture: capture.stat().st_mtime_ns, default=None)
     if newest is not None and _git(controller, newest, "rev-parse", f"{newest.name}^{{tree}}", git_dir=newest) == tree:
         return newest
-    commit = _git(controller, files, "commit-tree", "-m", "The folder's files; secret-looking names, dependencies and build output are left out", tree,
+    commit = _git(controller, files, "commit-tree", "-m", "The folder's files; secret-looking names, dependencies, build output and files not downloaded from iCloud are left out", tree,
                   git_dir=repo, config=("user.name=Lattice", "user.email=lattice@localhost"))
     _git(controller, files, "update-ref", _CHECKED_OUT, commit, git_dir=repo)
     capture = captures / commit
@@ -336,7 +349,7 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
     folder has checked out, which no branch need hold, as `refs/lattice/HEAD`. With it a folder that has no git gives its capture, whose
     commit has that ref."""
     url, clone = _location(root, origin)
-    with _clones_locked(clone.parent), _folder_failures(origin):
+    with _clones_locked(clone.parent), folder_failures(origin):
         if is_folder(origin):
             protected = _protected(controller, origin)
             if checked_out and not _has_git(controller, clone.parent, origin):
@@ -361,7 +374,7 @@ def base_head(clone: Path, controller: Controller, branch: str) -> str:
 def refreshed_base(root: Path, controller: Controller, origin: str, branch: str | None) -> tuple[Path, str]:
     """The refreshed clone and the commit to work from: the head of `branch`, or with none what the folder has checked out."""
     clone = refresh_clone(root, controller, origin, checked_out=branch is None)
-    with _folder_failures(origin):
+    with folder_failures(origin):
         return clone, _tip(controller, clone, _CHECKED_OUT) if branch is None else base_head(clone, controller, branch)
 
 
@@ -496,7 +509,7 @@ def push_fast_forward(controller: Controller, clone: Path, folder: str, head: st
 
 def checked_out(controller: Controller, clone: Path, folder: str, base: str) -> bool:
     """Whether the folder, or a linked work tree of it, has `base` checked out. Asked of the folder's own git directory only."""
-    with _folder_failures(folder):
+    with folder_failures(folder):
         listing = _git(controller, clone, "worktree", "list", "--porcelain", git_dir=Path(folder) / ".git")
     return f"branch refs/heads/{base}" in listing.splitlines()
 
@@ -526,12 +539,18 @@ def _clone(root: Path, controller: Controller, origin: str, request_id: str) -> 
     return run
 
 
+def _checkout(controller: Controller, origin: str, where: Path, *what: str) -> None:
+    """Check `what` out in a run's clone. A damaged object of a folder passes every fetch and shows only here."""
+    with folder_failures(origin):
+        _git(controller, where, "checkout", *what, git_dir=where / ".git")
+
+
 def prepare(root: Path, controller: Controller, origin: str, request_id: str, commit: str) -> Run:
     """A fresh run detached at the commit."""
     if not _COMMIT.fullmatch(commit):
         raise RunDirError("commit is not valid")
     run = _clone(root, controller, origin, request_id)
-    _git(controller, run.repo, "checkout", "--detach", commit, git_dir=run.repo / ".git")
+    _checkout(controller, origin, run.repo, "--detach", commit)
     return run
 
 
@@ -556,7 +575,7 @@ def prepare_members(
     for key, origin, clone, commit in checkouts:
         where = run.repo if key is None else run.repo / key
         _clone_to(root, controller, origin, clone, where)
-        _git(controller, where, "checkout", "--detach", commit, git_dir=where / ".git")
+        _checkout(controller, origin, where, "--detach", commit)
     return run
 
 
@@ -572,7 +591,7 @@ def prepare_branch(
     ref = f"refs/lattice/{branch}" if is_folder(origin) else f"refs/heads/{branch}"
     pushed = _tip(controller, clone, ref) if resume_pushed else ""
     run = _clone(root, controller, origin, request_id)
-    _git(controller, run.repo, "checkout", "-B", branch, pushed or base, git_dir=run.repo / ".git")
+    _checkout(controller, origin, run.repo, "-B", branch, pushed or base)
     return run
 
 
