@@ -6,7 +6,7 @@ k6: the request, the plan line, what happened, messages, a reply and an open que
 opens on the question; a click answers it there and the answer stays. A finished ask's answer and a backlog ask's Queue work and Close are
 in the thread; the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
 holding a script tag is text; at 375 px a 400-character reply is readable to its end above the box and nothing overflows sideways.
-k7: a draft survives a reload, and an earlier slow send; a reader who scrolled up is not moved by a new row, by rows above them that go or change, nor by a long request they open, but is taken to their own
+k7: a draft survives a reload, and an earlier slow send; a reader who scrolled up is not moved by a new row, by rows above them that go or change, nor by a long request or a pane they open, but is taken to their own
 message or answer; one at the end follows. Bad input: a 503 keeps the
 draft and says so; a double Enter sends once, Shift+Enter is a new line and an Enter that confirms an IME composition sends nothing.
 k8: a message owed a reply says Replying…, or that the team is paused or stopped, until the reply arrives in the open page. Bad input: a
@@ -95,6 +95,12 @@ def shown(words):
             f".findLast((p) => p.innerText === {json.dumps(words)})?.getBoundingClientRect() ?? {{ top: -1 }})")
 
 
+def hold(tab, condition):
+    """Hold the page's requests that meet `condition` (JS on `path` and `method`) until `window.__go()`."""
+    tab.evaluate(f"""(() => {{ const send = window.fetch, held = new Promise((go) => {{ window.__go = go; }});
+  window.fetch = (path, options) => {{ const method = options?.method ?? 'GET'; return {condition} ? held.then(() => send(path, options)) : send(path, options); }}; }})()""")
+
+
 def in_order(tab, *wanted):
     text = tab.evaluate(TEXT)
     places = [text.find(line) for line in wanted]
@@ -123,6 +129,11 @@ def one_thread(tab, world, ask, shoot):
         shoot(tab, name)
     require(tab.evaluate("document.documentElement.scrollWidth") <= 375, "the page overflows sideways at 375 px")
     require("2 of 3 parts done. 1 waiting for you." in tab.evaluate(TEXT), "the line above the box does not say that a part waits for the owner")
+    other = f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Something else')"
+    tab.evaluate(f"{other}.click()")
+    until(tab, f"{other}.parentElement.parentElement.querySelector('form')?.getBoundingClientRect().bottom <= {BOX}.getBoundingClientRect().top", True,
+          "the box for the owner's own answer opened under the message box")
+    tab.evaluate(f"{other}.click()")
     for number in range(4):
         world.reply(world.say(ask, f"Meanwhile {number}"), LONG_REPLY)
     until(tab, f"({TEXT}).split('THEEND').length", 6, "the messages after the question never arrived")
@@ -189,6 +200,44 @@ def held(tab, world):
     until(tab, f"({TEXT}).includes('Replying…')", False, "the early message's line stayed after its reply")
     settled(tab)
     require(abs(tab.evaluate(place) - before) <= 1, f"a line above the reader went away and took them from {before} to {tab.evaluate(place)}")
+    for number in range(4):
+        world.reply(world.say(ask, f"Then {number}"), LONG_REPLY)
+    size(tab, 375, 812)
+    opened(tab, ask, "Then 3")
+    line = f"[...{THREAD}.querySelectorAll('a')].find((link) => link.innerText === 'Built')"
+    tab.evaluate(f"{line}.scrollIntoView({{ block: 'center' }})")
+    settled(tab)
+    before = tab.evaluate(f"{line}.getBoundingClientRect().top")
+    tab.evaluate(f"{line}.click()")
+    until(tab, f"!!document.querySelector('aside') && {THREAD}.clientWidth === 0", True, "a line did not open its pane over the page at 375 px")
+    sleep(5)  # one poll
+    tab.evaluate("document.querySelector('aside button[aria-label=Close]').click()")
+    until(tab, "!!document.querySelector('aside')", False, "the pane did not close")
+    settled(tab)
+    after = tab.evaluate(f"{line}.getBoundingClientRect().top")
+    require(abs(after - before) <= 2, f"opening and closing a line's pane at 375 px took the reader from {before} to {after}")
+
+
+def arriving(tab, world):
+    """k7: a question's answer arrives for a reader at the end of a thread taller than the window: they follow it, and what comes after."""
+    seed = world.seed
+    ask = seed.ask(world.folder, "How do refunds work?", "answer")
+    queue, claim = seed.claim(ask, "answer")
+    for number in range(6):
+        world.reply(world.say(ask, f"Question {number}"), LONG_REPLY)
+    size(tab, 1440)
+    opened(tab, ask, "Question 5")
+    require(settled(tab) > 0, "the thread is not taller than the window")
+    hold(tab, "path.endsWith('/runs')")
+    asyncio.run(queue.complete(ask["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": LONG_REPLY, "evidence": ["src/refunds.ts:1"]}]}))
+    until(tab, f"({TEXT}).includes('Loading answer…')", True, "the finished question is not loading its answer")
+    settled(tab)
+    tab.evaluate("window.__go()")
+    until(tab, f"({TEXT}).includes('src/refunds.ts:1')", True, "the answer never arrived")
+    until(tab, f"document.querySelector('section[aria-label=Answer]').getBoundingClientRect().bottom <= {BOX}.getBoundingClientRect().top", True,
+          "a reader at the end did not follow the answer")
+    world.say(ask, "After the answer")
+    until(tab, shown("After the answer"), True, "a reader at the end did not follow the row after the answer")
 
 
 def opened_up(tab, world):
@@ -233,12 +282,18 @@ def sending(tab, world, ask, proxy):
     sleep(0.5)
     until(tab, shown(draft), True, "the owner's own message, sent while scrolled up, was not brought into view")
     require(world.sent(ask) == [*before, draft], f"a double Enter sent {world.sent(ask)[len(before):]!r}")
+    hold(tab, "method === 'GET'")
     typed(tab, "By the button")
     tab.evaluate("(() => { const send = document.querySelector('[aria-label=Send]'); send.focus(); send.click(); })()")
-    until(tab, f"[{box}, document.activeElement === {BOX}]", ["", True], "Send took the focus from the box")
+    until(tab, f"[{box}, document.activeElement === {BOX}]", ["", True], "Send took the focus from the box, or a saved message waited for the next read to leave it")
+    tab.evaluate("window.__go()")
+    until(tab, f"({TEXT}).includes('By the button')", True, "the message sent with the button never arrived")
+    proxy.options.failing = ("GET", re.compile(r"/api/issues/[^/]+$"))
+    until(tab, f"({TEXT}).includes('Couldn’t load the messages.') && ({TEXT}).includes('By the button')", True, "a failed refresh of the messages said nothing", 30)
+    proxy.options.failing = None
+    until(tab, f"({TEXT}).includes('Couldn’t load the messages.')", False, "the failure stayed after the messages were read again")
     # A slow send: the owner leaves, comes back and writes something else before the first message is saved.
-    tab.evaluate("""(() => { const send = window.fetch, held = new Promise((go) => { window.__go = go; });
-  window.fetch = (...call) => (String(call[0]).endsWith('/comments') ? held.then(() => send(...call)) : send(...call)); })()""")
+    hold(tab, "path.endsWith('/comments')")
     typed(tab, "Sent slowly")
     press(tab, "Enter")
     tab.evaluate("[...document.querySelectorAll('a')].find((link) => link.innerText === 'New ask').click()")
@@ -326,6 +381,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 one_thread(tab, world, ask, shoot)
                 readable_reply(tab, world, ask, shoot)
                 held(tab, world)
+                arriving(tab, world)
                 opened_up(tab, world)
                 following(tab, world, ask)
                 sending(tab, world, ask, proxy)

@@ -24,60 +24,63 @@ const TOP = 80;
 const pastEnd = (thread: HTMLElement) => thread.getBoundingClientRect().bottom - window.innerHeight;
 const toEnd = (thread: HTMLElement) => thread.scrollIntoView({ block: "end" });
 const rowsOf = (thread: HTMLElement) => [...thread.querySelectorAll("[data-row]")];
-/** Where the reader is: whether the end is in view (not exactly 0: scroll positions are rounded), and the rows they see. */
+/** Where the reader is: at this width, whether the end is in view (not exactly 0: scroll positions are rounded), and the rows they see. */
 const placeOf = (thread: HTMLElement) => ({
+  width: thread.clientWidth,
   end: pastEnd(thread) < 8,
   rows: rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight),
 });
+type Place = ReturnType<typeof placeOf>;
+
+/** Puts the reader back at their place, or opens the conversation when they have none yet. A thread hidden behind a pane waits until it shows. */
+function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: boolean) {
+  if (thread.clientWidth === 0) {
+    if (place.current) place.current.width = 0; // so that showing it counts as a change of width
+    return;
+  }
+  if (place.current) {
+    const { rows, end } = place.current;
+    // The smallest move, because a row in view may itself have moved to the end.
+    const [moved] = rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
+    if (moved) window.scrollBy(0, moved);
+    if (end && pastEnd(thread) > 0) toEnd(thread);
+  } else if (ready) {
+    // On a question waiting for the owner, else on the latest row: all of it, or its start when it is too long to fit.
+    const target = thread.querySelector("[data-asks]") ?? rowsOf(thread).at(-1);
+    target?.scrollIntoView({ block: "start" });
+    // A row that fits would leave a gap, or on a stacked page the panel, under the message box.
+    if (!target || pastEnd(thread) < 0) toEnd(thread);
+  } else return;
+  place.current = placeOf(thread);
+}
 
 /**
- * Where the page stands as the conversation opens and changes. It opens on a question waiting for the owner, else on the latest row: all of it, or its
- * start when it is too long to fit. Then a reader who has the end in view keeps it there, and for anyone else the rows in view stay where they are.
- * The browser's own scroll anchoring cannot do that (Safari has none, Chrome anchors to the sidebar, which never moves), so the thread opts out of it.
- * The returned function takes the reader to the end: what they send or answer brings them along.
+ * Keeps the reader's place: the end of the conversation while it is in view, else the rows they see. It is noted when they scroll or open a text
+ * ("Show more"), and restored after every render and every change of width. The browser's own scroll anchoring cannot do that (Safari has none, Chrome
+ * anchors to the sidebar, which never moves), so the thread opts out of it. The returned function takes the reader to the end, as sending does.
  */
-function useFollow(thread: RefObject<HTMLElement | null>, ready: boolean) {
-  const opened = useRef(false);
-  const place = useRef<ReturnType<typeof placeOf>>({ end: true, rows: [] });
+function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
+  const place = useRef<Place | null>(null);
+  useLayoutEffect(() => settle(ref.current!, place, ready));
   useEffect(() => {
-    const track = () => { place.current = placeOf(thread.current!); };
+    const thread = ref.current!;
+    const moved = () => {
+      if (thread.clientWidth === place.current?.width) place.current = placeOf(thread);
+      else settle(thread, place, ready);
+    };
     // The log is as tall as its rows, where the thread is stretched to the page and may keep its size.
-    const log = thread.current!.querySelector("[role=log]")!;
-    let width = log.clientWidth;
-    // Lines that rewrap, as a pane opens, keep the end in view. Text the reader opens ("Show more") stays where they opened it.
-    const resized = new ResizeObserver(() => {
-      if (log.clientWidth !== width && place.current.end && pastEnd(thread.current!) > 0) toEnd(thread.current!);
-      width = log.clientWidth;
-      track();
-    });
-    resized.observe(log);
-    window.addEventListener("scroll", track, { passive: true });
+    const resized = new ResizeObserver(moved);
+    resized.observe(thread.querySelector("[role=log]")!);
+    window.addEventListener("scroll", moved, { passive: true });
     return () => {
       resized.disconnect();
-      window.removeEventListener("scroll", track);
+      window.removeEventListener("scroll", moved);
     };
-  }, [thread]);
-  useLayoutEffect(() => {
-    if (!ready) return;
-    const page = thread.current!;
-    if (!opened.current) {
-      opened.current = true;
-      const target = page.querySelector("[data-asks]") ?? rowsOf(page).at(-1);
-      target?.scrollIntoView({ block: "start" });
-      // A row that fits would leave a gap, or on a stacked page the panel, under the message box.
-      if (!target || pastEnd(page) < 0) toEnd(page);
-    } else {
-      // The smallest move, because a row in view may itself have moved to the end.
-      const [moved] = place.current.rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
-      if (moved) window.scrollBy(0, moved);
-      if (place.current.end && pastEnd(page) > 0) toEnd(page);
-    }
-    place.current = placeOf(page);
-  });
+  }, [ref, ready]);
   return () => {
-    if (!thread.current) return;
-    toEnd(thread.current);
-    place.current = placeOf(thread.current); // a render before the scroll event would otherwise put them back
+    if (!ref.current) return;
+    toEnd(ref.current);
+    place.current = placeOf(ref.current); // a render before the scroll event would otherwise put them back
   };
 }
 
@@ -93,19 +96,12 @@ function Words({ text, className }: { text: string; className?: string }) {
 
 const Bubble = ({ children }: { children: ReactNode }) => <div className="ml-auto w-fit max-w-[85%] rounded-[20px] bg-muted px-4 py-2.5">{children}</div>;
 
-/** Under a message still owed its reply: that one is coming, or why the team is not there to write it. */
-function Owed() {
-  const work = useLayoutWork();
-  if (!work.data) return null;
-  return <p role="status" className="mt-1.5 text-right text-[13px] text-muted-foreground">{teamHalted(work.data, work.dataUpdatedAt) ?? "Replying…"}</p>;
-}
-
-/** The owner's message, the reply to one, or a quiet note from anyone else. */
-function Message({ comment }: { comment: IssueComment }) {
+/** The owner's message, the reply to one, or a quiet note from anyone else. `owed` stands under a message still owed its reply. */
+function Message({ comment, owed }: { comment: IssueComment; owed: string | null }) {
   const when = new Date(comment.createdAt).toLocaleString();
   if (comment.authorRole === "owner") return <div title={when}>
     <Bubble><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{comment.body}</p></Bubble>
-    {comment.replyOwed && <Owed />}
+    {comment.replyOwed && owed && <p role="status" className="mt-1.5 text-right text-[13px] text-muted-foreground">{owed}</p>}
   </div>;
   if (comment.replyTo) return <p title={when} className="max-w-[60ch] whitespace-pre-wrap [overflow-wrap:anywhere]">{comment.body}</p>;
   return <div title={when} className="max-w-[68ch] text-sm text-muted-foreground">
@@ -133,7 +129,7 @@ function parkCard(park: TracePark) {
   return { label: word === "Needs you" ? "Waiting for you" : word };
 }
 
-type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void; follow: () => void };
+type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void; follow: () => void; owed: string | null };
 
 /** One open park, answered here against its own issue and claim. Once answered it shows the answer, until the trace carries it as a decision. */
 function Question({ park, trace, stale, owner, report, follow }: View & { park: TracePark }) {
@@ -165,7 +161,7 @@ function Row({ row, ...view }: View & { row: ThreadRow }) {
   const { trace } = view;
   const page = trace.issue.identifier;
   switch (row.kind) {
-    case "message": return <Message comment={row.comment} />;
+    case "message": return <Message comment={row.comment} owed={view.owed} />;
     case "question": return <Question park={row.park} {...view} />;
     case "answered": return <Answered items={row.decision.items} by={row.decision.answeredBy === "owner" ? "You answered" : "Lattice decided"} />;
     case "answer": return <AskAnswer trace={trace} owner={view.owner} />;
@@ -189,7 +185,10 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   const [notice, setNotice] = useState<string | null>(null);
   const thread = useRef<HTMLElement>(null);
   // Comments come from a second request; the rows wait for its first answer, so they do not jump as it lands.
-  const failed = !detail.data && (detail.isError || detail.failureCount > 0);
+  const failed = detail.isError || (!detail.data && detail.failureCount > 0);
+  // Read here, not under each message: a line that came without a render of the thread would push the end out of view.
+  const work = useLayoutWork();
+  const owed = work.data ? teamHalted(work.data, work.dataUpdatedAt) ?? "Replying…" : null;
   const rows = detail.data || failed ? threadRows(trace, detail.data?.comments ?? []) : null;
   const triage = owner && trace.issue.status === "backlog" && !trace.parks.some((park) => park.identifier === trace.issue.identifier);
   // A finished question's answer is a request of its own: the page takes its place once the answer has its full length.
@@ -202,7 +201,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
       {trace.words && <Bubble><Words text={trace.words} /></Bubble>}
       {!rows && <Skeleton aria-label="Loading" className="mt-6 h-16" />}
       {rows?.map((row, index) => <div key={row.key} data-row={row.kind} className={cn("min-w-0 scroll-mt-20", row.kind === "event" && rows[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
-        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} />
+        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} owed={owed} />
       </div>)}
       {failed && <p role="alert" className="mt-6 text-sm text-destructive">Couldn’t load the messages.</p>}
       {triage && <div className="mt-6"><BacklogTriage trace={trace} /></div>}

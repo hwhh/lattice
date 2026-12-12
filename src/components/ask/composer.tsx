@@ -23,8 +23,9 @@ export function Composer({ issueRef, onSent }: { issueRef: string; onSent: () =>
     event.preventDefault();
     if (disabled) return;
     box.current?.focus(); // the button is about to be disabled, which would drop its focus
-    // mutateAsync, not mutate's onSuccess: a message saved after the owner left the page must still clear its draft, but not one written since.
-    once((done) => add.mutateAsync({ ref: issueRef, body: draft.trim(), notifyPm: true }).then(() => { if (readStored(key) === draft) store(key, ""); onSent(); }, () => undefined).finally(done));
+    // Cleared as the message is saved, also after the owner left the page; what they wrote since stays.
+    const onSaved = () => { if (readStored(key) === draft) store(key, ""); };
+    once((done) => add.mutateAsync({ ref: issueRef, body: draft.trim(), onSaved }).then(onSent, () => undefined).finally(done));
   };
 
   return <form onSubmit={submit} aria-label="Message" className="flex flex-col gap-2">
