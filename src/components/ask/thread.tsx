@@ -39,13 +39,18 @@ function useFollow(thread: RefObject<HTMLElement | null>, latest: string | null)
   const last = useRef<string | null>(null);
   const seen = useRef<ReturnType<typeof inView>>([]);
   useEffect(() => {
-    const look = () => { seen.current = inView(thread.current!); };
-    const track = () => { near.current = atEnd(thread.current!); look(); };
+    const track = () => {
+      near.current = atEnd(thread.current!);
+      seen.current = inView(thread.current!);
+    };
     window.addEventListener("scroll", track, { passive: true });
-    window.addEventListener("resize", look);
+    // What grows or rewraps on its own ("Show more", a pane opening) is where the reader now is, not a move to undo at the next poll.
+    // The log is as tall as its rows, where the thread is stretched to the page and may keep its size.
+    const resized = new ResizeObserver(track);
+    resized.observe(thread.current!.querySelector("[role=log]")!);
     return () => {
       window.removeEventListener("scroll", track);
-      window.removeEventListener("resize", look);
+      resized.disconnect();
     };
   }, [thread]);
   useLayoutEffect(() => {
@@ -192,7 +197,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   const follow = useFollow(thread, rows && !loading ? `${rows.length} ${rows.at(-1)?.key}` : null);
 
   return <section ref={thread} aria-label="Conversation" className="flex flex-1 flex-col [overflow-anchor:none]">
-    <div role="log" className="flex flex-1 flex-col pb-8">
+    <div role="log" className="flex flex-col pb-8">
       {trace.words && <Bubble><Words text={trace.words} /></Bubble>}
       {!rows && <Skeleton aria-label="Loading" className="mt-6 h-16" />}
       {rows?.map((row, index) => <div key={row.key} data-row={row.kind} className={cn("min-w-0 scroll-mt-20", row.kind === "event" && rows[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
@@ -201,7 +206,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
       {failed && <p role="alert" className="mt-6 text-sm text-destructive">Couldn’t load the messages.</p>}
       {triage && <div className="mt-6"><BacklogTriage trace={trace} /></div>}
     </div>
-    <div className="sticky bottom-0 flex flex-col gap-2 bg-background pt-3 pb-4">
+    <div className="sticky bottom-0 mt-auto flex flex-col gap-2 bg-background pt-3 pb-4">
       {notice && <p role="alert" className="px-2 text-sm text-destructive [overflow-wrap:anywhere]">{notice}</p>}
       <p role="status" aria-label="Now" className="flex items-start gap-2.5 px-2 text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
         <StationGlyph state={partView(trace, trace.leaf, trace.liveness === "live", (id) => id).glyph} className="mt-1 size-3" />

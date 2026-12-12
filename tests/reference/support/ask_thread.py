@@ -6,7 +6,7 @@ k6: the request, the plan line, what happened, messages, a reply and an open que
 opens on the question; a click answers it there and the answer stays. A finished ask's answer and a backlog ask's Queue work and Close are
 in the thread; the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
 holding a script tag is text; at 375 px a 400-character reply is readable to its end above the box and nothing overflows sideways.
-k7: a draft survives a reload; a reader who scrolled up is not moved by a new row, nor by rows above them that go or change, but is taken to their own
+k7: a draft survives a reload; a reader who scrolled up is not moved by a new row, by rows above them that go or change, nor by a long request they open, but is taken to their own
 message or answer; one at the end follows. Bad input: a 503 keeps the
 draft and says so; a double Enter sends once, Shift+Enter is a new line and an Enter that confirms an IME composition sends nothing.
 k8: a message owed a reply says Replying…, or that the team is paused or stopped, until the reply arrives in the open page. Bad input: a
@@ -188,6 +188,19 @@ def held(tab, world):
     require(abs(tab.evaluate(place) - before) <= 1, f"a line above the reader went away and took them from {before} to {tab.evaluate(place)}")
 
 
+def opened_up(tab, world):
+    """k7: a long request opened with Show more stays where the reader opened it, through the next polls."""
+    ask = world.seed.ask(world.folder, "Keep the totals", "build", description="Every step of the billing page keeps the same totals. " * 40)
+    for number in range(3):
+        world.reply(world.say(ask, f"Question {number}"), LONG_REPLY)
+    opened(tab, ask, "Question 2")
+    tab.evaluate("scrollTo(0, 0)")
+    settled(tab)
+    tab.evaluate(f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Show more').click()")
+    sleep(5)  # the page polls every 4 s
+    require(tab.evaluate("scrollY") == 0, f"opening a long request took the reader to {tab.evaluate('scrollY')} at the next poll")
+
+
 def sending(tab, world, ask, proxy):
     """k7: the draft through a reload and a 503, then one message for a double Enter."""
     box = f"{BOX}?.value"
@@ -291,6 +304,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 one_thread(tab, world, ask, shoot)
                 readable_reply(tab, world, ask, shoot)
                 held(tab, world)
+                opened_up(tab, world)
                 following(tab, world, ask)
                 sending(tab, world, ask, proxy)
                 owner = owed(tab, world, ask, proxy, shoot)
