@@ -102,7 +102,7 @@ def _newest(records: list[Record]) -> Record:
     return max(records, key=lambda record: (record.at, record.path.name))
 
 
-def _current(members: list[Member]) -> dict[tuple[str, str], str]:
+def _current(members: list[Member]) -> dict[tuple[str, str | None], str]:
     """The (repo, base) of every member that names a GitHub repository (a local folder has none to match), with its gate check ("" when the member cannot deliver)."""
     return {(member.origin.casefold(), member.base_branch): member.profile.gate_check if member.profile else "" for member in members if not member.local}
 

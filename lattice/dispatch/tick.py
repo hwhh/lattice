@@ -9,11 +9,11 @@ from typing import NamedTuple
 
 from lattice.domain.scrub import one_line
 from lattice.localqueue.queue import LocalQueue
-from lattice.runner.rundir import RunDirError, sweep
+from lattice.runner.rundir import FolderError, RunDirError, sweep
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Outcome, Park, Retry, Stage, TurnLimit, Usage
 from lattice.state.assignments import NativeCompletion, origins_of
-from lattice.stages.results import owner_park, turn_limit
+from lattice.stages.results import folder_park, owner_park, turn_limit
 from lattice.worker.oracle import OracleProtocolError, OracleUsageLimit
 from lattice.worker.control import require_current
 from lattice.worker.journal import Journal, RunRecord, read_journal, take_pause_request, update
@@ -172,6 +172,13 @@ def _line(error: Exception) -> str:
     return one_line(str(error), 300)
 
 
+def _git_failed(error: RunDirError) -> Outcome:
+    """A local folder git cannot read is its own ask's trouble; any other git failure may be the worker's, so it strikes."""
+    if isinstance(error, FolderError):
+        return folder_park(_line(error))
+    return Retry(f"controller git failed: {_line(error)}", INFRA_STREAK)
+
+
 async def _outcome(stage: Stage, attempt: Attempt, provider: ProviderProbe | None) -> Outcome:
     """The same exception means the same outcome for every stage."""
     try:
@@ -194,4 +201,4 @@ async def _outcome(stage: Stage, attempt: Attempt, provider: ProviderProbe | Non
     except OracleProcessError as error:
         return await whose(provider, attempt, Retry("oracle process failed", INFRA_STREAK), error.provider)
     except RunDirError as error:
-        return Retry(f"controller git failed: {_line(error)}", INFRA_STREAK)
+        return _git_failed(error)

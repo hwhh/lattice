@@ -113,7 +113,7 @@ def _init(args: argparse.Namespace) -> None:
     _queue(root, project.name, {project.key.upper(): project.name}).ensure_project(project.title or project.name, project.key.upper(), rename=project.title is not None)
     for key, member in project.members.items():
         deliver = "yes" if member.undeliverable is None else f"no ({member.undeliverable})"
-        print(f"{key}  {member.origin}  {member.base_branch}  can deliver: {deliver}")
+        print(f"{key}  {member.origin}  {member.base_branch or 'HEAD'}  can deliver: {deliver}")
     for line in project.skipped:
         print(f"left out: {printable_line(line)}", file=sys.stderr)
 

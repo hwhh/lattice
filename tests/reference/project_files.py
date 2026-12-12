@@ -189,14 +189,23 @@ def prove_bad_files(world):
         other = write(root, "other", project_file({**PROFILE, "github": "example-owner/alpha"}, key="OTH", name="other"))
         return ["other.json", "duo.json"], other.unlink
 
-    def same_folder_name(root):
-        """Two local folders of one name would share the controller's one clone of that name."""
-        folder = {"baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []}
-        one = write(root, "one", project_file({**folder, "local": "/x/one/app"}, key="ONE", name="app"))
-        write(root, "two", project_file({**folder, "local": "/x/two/App"}, key="TWO", name="app"))
-        return ["two.json", "one.json", "local-App"], one.unlink
+    def same_folder(root):
+        """One local folder in two files; two folders of one name, and a folder with nothing but its path, are no clash."""
+        write(root, "one", project_file({"local": "/x/one/app"}, key="ONE", name="app"))
+        write(root, "two", project_file({"local": "/x/two/App", "baseBranch": "main"}, key="TWO", name="app"))
+        three = write(root, "three", project_file({"local": "/x/one/app"}, key="THREE", name="app"))
+        return ["three.json", "one.json", "/x/one/app"], three.unlink
 
-    for case in (one_team, not_json, repeated, same_folder_name):
+    def no_base(root):
+        """Only a local folder may leave out its base branch, and one it states is checked."""
+        write(root, "one", project_file({"local": "/x/one/app", "baseBranch": None}, key="ONE", name="app"))
+        write(root, "two", project_file({"github": "example-owner/two"}, key="TWO", name="two"))
+        named = ["members.two.baseBranch"]
+        require("members.app.baseBranch" in root.run("init", "--repo", "duo").stderr, "a null baseBranch was not named")
+        (root.path / "repos/one.json").unlink()
+        return named, (root.path / "repos/two.json").unlink
+
+    for case in (one_team, not_json, repeated, same_folder, no_base):
         root = Root(world, case.__name__, kind=None)
         write(root, "duo", duo())
         named, repair = case(root)
@@ -206,8 +215,8 @@ def prove_bad_files(world):
         require(keys(root) == ["LAT"], f"{case.__name__}: a row was written: {keys(root)}")
         repair()
         require_exit(root.run("init", "--repo", "duo"), 0, f"{case.__name__} without the file")
-    print("PASS a bad name, a file that is not JSON, a repo repeated across files and two local folders of one name each refuse init "
-          "naming the cause, with no row written")
+    print("PASS a bad name, a file that is not JSON, a repo or a local folder repeated across files and a missing or null baseBranch each refuse "
+          "init naming the cause, with no row written; two local folders of one name load")
 
 
 def prove_naming(world):
@@ -422,7 +431,7 @@ def prove_onboard_member(world, root):
 
 def prove_taken_member(world):
     """A project file that names a member takes it from a `paths` project. The worker serves both files, the paths project for read-only
-    work on what is left; a paths project whose every child another file names is refused naming its file."""
+    work on what is left; one whose every child another file names is refused by name, and does not stop the worker."""
     root = Root(world, "taken", kind=None)
     fixture = world.scratch / "taken-fixture"
     fixture.mkdir()
@@ -440,14 +449,14 @@ def prove_taken_member(world):
         result = root.run(*argv)
         require_exit(result, 0, "the worker beside a paths project that lost a member")
         require("not served" not in result.stderr, f"the project was refused as not served: {result.stderr!r}")
-    # Bad input: a paths project whose only child another file names has no member left, so it is refused naming its file.
+    # Bad input: a paths project whose only child another file names has no member left, so `init` refuses it naming its file, and the worker says so and serves the rest.
     shutil.rmtree(fixture / "beta")
-    for argv in (("init", "--repo", "disc"), ("worker", "--until-idle")):
+    for argv, code, name in ((("init", "--repo", "disc"), 2, "disc.json"), (("worker", "--until-idle"), 0, "project disc")):
         result = root.run(*argv)
-        require_exit(result, 2, f"{argv[0]} on a paths project with no member left")
-        require("disc.json" in result.stderr and "no member is left" in result.stderr, f"{argv[0]}: the empty project was not named: {result.stderr!r}")
+        require_exit(result, code, f"{argv[0]} on a paths project with no member left")
+        require(name in result.stderr and "no member is left" in result.stderr and "members.alpha" in result.stderr, f"{argv[0]}: the empty project was not named: {result.stderr!r}")
     print("PASS a project file naming a member takes it from a paths project, which the worker serves with and without --repo on what is left; "
-          "one left with no member is refused by init and the worker naming its file")
+          "one left with no member is refused by init naming its file and said by the worker, which serves the rest")
 
 
 def prove_taken_member_left_one(world):

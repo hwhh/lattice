@@ -35,6 +35,7 @@ _RECEIVE = "git -c receive.denyCurrentBranch=refuse receive-pack"
 _GIT_DEADLINE_MS = 120_000
 _GIT_OUTPUT_BYTES = 1024 * 1024
 _BUNDLE_BYTES = 64 * 1024 * 1024
+_CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a folder has checked out
 PM_PREFIX = "pm-"  # the PM names its run directory this; no slot owns one
 _REGULAR = {"100644", "100755"}
 _EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
@@ -42,6 +43,10 @@ _EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "ima
 
 class RunDirError(RuntimeError):
     """Controller git failed, or an input was not one the run directory accepts."""
+
+
+class FolderError(RunDirError):
+    """Git could not read a local folder. It is that folder's trouble alone, so its ask parks and the worker is not struck."""
 
 
 class PushRefused(RunDirError):
@@ -198,17 +203,56 @@ def _clones_locked(folder: Path) -> Generator[None]:
         os.close(descriptor)
 
 
-def refresh_clone(root: Path, controller: Controller, origin: str) -> Path:
-    """The controller's own bare clone of the branches: clone it when absent, else fetch."""
+@contextmanager
+def _folder_failures(origin: str) -> Generator[None]:
+    """A failure of git while it reads a local folder is a FolderError naming it; GitHub's stays what it is."""
+    try:
+        yield
+    except RunDirError as error:
+        if not is_folder(origin):
+            raise
+        raise FolderError(f"{origin}: {str(error).splitlines()[0]}") from error
+
+
+def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
+    """Clones were once named by the folder's name alone. One of this very folder is renamed, so a change already built, whose
+    commits only its refs hold, goes on; one of another folder of that name is left to it."""
+    old = clone.with_name(f"local-{Path(folder).name}")
+    if clone.exists() or not old.exists():
+        return
+    if _git(controller, old, "config", "--default", "", "--get", "remote.origin.url", git_dir=old) == folder:
+        old.rename(clone)
+
+
+def _require_commit(controller: Controller, cwd: Path, folder: str) -> None:
+    """A repository with nothing committed yet reads well and lists no commit; git fails here on a damaged one, which a fetch
+    can take for an empty one."""
+    if not _git(controller, cwd, "rev-list", "--all", "--max-count=1", git_dir=Path(folder) / ".git"):
+        raise RunDirError("nothing is committed there yet")
+
+
+def _fetch(controller: Controller, url: str, clone: Path) -> None:
+    if not clone.exists():
+        _git(controller, clone.parent, "clone", "--bare", url, clone.name)
+        return
+    remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone)
+    if remote != url:
+        raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
+    _git(controller, clone, "fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone)
+
+
+def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_out: bool = False) -> Path:
+    """The controller's own bare clone of the branches: clone it when absent, else fetch. `checked_out` also fetches the commit a
+    folder has checked out, which no branch need hold, as `refs/lattice/HEAD`."""
     url, clone = _location(root, origin)
-    with _clones_locked(clone.parent):
-        if not clone.exists():
-            _git(controller, clone.parent, "clone", "--bare", url, clone.name)
-            return clone
-        remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone)
-        if remote != url:
-            raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
-        _git(controller, clone, "fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone)
+    with _clones_locked(clone.parent), _folder_failures(origin):
+        if is_folder(origin):
+            _adopt_old_clone(controller, clone, origin)
+        if checked_out:
+            _require_commit(controller, clone.parent, origin)
+        _fetch(controller, url, clone)
+        if checked_out:
+            _git(controller, clone, "fetch", "origin", f"+HEAD:{_CHECKED_OUT}", git_dir=clone)
     return clone
 
 
@@ -220,6 +264,13 @@ def base_head(clone: Path, controller: Controller, branch: str) -> str:
     if not _COMMIT.fullmatch(head):
         raise RunDirError("base branch head is not a commit")
     return head
+
+
+def refreshed_base(root: Path, controller: Controller, origin: str, branch: str | None) -> tuple[Path, str]:
+    """The refreshed clone and the commit to work from: the head of `branch`, or with none what the folder has checked out."""
+    clone = refresh_clone(root, controller, origin, checked_out=branch is None)
+    with _folder_failures(origin):
+        return clone, _tip(controller, clone, _CHECKED_OUT) if branch is None else base_head(clone, controller, branch)
 
 
 def _entry(clone: Path, controller: Controller, head: str, path: str) -> tuple[str, str]:
@@ -353,7 +404,8 @@ def push_fast_forward(controller: Controller, clone: Path, folder: str, head: st
 
 def checked_out(controller: Controller, clone: Path, folder: str, base: str) -> bool:
     """Whether the folder, or a linked work tree of it, has `base` checked out. Asked of the folder's own git directory only."""
-    listing = _git(controller, clone, "worktree", "list", "--porcelain", git_dir=Path(folder) / ".git")
+    with _folder_failures(folder):
+        listing = _git(controller, clone, "worktree", "list", "--porcelain", git_dir=Path(folder) / ".git")
     return f"branch refs/heads/{base}" in listing.splitlines()
 
 

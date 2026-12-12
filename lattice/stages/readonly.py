@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
 from lattice.runner.rundir import (
-    Run, base_head, blob_lines, clone_path, composite_head, picture_paths, prepare_members, refresh_clone, regular_file, run_at, write_pictures,
+    Run, blob_lines, clone_path, composite_head, picture_paths, prepare_members, refreshed_base, regular_file, run_at, write_pictures,
 )
 from lattice.runner.service import AgentCall, AgentService
 from lattice.runner.session import Controller
@@ -41,7 +41,7 @@ class Target:
 
     key: str | None
     origin: str
-    branch: str
+    branch: str | None  # none: the commit the folder has checked out
     goal_file: str | None = None
 
 
@@ -159,8 +159,7 @@ class ReadOnlySession:
     def capture_base(self) -> ReadOnlyBase:
         members = []
         for target in self.targets:
-            clone = refresh_clone(self.root, self.controller, target.origin)
-            head = base_head(clone, self.controller, target.branch)
+            clone, head = refreshed_base(self.root, self.controller, target.origin, target.branch)
             members.append(MemberBase(target, head, target.goal_file is not None and regular_file(clone, self.controller, head, target.goal_file)))
         return ReadOnlyBase(tuple(members), self.read_only)
 

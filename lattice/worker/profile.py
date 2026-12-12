@@ -193,9 +193,9 @@ def _pattern_problems(data: dict, local: bool, absent: frozenset[str]) -> list[s
 
 def member_problems(data: dict) -> list[str]:
     """What is wrong with one member's fields, each as `field: reason`; the stripped text values are written back into `data`. A
-    member may leave out what only delivering to it needs."""
+    member may leave out what only delivering to it needs, which for a local folder includes its base branch."""
     local = "local" in data
-    absent = _DELIVERY - data.keys()
+    absent = (_DELIVERY | {"baseBranch"} if local else _DELIVERY) - data.keys()
     problems = _local_problems(data) if local else (["gateCmd: only a member naming a local folder has one"] if "gateCmd" in data else [])
     problems += _pattern_problems(data, local, absent)
     for key in ("installCmd", "gateCmd", "toolchainCheck") if local else _TEXT_FIELDS:
