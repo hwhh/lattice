@@ -48,7 +48,7 @@ def commit(world, folder, text):
     (folder / "note.txt").write_text(f"{text}\n")
     git(world.home, folder, "add", ".")
     git(world.home, folder, "commit", "-q", "-m", text)
-    return f"app/note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}"
+    return f"note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}"
 
 
 def repository(world, name):
@@ -211,7 +211,7 @@ def prove_lost_folders(scratch):
     shapes = list(readable(world))
     for name, folder, _ in shapes:
         said = opened(root, name, folder)
-        require(said == f"app  {folder}  HEAD  can deliver: no (missing baseBranch, installCmd, gateCmd, pathPrepend)\n", f"init said {said!r}")
+        require(said == f"app  {folder}  HEAD  can deliver: yes\n", f"init said {said!r}")
     bad = {name: (folder, why) for name, folder, why in unreadable(world)}
     orphan = world.scratch / "orphan-tree/app"  # a linked work tree whose repository is gone: git names that one's path
     commit(world, repository(world, "orphan"), "orphan")
@@ -284,7 +284,7 @@ def prove_opened_folders(scratch):
         for name, folder, cited in shapes:
             project = api.open(folder)
             question = f"What does {name} say?"
-            asked.append((question, cited.replace("app/", f"{project['repo']}/", 1), api_ask(api, project, question)))
+            asked.append((question, cited, api_ask(api, project, question)))
         parked = api_ask(api, api.open(shut), "What does shut say?")
     script(world, *((question, cited, {}) for question, cited, _ in asked))
     shut.chmod(0)  # after it was opened
@@ -300,7 +300,7 @@ def prove_opened_folders(scratch):
     require_no_paths(root, [parked])
     # The next ask fetches into the clone the first one made, of a folder whose name git's output must keep whole.
     blank = next(folder for name, folder, _ in shapes if name == "blank")
-    cited = commit(world, blank, "later").replace("app/", "folder/", 1)
+    cited = commit(world, blank, "later")
     question, issue = ask(root, "folder")
     script(world, (question, cited, {}))
     result = root.run("worker", "--repo", "folder", "--until-idle")
@@ -438,7 +438,8 @@ def prove_rollback(scratch):
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
     folders = {name: repository(world, name) for name in ("one", "two", "bare")}
-    cited = {name: commit(world, folder, name) for name, folder in folders.items()}
+    # A folder that names a base and no gate delivers nothing, so it is read as a member, under its name.
+    cited = {name: ("" if name == "bare" else "app/") + commit(world, folder, name) for name, folder in folders.items()}
     for name, folder in folders.items():
         opened(root, name, folder, **({} if name == "bare" else {"baseBranch": "main"}))
 

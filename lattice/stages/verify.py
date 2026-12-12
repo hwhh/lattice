@@ -12,10 +12,11 @@ from typing import Any
 from pydantic import ValidationError
 
 from lattice.domain.scrub import cut, scrub
+from lattice.runner.askbranch import holding
 from lattice.runner.github import CheckRun, GithubError, Mode, PullRequest, check_detail, check_runs_paginated, declared_mode, main_run, pull_request, same_login
 from lattice.runner.review_handoff import publish_handoff
 from lattice.runner.rundir import (
-    Run, blob_lines, clone_path, composite_head, diff_text, prepare, prepare_members, refresh_clone, refreshed_base, regular_file, tree_changes,
+    Run, blob_lines, clone_path, composite_head, diff_text, prepare, prepare_members, refresh_clone, regular_file, tree_changes,
 )
 from lattice.state.assignments import LeafAssignment
 from lattice.state.model_tiers import is_top_model
@@ -37,7 +38,7 @@ from .outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Park, Retry
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .prerequisites import Fact, park as park_prerequisites
 from .publication import parent_scope
-from .results import Finding, VerifyResult, admitted, github_failed, owner_park, park, summarized
+from .results import Finding, VerifyResult, admitted, branch_park, github_failed, on_branch, owner_park, park, placed, summarized
 
 
 def _discoveries_ok(claim: VerifyResult) -> bool:
@@ -124,6 +125,15 @@ def _live_failed(findings: Sequence[Finding], dropped: list[dict], head: str, re
            f"Or {REVERT}: revert {revert}, then dismiss this issue and file a new ask. Found: {found}")
     return Park("needs-input", LIVE_CHECK_FAILED, [{"q": with_drops(ask, dropped), "options": [FIX_FORWARD, REVERT], "recommendation": FIX_FORWARD, "blocking": True}],
                 record={"findings": _kept_findings(findings)})
+
+
+def _branch_failed(findings: Sequence[Finding], dropped: list[dict], head: str, branch: str) -> Park:
+    """The owner's park of a failed check of an ask's own branch. A change filed to fix it would start from what the folder has checked out,
+    not from this branch, so the fix is the owner's to place."""
+    found = scrub("; ".join(f"{number}) [{item.criterion or 'none'}] {item.claim}" for number, item in enumerate(findings, 1)))
+    ask = (f"The check of {branch} at {head} found {len(findings)} defect(s). Commit a fix on {branch} yourself, or check it out in the folder, ask for "
+           f"the fix there and merge the branch that makes into it. Then answer, and Lattice checks {branch} again. Found: {found}")
+    return owner_park("needs-input", with_drops(ask, dropped))
 
 
 def _with_done_when(result: dict[str, Any], checked: Sequence[Mapping[str, str]]) -> dict[str, Any]:
@@ -325,9 +335,12 @@ class VerifyStage(GuardedStage):
     async def _main(self) -> tuple[str, str | None] | Outcome:
         """The base branch's fresh head and, on GitHub, main-gate's green run there (the runtime evidence of a live check, which
         has no pull request and no CI of its own; None when the base holds no main workflow, or the repo is local), or the outcome
-        that ends the run."""
+        that ends the run: a park when an ask's own branch no longer holds what Lattice delivered to it."""
         profile = self.profile
-        clone, head = await asyncio.to_thread(refreshed_base, self.root, self.controller, profile.origin, profile.base_branch)
+        if profile.by_branch:
+            found = await asyncio.to_thread(holding, self.root, self.controller, profile.origin, profile.base_branch)
+            return (found.tip, None) if found.state == "holds" else branch_park(profile, found)
+        clone, head = await asyncio.to_thread(self._base)
         if profile.local:
             return head, None
         # Read from the fetched commit itself (no API call): the mode and the checked tree cannot differ.
@@ -351,6 +364,8 @@ class VerifyStage(GuardedStage):
         head, run_url = main
         checked = await self._session(attempt, scope, None, head, head, _launched(attempt.runs), run_url, gated=run_url is not None)
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
+        if self.profile.by_branch:
+            return await self._concluded(checked, scope, head, revert, {**merged, **on_branch(self.profile)}, f"{self.profile.base_branch}@{head}", lines_of)
         return await self._concluded(checked, scope, head, revert, merged, f"default-branch@{head}", lines_of)
 
     async def live_members(self, attempt: Attempt, plan: Mapping[str, Any], members: Mapping[str, "VerifyStage"]) -> Outcome:
@@ -387,10 +402,11 @@ class VerifyStage(GuardedStage):
             kept, dropped = await asyncio.to_thread(admitted, claim.findings, None, lines_of)
             if not _blocking(kept):
                 return Retry(UNBLOCKED, record={"dropped": dropped})
-            return _live_failed(kept, dropped, head, revert)
+            return _branch_failed(kept, dropped, head, self.profile.base_branch) if self.profile.by_branch else _live_failed(kept, dropped, head, revert)
         checked_criteria = criteria(scope)
         if (reason := _unproven(claim, head, None, [row["id"] for row in checked_criteria])) is not None:
             return Retry(f"verify result not proven: {reason}")
+        said = placed(self.profile, said) if self.profile.by_branch else said
         return Done(f"verified@{head}", _with_done_when({"output": summarized(output, said), "head": head, **merged, "live": live}, checked_criteria))
 
     @staticmethod
@@ -475,7 +491,7 @@ class VerifyStage(GuardedStage):
 
     def _design(self, head: str) -> Design:
         """The design check of `head` against the base branch's fresh tip."""
-        clone, base = refreshed_base(self.root, self.controller, self.profile.origin, self.profile.base_branch)
+        clone, base = self._base()
         return design_check(self.impeccable, self.controller, clone, base, head)
 
     async def _preflight(self, attempt: Attempt, receipt: PreverifyReceipt | None, mode: Mode) -> Outcome | list[CheckRun]:
@@ -530,9 +546,9 @@ class VerifyStage(GuardedStage):
         return Advance("build", f"rework@{head}:{first.claim}", {**result, "dropped": bounded_drops(dropped)})
 
     async def _verify(self, attempt: Attempt, scope: Scope, head: str, base: str, published: PreverifyReceipt | None) -> Outcome:
-        """A local folder's change has no published PR or preflight."""
+        """A local folder's change has no published PR or preflight, and one with no delivery settings no gate."""
         number = published["pr"] if published is not None else None
-        mode = await self._mode(published) if published is not None else "ci"
+        mode = await self._mode(published) if published is not None else "none" if self.profile.by_branch else "ci"
         runs = await self._preflight(attempt, published, mode)
         if not isinstance(runs, list):
             return runs

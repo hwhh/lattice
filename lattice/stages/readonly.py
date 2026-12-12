@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from lattice.runner.askbranch import ask_base
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
 from lattice.runner.rundir import (
     Run, blob_lines, composite_head, is_capture, picture_paths, prepare_members, refreshed_base, regular_file, run_at, write_pictures,
@@ -47,7 +48,7 @@ class Target:
 
 def solo(profile: RepoProfile, *, goal: bool = False) -> tuple[Target, ...]:
     """The one member of a one-member project; `goal` carries the project's nominated direction file."""
-    return (Target(None, profile.origin, profile.base_branch, profile.goal_file if goal else None),)
+    return (Target(None, profile.origin, profile.base_branch or None, profile.goal_file if goal else None),)
 
 
 def member_targets(project: Project, *, goal: bool = False) -> tuple[tuple[Target, ...], tuple[str, ...]]:
@@ -80,7 +81,7 @@ class ReadOnlyBase:
 
     @property
     def can_deliver(self) -> bool:
-        return len(self.read_only) < len(self.members)
+        return len(self.read_only) < len(self.members) and not (self.solo and self.captured)
 
     @property
     def captured(self) -> list[str]:
@@ -162,10 +163,12 @@ class ReadOnlySession:
         """Raise OracleProtocolError now if the root or host paths are ones every run would be refused."""
         AgentService(self.runner).check(self._call(run_at(self.root, self.controller.runs, "check"), "", "check"))
 
-    def capture_base(self) -> ReadOnlyBase:
+    def capture_base(self, ask: str | None = None) -> ReadOnlyBase:
+        """Each member's commit now. A folder's is what it has checked out, or with `ask`, that ask's branch, once it has one there."""
         members = []
         for target in self.targets:
-            clone, head = refreshed_base(self.root, self.controller, target.origin, target.branch)
+            clone, head = (ask_base(self.root, self.controller, target.origin, ask) if ask and target.branch is None
+                           else refreshed_base(self.root, self.controller, target.origin, target.branch))
             members.append(MemberBase(target, clone, head, target.goal_file is not None and regular_file(clone, self.controller, head, target.goal_file)))
         return ReadOnlyBase(tuple(members), self.read_only)
 

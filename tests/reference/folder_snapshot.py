@@ -27,7 +27,7 @@ from lattice.worker.project import project_named
 from lattice.worker.scope import SCOPE_TOOLS
 
 DAY = 24 * 60 * 60
-OBJECTS = "git -C app cat-file --batch-all-objects --batch"
+OBJECTS = "git cat-file --batch-all-objects --batch"
 
 
 def plain(world, name):
@@ -60,7 +60,7 @@ def answered(root, name, line, **more):
     world = root.world
     held = world.scratch / "held"
     question, issue = ask(root, name)
-    script(world, (question, f"app/note.txt:{line}@@HEAD(app)", {"observe": f"({OBJECTS}; git -C app ls-files) > '{held}'", **more}))
+    script(world, (question, f"note.txt:{line}@@HEAD", {"observe": f"({OBJECTS}; git ls-files) > '{held}'", **more}))
     result = root.run("worker", "--repo", name, "--until-idle")
     require(result.stdout == f"done {issue} answer\nidle\n", f"{result.stdout!r} {result.stderr!r} {root.claims()}")
     return held.read_bytes()
@@ -123,7 +123,7 @@ def prove_plain_folder(scratch):
     require({path: seen for path, seen in as_it_is(folder).items() if ".git" not in path.parts and path != folder}
             == {path: seen for path, seen in before.items() if path != folder}, "the folder was changed")
     for capture in captures(root):
-        require(b"SECRET" not in subprocess.run(["git", f"--git-dir={capture}", *OBJECTS.split()[3:]], capture_output=True, check=True).stdout, "a capture holds a secret")
+        require(b"SECRET" not in subprocess.run(["git", f"--git-dir={capture}", *OBJECTS.split()[1:]], capture_output=True, check=True).stdout, "a capture holds a secret")
 
     put(folder, "note.txt", "KEPT\nedited\ncommitted\n")
     git(world.home, folder, "add", "note.txt")
@@ -204,7 +204,7 @@ def prove_refused_folders(scratch):
         opened(root, name, folder)
     parked = {name: ask(root, name)[1] for name in found}
     question, issue = ask(root, "well")
-    script(world, (question, "app/note.txt:1@@HEAD(app)", {}))
+    script(world, (question, "note.txt:1@@HEAD", {}))
     shut = [found["shut"] / "inner", found["branches"] / ".git/refs/heads"]
     stop = Event()
     grower = Thread(target=growing, args=(root, found["grows"] / "log.bin", stop))

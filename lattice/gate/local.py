@@ -45,6 +45,11 @@ def _is_or_holds(outer: Path, inner: Path) -> bool:
     return outer.exists() and inner.exists() and any(os.path.samefile(outer, path) for path in (inner, *inner.parents))
 
 
+def rework(profile: RepoProfile, head: str, target: str) -> Advance:
+    reason = f"{profile.base_branch} in {Path(profile.origin).name} is at {target}, which this branch does not contain: merge {profile.base_branch} into it"
+    return Advance("build", f"rework@{head}:{reason}", {"reasons": [reason], "threads": [], "head": head})
+
+
 @dataclass(frozen=True)
 class LocalMergeStage:
     root: Path
@@ -71,10 +76,6 @@ class LocalMergeStage:
 
     async def cleanup(self, state: Path, request_id: str) -> None:
         await cleanup_phase(run_at(self.root, self.controller.runs, request_id), state, self.controller.agent)
-
-    def _rework(self, head: str, target: str) -> Advance:
-        reason = f"{self.profile.base_branch} in {Path(self.profile.origin).name} is at {target}, which this branch does not contain: merge {self.profile.base_branch} into it"
-        return Advance("build", f"rework@{head}:{reason}", {"reasons": [reason], "threads": [], "head": head})
 
     def _where(self, head: str) -> tuple[Path, str, Literal["merged", "diverged", "ahead"]]:
         """The controller's fresh clone of the folder, its base head, and how the verified head stands to it: already in it,
@@ -129,7 +130,7 @@ class LocalMergeStage:
         if where == "merged":
             return Done(f"merged@{head}", {"head": head, "merge": head})
         if where == "diverged":
-            return self._rework(head, target)
+            return rework(self.profile, head, target)
         return self._blocked(clone) or Retry(f"the folder refused the update: {refusal}")
 
     async def run(self, attempt: Attempt) -> Outcome:
@@ -143,7 +144,7 @@ class LocalMergeStage:
         head = verified["head"]
         _, target, where = await asyncio.to_thread(self._where, head)
         if where == "diverged":
-            return self._rework(head, target)
+            return rework(self.profile, head, target)
         if (stop := await self._gate(attempt, head)) is not None:
             return stop
         return attempt.after_merge(await asyncio.to_thread(self._deliver, head))

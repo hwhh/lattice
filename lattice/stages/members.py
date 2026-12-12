@@ -6,20 +6,28 @@ of several, or of one that cannot deliver, an unbound leaf has no member to go t
 touched: one member's own stage, or, for several, one check over all of them."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
+from lattice.runner.askbranch import ask_branch
 from lattice.runner.phase import cleanup_phase
 from lattice.runner.rundir import run_at
 from lattice.state.assignments import Landed, LeafAssignment
 from lattice.worker.agent_user import AgentUser
-from lattice.worker.queue_models import Stage as StageName
+from lattice.worker.queue_models import Job, Stage as StageName
 
 from .handoff import latest
 from .outcome import Attempt, Outcome, Park, Stage
 from .results import owner_park
 from .verify import VerifyStage
+
+
+def _for_ask(stage: Any, job: Job) -> Stage:
+    """The member's stage, with the ask's own branch as the base of a folder that has none set."""
+    if not stage.profile.by_branch:
+        return stage
+    return replace(stage, profile=replace(stage.profile, base_branch=ask_branch(job)))
 
 
 @dataclass(frozen=True)
@@ -73,7 +81,7 @@ class MemberRouter:
         if isinstance(found, Park):
             return found
         if len(found) == 1:
-            return await next(iter(found.values())).run(attempt)
+            return await _for_ask(next(iter(found.values())), attempt.job).run(attempt)
         stages = cast("Mapping[str, VerifyStage]", {self.keys[origin]: stage for origin, stage in found.items()})
         return await next(iter(stages.values())).live_members(attempt, plan, stages)
 
@@ -81,7 +89,7 @@ class MemberRouter:
         if self.stage == "verify" and (plan := latest(attempt.runs, "plan", "close")) is not None:
             return await self._parent(attempt, plan)
         member = self.member(attempt.assignment)
-        return member if isinstance(member, Park) else await member.run(attempt)
+        return member if isinstance(member, Park) else await _for_ask(member, attempt.job).run(attempt)
 
     async def cleanup(self, state, request_id: str) -> None:
         """Prove the journaled run's process group gone and remove its directory, as every member's stage does: by root, not by

@@ -614,13 +614,14 @@ def refusal_text(outcome: str, stderr: str) -> str:
     return f"{outcome} {remote}".strip()
 
 
-def push_branch(controller: Controller, clone: Path, branch: str, head: str, expected: str) -> PushResult:
-    """Push `head`, which the clone has, to the GitHub branch, leased on `expected` (its `branch_tip` when the build started).
-    Report whether the branch changed, was already current or failed its lease. GitHub's own refusal raises PushRefused."""
+def push_branch(controller: Controller, clone: Path, branch: str, head: str, expected: str, *, receive: str | None = None) -> PushResult:
+    """Push `head`, which the clone has, to the origin's branch, leased on `expected` (its `branch_tip` when the build started).
+    Report whether the branch changed, was already current or failed its lease. The origin's own refusal raises PushRefused. `receive` is the
+    command that takes the push, for a folder on this Mac."""
     if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(head) or not (expected == "" or _COMMIT.fullmatch(expected)):
         raise RunDirError("branch or commit is not valid")
     ref = f"refs/heads/{branch}"
-    argv = (*_GIT, f"--git-dir={clone}", "push", "--porcelain", f"--force-with-lease={ref}:{expected}", "origin", f"{head}:{ref}")
+    argv = (*_GIT, f"--git-dir={clone}", "push", "--porcelain", *(() if receive is None else (f"--receive-pack={receive}",)), f"--force-with-lease={ref}:{expected}", "origin", f"{head}:{ref}")
     try:
         result = run_bounded(argv, cwd=clone, env=controller_env(controller), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
     except (ProcessError, AppTokenError) as error:

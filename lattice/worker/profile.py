@@ -56,8 +56,8 @@ class GithubSettings:
 @dataclass(frozen=True, repr=False)
 class RepoProfile:
     origin: str  # what `rundir` clones from: owner/name, or the absolute path of a local folder
-    base_branch: str
-    install_cmd: str
+    base_branch: str  # "" for a folder delivered to `by_branch`, until a stage runs for an ask: then the ask's branch
+    install_cmd: str  # "" for such a folder
     path_prepend: tuple[str, ...]
     branch_prefix: str
     toolchain_check: str | None
@@ -73,6 +73,11 @@ class RepoProfile:
     @property
     def local(self) -> bool:
         return self.hub is None
+
+    @property
+    def by_branch(self) -> bool:
+        """A folder with no delivery settings: each ask's change is delivered to a branch of its own there, and no gate runs."""
+        return self.local and self.gate_cmd is None
 
     def _github(self) -> GithubSettings:
         if self.hub is None:
