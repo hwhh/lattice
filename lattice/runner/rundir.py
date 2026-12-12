@@ -210,7 +210,7 @@ def _clones_locked(folder: Path) -> Generator[None]:
 
 
 @contextmanager
-def _folder_failures(origin: str) -> Generator[None]:
+def folder_failures(origin: str) -> Generator[None]:
     """A failure of git while it reads a local folder is a FolderError naming it; GitHub's, or of the login, stays what it is."""
     try:
         yield
@@ -253,7 +253,7 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
     """The controller's own bare clone of the branches: clone it when absent, else fetch. `checked_out` also fetches the commit a
     folder has checked out, which no branch need hold, as `refs/lattice/HEAD`."""
     url, clone = _location(root, origin)
-    with _clones_locked(clone.parent), _folder_failures(origin):
+    with _clones_locked(clone.parent), folder_failures(origin):
         if is_folder(origin):
             _adopt_old_clone(controller, clone, origin)
         if checked_out:
@@ -277,7 +277,7 @@ def base_head(clone: Path, controller: Controller, branch: str) -> str:
 def refreshed_base(root: Path, controller: Controller, origin: str, branch: str | None) -> tuple[Path, str]:
     """The refreshed clone and the commit to work from: the head of `branch`, or with none what the folder has checked out."""
     clone = refresh_clone(root, controller, origin, checked_out=branch is None)
-    with _folder_failures(origin):
+    with folder_failures(origin):
         return clone, _tip(controller, clone, _CHECKED_OUT) if branch is None else base_head(clone, controller, branch)
 
 
@@ -412,7 +412,7 @@ def push_fast_forward(controller: Controller, clone: Path, folder: str, head: st
 
 def checked_out(controller: Controller, clone: Path, folder: str, base: str) -> bool:
     """Whether the folder, or a linked work tree of it, has `base` checked out. Asked of the folder's own git directory only."""
-    with _folder_failures(folder):
+    with folder_failures(folder):
         listing = _git(controller, clone, "worktree", "list", "--porcelain", git_dir=Path(folder) / ".git")
     return f"branch refs/heads/{base}" in listing.splitlines()
 
@@ -444,7 +444,7 @@ def _clone(root: Path, controller: Controller, origin: str, request_id: str) -> 
 
 def _checkout(controller: Controller, origin: str, where: Path, *what: str) -> None:
     """Check `what` out in a run's clone. A damaged object of a folder passes every fetch and shows only here."""
-    with _folder_failures(origin):
+    with folder_failures(origin):
         _git(controller, where, "checkout", *what, git_dir=where / ".git")
 
 

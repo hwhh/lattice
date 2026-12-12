@@ -165,7 +165,7 @@ contract or other stage depends on it, and a profile without `local` runs exactl
 - `lattice/cli/worker.py`: `_local_merge`, the `LocalMergeStage`/`LocalRefused`/`Unconfined`/`check_confinement`/`hidden_paths`
   imports, the `except LocalRefused` in the start-check loop, and the `profile.local` branch in `_stages` (keep `MergeStage`);
   in `_git_probe` the two `is_folder(origin)` tests and the `is_folder` import.
-- `lattice/runner/rundir.py`: `is_folder`, the folder branch of `_location`, `push_fast_forward`, `checked_out`, `FolderError`, `_folder_failures`,
+- `lattice/runner/rundir.py`: `is_folder`, the folder branch of `_location`, `push_fast_forward`, `checked_out`, `FolderError`, `folder_failures`,
   `_adopt_old_clone`, `_require_commit`, `_CHECKED_OUT` and the `checked_out` argument of `refresh_clone`
   (`take_bundle` and `refs/lattice/` stay: a GitHub build hands over a bundle too).
 - `lattice/stages/build.py`: the `profile.local` tests (no `gate_check`, a handoff with no PR); `verify.py`: the
