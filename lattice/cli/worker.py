@@ -62,7 +62,7 @@ from lattice.worker.profile import RepoProfile
 from lattice.worker.project import Project
 from lattice.worker.scope import SCOPE_TOOLS, scope_transport_schema
 from lattice.worker.skills import SKILLS, PinError, require_pinned_skills
-from lattice.worker.wire import QueueTransportError, WorkerQueueError
+from lattice.worker.wire import QueueBusy, QueueTransportError, WorkerQueueError
 
 SLOT = 0
 # Nothing to do now: no work, or the provider's window is spent (the queue does not hold the issue, so claiming
@@ -345,10 +345,15 @@ async def _keep_replying(
     sessions = {repo.pm.project: repo.replies for repo in served if repo.pm is not None and repo.replies is not None}
     await swept.wait()
     while True:
-        word, line = await reply.reply_next(state, worker, served[0].queue, sessions)
+        try:
+            word, line = await reply.reply_next(state, worker, served[0].queue, sessions)
+        except QueueBusy:
+            word, line = "retry", None
         if line is not None:
             print(line, flush=True)
         if word in STOP_EXIT and (idle.is_set() or (until_idle and word == "usage")):
+            if word == "paused":  # no tick is left to take the owner's request
+                take_pause_request(worker.journal)
             return STOP_EXIT[word]
         if word not in STOP_EXIT:
             await asyncio.sleep(WAIT_SECONDS.get(word, 0))
@@ -387,6 +392,8 @@ async def _loop(
         for task in (keeper, ticks, replies):
             task.cancel()
         await asyncio.wait((replies,))  # it gives its try back and removes its run
+        if sys.exception() is None and not replies.cancelled():  # an earlier failure, or Ctrl-C, stays the loop's outcome
+            replies.result()
 
 
 async def _cleared(queue: LocalQueue, merge: MemberRouter, issue: dict, runs: list[dict]) -> Park | bool:

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,6 +17,7 @@ from lattice.state.events import sqlite_text
 from lattice.worker.oracle import InvalidOracleOutput, OracleProtocolError, OracleUsageLimit
 from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError
 from lattice.worker.processes import ProcessError
+from lattice.worker.wire import QueueBusy
 
 from .pm import hold
 
@@ -52,10 +54,12 @@ def _event(row: Mapping[str, Any]) -> dict[str, Any]:
     return {**shown, "part": row["part"]["identifier"]} if row["part"] else shown
 
 
-def reply_prompt(head: str, trace: Mapping[str, Any], comments: Sequence[Mapping[str, Any]], message: Mapping[str, Any]) -> str:
+def reply_prompt(
+    head: str, trace: Mapping[str, Any], answers: Sequence[str], comments: Sequence[Mapping[str, Any]], message: Mapping[str, Any],
+) -> str:
     """The rules, the ask's facts and the one message. Everything stored is scrubbed whole before any of it is cut: a comment
     from before version 30, or a token cut in two, would pass a later scrub."""
-    trace, comments, body = scrub_all(trace), scrub_all(comments), scrub_all(message["body"])
+    trace, answers, comments, body = scrub_all(trace), scrub_all(answers), scrub_all(comments), scrub_all(message["body"])
     plan = trace["plan"] or {}
     said = [comment for comment in comments if comment["id"] != message["id"]][-RECENT:]
     facts = {
@@ -63,6 +67,8 @@ def reply_prompt(head: str, trace: Mapping[str, Any], comments: Sequence[Mapping
         "done_when": _lines((plan.get("scope") or plan).get("doneWhen", [])[:ITEMS]),
         "parts": _lines([_part(leaf) for leaf in trace["leaves"][:ITEMS]]),
         "open_questions": [{"part": park["identifier"], "questions": _lines(park["questions"])} for park in trace["parks"][:ITEMS]],
+        "answer": "\n".join(answers)[:WORDS_CHARS],
+        "latest_summary": (trace["said"] or "")[:SAID_CHARS],
         "recent_events": _lines([_event(row) for row in trace["story"][-RECENT:]]),
         "recent_messages": [{"from": comment["authorRole"], "text": comment["body"][:SAID_CHARS]} for comment in said],
     }
@@ -96,13 +102,14 @@ async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: 
     def prompt(head: str) -> str:  # built last, right before the launch
         if hold(worker) is not None:
             raise Held
-        return reply_prompt(head, queue.trace(message["identifier"]), queue.comments(message["identifier"]), message)
+        return reply_prompt(head, *(read(message["identifier"]) for read in (queue.trace, queue.answers, queue.comments)), message)
 
     try:
         _, _, artifact = await session.run(attempt, prompt, issue=message["issueId"])
         await asyncio.to_thread(queue.reply, message["id"], _reply(artifact.output), author_role="pm")
     except (Held, OracleUsageLimit, asyncio.CancelledError):
-        await asyncio.to_thread(queue.count_reply_try, message["id"], -1)
+        with suppress(QueueBusy):  # the try stays spent; a cancel must still end this task
+            await asyncio.to_thread(queue.count_reply_try, message["id"], -1)
         raise
     finally:
         await session.cleanup(state, attempt.request_id)

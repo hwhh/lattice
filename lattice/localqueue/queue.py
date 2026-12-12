@@ -26,6 +26,7 @@ from lattice.state.completion_inputs import completion_input
 from lattice.state.entries import assemble_brief, record_entry
 from lattice.state.entry_inputs import entry_input, role_kinds
 from lattice.state.errors import DomainError
+from lattice.state.issue_detail import stage_answers
 from lattice.state.issue_runs import list_runs
 from lattice.state.planner import send_to_planner
 from lattice.state.issues import CreateIssueInput, create_issue
@@ -383,6 +384,10 @@ class LocalQueue:
     def trace(self, identifier: str) -> dict:
         """What the issue's page shows of its progress, leases not refreshed."""
         return self._run(lambda ctx: get_trace(ctx, identifier, refresh_leases=False))
+
+    def answers(self, identifier: str) -> list[str]:
+        """What a question ask was answered, empty when it was not."""
+        return self._run(lambda ctx: [item["answer"] for item in stage_answers(ctx, get_issue(ctx.db, identifier)["id"]) or ()])
 
     def owed_message(self, projects: Collection[str]) -> dict | None:
         return self._run(lambda ctx: owed_message(ctx.db, projects))

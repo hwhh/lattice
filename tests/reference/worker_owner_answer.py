@@ -318,7 +318,7 @@ def prove_message_on_a_question(scratch):
     local_queue(root).file("LAT", stage="plan", title="audit other", description="Due at once.", status="backlog")
     Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [
         grooming(("LAT-1", "promote"), ("LAT-1", "close")), {**REPLYING, "output": {"reply": "Use the buttons of the question."}},
-        grooming(("LAT-1", "comment")), REPLYING]}))
+        grooming(("LAT-1", "comment")), REPLYING, grooming(("LAT-1", "comment")), REPLYING]}))
     require_exit(root.worker(), 0, "a message on a question")
     prompts = [Path(f"{world.claude}.prompt-{entry}").read_text() for entry in (0, 1)]
     require("LAT-1" not in prompts[0] and "LAT-2" in prompts[0], "the parked ask was put to the PM")
@@ -330,11 +330,15 @@ def prove_message_on_a_question(scratch):
     require(local_queue(root).backlog_due("LAT") == [], "the owner's message alone put the parked ask to the PM")
     owner(root, notify_backlog_overlap, "LAT", ["insights"], "PR #9")
     require([item["identifier"] for item in local_queue(root).backlog_due("LAT")] == ["LAT-1"], "a merge overlap notice no longer reaches the PM")
+    require_exit(root.worker(), 0, "a message and an overlap notice on a question")
+    prompt = Path(f"{world.claude}.prompt-2").read_text()
+    require("PR #9" in prompt and "Go with web?" not in prompt and "Still web?" not in prompt, "the PM lacks the notice or reads the owner's messages")
     ((parked,),) = query(root, "SELECT id FROM claims WHERE kind = 'owner'")
     owner(root, answer_park, "LAT-1", parked, [{"index": 0, "answer": "web\ud800"}])  # the API stores an answer's lone surrogate
     owner(root, update_issue, "LAT-1", {"status": "backlog"})
+    require_exit(root.run("comment", "LAT-1", "And now?"), 0, "comment after the answer")
     require_exit(root.worker(), 0, "a message after an answer with a lone surrogate")
-    require(rows(root, "SELECT body FROM issue_comments WHERE reply_to IS NOT NULL ORDER BY rowid")[1:] == [("It waits.",)], "the second message has no reply")
+    require(rows(root, "SELECT body FROM issue_comments WHERE reply_to IS NOT NULL ORDER BY rowid")[1:] == [("It waits.",)] * 2, "a later message has no reply")
     print("PASS a message on an ask parked on a question gets its reply, and the ask stays parked and unanswered though the PM proposes promote and close; a merge overlap notice still puts it to the PM, "
           "and an answer with a lone surrogate does not stop the next reply")
 
