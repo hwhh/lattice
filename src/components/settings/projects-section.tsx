@@ -2,7 +2,7 @@
 
 import { Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { NewProjectDialog } from "@/components/layout/new-project-dialog";
+import { AddFolderDialog } from "@/components/ask/add-folder-dialog";
 import { Fault, Section } from "@/components/settings/section";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -13,11 +13,13 @@ import { inlineError, useDeleteProject, useProjects, useUpdateProject, type Repo
 
 export function ProjectsSection() {
   const projects = useProjects();
+  const [adding, setAdding] = useState(false);
   return (
     <Section
       title="Folders"
-      action={<NewProjectDialog><Button className="h-10 px-4"><Plus aria-hidden /> New folder</Button></NewProjectDialog>}
+      action={<Button className="h-10 px-4" onClick={() => setAdding(true)}><Plus aria-hidden /> Add folder…</Button>}
     >
+      <AddFolderDialog open={adding} onOpenChange={setAdding} />
       {projects.isError && !projects.data ? (
         <p role="alert" className="text-sm text-muted-foreground">
           Couldn’t load folders. <Button variant="outline" size="sm" onClick={() => projects.refetch()}>Retry</Button>
@@ -33,7 +35,7 @@ export function ProjectsSection() {
           ))}
         </ul>
       )}
-      <p className="text-[13px] text-muted-foreground">Edit changes a folder’s name, colour or description, or deletes it.</p>
+      <p className="text-[13px] text-muted-foreground">Edit changes a folder’s name, colour or description, or removes it from Lattice.</p>
     </Section>
   );
 }
@@ -84,7 +86,7 @@ function EditProject({ project }: { project: RepoProject }) {
         <form onSubmit={submit} noValidate className="grid gap-4">
           <DialogHeader>
             <DialogTitle>Edit {project.name}</DialogTitle>
-            <DialogDescription className="sr-only">Change the name, colour or description, or delete the folder.</DialogDescription>
+            <DialogDescription className="sr-only">Change the name, colour or description, or remove the folder.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-1.5">
             <Label htmlFor="edit-project-name">Name</Label>
@@ -130,17 +132,17 @@ function EditProject({ project }: { project: RepoProject }) {
           <Fault message={inlineError(remove.error)} />
           {confirming ? (
             <div className="grid gap-3 rounded-xl bg-destructive/10 p-3">
-              <p className="text-sm">Delete {project.name}? Its asks go with it, and this can’t be undone.</p>
+              <p className="text-sm">Remove {project.name} from Lattice? Its asks go with it, and this can’t be undone. The files on disk stay.</p>
               <div className="flex gap-2">
                 <Button type="button" variant="outline" className="h-10 px-4" onClick={() => setConfirming(false)}>Keep it</Button>
                 <Button type="button" variant="destructive" className="h-10 px-4" disabled={remove.isPending} onClick={() => remove.mutate(project.key, { onSuccess: () => setOpen(false) })}>
-                  Delete {project.name}
+                  Remove {project.name}
                 </Button>
               </div>
             </div>
           ) : (
             <DialogFooter className="sm:justify-between">
-              <Button type="button" variant="ghost" className="h-10 px-4 text-destructive" onClick={() => setConfirming(true)}>Delete folder</Button>
+              <Button type="button" variant="ghost" className="h-10 px-4 text-destructive" onClick={() => setConfirming(true)}>Remove folder</Button>
               <Button type="submit" className="h-10 px-4" disabled={update.isPending}>Save</Button>
             </DialogFooter>
           )}
