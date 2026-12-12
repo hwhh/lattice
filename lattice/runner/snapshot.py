@@ -20,6 +20,8 @@ _PRIVATE = re.compile("|".join(map(fnmatch.translate, (
     ".ssh", ".config", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".codex", ".password-store",
     "*.pem", "*.key", "*.key.*", "*.p8", "*.p12", "*.pfx", "*.ppk", "*.jks", "*.keystore", "*.kdbx", "*.keychain*", "*.tfstate*",
     "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "credentials", "credentials.*", "secret", "secret.*", "secrets", "secrets.*", "client_secret*.json", "service-account*.json",
+    ".claude.json", ".boto", ".s3cfg", ".terraformrc", "*.tfvars", "auth.json", "token", "tokens.json", "passwords.*", "kubeconfig", "wallet.dat",
+    "service_account*.json", "*credentials*.json", "*credentials*.csv", "*.gpg", "*.ovpn",
 ))))
 _BUILT = {"node_modules", "bower_components", "venv", ".venv", "__pycache__", ".tox", ".gradle", ".next", ".cache", "target", "build", "dist"}
 
