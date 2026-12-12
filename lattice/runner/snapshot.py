@@ -1,8 +1,8 @@
 """Copy the files of a folder that has no git, for the controller to commit. The limits hold while it reads, no link is followed and no
 special file opened, and what may be private is left out by its name or because it is a path no session may read."""
 
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 import fnmatch
 import os
 from pathlib import Path
@@ -10,14 +10,18 @@ import re
 import stat
 
 MAX_FILES, MAX_BYTES, MAX_ENTRIES = 20_000, 200_000_000, 100_000
+MAX_DEPTH = 100  # each level holds a file open while it is read, of the 256 a macOS service may have
+_FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _CHUNK = 1 << 20
 # Names in lower case, matched whatever the case on disk: of a file or a folder, and of a folder alone.
 _PRIVATE = re.compile("|".join(map(fnmatch.translate, (
     ".git", ".hg", ".svn",
-    ".env*", "*.env", ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".htpasswd", ".git-credentials", ".vault-token",
-    ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".codex", ".password-store",
-    "*.pem", "*.key", "*.p8", "*.p12", "*.pfx", "*.ppk", "*.jks", "*.keystore", "*.kdbx", "*.keychain*", "*.tfstate*",
-    "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "credentials", "credentials.*", "secrets", "secrets.*", "client_secret*.json", "service-account*.json",
+    ".env*", "*.env", ".netrc*", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".htpasswd", ".git-credentials*", ".credentials*", ".dockercfg", ".vault-token",
+    ".ssh", ".config", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".codex", ".password-store",
+    "*.pem", "*.key", "*.key.*", "*.p8", "*.p12", "*.pfx", "*.ppk", "*.jks", "*.keystore", "*.kdbx", "*.keychain*", "*.tfstate*",
+    "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "credentials", "credentials.*", "secret", "secret.*", "secrets", "secrets.*", "client_secret*.json", "service-account*.json",
+    ".claude.json", ".boto", ".s3cfg", ".terraformrc", "*.tfvars", "auth.json", "token", "tokens.json", "passwords.*", "kubeconfig", "wallet.dat",
+    "service_account*.json", "*credentials*.json", "*credentials*.csv", "*.gpg", "*.ovpn",
 ))))
 _BUILT = {"node_modules", "bower_components", "venv", ".venv", "__pycache__", ".tox", ".gradle", ".next", ".cache", "target", "build", "dist"}
 
@@ -47,13 +51,20 @@ def within(path: Path, protected: set[tuple[int, int]]) -> bool:
     return any(_identity(step.stat()) in protected for step in (place, *place.parents))
 
 
-def _elsewhere(entry: os.DirEntry[str]) -> bool:
+def _elsewhere(info: os.stat_result) -> bool:
     """Whether macOS keeps only the name here, as of a file in iCloud: to read it waits for a download, while every other folder waits for this."""
-    try:
-        info = entry.stat(follow_symlinks=False)
-    except FileNotFoundError:  # gone since it was listed: what opens it says so
-        return False
     return bool(getattr(info, "st_flags", 0) & stat.SF_DATALESS)
+
+
+def _around(folder: int) -> Iterator[tuple[int, int]]:
+    """The open folder and every folder around it, asked of the folder itself: its path may lead elsewhere by now."""
+    place, up = os.fstat(folder), ".."
+    above = os.stat(up, dir_fd=folder)
+    yield _identity(place)
+    while not os.path.samestat(place, above):
+        yield _identity(above)
+        up += "/.."
+        place, above = above, os.stat(up, dir_fd=folder)
 
 
 @dataclass
@@ -62,6 +73,7 @@ class _Copy:
     entries: int = 0
     files: int = 0
     size: int = 0
+    left_out: list[str] = field(default_factory=list)
 
     def _listed(self, folder: int) -> list[os.DirEntry[str]]:
         found = []
@@ -73,19 +85,34 @@ class _Copy:
                 found.append(entry)
         return found
 
-    def folder(self, name: str | Path, target: Path, parent: int | None = None) -> None:
-        source = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    def folder(self, source: int, place: Path, target: Path) -> None:
+        """Copy what is in the open folder, which is at `place` in the one that is copied."""
+        if len(place.parts) > MAX_DEPTH:
+            raise SnapshotError("its folders are nested too deep to copy")
+        for entry in self._listed(source):
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:  # a program's temporary one, gone since it was listed
+                continue
+            key, is_folder = entry.name.casefold(), stat.S_ISDIR(info.st_mode)
+            if _identity(info) in self.protected or not (is_folder or stat.S_ISREG(info.st_mode)):
+                continue
+            if _PRIVATE.match(key) or (is_folder and key in _BUILT) or _elsewhere(info):
+                if key != ".git":  # no file of the owner's, and the files are the same before and after `git init`
+                    self.left_out.append(str(place / entry.name))
+            elif is_folder:
+                self.inner(entry.name, source, place / entry.name, target)
+            else:
+                self.file(entry.name, target / place / entry.name, source)
+
+    def inner(self, name: str, parent: int, place: Path, target: Path) -> None:
         try:
-            if _identity(os.fstat(source)) in self.protected:
-                return
-            for entry in self._listed(source):
-                key, is_folder = entry.name.casefold(), entry.is_dir(follow_symlinks=False)
-                if _PRIVATE.match(key) or (is_folder and key in _BUILT) or _elsewhere(entry):
-                    continue
-                if is_folder:
-                    self.folder(entry.name, target / entry.name, source)
-                elif entry.is_file(follow_symlinks=False):
-                    self.file(entry.name, target / entry.name, source)
+            source = os.open(name, _FOLDER, dir_fd=parent)
+        except FileNotFoundError:  # gone, as above
+            return
+        try:
+            if _identity(os.fstat(source)) not in self.protected:
+                self.folder(source, place, target)
         finally:
             os.close(source)
 
@@ -112,11 +139,17 @@ class _Copy:
             os.close(opened)
 
 
-def copy_folder(folder: Path, target: Path, protected: set[tuple[int, int]]) -> None:
-    """Copy the folder's regular files to `target`, but none in `protected`."""
+def copy_folder(folder: Path, target: Path, protected: set[tuple[int, int]]) -> list[str]:
+    """Copy the folder's regular files to `target`, but none in `protected`. The paths left out by their names, or not on this Mac."""
+    copy = _Copy(protected)
     try:
-        _Copy(protected).folder(folder, target)
+        source = os.open(folder, _FOLDER)
+        try:
+            if not protected.isdisjoint(_around(source)):
+                raise SnapshotError("it is private to Lattice or holds credentials")
+            copy.folder(source, Path(), target)
+        finally:
+            os.close(source)
     except OSError as error:  # named without the folders around it: an ask's readers are told no path
         raise SnapshotError(f"{os.path.basename(error.filename or folder)!r} cannot be copied: {error.strerror}") from error
-    except RecursionError:
-        raise SnapshotError("its folders are nested too deep to copy") from None
+    return sorted(copy.left_out)

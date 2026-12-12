@@ -43,7 +43,10 @@ def browse(root: Path, path: str | None, after: str | None) -> dict:
     def listed(entry: os.DirEntry) -> bool:
         if entry.name.startswith(".") or not FOLDER_PATH.fullmatch(f"/{entry.name}") or not entry.is_dir(follow_symlinks=False):
             return False
-        seen = entry.stat(follow_symlinks=False)
+        try:
+            seen = entry.stat(follow_symlinks=False)
+        except FileNotFoundError:  # gone since the scan began
+            return False
         return (seen.st_dev, seen.st_ino) not in barred
 
     try:

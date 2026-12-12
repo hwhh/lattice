@@ -39,6 +39,8 @@ _GIT_OUTPUT_BYTES = 1024 * 1024
 _BUNDLE_BYTES = 64 * 1024 * 1024
 _CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a folder has checked out
 _CAPTURED = "captured"  # under `clones`: the copies of the folders that have no git
+_STAGING = "staging"  # beside them: what is being copied
+_LEFT_OUT_SHOWN = 20  # paths a capture's message names
 _CAPTURE_KEPT_S = 24 * 60 * 60  # longer than any run, so no session still reads a capture deleted after it
 PM_PREFIX = "pm-"  # the PM names its run directory this; no slot owns one
 _REGULAR = {"100644", "100755"}
@@ -168,7 +170,7 @@ def github_url(github: str) -> str:
 
 def _git(
     controller: Controller, cwd: Path, verb: str, *args: str, git_dir: Path | None = None, work_tree: Path | None = None,
-    config: Sequence[str] = (), strip: bool = True,
+    config: Sequence[str] = (), env: Mapping[str, str] | None = None, strip: bool = True,
 ) -> str:
     """Controller git with its own fixed environment. Given a repository, git is told which and never searches for one.
     `strip` False keeps the output byte for byte."""
@@ -176,7 +178,7 @@ def _git(
     where += () if git_dir is None else (f"--git-dir={git_dir}",)
     where += () if work_tree is None else (f"--work-tree={work_tree}",)
     try:
-        result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env=controller_env(controller),
+        result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env={**controller_env(controller), **(env or {})},
                              deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
     except AppTokenError as error:
         raise GitLoginError(f"git {verb} could not run: {error}") from error
@@ -290,48 +292,56 @@ def _has_git(controller: Controller, cwd: Path, folder: str) -> bool:
 
 
 def _capture(root: Path, controller: Controller, folder: str, protected: set[tuple[int, int]]) -> Path:
-    """The copy of a folder that has no git as it is now: a bare repository of one commit, named for it. The last one is returned again
-    while the files are the same. Each is apart, so a session's clone never holds what another capture held. Being returned sets its time,
+    """The copy of a folder that has no git as it is now: a bare repository of one commit, named for it, and made only when there is none
+    of these files. Each is apart, so a session's clone never holds what another capture held. Being returned sets its time,
     and one not returned for a day is deleted. The caller holds the lock."""
-    captures, staging = root / "clones" / _CAPTURED / folder_hash(folder), root / "clones" / _CAPTURED / "staging"
+    captured = root / "clones" / _CAPTURED
+    captures = captured / folder_hash(folder)
     captures.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if staging.exists():  # a kill left it
-        shutil.rmtree(staging)
+    for left in captured.glob(f"{_STAGING}*"):  # by a kill; one that cannot be deleted is in nobody's way
+        shutil.rmtree(left, ignore_errors=True)
+    staging = Path(tempfile.mkdtemp(dir=captured, prefix=_STAGING))
     files = staging / "files"
-    files.mkdir(parents=True)
+    files.mkdir()
     try:
-        copy_folder(Path(folder), files, protected)
-        capture = _commit_files(controller, files, staging / "repo", captures)
+        left_out = copy_folder(Path(folder), files, protected)
+        capture = _commit_files(controller, files, staging / "repo", captures, _capture_message(left_out))
+        os.utime(capture)
+        for other in captures.iterdir():
+            if other != capture and other.stat().st_mtime < time() - _CAPTURE_KEPT_S:
+                other.rename(staging / other.name)  # whole or not there: a kill leaves no half of one to be returned later
     except SnapshotError as error:
         raise RunDirError(str(error)) from error
     finally:
-        shutil.rmtree(staging)
-    os.utime(capture)
-    for other in captures.iterdir():
-        if other != capture and other.stat().st_mtime < time() - _CAPTURE_KEPT_S:
-            shutil.rmtree(other)
+        shutil.rmtree(staging, ignore_errors=True)
     return capture
 
 
-def _commit_files(controller: Controller, files: Path, repo: Path, captures: Path) -> Path:
-    """The newest capture when it holds these files, else `repo` made, committed and moved in among the captures."""
+def _capture_message(left_out: Sequence[str]) -> str:
+    """What the answer session's brief says of the copy, in one line: what is left out is not for it to call missing."""
+    named = ", ".join(repr(cut(path, 100)) for path in left_out[:_LEFT_OUT_SHOWN]) or "nothing"
+    more = f" and {len(left_out) - _LEFT_OUT_SHOWN} more" if len(left_out) > _LEFT_OUT_SHOWN else ""
+    return (f"A copy of the folder's files made when the ask started, with no history; its date means nothing. Left out by name or as not downloaded "
+            f"from iCloud: {named}{more}. Also left out: links, what .gitignore names and places no session may read.")
+
+
+def _commit_files(controller: Controller, files: Path, repo: Path, captures: Path, message: str) -> Path:
+    """The capture of these files: the one there is, else `repo` moved in among the captures. The date is fixed, so the commit, which names it,
+    follows from the files and the message alone."""
     _git(controller, files, "init", "--bare", "--quiet", "--template=", str(repo))
     _git(controller, files, "add", "--all", git_dir=repo, work_tree=files, config=("core.safecrlf=false",))  # else a warning for each file
     tree = _git(controller, files, "write-tree", git_dir=repo)
-    newest = max(captures.iterdir(), key=lambda capture: capture.stat().st_mtime_ns, default=None)
-    if newest is not None and _git(controller, newest, "rev-parse", f"{newest.name}^{{tree}}", git_dir=newest) == tree:
-        return newest
-    commit = _git(controller, files, "commit-tree", "-m", "The folder's files; secret-looking names, dependencies, build output and files not downloaded from iCloud are left out", tree,
-                  git_dir=repo, config=("user.name=Lattice", "user.email=lattice@localhost"))
-    _git(controller, files, "update-ref", _CHECKED_OUT, commit, git_dir=repo)
+    commit = _git(controller, files, "commit-tree", "-m", message, tree, git_dir=repo, config=("user.name=Lattice", "user.email=lattice@localhost"),
+                  env={"GIT_AUTHOR_DATE": "@0 +0000", "GIT_COMMITTER_DATE": "@0 +0000"})
     capture = captures / commit
-    if not capture.exists():  # the same files twice in one second, with others between, are the same commit
+    if not capture.exists():
+        _git(controller, files, "update-ref", _CHECKED_OUT, commit, git_dir=repo)
         repo.rename(capture)
     return capture
 
 
 def is_capture(clone: Path) -> bool:
-    return clone.parent.parent.name == _CAPTURED
+    return _COMMIT.fullmatch(clone.name) is not None  # no clone of a repo or a git folder has such a name (clone_name)
 
 
 def _fetch(controller: Controller, url: str, clone: Path) -> None:
@@ -460,9 +470,10 @@ def diff_text(clone: Path, controller: Controller, base: str, head: str) -> str 
 
 
 def history(clone: Path, controller: Controller, head: str) -> tuple[str, ...]:
-    """The last 20 first-parent commits of `head`, one `sha date subject` line each, for the answer session's brief."""
+    """The last 20 first-parent commits of `head`, one `sha date subject` line each, for the answer session's brief. A subject is
+    cut but for a capture's, which says what the copy lacks."""
     log = _git(controller, clone, "log", "--first-parent", "--max-count=20", "--format=%H %cs %s", head, git_dir=clone)
-    return tuple(line[:200] for line in log.split("\n"))
+    return (log,) if is_capture(clone) else tuple(line[:200] for line in log.split("\n"))
 
 
 def in_history(clone: Path, controller: Controller, head: str, commit: str) -> bool:
