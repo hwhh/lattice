@@ -345,6 +345,7 @@ ROW_NAMES = f"[...document.querySelectorAll('{DIALOG} ul button')].map((row) => 
 FOCUSED = "document.activeElement?.getAttribute('aria-label')"
 HEIGHTS = f"[...document.querySelectorAll('{DIALOG} ul button, {DIALOG} button[aria-label=\"Up one folder\"], {DIALOG} button[type=submit]')].map((b) => Math.round(b.getBoundingClientRect().height))"
 FITS = f"(() => {{ const d = document.querySelector('{DIALOG}'); return d.scrollWidth <= d.clientWidth && document.documentElement.scrollWidth <= innerWidth; }})()"
+UP_OFF = f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').disabled"
 OPENABLE = f"!document.querySelector('{DIALOG} button[type=submit]').disabled"
 LONG_NAME = "quarterly-planning-" + "x" * 60
 
@@ -376,13 +377,18 @@ def folder_walk(scratch, binary, shoot=lambda tab, name: None):
         shoot(tab, "refused")
         tab.evaluate(f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').click()")
         until(tab, ROW_NAMES, [LONG_NAME, "work"], "Up did not bring back home")
+        require(tab.evaluate(UP_OFF) and not tab.evaluate(OPENABLE), "Up from a folder that failed to list left Up or Open on at home")
         tab.evaluate(clicked(f"{DIALOG} ul button", "work"))
         until(tab, FOCUSED, f"Folders in {world.home}/work", "focus did not go to the list of work")
+        tab.evaluate(f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').click()")
+        until(tab, ROW_NAMES, [LONG_NAME, "work"], "Up from work did not bring back home")
+        until(tab, f"[{UP_OFF}, {OPENABLE}]", [True, False], "Up and Open were not both off at home after Up from work")
+        tab.evaluate(clicked(f"{DIALOG} ul button", "work"))
         until(tab, ROW_NAMES, ["notes-app", "zebra"], "work was not listed")
         tab.evaluate(clicked(f"{DIALOG} ul button", "notes-app"))
         until(tab, FOCUSED, f"Folders in {world.home}/work/notes-app", "focus did not go to the list of notes-app")
         until(tab, "document.getElementById('folder-path').value", f"{world.home}/work/notes-app", "the path field did not follow")
-        until(tab, f"[{OPENABLE}, document.querySelector('{DIALOG}').innerText.includes('No folders here')]", [True, True], "notes-app was not openable and empty")
+        until(tab, f"[{OPENABLE}, document.querySelector('{DIALOG}').innerText.includes('No folders here'), document.querySelector('{DIALOG} button[type=submit]').innerText]", [True, True, "Open notes-app"], "notes-app was not openable and empty, or Open did not name it")
         shoot(tab, "inside")
         tab.evaluate(f"document.querySelector('{DIALOG} button[type=submit]').click()")
         until(tab, f"!!document.querySelector('{DIALOG}')", False, "Open did not close the dialog")

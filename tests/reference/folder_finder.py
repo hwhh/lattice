@@ -84,7 +84,8 @@ def prove_sessions(api, home):
 def prove_paging(api, home):
     many = home / "many"
     many.mkdir()
-    names = [f"d{number:04d}" for number in range(CHILDREN)]
+    # Mixed case across every page border: sorted by byte, the capitals would all come first.
+    names = [f"{'D' if number % 2 else 'd'}{number:04d}" for number in range(CHILDREN)]
     for name in names:
         (many / name).mkdir()
     seen, after, pages = [], None, 0

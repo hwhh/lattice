@@ -11,6 +11,11 @@ from .folders import host_of, located, private_to, refused
 PAGE = 500
 
 
+def order(name: str) -> tuple[str, str]:
+    """Names sort ignoring case, then by exact name, so the order is total and `after` continues it."""
+    return name.casefold(), name
+
+
 def finder_input(value: object) -> tuple[str | None, str | None]:
     """`{path, after?}`: an absolute path or null for the home folder, and the name a longer list continues after."""
     if not isinstance(value, dict) or not {"path"} <= value.keys() <= {"path", "after"}:
@@ -43,8 +48,8 @@ def browse(root: Path, path: str | None, after: str | None) -> dict:
 
     try:
         with os.scandir(folder) as entries:
-            names = sorted(entry.name for entry in entries if listed(entry))
+            names = sorted((entry.name for entry in entries if listed(entry)), key=order)
     except OSError as error:
         raise refused(f"{folder} cannot be read: {error.strerror}") from None
-    rest = [name for name in names if after is None or name > after]
+    rest = [name for name in names if after is None or order(name) > order(after)]
     return {"path": str(folder), "parent": None if folder == home else str(folder.parent), "folders": rest[:PAGE], "after": rest[PAGE - 1] if len(rest) > PAGE else None}
