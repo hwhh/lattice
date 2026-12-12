@@ -2,7 +2,7 @@
 
 import { Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { NewProjectDialog } from "@/components/layout/new-project-dialog";
+import { AddFolderDialog } from "@/components/ask/add-folder-dialog";
 import { Fault, Section } from "@/components/settings/section";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -13,31 +13,29 @@ import { inlineError, useDeleteProject, useProjects, useUpdateProject, type Repo
 
 export function ProjectsSection() {
   const projects = useProjects();
+  const [adding, setAdding] = useState(false);
   return (
     <Section
-      title="Projects"
-      action={<NewProjectDialog><Button className="h-10 px-4"><Plus aria-hidden /> New project</Button></NewProjectDialog>}
+      title="Folders"
+      action={<Button className="h-10 px-4" onClick={() => setAdding(true)}><Plus aria-hidden /> Add folder…</Button>}
     >
+      <AddFolderDialog open={adding} onOpenChange={setAdding} />
       {projects.isError && !projects.data ? (
         <p role="alert" className="text-sm text-muted-foreground">
-          Couldn’t load projects. <Button variant="outline" size="sm" onClick={() => projects.refetch()}>Retry</Button>
+          Couldn’t load folders. <Button variant="outline" size="sm" onClick={() => projects.refetch()}>Retry</Button>
         </p>
-      ) : !projects.data ? <p role="status" className="text-sm text-muted-foreground">Loading projects…</p> : (
+      ) : !projects.data ? <p role="status" className="text-sm text-muted-foreground">Loading folders…</p> : (
         <ul className="flex flex-col">
           {projects.data.map((project) => (
             <li key={project.id} className="flex items-center gap-3.5 border-b py-3.5">
               <span aria-hidden className="size-3 shrink-0 rounded-full" style={{ background: project.color }} />
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-sm">{project.name}</span>
-                <span className="truncate text-[13px] text-muted-foreground">{project.repo}</span>
-              </div>
-              <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{project.key}</span>
+              <span className="min-w-0 flex-1 truncate text-sm">{project.name}</span>
               <EditProject project={project} />
             </li>
           ))}
         </ul>
       )}
-      <p className="text-[13px] text-muted-foreground">Edit changes a project’s name, colour or description, or deletes it. Its key never changes.</p>
+      <p className="text-[13px] text-muted-foreground">Edit changes a folder’s name, colour or description, or removes it from Lattice.</p>
     </Section>
   );
 }
@@ -88,17 +86,11 @@ function EditProject({ project }: { project: RepoProject }) {
         <form onSubmit={submit} noValidate className="grid gap-4">
           <DialogHeader>
             <DialogTitle>Edit {project.name}</DialogTitle>
-            <DialogDescription className="sr-only">Change the name, colour or description, or delete the project.</DialogDescription>
+            <DialogDescription className="sr-only">Change the name, colour or description, or remove the folder.</DialogDescription>
           </DialogHeader>
-          <div className="grid grid-cols-[1fr_6rem] gap-3">
-            <div className="grid gap-1.5">
-              <Label htmlFor="edit-project-name">Name</Label>
-              <Input id="edit-project-name" className="h-10" value={name} onChange={(e) => setName(e.target.value)} aria-invalid={missing} />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="edit-project-key">Key</Label>
-              <Input id="edit-project-key" className="h-10 font-mono" value={project.key} readOnly />
-            </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="edit-project-name">Name</Label>
+            <Input id="edit-project-name" className="h-10" value={name} onChange={(e) => setName(e.target.value)} aria-invalid={missing} />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="edit-project-description">Description</Label>
@@ -135,22 +127,22 @@ function EditProject({ project }: { project: RepoProject }) {
               </select>
             </div>
           </div>
-          {missing && <p role="alert" className="text-sm text-destructive">Give the project a name.</p>}
+          {missing && <p role="alert" className="text-sm text-destructive">Give the folder a name.</p>}
           <Fault message={inlineError(update.error)} />
           <Fault message={inlineError(remove.error)} />
           {confirming ? (
             <div className="grid gap-3 rounded-xl bg-destructive/10 p-3">
-              <p className="text-sm">Delete {project.name}? Its asks go with it, and this can’t be undone.</p>
+              <p className="text-sm">Remove {project.name} from Lattice? Its asks go with it, and this can’t be undone. The files on disk stay.</p>
               <div className="flex gap-2">
                 <Button type="button" variant="outline" className="h-10 px-4" onClick={() => setConfirming(false)}>Keep it</Button>
                 <Button type="button" variant="destructive" className="h-10 px-4" disabled={remove.isPending} onClick={() => remove.mutate(project.key, { onSuccess: () => setOpen(false) })}>
-                  Delete {project.name}
+                  Remove {project.name}
                 </Button>
               </div>
             </div>
           ) : (
             <DialogFooter className="sm:justify-between">
-              <Button type="button" variant="ghost" className="h-10 px-4 text-destructive" onClick={() => setConfirming(true)}>Delete project</Button>
+              <Button type="button" variant="ghost" className="h-10 px-4 text-destructive" onClick={() => setConfirming(true)}>Remove folder</Button>
               <Button type="submit" className="h-10 px-4" disabled={update.isPending}>Save</Button>
             </DialogFooter>
           )}

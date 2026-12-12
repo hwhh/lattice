@@ -16,7 +16,7 @@ const SECTIONS = [
   { id: "general", label: "General", Section: GeneralSection },
   { id: "team", label: "Team", Section: TeamSection },
   { id: "connections", label: "Connections", Section: ConnectionsSection },
-  { id: "projects", label: "Projects", Section: ProjectsSection },
+  { id: "projects", label: "Folders", Section: ProjectsSection },
   { id: "people", label: "People", Section: PeopleSection },
   { id: "models", label: "Models", Section: ModelsSection },
 ];
@@ -35,7 +35,7 @@ export function SettingsDialog() {
       <DialogContent showCloseButton={false} className="flex h-[min(640px,calc(100dvh-2rem))] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-[20px] bg-background p-0 sm:max-w-[900px] md:flex-row">
         <nav aria-label="Settings sections" className="flex shrink-0 flex-col gap-1 border-b bg-muted/50 p-3 md:w-56 md:border-r md:border-b-0 md:px-3 md:py-6">
           <DialogTitle className="px-3 pt-1 pb-2 text-lg font-semibold md:pb-4">Settings</DialogTitle>
-          <DialogDescription className="sr-only">Appearance, the team, connections, projects, people and models.</DialogDescription>
+          <DialogDescription className="sr-only">Appearance, the team, connections, folders, people and models.</DialogDescription>
           <div className="flex flex-wrap gap-1 md:flex-col">
             {SECTIONS.map((section) => (
               <button
