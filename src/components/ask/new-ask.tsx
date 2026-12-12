@@ -176,7 +176,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
               }}
             />
             {highlighted && (
-              <ul id={`${id}-skills`} role="listbox" aria-label="Skills" className="flex flex-col gap-0.5">
+              <ul id={`${id}-skills`} role="listbox" aria-label="Modes" className="flex flex-col gap-0.5">
                 {matches.map((name) => (
                   <li
                     key={name}
@@ -277,7 +277,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
             <Button type="button" variant="outline" onClick={() => projects.refetch()}>Retry</Button>
           </p>
         )}
-        {list && list.length > 0 && <p className="text-center text-sm text-muted-foreground">Ask for a change or ask a question. Lattice works out which, or type / to pick a skill.</p>}
+        {list && list.length > 0 && <p className="text-center text-sm text-muted-foreground">Ask for a change or ask a question. Lattice works out which, or type / to pick a mode.</p>}
       </div>
     </>
   );

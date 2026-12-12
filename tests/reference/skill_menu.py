@@ -19,7 +19,7 @@ from support import browser
 from support.ui_preview import Seeder, api, forwarder
 
 OPTIONS = SimpleNamespace(failing=None, refuse_answers=None, delay_answers=0, no_session=False)
-OPTIONS_TEXT = """[...document.querySelectorAll('[role="listbox"][aria-label="Skills"] [role="option"]')].map((o) => o.innerText.split("\\n")[0])"""
+OPTIONS_TEXT = """[...document.querySelectorAll('[role="listbox"][aria-label="Modes"] [role="option"]')].map((o) => o.innerText.split("\\n")[0])"""
 TEXT = "document.querySelector('textarea').value"
 PILL = "document.querySelector('button[aria-label=\"Remove skill Debug\"]') !== null"
 KEYS = {"Enter": 13, "Escape": 27, "ArrowDown": 40}
