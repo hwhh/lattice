@@ -523,30 +523,33 @@ class PlanStage:
 
     async def run(
         self, attempt: Attempt, *, repo: str, ask: str, base: ReadOnlyBase | None = None,
-        policy: ScopePolicy = ScopePolicy(), parent: Parent | None = None,
+        policy: ScopePolicy = ScopePolicy(), parent: Parent | None = None, reading: str = "",
     ) -> Planned:
         """The accepted plan: when the owner answered a park that kept its reviewed candidate and the ask and bases are as it was
         reviewed on, that candidate revised by the planner within the parts the open findings name (`_resumed`); else the
         planner's candidate, the critic's review, and when the review asks for fixes one repair that may change only the parts
-        the findings name (and those its own fix for the controller's refusal changed) and a second review of those fixes."""
+        the findings name (and those its own fix for the controller's refusal changed) and a second review of those fixes. `reading`
+        is the scope session's reading of a vague ask: every planner and critic prompt quotes it with the ask, and the kept
+        candidate's digest and record read only `ask`."""
+        told = f"{ask}\n\n{reading}" if reading else ask
         rules = critic_rules()
         base = base or await asyncio.to_thread(self._session.capture_base)
         known = await asyncio.to_thread(facts.block, self._session.controller, self._profiles)
-        planner = partial(_asked, repo, ask, policy, parent, base, known, attempt.context)
+        planner = partial(_asked, repo, told, policy, parent, base, known, attempt.context)
         found = resumable(attempt, base, ask, policy, parent)
         if isinstance(found, Kept):
-            found = await self._resumed(attempt, base, rules, repo, ask, policy, parent, found, planner)
+            found = await self._resumed(attempt, base, rules, repo, ask, told, policy, parent, found, planner)
             if isinstance(found, Planned):
                 return found
         first = await self._candidate(attempt, base, repo, planner(), policy, parent)
-        review, dropped, rounds, _ = await self._review(attempt, base, rules, repo, ask, first, policy, parent, 1)
+        review, dropped, rounds, _ = await self._review(attempt, base, rules, repo, told, first, policy, parent, 1)
         return await self._settled(
-            attempt, base, rules, repo, ask, policy, parent, first, review, dropped, rounds, review.must_fix,
+            attempt, base, rules, repo, ask, told, policy, parent, first, review, dropped, rounds, review.must_fix,
             {"fresh": found} if found else None, planner,
         )
 
     async def _resumed(
-        self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, ask: str, policy: ScopePolicy, parent: Parent | None,
+        self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, ask: str, told: str, policy: ScopePolicy, parent: Parent | None,
         park: Kept, planner: Callable[..., Callable[[str], str]],
     ) -> Planned | str:
         """The kept candidate revised by one planner session that may change only the parts its findings name, then reviewed
@@ -564,16 +567,16 @@ class PlanStage:
         )
         _locked(before, revised, scope)  # the correction session's changes too: no exemption
         review, dropped, rounds, ignored = await self._review(
-            attempt, base, rules, repo, ask, revised, policy, parent, 1, resumed_review_text(park.findings, scope), allowed=scope,
+            attempt, base, rules, repo, told, revised, policy, parent, 1, resumed_review_text(park.findings, scope), allowed=scope,
         )
         return await self._settled(
-            attempt, base, rules, repo, ask, policy, parent, revised, review, dropped, rounds, review.must_fix,
+            attempt, base, rules, repo, ask, told, policy, parent, revised, review, dropped, rounds, review.must_fix,
             {"from": park.source, "reviewed": sorted(scope), "ignored": ignored}, planner, (before, scope),
         )
 
     async def _settled(
-        self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, ask: str, policy: ScopePolicy, parent: Parent | None,
-        first: tuple, review: Review, dropped: list[dict], rounds: list[dict], findings: list, resumed: dict | None,
+        self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, ask: str, told: str, policy: ScopePolicy,
+        parent: Parent | None, first: tuple, review: Review, dropped: list[dict], rounds: list[dict], findings: list, resumed: dict | None,
         planner: Callable[..., Callable[[str], str]], locked: tuple[tuple, set[str]] | None = None,
     ) -> Planned:
         """The plan from a candidate and its first review, `findings` of which must be fixed: it passes with none; else one
@@ -602,7 +605,7 @@ class PlanStage:
         # a resumed run has no exemption (as in `_resumed`): the repair and the fix of its own refusal stay inside the findings' parts
         touched = _locked(first, second, scope, second[5] if allowed is None else frozenset())
         again, more, rechecked, ignored = await self._review(
-            attempt, base, rules, repo, ask, second, policy, parent, 2, recheck_text(findings, touched), prior_correction=history,
+            attempt, base, rules, repo, told, second, policy, parent, 2, recheck_text(findings, touched), prior_correction=history,
             allowed=allowed,
         )
         dropped += more

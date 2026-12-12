@@ -24,7 +24,8 @@ def _invalid_json_constant(_: str) -> Never:
     raise ValueError("Invalid JSON in completed answer result")
 
 
-def _answers(ctx: Context, issue_id: str) -> list[dict] | None:
+def stage_answers(ctx: Context, issue_id: str) -> list[dict] | None:
+    """The answers of the issue's newest completed answer run."""
     # The legacy stable descending timestamp sort starts with runs in ascending rowid order.
     row = ctx.db.execute(
         """SELECT result FROM claims WHERE issue_id = ? AND stage = 'answer' AND state = 'completed'
@@ -80,7 +81,7 @@ def get_issue_detail(ctx: Context, ref: str) -> dict:
             "blockers": related(graph.blockers(issue_id)),
             "dependents": related(graph.dependents(issue_id)),
             "similar": similar_issues(ctx, issue_id),
-            "answers": _answers(ctx, issue_id),
+            "answers": stage_answers(ctx, issue_id),
             "comments": list_comments(ctx.db, issue_id),
         }
     finally:

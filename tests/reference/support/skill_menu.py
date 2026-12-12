@@ -48,8 +48,8 @@ def typed(tab, text):
 
 def composer(tab):
     tab.go(f"http://{tab.authority}/")
-    until(tab, "!!document.querySelector('textarea') && !!document.querySelector('button[aria-label^=\"Project: B\"]')", True,
-          "the composer never loaded its project")
+    until(tab, "!!document.querySelector('textarea') && !!document.querySelector('button[aria-label^=\"Folder: B\"]')", True,
+          "the composer never loaded its folder")
 
 
 def sent(tab, seed):

@@ -9,7 +9,7 @@ from ..domain.planning import MAX_PLAN_DEPTH, plan_depth
 from ..domain.timeline import assess_plan_timeline
 from .assignments import NativeCompletion, published_origin, record_assignment, record_provenance
 from .closure import close_failed
-from .comments import notify_backlog_overlap_in_tx
+from .comments import insert_comment, notify_backlog_overlap_in_tx
 from .dependencies import insert_dependency
 from .discovery import DiscoveryItem, file_blockers, file_discoveries
 from .errors import conflict, invalid_field
@@ -61,6 +61,7 @@ class StageCompleteRequest(TypedDict):
     children: NotRequired[list[PublishedChild]]
     edges: NotRequired[list[PublishedEdge]]
     change: NotRequired[ChangeFiling]
+    assumption: NotRequired[str]
 
 
 class ReleaseQuestion(TypedDict):
@@ -240,6 +241,16 @@ def _file_change(tx: Context, claim: sqlite3.Row, request: StageCompleteRequest)
         (claim["id"], question["id"], question["identifier"], filed["id"], filed["identifier"]),
     )
     emit_issue_updated(tx, filed["id"], ["discovery"])
+
+
+def _post_assumption(tx: Context, claim: sqlite3.Row, request: StageCompleteRequest) -> None:
+    """The reading a scope took of a vague ask, posted on the ask in the scope's own transaction, so a replayed completion posts it
+    once. It is the session's text, so it is stored as a system comment that no one is notified of."""
+    if "assumption" not in request:
+        return
+    if claim["stage"] != "plan":
+        raise conflict("invalid_transition", "Only a plan completion posts an assumption")
+    insert_comment(tx, claim["issue_id"], author_role="system", author="lattice", body=f"Assumed: {request['assumption']}", notify_pm=False)
 
 
 def _settlement_claim(
@@ -426,6 +437,7 @@ def complete_stage_job(
         if native is not None:
             _bind_native(tx, claim, request, native, ids, origins)
         _file_change(tx, claim, request)
+        _post_assumption(tx, claim, request)
         if stage == "build" and "discovered" not in request and _has_legacy_discovery(result):
             emit(tx, ISSUES_TOPIC, issue_id, "issue.discovered_dropped", {
                 "issueId": issue_id, "claimId": claim_id, "reason": "legacy-output-discovered",

@@ -538,13 +538,25 @@ def prove_reply_holds(scratch: Path) -> None:
     ended_with(worker, 3, "a pause during a reply")
     require(tries(root)[2] == ("message 3 of twelve", 0), f"the stopped reply kept its try: {tries(root)}")
     root.require_clean("reply-holds")
-    reply_script(world, replying("The third."))
+    reply_script(world, replying("lost", hold=True), replying("The third.", hold=True))
     ended_with(quick_worker(root, "--until-idle"), 3, "a paused worker")
     require(not launched(world, 0).exists(), "a paused worker launched a reply")
     require_exit(root.run("resume"), 0, "resume")
-    ended_with(quick_worker(root, "--until-idle"), 0, "a resumed worker")
+    worker = quick_worker(root, "--until-idle")
+    wait_for(launched(world, 0, "held", "-0").exists, "the resumed worker did not reply")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite", autocommit=True)) as db:
+        db.execute("BEGIN IMMEDIATE")  # past the writer's busy wait of 5 s: the reply cannot be stored
+        launched(world, 0, "release", "-0").touch()
+        sleep(7)
+        db.execute("ROLLBACK")
+    wait_for(launched(world, 1, "held", "-0").exists, "a busy database ended the replies")
+    wait_for(lambda: query(root, "SELECT state FROM dispatcher_status ORDER BY seen_at DESC LIMIT 1") == [("idle",)], "the stages never went idle")
+    require_exit(root.run("pause"), 0, "pause the last reply")
+    launched(world, 1, "release", "-0").touch()
+    ended_with(worker, 3, "a pause once the stages are idle")
+    require_exit(root.run("resume"), 0, "resume after the last reply")
     require(replies(root)[2:] == [("message 3 of twelve", "pm", "The third.")], f"after the resume the replies are {replies(root)}")
-    print("PASS replies: a usage limit exits 4 or waits and is answered, a pause stops one, and neither spends a try")
+    print("PASS replies: a usage limit exits 4 or waits and is answered, a pause stops one, neither spends a try, and a busy database is waited out")
 
 
 def prove_old_comments_stay_silent(scratch: Path) -> None:
@@ -565,6 +577,54 @@ def prove_old_comments_stay_silent(scratch: Path) -> None:
     require(replies(root) == [("a new message\ufffd", "pm", "The new one.")], f"the replies are {replies(root)}")
     require("x" * 980 in prompt and TOKEN[:8] not in prompt, "the old comment's token, or part of it, is in the prompt")
     print("PASS replies: a version-29 database's comments stay silent beside a new message, and an old token is in no prompt")
+
+
+def prove_fatal_reply_beside_a_build(scratch: Path) -> None:
+    """A reply whose session cannot be proven gone stops the worker: the free slot claims nothing more, and the build in flight settles first."""
+    world, root = build_case(scratch, "reply-fatal", [])
+    (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
+    reply_script(world, {"match": "You scope one ticket", **scoped}, {"match": "git bundle create", "hold": True, **building({"output": blocked(1)})},
+                 replying("lost", hold=True), {"match": "A session parked an issue", **deciding(OWNER_ONLY, 0.9)})
+    host = root.path / "host.json"
+    host.write_text(json.dumps({**json.loads(host.read_text()), "slots": 2}))
+    worker = quick_worker(root)
+    wait_for(launched(world, 1, "held", "-0").exists, "the build was never held")
+    asyncio.run(post_messages(root, "LAT-1", "How is it going?"))
+    wait_for(launched(world, 2, "held", "-0").exists, "the reply never started")
+    (identity,) = (root.path / "state").glob("oracle-process-pm-reply-*.json")
+    session = json.loads(identity.read_text())["pid"]
+    identity.write_text("{}")
+    launched(world, 2, "release", "-0").touch()
+    wait_for(lambda: subprocess.run(["ps", "-p", str(session)], capture_output=True).returncode, "the reply's session never ended")
+    require_exit(root.run("change", "--repo", "lattice", "second ask"), 0, "file a second ask")
+
+    def second_claims() -> list[tuple]:
+        return query(root, "SELECT c.state FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 2")
+
+    require(worker.poll() is None and root.claims()[1][0] == "active", f"the failed reply stopped the build: {root.claims()}")
+    launched(world, 1, "release", "-0").touch()
+    wait_for(lambda: worker.poll() is not None or second_claims(), "the worker went on after the failed reply")
+    require(not second_claims(), "the free slot claimed an ask after the reply had failed")
+    out, _ = worker.communicate(timeout=60)
+    require(worker.returncode == 1 and "OracleCleanupError" in out, f"the failed reply ended the worker with {worker.returncode}: {out}")
+    require(root.claims()[-1][:2] == ("released", "owner") and "run" not in root.journal(), f"the build did not settle: {root.claims()}")
+    print("PASS replies: a fatal reply failure lets the build in flight settle while the free slot claims nothing, then stops the worker with exit 1")
+
+
+def prove_reply_about_an_answer(scratch: Path) -> None:
+    """The prompt of a message on an answered question holds the answer and the agent's summary."""
+    world, root, _ = quiet_root(scratch, "reply-answer")
+    queue = local_queue(root)
+    question = queue.file("LAT", stage="answer", title="Where is the retry?", description="Where is the retry?")
+    claimed = asyncio.run(queue.claim("answer", LOCAL_AGENT, 300, "a" * 32, repo="lattice"))
+    asyncio.run(queue.complete(claimed.job.issue.id, claimed.claim.token, "done", "answered", {
+        "verdict": "answered", "findings": [], "summary": "Read the queue.", "answers": [{"index": 0, "answer": "In the claim loop.", "evidence": ["a.py:1"]}]}))
+    reply_script(world, replying("In the claim loop."))
+    asyncio.run(post_messages(root, question, "What did you find?"))
+    ended_with(quick_worker(root, "--until-idle"), 0, "a message on an answered question")
+    prompt = launched(world, 0).read_text()
+    require("In the claim loop." in prompt and "Read the queue." in prompt, "the reply prompt lacks the answer or the summary")
+    print("PASS replies: the prompt of a message on an answered question holds the recorded answer and summary")
 
 
 def _five_chunk_plan() -> dict:
@@ -1675,7 +1735,8 @@ def _installed(scratch: Path) -> None:
     prove_pillar1_merge_and_ci(scratch)
     asyncio.run(_run_pillar2(scratch))
     prove_worker_merge_groom_and_wake(scratch)
-    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_holds, prove_old_comments_stay_silent):
+    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_holds, prove_old_comments_stay_silent, prove_fatal_reply_beside_a_build,
+                  prove_reply_about_an_answer):
         prove(scratch)
     prove_pillar3_scope_and_timeline(scratch)
     asyncio.run(_run_pillar4(scratch))

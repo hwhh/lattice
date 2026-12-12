@@ -39,10 +39,10 @@ QUESTION = "How long should an emailed link work?"
 
 
 class World:
-    """One seeded project, its worker's reports and the replies it writes."""
+    """One seeded folder, its worker's reports and the replies it writes."""
 
     def __init__(self, seed):
-        self.seed, self.project = seed, seed.project("BEACON", "Billing app")
+        self.seed, self.folder = seed, seed.project("BEACON", "Billing app")
         self.queue = LocalQueue(seed.issue_db, seed.config, QueueScope(LOCAL_AGENT, "beacon"))
 
     def team(self, state):
@@ -61,7 +61,7 @@ class World:
 def running(world):
     """Three parts in a row: two merged with a message and its reply between them, the third parked on a question after a message of markup."""
     seed = world.seed
-    ask = seed.ask(world.project, "Export invoices", "plan",
+    ask = seed.ask(world.folder, "Export invoices", "plan",
                    description="Let customers export their invoices from the billing page, as CSV or PDF. Email a big export instead.")
     parts = seed.publish(ask, {"a": ("Make the export", "build"), "b": ("CSV and PDF files", "build"), "c": ("Email big exports", "build")},
                          [("b", "a"), ("c", "b")], said="I split this into three parts: the export, the two file types, then email for big exports.")
@@ -204,15 +204,15 @@ def owed(tab, world, ask, proxy, shoot):
 def other_asks(tab, world, proxy, owner, shoot):
     """k6: a backlog ask's buttons (none for a member), then a finished question's answer and a finished change, each in its thread."""
     seed = world.seed
-    saved = seed.ask(world.project, "Add a dark theme", "build", status="backlog")
+    saved = seed.ask(world.folder, "Add a dark theme", "build", status="backlog")
     opened(tab, saved, "Add a dark theme")
     sleep(0.5)
     require(tab.evaluate(BUTTONS) == [], "a member was offered the backlog buttons")
     proxy.session = owner
-    finished = seed.ask(world.project, "Which cache does the sidebar read?", "answer")
+    finished = seed.ask(world.folder, "Which cache does the sidebar read?", "answer")
     seed.finish(finished, "answer", {"verdict": "answered", "answers": [{
         "answer": "The sidebar reads one shared list of asks, refreshed every few seconds.", "evidence": ["src/lib/api.ts:146"]}]})
-    tax = seed.project("SHIPYARD", "Tax")  # its own project: the answered question's part is claimable in the first
+    tax = seed.project("SHIPYARD", "Tax")  # its own folder: the answered question's part is claimable in the first
     changed = seed.ask(tax, "Fix the tax rounding", "build")
     seed.ship(changed, 21, said=("I fixed the rounding.", "Every invoice now adds up to the cent, and I checked it on the billing page."))
     for width, height in ((1440, 900), (375, 812)):

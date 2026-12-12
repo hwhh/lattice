@@ -22,11 +22,12 @@ from support.project_http import install_wheel
 from support.worker_world import PROFILE, git, require_exit
 from worker_build import branch_head
 from worker_merge import case, drop_ci, ended, gh
-from worker_scope import query
+from worker_scope import SCOPE, SCOPE_MODEL, query
 
 from lattice.cli import worker as cli_worker
 from lattice.cli.push import message
 from lattice.worker.oracle import ORACLE_TOOLS
+from lattice.worker.scope import SCOPE_TOOLS
 
 SCRIPT = Path(__file__).resolve()
 JOB = PROFILE["mainJob"]
@@ -187,14 +188,16 @@ def active_wake_case(scratch):
     sidecar = Path(f"{world.claude}.json")
     live = json.loads(sidecar.read_text())["sessions"][-1]
     titles = ("Waiting for the owner", "Leave this owner park alone", "Keep this session open")
-    owner, untouched = [root.run("question", "--repo", "lattice", title).stdout.strip() for title in titles[:2]]
+    owner, untouched = [root.run("ask", "--repo", "lattice", title).stdout.strip() for title in titles[:2]]
     answer = {"model": MODEL, "effort": EFFORT, "tools": list(ORACLE_TOOLS)}
-    unknown = {**answer, "output": {"verdict": "unknown", "findings": [], "answers": []}}
-    parked_sessions = [{**unknown, "match": title} for title in titles[:2]]
+    # The owner parks are real ones: a scope session that finds a rule in AGENTS.md the ask would break.
+    scope = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS)}
+    rule = {**SCOPE, "done_when": [], "question": "AGENTS.md: this rule may not be bypassed. Set it aside for this ask?"}
+    parked_sessions = [{**scope, "output": rule, "match": title} for title in titles[:2]]
     sidecar.write_text(json.dumps({"sessions": parked_sessions}))
     parked = root.worker()
     require_exit(parked, 0, "park owner questions")
-    require(all(f"park {identifier} answer" in parked.stdout for identifier in (owner, untouched)), parked.stdout)
+    require(all(f"park {identifier} plan" in parked.stdout for identifier in (owner, untouched)), parked.stdout)
     held = root.run("question", "--repo", "lattice", titles[2]).stdout.strip()
 
     good = {**answer, "output": {"verdict": "answered", "findings": [], "answers": [
@@ -202,7 +205,8 @@ def active_wake_case(scratch):
     ]}}
     sidecar.write_text(json.dumps({"sessions": [
         *parked_sessions,
-        {**good, "match": titles[2], "hold": True}, {**good, "match": titles[0]},
+        {**good, "match": titles[2], "hold": True}, {**scope, "output": {**SCOPE, "kind": "question", "done_when": []}, "match": titles[0]},
+        {**good, "match": titles[0]},
         {**live, "match": "/actions/runs/2 finished green at"},
     ]}))
     host = root.path / "host.json"
@@ -254,10 +258,10 @@ def prove_wake_while_active(scratch):
     require(worker.returncode == 0 and lines[-1] == "idle" and lines.count(f"requeued {root.identifier} merge") == 1
             and lines.count(f"advance {root.identifier} merge") == 1 and lines.count(f"done {owner} answer") == 1
             and len(gh(world)["merges"]) == 1 and untouched in root.run("list", "--parked").stdout,
-            f"the worker did not drain once or disturbed the unanswered park: {lines}")
+            f"the worker did not drain once or disturbed the untouched park: {lines}")
     counts = query(root, """SELECT i.number, count(*) FROM claims c JOIN issues i ON i.id = c.issue_id
                            WHERE c.stage IN ('merge', 'answer') GROUP BY i.number ORDER BY i.number""")
-    require(counts == [(1, 2), (2, 2), (3, 1), (4, 1)], f"recovery made duplicate claims: {counts}")
+    require(counts == [(1, 2), (2, 1), (4, 1)], f"recovery made duplicate claims: {counts}")
     root.require_clean("active-wake")
     print("PASS a cleared park and an owner-answered issue are claimed beside a held session, then both lanes drain")
 

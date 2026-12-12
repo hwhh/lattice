@@ -66,8 +66,8 @@ function Page({ trace, stale }: { trace: Trace; stale: boolean }) {
       <AskMenu trace={trace} />
     </div>}>
       <nav aria-label="Breadcrumb" className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-        <Link href={projectHref(project.key)} className="min-w-0 hover:underline [overflow-wrap:anywhere]">
-          <span className="sm:hidden">{project.key}</span><span className="hidden sm:inline">{project.name}</span>
+        <Link href={projectHref(project.key)} className="max-w-48 truncate hover:underline">
+          {project.name}
         </Link>
         {trail.map((crumb) => <span key={crumb.href} className="inline-flex min-w-0 items-baseline gap-1.5">
           <span aria-hidden>/</span><Link className="max-w-48 truncate hover:underline" href={crumb.href}>{crumb.label}</Link>

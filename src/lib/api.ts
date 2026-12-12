@@ -197,11 +197,6 @@ export function useApiMutation<TInput, TResult>(
   });
 }
 
-export const useCreateProject = () =>
-  useApiMutation((input: ProjectInput) =>
-    request<{ project: Project }>("/projects", { method: "POST", body: input }).then((r) => r.project),
-  );
-
 /** Adds a local folder as a project; the server writes its profile file, which the worker picks up between runs. The new project joins the cached
  * lists before they are refetched, so a failed refetch leaves a list that holds it. */
 export const useAddFolder = () => {

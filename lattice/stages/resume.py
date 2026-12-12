@@ -22,6 +22,7 @@ class Kept:
     findings: list[_Finding]
     scope: set[str]  # the parts the next run may change
     skill: str = ""  # the ask's effective skill when it parked; "" in a record from before skills
+    assumption: dict | None = None  # the scope session's reading of a vague ask and its done_when; None when it stated none
 
 
 def _answered_park(runs: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
@@ -33,7 +34,7 @@ def _answered_park(runs: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | Non
     return None
 
 
-def _read(record: Mapping[str, Any]) -> tuple[str, dict, list[_Finding], set[str], str]:
+def _read(record: Mapping[str, Any]) -> tuple[str, dict, list[_Finding], set[str], str, dict | None]:
     heads, plan, prose = record["heads"], record["plan"], record["prose"]
     if record["v"] != 1 or not isinstance(record["ask"], str) or not isinstance(prose, str) or not isinstance(plan, dict):
         raise ValueError("not a version 1 record")
@@ -44,15 +45,21 @@ def _read(record: Mapping[str, Any]) -> tuple[str, dict, list[_Finding], set[str
     skill = record.get("skill", "")  # "" in a record from before skills
     if "skill" in record and skill not in SKILL_NAMES:
         raise ValueError("skill")
+    assumption = record.get("assumption")  # absent in a record from before it was kept, or of an ask that stated none
+    if assumption is not None and not (
+        isinstance(assumption, dict) and assumption.keys() == {"reading", "done_when"} and isinstance(assumption["reading"], str)
+        and isinstance(assumption["done_when"], list) and all(isinstance(item, str) for item in assumption["done_when"])
+    ):
+        raise ValueError("assumption")
     known = parts(prose, plan)
     findings = kept_findings(record["findings"], plan)
     if "scope" not in record:  # a record from before it was stored names the parts its findings do
-        return prose, plan, findings, set().union(*(named(plan, one.where) for one in findings)), skill
+        return prose, plan, findings, set().union(*(named(plan, one.where) for one in findings)), skill, assumption
     scope = record["scope"]
     if not (isinstance(scope, list) and scope and all(isinstance(name, str) and name in known for name in scope)
             and all(named(plan, one.where) & set(scope) for one in findings)):
         raise ValueError("scope")
-    return prose, plan, findings, set(scope), skill
+    return prose, plan, findings, set(scope), skill, assumption
 
 
 def kept(
@@ -69,7 +76,7 @@ def kept(
     if not isinstance(record, dict):
         return "none kept"
     try:
-        prose, plan, findings, scope, skill = _read(record)
+        prose, plan, findings, scope, skill, assumption = _read(record)
     except (KeyError, TypeError, AttributeError, ValueError, PlanRefused) as bad:
         return f"invalid record: {cut(str(bad), 200)}"
     if record["ask"] != sha256(json.dumps([title, description]).encode()).hexdigest():
@@ -81,4 +88,4 @@ def kept(
     for key in sorted(record["heads"].keys() | heads.keys()):
         if record["heads"].get(key) != heads.get(key):
             return f"base moved: {key or 'repo'} {record['heads'].get(key)}→{heads.get(key)}"
-    return Kept(park["id"], prose, plan, findings, scope, skill)
+    return Kept(park["id"], prose, plan, findings, scope, skill, assumption)

@@ -27,7 +27,7 @@ Measured on the default branch and the running system, never on a PR. A gate wit
 | Gate | Done when | Bad input |
 | --- | --- | --- |
 | G1 Any repo | A new repo is onboarded by writing one profile file and meeting a one-page CI contract, with no change to this repo. Proof: example-dashboard, one ticket merged hands-off. | A bad profile is refused at start with the field named. |
-| G2 Ask a question | A question issue closes done with a cited answer on the issue page and no PR. | An uncited answer parks. |
+| G2 Ask a question | A question issue closes done with a cited answer on the issue page and no PR. | An uncited answer closes with the reason. |
 | G3 Risky work runs | A migration leaf is built and verified, parks once at merge, and merges on one Approve action at the same head. | A moved head parks again. |
 | G4 Parks clear themselves | A main-red or infra park requeues within one tick of the cause clearing, with no owner action. | An owner-only park does not. |
 | G5 No shell | Resume and deploy from the UI or one command; "Investigate" is gone as an owner action. | — |
