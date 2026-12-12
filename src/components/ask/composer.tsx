@@ -1,0 +1,46 @@
+"use client";
+
+import { ArrowUp } from "lucide-react";
+import type { FormEvent } from "react";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { inlineError, useAddComment } from "@/lib/api";
+import { entersSubmit } from "@/lib/enter-submits";
+import { store, useStored } from "@/lib/stored";
+import { useSingleFlight } from "@/lib/use-single-flight";
+
+/** The owner's message box. The draft is kept per ask in this browser until its message is saved. */
+export function Composer({ issueRef }: { issueRef: string }) {
+  const key = `lattice.draft.${issueRef}`;
+  const draft = useStored(key) ?? "";
+  const add = useAddComment();
+  const once = useSingleFlight();
+  const failure = inlineError(add.error);
+  const disabled = !draft.trim() || add.isPending;
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (disabled) return;
+    // mutateAsync, not mutate's onSuccess: a message saved after the owner left the page must still clear its draft.
+    once((done) => add.mutateAsync({ ref: issueRef, body: draft.trim(), notifyPm: true }).then(() => store(key, ""), () => undefined).finally(done));
+  };
+
+  return <form onSubmit={submit} aria-label="Message" className="flex flex-col gap-2">
+    <div className="flex items-end gap-2 rounded-3xl border bg-background py-1.5 pr-1.5 pl-4 shadow-[0_1px_2px_rgba(13,13,13,0.04),0_12px_32px_rgba(13,13,13,0.06)] has-[textarea:focus-visible]:border-ring">
+      <Textarea
+        aria-label="Message the team"
+        rows={1}
+        value={draft}
+        readOnly={add.isPending}
+        placeholder="Message the team"
+        className="max-h-[30vh] min-h-9 resize-none rounded-none border-0 bg-transparent px-0 py-1.5 shadow-none focus-visible:ring-0 md:text-base dark:bg-transparent"
+        onChange={(event) => store(key, event.target.value)}
+        onKeyDown={(event) => { if (!event.shiftKey && entersSubmit(event)) submit(event); }}
+      />
+      <Button type="submit" size="icon-lg" className="rounded-full" aria-label={add.isPending ? "Sending" : "Send"} disabled={disabled}>
+        <ArrowUp aria-hidden />
+      </Button>
+    </div>
+    {failure && <p role="alert" className="px-4 text-sm text-destructive [overflow-wrap:anywhere]">{failure}</p>}
+  </form>;
+}
