@@ -1,6 +1,6 @@
 "use client";
 
-import { useIsMutating, useMutation, useQuery, useQueryClient, type InvalidateQueryFilters, type MutationKey } from "@tanstack/react-query";
+import { useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InvalidateQueryFilters, type MutationKey } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import type { Attachment, AttachmentCreate } from "@/contract/attachments";
@@ -215,6 +215,21 @@ export const useOpenFolder = () => {
     true,
   );
 };
+
+/** One level of a folder, as `POST /api/folders` lists it: its real path, its parent (null at home), some sub-folders' names, and the name to continue after (null at the end). */
+export type FolderListing = { path: string; parent: string | null; folders: string[]; after: string | null };
+
+/** The folder at `path` (null is home), a page at a time. Each folder is its own query, so a slow reply for one never shows in another. */
+export const useFolderListing = (path: string | null, enabled: boolean) =>
+  useInfiniteQuery({
+    queryKey: ["folders", path],
+    queryFn: ({ pageParam }) => request<FolderListing>("/folders", { method: "POST", body: { path, after: pageParam } }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.after,
+    enabled,
+    retry: false,
+    gcTime: 0, // a folder is listed afresh each time it is entered
+  });
 
 /** The project's fields the owner may change; its key never does. */
 type ProjectEdit = { key: string; name: string; description: string; color: string; executionSettings?: ExecutionSettings | null };

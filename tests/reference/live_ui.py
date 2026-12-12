@@ -7,6 +7,7 @@ ui_preview's forwarder (the owner's cookie). The line is in the tab's text withi
 the latency is printed, the page was loaded once (a marker set at first load is still there, one navigation), and after the
 release the tab shows the session finished. Bad input: a planner that holds without saying anything leaves no text, and the same
 wait times out (so the latency check can fail). LATTICE_BROWSER naming a missing file, or no out/index.html, exits 1.
+k7 (`folder_walk`): at 375 px the owner walks from home down to a folder in the Open folder dialog and opens it without typing.
 k13b: the ask page (/issues/REF) open in one tab before the worker starts. Its work panel shows Behind the scenes: the plan claim's
 sessions in launch order by role (Reading the code, Writing the plan, Critic), each with its model and an elapsed time while it
 runs, and the planner's held line within 10 s of its hold. Bad input: the critic returns fix, and while the second planner holds
@@ -35,6 +36,7 @@ from support.api_server import api_start, available_port, serve
 from support.plan_world import PAGE, defect, review
 from support.project_http import install_wheel
 from support.ui_preview import MEMBER, forwarder, private_copy
+from support.worker_world import Root, World
 from worker_plan import planning, scope, scripted, world_and_root
 from worker_scope import SCOPE_MODEL, query
 
@@ -82,11 +84,11 @@ def wait_text(tab, wanted, seconds, start=None):
 
 
 @contextmanager
-def served(world, root):
+def served(world, root, host=False):
     """The built UI on the real API for this root, behind ui_preview's forwarder (the owner's cookie), with its own fault options
-    and an admitted member's session (`proxy.member`) to swap in."""
+    and an admitted member's session (`proxy.member`) to swap in. With `host` the API may open folders, under the world's HOME."""
     port = available_port()
-    command, env, owner, session = api_start(root, world.scratch, port)
+    command, env, owner, session = api_start(root, world.scratch, port, host=host)
     store = AuthStore(world.scratch / f"auth-{port}" / "auth.sqlite")
     require(store.admit_member(session, str(MEMBER), clock=time) is not None, "admit the member")
     member = store.create_session(MEMBER, now=int(time()), ttl=900)
@@ -338,6 +340,58 @@ def behind(scratch, binary):
     return latency, rows, faulted, canceled
 
 
+DIALOG = '[role="dialog"]'
+ROW_NAMES = f"[...document.querySelectorAll('{DIALOG} ul button')].map((row) => row.innerText.trim())"
+FOCUSED = "document.activeElement?.getAttribute('aria-label')"
+HEIGHTS = f"[...document.querySelectorAll('{DIALOG} ul button, {DIALOG} button[aria-label=\"Up one folder\"], {DIALOG} button[type=submit]')].map((b) => Math.round(b.getBoundingClientRect().height))"
+FITS = f"(() => {{ const d = document.querySelector('{DIALOG}'); return d.scrollWidth <= d.clientWidth && document.documentElement.scrollWidth <= innerWidth; }})()"
+OPENABLE = f"!document.querySelector('{DIALOG} button[type=submit]').disabled"
+LONG_NAME = "quarterly-planning-" + "x" * 60
+
+
+def folder_walk(scratch, binary, shoot=lambda tab, name: None):
+    """k7: at 375 px, from the picker's Open folder item the owner walks from the home folder down two levels and opens the folder
+    without typing: the list holds only folders, a long name fits, the rows and buttons are at least 44 px, focus goes to the list
+    after each step, and Open is off at home. Bad input: a folder removed after it was listed shows the refusal in the dialog, and Up
+    recovers to home; the opened project is of that folder."""
+    (scratch / "folder-walk").mkdir()
+    world = World(scratch / "folder-walk")
+    root = Root(world, "walk", kind=None)
+    for name in ("gone", LONG_NAME, "work/notes-app", "work/zebra"):
+        (world.home / name).mkdir(parents=True)
+    (world.home / "notes.txt").touch()
+    with served(world, root, host=True) as proxy, browser.launched(binary) as chrome:
+        tab = chrome.open()
+        viewport(tab, 375, 812)
+        tab.go(f"http://{proxy.authority}/")
+        until(tab, "!!document.querySelector('button[aria-label^=\"Folder: \"]')", True, "the picker never loaded")
+        tab.evaluate("""document.querySelector('button[aria-label^="Folder: "]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))""")
+        until(tab, clicked('[role="menuitem"]', "Open folder…"), True, "the picker has no Open folder item")
+        until(tab, ROW_NAMES, ["gone", LONG_NAME, "work"], "home was not listed as its folders only")
+        require(tab.evaluate(FITS) and not tab.evaluate(OPENABLE) and min(tab.evaluate(HEIGHTS)) >= 44, f"home: fits {tab.evaluate(FITS)}, heights {tab.evaluate(HEIGHTS)}")
+        shoot(tab, "home")
+        (world.home / "gone").rmdir()
+        tab.evaluate(clicked(f"{DIALOG} ul button", "gone"))
+        until(tab, f"document.querySelector('{DIALOG} [role=alert]')?.innerText.includes('There is no folder')", True, "a removed folder showed no refusal")
+        shoot(tab, "refused")
+        tab.evaluate(f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').click()")
+        until(tab, ROW_NAMES, [LONG_NAME, "work"], "Up did not bring back home")
+        tab.evaluate(clicked(f"{DIALOG} ul button", "work"))
+        until(tab, FOCUSED, f"Folders in {world.home}/work", "focus did not go to the list of work")
+        until(tab, ROW_NAMES, ["notes-app", "zebra"], "work was not listed")
+        tab.evaluate(clicked(f"{DIALOG} ul button", "notes-app"))
+        until(tab, FOCUSED, f"Folders in {world.home}/work/notes-app", "focus did not go to the list of notes-app")
+        until(tab, "document.getElementById('folder-path').value", f"{world.home}/work/notes-app", "the path field did not follow")
+        until(tab, f"[{OPENABLE}, document.querySelector('{DIALOG}').innerText.includes('No folders here')]", [True, True], "notes-app was not openable and empty")
+        shoot(tab, "inside")
+        tab.evaluate(f"document.querySelector('{DIALOG} button[type=submit]').click()")
+        until(tab, f"!!document.querySelector('{DIALOG}')", False, "Open did not close the dialog")
+        until(tab, "document.querySelector('button[aria-label^=\"Folder: \"]').getAttribute('aria-label')", "Folder: notes-app", "the picker did not choose the opened folder")
+        listed = tab.call("Runtime.evaluate", expression="fetch('/api/projects').then((r) => r.json())", awaitPromise=True, returnByValue=True)["result"]["value"]
+        require([p["folder"] for p in listed["projects"] if p["name"] == "notes-app"] == [f"{world.home}/work/notes-app"], f"the projects were {listed}")
+        require(tab.navigations() == 1, "the page was navigated")
+
+
 def installed(scratch, binary):
     require(Path(sys.modules["lattice"].__file__).is_relative_to(sys.prefix), "not the installed wheel")
     latency = planned(scratch, "said", binary, True)
@@ -356,6 +410,9 @@ def installed(scratch, binary):
           f"and brought back the Map ({canceled:.1f} s)")
     print("PASS a part on the Map opened in a docked pane with no dialog leaving the page at least 420 px, opening and closing it "
           "left the page scrolled where it was, pressing on the page left it open, a 736 px row gave the pane the whole row, and Close removed it")
+    folder_walk(scratch, binary)
+    print("PASS at 375 px the owner walked from home through two folders to one and opened it without typing: folders only, a long name fitting, 44 px "
+          "targets, focus on the list after each step, Open off at home; a folder removed after it was listed showed its refusal and Up recovered")
     with TemporaryDirectory(prefix="lattice-skill-menu-") as directory:
         skill_menu.proof(Path(directory).resolve(), binary)
 
