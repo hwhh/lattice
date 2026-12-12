@@ -37,8 +37,8 @@ function useFollow(thread: RefObject<HTMLElement | null>, latest: string | null)
     if (latest === null) return;
     const question = opened.current ? null : thread.current!.querySelector("[data-asks]");
     opened.current = true;
-    question?.scrollIntoView({ block: "center" });
-    // Centring a question near the end of a stacked page would scroll past the message box to the panel under it.
+    question?.scrollIntoView({ block: "start" });
+    // On a stacked page a question near the end would scroll past the message box to the panel under it.
     const past = thread.current!.getBoundingClientRect().bottom < window.innerHeight;
     if (question ? past : near.current) thread.current!.scrollIntoView({ block: "end" });
   }, [thread, latest]);
@@ -104,7 +104,7 @@ function Question({ park, trace, stale, owner, report }: View & { park: TracePar
   if (given) return <Answered by="You answered" items={park.questions.map(({ q }, index) => ({ q, answer: given.find((answer) => answer.index === index)?.answer ?? "" }))} />;
   const card = parkCard(park);
   const running = !stale && trace.liveness === "live" && trace.leaves.some((leaf) => leaf.state === "running");
-  return <div data-asks={park.questions.length > 0 && !card.passive ? "" : undefined}>
+  return <div className="scroll-mt-20" data-asks={park.questions.length > 0 && !card.passive ? "" : undefined}>
     <WaitingCard park={park} part={park.identifier === trace.issue.identifier ? undefined : park.title} {...card} running={running} report={report}>
       {owner && park.questions.length > 0 && !card.passive && <ParkAnswer park={park} stale={stale} onAnswered={setGiven} />}
     </WaitingCard>
@@ -167,7 +167,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
       {failed && <p role="alert" className="mt-6 text-sm text-destructive">Couldn’t load the messages.</p>}
       {triage && <div className="mt-6"><BacklogTriage trace={trace} /></div>}
     </div>
-    <div className="sticky bottom-0 flex flex-col gap-2 bg-background pt-2 pb-4">
+    <div className="sticky bottom-0 flex flex-col gap-2 bg-background pt-3 pb-4">
       {notice && <p role="alert" className="px-2 text-sm text-destructive [overflow-wrap:anywhere]">{notice}</p>}
       <p role="status" aria-label="Now" className="flex items-start gap-2.5 px-2 text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
         <StationGlyph state={partView(trace, trace.leaf, trace.liveness === "live", (id) => id).glyph} className="mt-1 size-3" />
