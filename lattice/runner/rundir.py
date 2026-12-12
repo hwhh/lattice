@@ -364,6 +364,8 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
             protected = _protected(controller, origin)
             if checked_out and not _has_git(controller, clone.parent, origin):
                 return _capture(root, controller, origin, protected)
+            if _git(controller, clone.parent, "config", "--default", "sha1", "--get", "extensions.objectFormat", git_dir=Path(origin) / ".git") != "sha1":
+                raise RunDirError("its repository names objects by SHA-256, which Lattice does not read: use a clone or copy of it that uses SHA-1")
             _adopt_old_clone(controller, clone, origin)
         _fetch(controller, url, clone)
         if checked_out:
@@ -534,19 +536,21 @@ def _run_dir(root: Path, controller: Controller, request_id: str) -> Run:
     return run
 
 
-def _clone_to(root: Path, controller: Controller, origin: str, clone: Path, where: Path) -> None:
-    """The session's own clone of `clone`, the controller's, origin set to GitHub, nothing checked out."""
+def _clone_to(root: Path, controller: Controller, origin: str, clone: Path, where: Path, commit: str) -> None:
+    """The session's own clone of `clone`, the controller's, with `commit`, origin set to GitHub, nothing checked out."""
     url, _ = _location(root, origin)
     with _clones_locked(root / "clones"):
         _git(controller, where.parent, "clone", "--no-hardlinks", "--no-checkout", str(clone), where.name)
+        if (clone / "shallow").exists():  # git copies a shallow clone by its branches, not whole, and a built change is on none
+            _git(controller, where, "fetch", "--no-tags", "origin", commit, git_dir=where / ".git")
     _git(controller, where, "remote", "set-url", "origin", url, git_dir=where / ".git")
 
 
-def _clone(root: Path, controller: Controller, origin: str, request_id: str) -> Run:
-    """A fresh run: its own clone of the controller clone, origin set to GitHub, nothing checked out."""
+def _clone(root: Path, controller: Controller, origin: str, request_id: str, commit: str) -> Run:
+    """A fresh run: its own clone of the controller clone, with `commit`, origin set to GitHub, nothing checked out."""
     clone = clone_path(root, origin)  # a refused repository makes no path
     run = _run_dir(root, controller, request_id)
-    _clone_to(root, controller, origin, clone, run.repo)
+    _clone_to(root, controller, origin, clone, run.repo, commit)
     return run
 
 
@@ -560,7 +564,7 @@ def prepare(root: Path, controller: Controller, origin: str, request_id: str, co
     """A fresh run detached at the commit."""
     if not _COMMIT.fullmatch(commit):
         raise RunDirError("commit is not valid")
-    run = _clone(root, controller, origin, request_id)
+    run = _clone(root, controller, origin, request_id, commit)
     _checkout(controller, origin, run.repo, "--detach", commit)
     return run
 
@@ -585,7 +589,7 @@ def prepare_members(
         make_dir(run.path, run.repo)
     for key, origin, clone, commit in checkouts:
         where = run.repo if key is None else run.repo / key
-        _clone_to(root, controller, origin, clone, where)
+        _clone_to(root, controller, origin, clone, where, commit)
         _checkout(controller, origin, where, "--detach", commit)
     return run
 
@@ -600,9 +604,9 @@ def prepare_branch(
         raise RunDirError("branch or commit is not valid")
     clone = clone_path(root, origin)
     ref = f"refs/lattice/{branch}" if is_folder(origin) else f"refs/heads/{branch}"
-    pushed = _tip(controller, clone, ref) if resume_pushed else ""
-    run = _clone(root, controller, origin, request_id)
-    _checkout(controller, origin, run.repo, "-B", branch, pushed or base)
+    start = (_tip(controller, clone, ref) if resume_pushed else "") or base
+    run = _clone(root, controller, origin, request_id, start)
+    _checkout(controller, origin, run.repo, "-B", branch, start)
     return run
 
 
@@ -625,16 +629,17 @@ def refusal_text(outcome: str, stderr: str) -> str:
     return f"{outcome} {remote}".strip()
 
 
-def push_branch(controller: Controller, clone: Path, branch: str, head: str, expected: str, *, receive: str | None = None) -> PushResult:
+def push_branch(controller: Controller, clone: Path, branch: str, head: str, expected: str, *, receive: tuple[str, dict[str, str]] | None = None) -> PushResult:
     """Push `head`, which the clone has, to the origin's branch, leased on `expected` (its `branch_tip` when the build started).
     Report whether the branch changed, was already current or failed its lease. The origin's own refusal raises PushRefused. `receive` is the
-    command that takes the push, for a folder on this Mac."""
+    command that takes the push and the whole environment of both gits, for a folder on this Mac."""
     if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(head) or not (expected == "" or _COMMIT.fullmatch(expected)):
         raise RunDirError("branch or commit is not valid")
     ref = f"refs/heads/{branch}"
-    argv = (*_GIT, f"--git-dir={clone}", "push", "--porcelain", *(() if receive is None else (f"--receive-pack={receive}",)), f"--force-with-lease={ref}:{expected}", "origin", f"{head}:{ref}")
+    command, env = ("git-receive-pack", None) if receive is None else receive
+    argv = (*_GIT, f"--git-dir={clone}", "push", "--porcelain", f"--receive-pack={command}", f"--force-with-lease={ref}:{expected}", "origin", f"{head}:{ref}")
     try:
-        result = run_bounded(argv, cwd=clone, env=controller_env(controller), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
+        result = run_bounded(argv, cwd=clone, env=env or controller_env(controller), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
     except (ProcessError, AppTokenError) as error:
         raise RunDirError(f"git push could not run: {error}") from error
     # Porcelain reports `<flag>\t<from>:<to>\t<summary>` for each ref. `=` succeeds even if the lease's old head differs.

@@ -332,13 +332,13 @@ class VerifyStage(GuardedStage):
         output = json.loads(artifact.output)
         return claim, output, output.pop("summary", None)
 
-    async def _main(self) -> tuple[str, str | None] | Outcome:
+    async def _main(self, landed: Sequence[str] = ()) -> tuple[str, str | None] | Outcome:
         """The base branch's fresh head and, on GitHub, main-gate's green run there (the runtime evidence of a live check, which
         has no pull request and no CI of its own; None when the base holds no main workflow, or the repo is local), or the outcome
-        that ends the run: a park when an ask's own branch no longer holds what Lattice delivered to it."""
+        that ends the run: a park when an ask's own branch no longer holds `landed`, the commits its merges recorded."""
         profile = self.profile
         if profile.by_branch:
-            found = await asyncio.to_thread(holding, self.root, self.controller, profile.origin, profile.base_branch)
+            found = await asyncio.to_thread(holding, self.root, self.controller, profile.origin, profile.base_branch, landed)
             return (found.tip, None) if found.state == "holds" else branch_park(profile, found)
         clone, head = await asyncio.to_thread(self._base)
         if profile.local:
@@ -358,7 +358,7 @@ class VerifyStage(GuardedStage):
     async def _live(self, attempt: Attempt, scope: Scope, merged: Mapping[str, Any], revert: str) -> Outcome:
         """The live check: what merged is checked from the base branch's fresh head, with no pull request. `merged` is what
         the done result records of the merge, and `revert` what the park of a failed check says to revert."""
-        main = await self._main()
+        main = await self._main([merged["merge"]] if "merge" in merged else [leaf.merge for leaf in attempt.landed])
         if not isinstance(main, tuple):
             return main
         head, run_url = main
@@ -489,9 +489,9 @@ class VerifyStage(GuardedStage):
             return False if stopped.code == code else stopped
         return code == PREVERIFY_HEAD or ungated or self._gate(runs) is not None
 
-    def _design(self, head: str) -> Design:
-        """The design check of `head` against the base branch's fresh tip."""
-        clone, base = self._base()
+    def _design(self, head: str, built_on: str) -> Design:
+        """The design check of `head` against the base branch's fresh tip, or on an ask's own branch, which may not be there yet, what it was built on."""
+        clone, base = (refresh_clone(self.root, self.controller, self.profile.origin), built_on) if self.profile.by_branch else self._base()
         return design_check(self.impeccable, self.controller, clone, base, head)
 
     async def _preflight(self, attempt: Attempt, receipt: PreverifyReceipt | None, mode: Mode) -> Outcome | list[CheckRun]:
@@ -556,7 +556,7 @@ class VerifyStage(GuardedStage):
         if cached is not None:
             return Advance("merge", f"verified@{head}", cached)
         try:
-            design = await asyncio.to_thread(self._design, head)
+            design = await asyncio.to_thread(self._design, head, base)
         except DesignCheckError as error:
             return Retry(f"design check failed: {cut(str(error), 300)}")
         receipt = (await asyncio.to_thread(publish_handoff, self.root, self.controller, self.profile, attempt.assignment, number, head)

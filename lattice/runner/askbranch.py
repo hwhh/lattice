@@ -1,6 +1,7 @@
 """The branch a folder with no delivery settings gets an ask's change on: the only ref Lattice writes there. What Lattice put on it is recorded
 in the controller's own clone, so a branch the owner made or moved is told apart and left as it is."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -11,14 +12,14 @@ from .rundir import (
     _CHECKED_OUT, PushResult, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, folder_failures, in_history, push_branch,
     refresh_clone,
 )
-from .session import Controller
+from .session import Controller, config_env
 
 _DELIVERED = "refs/lattice-delivered/"  # in the controller's clone, by branch: where Lattice last left it
 _INTENDED = "refs/lattice-intended/"  # what it was about to push there: a kill after the push leaves only this
-# The folder's own git receives the push, as the owner: it runs none of the folder's hooks and repacks nothing. A leased push is a forced
+# The folder's own git receives the push, as the owner: it runs no command the folder names and repacks nothing. A leased push is a forced
 # one, so this git is what still refuses to drop a commit.
-RECEIVE = ("git -c core.hooksPath=/dev/null -c receive.denyCurrentBranch=refuse -c receive.denyNonFastForwards=true "
-           "-c receive.autogc=false receive-pack")
+_RECEIVE = ("git -c core.hooksPath=/dev/null -c core.alternateRefsCommand=true -c receive.denyCurrentBranch=refuse -c receive.denyNonFastForwards=true "
+            "-c receive.autogc=false receive-pack")
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,8 +32,8 @@ class AskBranch:
 
 
 def ask_branch(job: Job) -> str:
-    """The branch of the whole ask: every part of a split one builds on it. The id's start keeps it apart from a branch of another queue."""
-    root = job.ancestors[0] if job.ancestors else job.issue
+    """The branch of the whole ask: every part of a split one builds on it, and so does a prerequisite a part found missing. The id's start keeps it apart from a branch of another queue."""
+    root = job.issue.prerequisiteOf or (job.ancestors[0] if job.ancestors else job.issue)
     return f"lattice/{root.identifier.lower()}-{root.id[:4]}"
 
 
@@ -43,12 +44,22 @@ def ask_base(root: Path, controller: Controller, folder: str, branch: str) -> tu
         return clone, branch_tip(controller, clone, branch) or _tip(controller, clone, _CHECKED_OUT)
 
 
-def holding(root: Path, controller: Controller, folder: str, branch: str) -> AskBranch:
-    """Whether the folder's branch still holds what Lattice delivered to it."""
+def holding(root: Path, controller: Controller, folder: str, branch: str, landed: Sequence[str]) -> AskBranch:
+    """Whether the folder's branch still holds `landed`, the heads the ask's merges recorded: they outlive a clone that was deleted."""
     clone = refresh_clone(root, controller, folder)
-    tip, ours = branch_tip(controller, clone, branch), _tip(controller, clone, _DELIVERED + branch)
-    held = bool(tip and ours) and in_history(clone, controller, tip, ours)
-    return AskBranch("holds" if held else "foreign", tip, ours)
+    tip = branch_tip(controller, clone, branch)
+    lost = [head for head in landed if not tip or not in_history(clone, controller, tip, head)]
+    return AskBranch("foreign" if lost or not tip else "holds", tip, _tip(controller, clone, _DELIVERED + branch) or "".join(lost[-1:]))
+
+
+def receiving(controller: Controller, clone: Path, folder: str) -> tuple[str, dict[str, str]]:
+    """The command that receives a push in the folder, and its whole environment: nothing of the controller's. Git also runs hooks a config
+    names, which no one setting stops, so each is disabled. Its name is the folder's text, so it goes as a value the shell never reads:
+    git hands a local receiver every variable but the count."""
+    listed = _git(controller, clone, "config", "--list", "--includes", "--name-only", "-z", git_dir=Path(folder) / ".git", strip=False).split("\0")
+    hooks = dict.fromkeys(name.removeprefix("hook.").rpartition(".")[0] for name in listed if name.startswith("hook.") and name.count(".") > 1)
+    env = config_env([(f"hook.{hook}.enabled", "false") for hook in hooks])
+    return f"GIT_CONFIG_COUNT={len(hooks)} {_RECEIVE}", {"PATH": "/usr/bin:/bin", "GIT_NO_LAZY_FETCH": "1", **env}
 
 
 def deliver(root: Path, controller: Controller, folder: str, branch: str, head: str) -> AskBranch:
@@ -75,7 +86,7 @@ def deliver(root: Path, controller: Controller, folder: str, branch: str, head: 
         if checked_out(controller, clone, folder, branch):
             return AskBranch("checked-out", tip, ours)
         record(_INTENDED, head)
-        if push_branch(controller, clone, branch, head, tip, receive=RECEIVE) is PushResult.STALE:
+        if push_branch(controller, clone, branch, head, tip, receive=receiving(controller, clone, folder)) is PushResult.STALE:
             return AskBranch("moved", tip, ours)
         record(_DELIVERED, head)
         return AskBranch("holds", head, head)

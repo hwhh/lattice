@@ -162,7 +162,8 @@ contract or other stage depends on it, and a profile without `local` runs exactl
 
 - First remove the optional `onboard --break` module (`lattice/gate/recon.py`, the section below): it imports `_tail` from `local.py` and uses `profile.gate_cmd`, so the grep matches it until then.
 - `lattice/gate/local.py`: delete the file (`LocalMergeStage`, `LocalRefused`).
-- `lattice/gate/branch.py` (`BranchMergeStage`) and `lattice/runner/askbranch.py`: delete the files, with the `receive` argument of `push_branch` (`rundir.py`).
+- `lattice/gate/branch.py` (`BranchMergeStage`) and `lattice/runner/askbranch.py`: delete the files, with the `receive` argument of `push_branch` (`rundir.py`), `Landed.merge` (`lattice/state/assignments.py`), and `prerequisiteOf`
+  (`queue_models.py`, `_prerequisite_of` in `lattice/state/queue.py`).
 - `lattice/runner/snapshot.py`: delete the file; `Controller.protected` (`lattice/runner/session.py`) and its value in `_controller`.
 - `lattice/cli/worker.py`: `_merge`, `_local_merge`, the `BranchMergeStage`/`LocalMergeStage`/`LocalRefused`/`Unconfined`/`check_confinement`/`hidden_paths`
   imports, the `except LocalRefused` in the start-check loop, (keep `MergeStage` in `_stages`), the `by_branch` test in `_milestone_audit` and its words in `lattice/team/milestone_audit.py`;
@@ -173,7 +174,7 @@ contract or other stage depends on it, and a profile without `local` runs exactl
 - `lattice/stages/build.py`: the `profile.local` tests (no `gate_check`, a handoff with no PR); `verify.py`: the
   same test and the `number is None` path; `prompts.py`: `_local_checks`, `_LOCAL_VERIFY`, `_LOCAL_LIVE` and
   their uses, `_NO_INSTALL`, `_install` and the `gated` argument of `build_prompt`; `handoff.py`: the bundle/`merge` rework reading (`result.get("pr")`); `answer.py`: the two `is_folder(github)` guards and the `is_folder` import.
-- The ask's own branch: `_for_ask` in `members.py`, the `by_branch` half of `GuardedStage._base` (`guarded.py`) and of `build.py`'s base, `_branch_failed`, `holding` and
+- The ask's own branch: `_for_ask` in `members.py`, the `by_branch` half of `GuardedStage._base` (`guarded.py`), of `build.py`'s base and of `_design`, `_branch_failed`, `holding` and
   the `by_branch` tests in `verify.py`, `on_branch`, `placed` and `branch_park` in `results.py`, and the `ask` argument of `capture_base`.
 - `lattice/stages/readonly.py`: `ReadOnlyBase.captured`; `scope.py`: its park in `_undeliverable`.
 - `lattice/cli/listing.py`: `"merge"` and `"branch"` in the `result_lines` pick, and `branch` and `gate` in `SHOWN`; `lattice/cli/onboard.py` and `lattice/cli/eval.py`: the
@@ -186,7 +187,7 @@ contract or other stage depends on it, and a profile without `local` runs exactl
 The grep that lists the sites a local-only name marks (empty after removal, apart from the leftovers). It does not print the
 three sites with no such name: `handoff.py` (`result.get("pr")`), `listing.py` (the `"merge"` pick) and `verify.py` (the
 `number is None` path); find those from the list above.
-`git grep -nE 'profile[.]local|[.]local\b|by_branch|ask_branch|ask_base|askbranch|branch_park|on_branch|gate_cmd|BranchMergeStage|LocalMergeStage|push_fast_forward|checked_out|is_folder|is_capture|[.]captured|copy_folder|_local_checks|_LOCAL_VERIFY|_LOCAL_LIVE|LocalRefused|FolderError|folder_park|without_paths|_local_merge|_GITHUB_ONLY|_local_problems' -- lattice ':(exclude)lattice/ai_skills'`
+`git grep -nE 'profile[.]local|[.]local\b|by_branch|prerequisiteOf|ask_branch|ask_base|askbranch|branch_park|on_branch|gate_cmd|BranchMergeStage|LocalMergeStage|push_fast_forward|checked_out|is_folder|is_capture|[.]captured|copy_folder|_local_checks|_LOCAL_VERIFY|_LOCAL_LIVE|LocalRefused|FolderError|folder_park|without_paths|_local_merge|_GITHUB_ONLY|_local_problems' -- lattice ':(exclude)lattice/ai_skills'`
 
 ## Optional: `onboard --break` (a local folder's gate shown to go red)
 

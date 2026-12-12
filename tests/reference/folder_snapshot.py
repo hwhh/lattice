@@ -170,7 +170,7 @@ def growing(root, path, stop):
 
 def uncopied(world):
     """Each folder that is not read, by name, with what its park says."""
-    names = ("files", "bytes", "entries", "grows", "shut", "damaged", "branches", "pointed", "shared")
+    names = ("files", "bytes", "entries", "grows", "shut", "damaged", "branches", "pointed", "shared", "sha256")
     found = {name: plain(world, name) for name in names}
     many(found["files"], 20_001, touch)
     many(found["entries"], 100_001, os.mkdir)
@@ -182,6 +182,8 @@ def uncopied(world):
         git(world.home, found[name], "init", "-q", "-b", "main")
     (found["damaged"] / ".git/HEAD").write_text("junk\n")
     commit(world, found["branches"], "committed")
+    git(world.home, found["sha256"], "init", "-q", "-b", "main", "--object-format=sha256")
+    commit(world, found["sha256"], "committed")
     secret = world.home / ".ssh"
     put(secret, "plain/app/x.txt", "x\n")
     found["private"] = secret / "plain/app"
@@ -194,7 +196,7 @@ def uncopied(world):
     found["swapped"].parent.mkdir()
     found["swapped"].symlink_to(secret / "app")
     return found, {"files": "20,000 files", "bytes": "200 MB", "entries": "100,000 files and folders", "grows": "200 MB", "shut": "'inner' cannot be copied: Permission denied",
-                   "damaged": "not a git repository", "branches": "HEAD", **dict.fromkeys(("private", "pointed", "shared", "swapped"), "private to Lattice")}
+                   "damaged": "not a git repository", "branches": "HEAD", "sha256": "names objects by SHA-256", **dict.fromkeys(("private", "pointed", "shared", "swapped"), "private to Lattice")}
 
 
 def prove_refused_folders(scratch):
@@ -229,7 +231,7 @@ def prove_refused_folders(scratch):
         require_parked(root, parked[name], reason)
     require(len(captures(root)) == 1, f"a refused folder left {captures(root)}")
     print("PASS 20,001 files, 201 MB, 100,001 empty folders, a file that grows while it is copied, an unreadable folder inside, a damaged .git, one whose branches "
-          "cannot be read, and a folder in a credential folder or whose link, .git file or shared git directory leads into one each park their own ask with the reason and publish nothing")
+          "cannot be read, one that names objects by SHA-256, and a folder in a credential folder or whose link, .git file or shared git directory leads into one each park their own ask with the reason and publish nothing")
 
 
 def prove_deep_folder(scratch):

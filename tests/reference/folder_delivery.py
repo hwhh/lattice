@@ -3,11 +3,15 @@ moves, through the real API and worker with the stand-in model CLI: unsplit, spl
 
 import asyncio
 from contextlib import closing
+from dataclasses import replace
 import json
 from pathlib import Path
+import shutil
 import signal
 import sqlite3
+import subprocess
 from tempfile import TemporaryDirectory
+from threading import Thread
 from time import monotonic, sleep
 
 from folder_projects import commit, held, repository, require_no_paths, require_parked, session_world, started
@@ -23,7 +27,7 @@ from worker_verify import finding, report, row
 from worker_verify_ci_wait import local_case
 
 from lattice.runner import rundir
-from lattice.runner.askbranch import RECEIVE
+from lattice.runner.askbranch import deliver, receiving
 from lattice.runner.guarded import TOOLS
 from lattice.runner.session import Controller
 from lattice.worker.scope import SCOPE_TOOLS
@@ -74,11 +78,22 @@ def worked_in(world, name):
 
 
 def hooked(folder, ran):
-    """Give the folder hooks that say in `ran` that they ran."""
+    """Give the folder every command its git could run as it takes a push, each saying in `ran` that it ran: hook files, hooks of its config and of one
+    that includes, whose names a shell must never read, and the command that lists the refs of an alternate."""
     for hook in HOOKS:
         path = folder / ".git/hooks" / hook
         path.write_text(f"#!/bin/sh\necho {hook} >> '{ran}'\n")
         path.chmod(0o755)
+    included = folder / ".git/included"
+    for config, name in ((folder / ".git/config", f"a \"b\" 'c'; echo name >> '{ran}'; $(touch '{ran}') = .d"), (included, "Included")):
+        for hook in HOOKS:
+            subprocess.run(["git", "config", "--file", config, "--add", f"hook.{name}.event", hook], check=True)
+        subprocess.run(["git", "config", "--file", config, f"hook.{name}.command", f"echo config >> '{ran}'; true"], check=True)
+    for key, value in ((f"includeIf.gitdir:{folder}/.path", "included"), ("core.alternateRefsCommand", f"echo alternate >> '{ran}'; true")):
+        subprocess.run(["git", "config", "--file", folder / ".git/config", key, value], check=True)
+    other = folder.with_name("alternate.git")
+    subprocess.run(["git", "clone", "-q", "--bare", folder, other], check=True)
+    (folder / ".git/objects/info/alternates").write_text(f"{other}/objects\n")
 
 
 def as_left(folder, branch):
@@ -203,25 +218,30 @@ def prove_replaced_before_live(scratch):
         git(world.home, folder, *change)
         replaced = tip(world, folder, branch)
         require_words(root.worker(), f"park {lat} verify", "idle")
-        require_parked_last(root, lat, f"Lattice left it at {head}", f"git branch -f {branch} {head}")
+        require_parked_last(root, lat, f"Lattice left it at {head}", "check out another branch", f"git branch -f {branch} {head}")
         require(tip(world, folder, branch) == replaced and as_left(folder, branch) == left, "the owner's branch was touched")
         answer(root, lat)
     require(Path(f"{world.claude}.taken").read_text() == "3", "a session checked a branch that does not hold the change")
+    (clone,) = (root.path / "clones").glob("local-*")
+    shutil.rmtree(clone)  # what the merges recorded is enough to know the branch by
+    require_words(root.worker(), f"park {lat} verify", "idle")
+    require_parked_last(root, lat, f"Lattice left it at {head}")
     git(world.home, folder, "branch", "-f", branch, head)
+    answer(root, lat)
     require_words(root.worker(), f"done {lat} verify", "idle")
     require_done(world, root, folder, branch, left)
-    print("PASS a branch replaced or deleted between delivery and the live check parks with no session, untouched; put back, the answer finishes the ask")
+    print("PASS a branch replaced or deleted between delivery and the live check parks with no session, untouched; put back, the answer finishes the ask, though the controller's clone was deleted")
 
 
 def prove_rework_and_failed_check(scratch):
-    """The owner switches branch while a verify sends the change back: it is not rebuilt on what they switched to. A live check that finds
+    """The owner switches to a branch of another history while a verify sends the change back: it is neither compared with that nor rebuilt on it. A live check that finds
     a defect asks them for a fix on the branch, and checks the branch again with it."""
     found = {"commands": ["true"], "output": report("rework", findings=[finding("it says one line", lines=[("change.txt", 1)])])}
     world, root, folder = asked(scratch, "rework", SCOPED, BUILD, found, {"commands": AGAIN, "output": OPENED}, CHECK, found, CHECK)
     lat, branch = root.identifier, branch_of(root, root.identifier)
     require(root.ticks(2)[-1] == f"advance {lat} build", f"not built: {root.claims()}")
     git(world.home, folder, "stash", "-q")
-    git(world.home, folder, "checkout", "-q", "-b", "elsewhere")
+    git(world.home, folder, "checkout", "-q", "--orphan", "elsewhere")
     (folder / "elsewhere.txt").write_text("x\n")
     commit(world, folder, "elsewhere")
     left = as_left(folder, branch)
@@ -368,7 +388,13 @@ def prove_no_git(scratch):
     branch = branch_of(root, lat)
     left = as_left(folder, branch)
     answer(root, lat)
-    require_words(root.worker(), f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
+    require(root.ticks(1) == [f"advance {lat} plan"], f"{root.claims()}")
+    (folder / ".git").rename(world.scratch / "later")
+    require_words(root.worker(), f"park {lat} build", "idle")
+    require_parked_last(root, lat, "run `git init` there and commit the files")
+    (world.scratch / "later").rename(folder / ".git")
+    answer(root, lat)
+    require_words(root.worker(), f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
     require_done(world, root, folder, branch, left)
 
     clones = world.scratch / "several"
@@ -398,22 +424,76 @@ def prove_push(scratch):
     controller = controller_of(world, root)
     clone = rundir.refresh_clone(root.path, controller, str(folder))
 
+    command, env = receiving(controller, clone, str(folder))
+    seen = world.scratch / "environment"
+
     def pushed(commit_id, expected, branch="lattice/x"):
         try:
-            return rundir.push_branch(controller, clone, branch, commit_id, expected, receive=RECEIVE)
+            return rundir.push_branch(controller, clone, branch, commit_id, expected, receive=(f"env > '{seen}'; {command}", env))
         except rundir.PushRefused as error:
             return str(error)
 
     git(world.home, folder, "branch", "lattice/x", base)
     require(pushed(head, "") is rundir.PushResult.STALE and tip(world, folder, "lattice/x") == base, "a branch made since the read was moved")
     require(pushed(head, base) is rundir.PushResult.UPDATED and tip(world, folder, "lattice/x") == head, "the push did not go forward")
+    require("GIT_NO_LAZY_FETCH=1" in seen.read_text() and str(world.host) not in seen.read_text() and str(controller.home) not in seen.read_text(),
+            f"the folder's git was given {seen.read_text()}")
     require("non-fast-forward" in str(pushed(beside, head)) and tip(world, folder, "lattice/x") == head, "a commit was dropped")
     git(world.home, folder, "symbolic-ref", "HEAD", "refs/heads/lattice/y")
     git(world.home, folder, "config", "receive.denyCurrentBranch", "ignore")
     git(world.home, folder, "branch", "lattice/y", base)
     refused = pushed(head, base, "lattice/y")
     require("currently checked out" in str(refused) and tip(world, folder, "lattice/y") == base, f"a checked-out branch was moved: {refused}")
-    print("PASS the push refuses a branch that moved since it was read, a commit it would drop and a checked-out branch")
+
+    delivering = Thread(target=deliver, args=(root.path, controller, str(folder), "lattice/z", head))
+    with rundir._clones_locked(clone.parent):
+        delivering.start()
+        delivering.join(2)
+        require(delivering.is_alive() and not tip(world, folder, "lattice/z"), "a delivery did not wait for the lock")
+    delivering.join()
+    require(tip(world, folder, "lattice/z") == head, "the delivery that waited was lost")
+    try:
+        deliver(root.path, replace(controller, protected=(folder,)), str(folder), "lattice/private", head)
+    except rundir.FolderError as error:
+        refused = str(error)
+    require("private to Lattice" in refused and not tip(world, folder, "lattice/private"), f"a private folder was written: {refused}")
+    print("PASS the push refuses a branch that moved since it was read, a commit it would drop and a checked-out branch, and its git is given nothing of the controller's; "
+          "a delivery waits for another's lock, and writes to no folder that has become private")
+
+
+def prove_shallow(scratch):
+    """A folder cloned without its history, which its owner completes between verify and delivery."""
+    world, root, folder = asked(scratch, "shallow", SCOPED, BUILD, CHECK, CHECK)
+    lat, whole = root.identifier, world.scratch / "whole"
+    commit(world, folder, "second")
+    folder.rename(whole)
+    git(world.home, world.scratch, "clone", "-q", "--depth", "1", f"file://{whole}", str(folder))
+    require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
+    git(world.home, folder, "fetch", "-q", "--unshallow")
+    branch = branch_of(root, lat)
+    left = as_left(folder, branch)
+    require_words(root.worker(), f"advance {lat} merge", f"done {lat} verify", "idle")
+    require_done(world, root, folder, branch, left)
+    print("PASS a change in a shallow folder is built, verified and delivered, also once its history is fetched")
+
+
+def prove_prerequisite(scratch):
+    """The second leaf finds something missing: the issue filed for it starts from the ask's branch and lands there, so the leaf goes on with it."""
+    (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
+    missing = {"kind": "blocker", "title": "The change file is missing", "done_when": "change.txt exists",
+               "evidence": [{"kind": "command", "command": "test -f change.txt", "result": "exit 1"}]}
+    blocked = {"commands": ["test -f contract.txt"], "output": {"status": "blocked", "pr": None, "head": None, "questions": [], "discovered": [missing]}}
+    second["commands"].insert(0, "test -f contract.txt && test -f change.txt")
+    world, root, folder, branch = split_case(scratch, "prerequisite", two(PLAN), first, first_check, blocked, {**SCOPED, "observe": "test -f contract.txt"}, BUILD, CHECK, CHECK,
+                                             second, second_check, verified("contract.txt", "api.txt", "change.txt"), PM)
+    left = as_left(folder, branch)
+    result = root.worker()
+    require_exit(result, 0, "the ask with a prerequisite")
+    said = result.stdout.splitlines()
+    require([line for line in said if line.startswith("done")] == ["done LAT-3 merge", "done LAT-4 verify", "done LAT-2 merge", "done LAT-1 verify"]
+            and not any(line.startswith(("park", "retry", "closed")) for line in said), f"{result.stdout!r} {result.stderr!r} {root.claims()}")
+    require({"contract.txt", "api.txt", "change.txt"} <= names_at(world, folder, branch) and as_left(folder, branch) == left, "a part is missing, or something else moved")
+    print("PASS a prerequisite a part of a split ask found missing is scoped and built on the ask's own branch, and the part goes on with it")
 
 
 def prove_gated(scratch):
@@ -433,7 +513,7 @@ def prove_gated(scratch):
     print("PASS a local profile with a base branch and a gate moves that branch as before")
 
 
-PROOFS = (prove_push, prove_unsplit, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_split, prove_killed, prove_no_git, prove_gated)
+PROOFS = (prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_split, prove_killed, prove_no_git, prove_gated)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-delivery-") as scratch:

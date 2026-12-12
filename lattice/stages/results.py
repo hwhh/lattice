@@ -239,7 +239,7 @@ def branch_park(profile: RepoProfile, found: AskBranch) -> Park:
         return owner_park("blocked", f"{folder} already has a branch {branch}, which Lattice did not make, so it is left as it is. "
                           f"Rename it (`git branch -m {branch} <another name>`), then answer.")
     return owner_park("blocked", f"{branch} in {folder} is {f'at {found.tip}' if found.tip else 'gone'}; Lattice left it at {found.ours} and will not "
-                      f"move it from elsewhere. Keep what you need of it on another branch, run `git branch -f {branch} {found.ours}`, then answer.")
+                      f"move it from elsewhere. Keep what you need of it on another branch, check out another branch where this one is checked out, run `git branch -f {branch} {found.ours}`, then answer.")
 
 
 def park(result: "BuildResult | VerifyResult") -> Park:
