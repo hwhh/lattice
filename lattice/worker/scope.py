@@ -140,7 +140,7 @@ def scope_transport_schema() -> dict:
             "kind": {"type": "string", "enum": ["question", "change", "mixed"], "description": _KIND_RULE},
             "skill": {"type": "string", "enum": list(SKILL_NAMES), "description": _SKILL_RULE},
             "change": {**text, "maxLength": MAX_CHANGE_TEXT, "description": "Only with kind mixed: the standalone change contingent on the answer"},
-            "question": {**text, "description": "Only when the ask would break a written AGENTS.md rule, with done_when empty and no assumption or plan: the rule and the one choice the owner must make"},
+            "question": {**text, "description": "Only when the change would break a written AGENTS.md rule, with kind change, done_when empty and no assumption or plan: the rule and the one choice the owner must make"},
             "assumption": {**text, "description": "Only for a vague ask: the reading taken of it, which the done_when conditions are written for"},
             "close": {**text, "description": "Only when no reading of the ask fits these repositories: the reply telling the owner why and where to file it. Nothing else is scoped"},
             "summary": {"description": SUMMARY_RULE},

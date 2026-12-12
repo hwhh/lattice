@@ -168,12 +168,13 @@ class ScopeStage:
         if scope.close:
             return Closed("scope found no repo that holds the ask", "Closed as failed: the scope session found no place for this ask in this "
                           f"project's repos. {scope.close} File it again where it belongs, or reworded to fit this project.")
+        if scope.question and (scope.kind != "change" or scope.done_when or scope.assumption or scope.plan):
+            return Retry("question is only for a change that would break a rule in AGENTS.md, and it parks the ask before any scoping: "
+                         "with it, use kind change, leave done_when empty and omit assumption and plan; without it, omit question and "
+                         "scope the ask")
         if forced and scope.kind in ("question", "mixed"):
             return Closed("forced change skill on a question", f"Closed as failed: this ask is set to the {forced} skill, which changes code, but it "
                           "reads as a question. File it again without the skill, or with the change to make.")
-        if scope.question and (scope.done_when or scope.assumption or scope.plan):
-            return Retry("question is only for an ask that would break a rule in AGENTS.md, and it parks the ask before any scoping: "
-                         "with it, leave done_when empty and omit assumption and plan; without it, omit question and scope the ask")
         try:
             assumed = _assumed(scope)
         except UnicodeEncodeError:
@@ -186,6 +187,8 @@ class ScopeStage:
         issue = attempt.job.issue
         scope = replace(scope, skill=forced or _fitting(scope.kind, issue.inheritedSkill or scope.skill))  # a published child keeps its skill
         carried = base.with_record({"scope": scope.as_wire(), "head": head})
+        if assumed and scope.kind in ("question", "mixed"):  # the answer session reads the reading its Assumed: comment shows
+            carried = {**carried, "assumption": assumed["reading"]}
         if scope.kind == "question" and (scope.done_when or scope.plan):
             return Retry("a question has no done_when and no plan: scope a change with kind change")
         if scope.kind == "question" and len(issue.description) > MAX_QUESTION:

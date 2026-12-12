@@ -264,6 +264,13 @@ def prove_assumes(world):
     require(first_tick(root) == f"retry {root.identifier} plan" and [claim[:2] for claim in root.claims()] == [("released", "retry")],
             f"an empty done_when with no question was not a retry: {root.claims()}")
     require(query(root, "SELECT count(*) FROM issue_comments") == [(0,)], "a retried scope posted an assumption")
+    # A vague question is answered for the reading its Assumed: comment shows.
+    cited = {"verdict": "answered", "findings": [], "answers": [{"index": 0, "answer": "Line 15.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
+    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited}
+    root = asked(world, "assumes-question", {**SCOPE, "kind": "question", "done_when": [], "assumption": reading}, "is it ok?", answer)
+    require(root.ticks(2) == [f"advance {root.identifier} plan", f"done {root.identifier} answer"], "the vague question was not answered")
+    require(query(root, "SELECT body FROM issue_comments") == [(f"Assumed: {reading}",)], "the vague question's comment was not its reading")
+    require(reading in Path(f"{world.claude}.prompt-1").read_text(), "the answer session was not given the reading its comment shows")
     print("PASS a vague ask scoped with an assumption advances to build and holds one system comment starting Assumed: with a token shape "
           "hidden, the schema holds assumption and close as optional, the prompt tells the session to assume, and an empty done_when with "
           "no question is a retry, never a park (wiring only: a real model's judgement is not shown)")
@@ -379,8 +386,15 @@ def prove_rule_alone(world):
         require(not Path(f"{world.claude}.prompt-1").exists() and query(root, "SELECT count(*) FROM issues") == [(1,)]
                 and query(root, "SELECT count(*) FROM issue_comments") == [(0,)], f"a question beside {name} started a session or posted")
         root.require_clean(f"rule-with-{name}")
-    print("PASS a question beside a done_when, an assumption or plan true is a retry whose reason names the AGENTS.md rule case: it parks "
-          "nobody and starts no build or plan session")
+    for kind, extra in (("question", {}), ("mixed", {"change": "Rename it"})):  # only a change can park for the owner: an answer would file past it
+        Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
+        root = asked(world, f"rule-on-{kind}", {**SCOPE, "kind": kind, "done_when": [], **extra, "question": rule}, gate,
+                     {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": {"verdict": "unknown", "findings": [], "answers": []}})
+        require(first_tick(root) == f"retry {root.identifier} plan", f"a {kind} with a rule question did not retry: {root.claims()}")
+        require(not Path(f"{world.claude}.prompt-1").exists() and query(root, "SELECT count(*) FROM issues") == [(1,)]
+                and query(root, "SELECT count(*) FROM issue_comments") == [(0,)], f"a {kind} with a rule question started an answer or filed")
+    print("PASS a question beside a done_when, an assumption or plan true, or on a question or mixed kind, is a retry whose reason names "
+          "the AGENTS.md rule case: it parks nobody and starts no build, plan or answer session")
 
 
 def prove_refusal_told(world):
