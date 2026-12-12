@@ -28,6 +28,7 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
   const here = pages?.[0];
   const list = useRef<HTMLDivElement>(null);
   const moved = useRef(false);
+  const before = useRef<number | null>(null); // how many rows there were when Show more was pressed
   const path = typed ?? at ?? here?.path ?? "";
   // Home is what the server says has no parent; until a reply comes, the folder asked for. Home itself cannot be opened.
   const atHome = here ? here.parent === null : at === null;
@@ -44,6 +45,7 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
 
   const go = (to: string | null) => {
     moved.current = true;
+    before.current = null;
     openFolder.reset();
     setAt(to);
     setTyped(null);
@@ -51,7 +53,6 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
 
   // Show more keeps focus on its button, then moves it to the first row it added.
   const shown = pages?.reduce((n, page) => n + page.folders.length, 0) ?? 0;
-  const before = useRef<number | null>(null);
   useEffect(() => {
     if (before.current === null || shown <= before.current) return;
     list.current?.querySelectorAll<HTMLElement>("li button")[before.current]?.focus();
