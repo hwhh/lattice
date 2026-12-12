@@ -110,6 +110,17 @@ def unreadable(world):
     (broken / ".git/HEAD").write_text("junk\n")
     commit(world, damaged, "damaged")
     (damaged / ".git/refs/heads/main").write_text("junk\n")  # a fetch takes this one for a repository with no commit
+    aged = repository(world, "aged")  # a fetch takes it whole: only the history in the brief reads that commit
+    commit(world, aged, "first")
+    first = git(world.home, aged, "rev-parse", "HEAD")
+    for text in ("second", "third", "fourth"):
+        commit(world, aged, text)
+    hollow = repository(world, "hollow")  # a fetch takes it whole: only the checkout reads the tree
+    commit(world, hollow, "hollow")
+    for folder, name in ((aged, first), (hollow, git(world.home, hollow, "rev-parse", "HEAD^{tree}"))):
+        blank = folder / ".git/objects" / name[:2] / name[2:]
+        blank.chmod(0o600)
+        blank.write_bytes(b"")
     lazy = repository(world, "lazy")  # its config names a command as the remote its missing commit would come from
     commit(world, lazy, "lazy")
     script = world.scratch / "lazy/fetch.sh"
@@ -120,7 +131,7 @@ def unreadable(world):
         git(world.home, lazy, "config", name, value)
     (lazy / ".git/refs/heads/gone").write_text(f"{'1' * 40}\n")
     return (("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"),
-            ("lazy", lazy, "bad object"))
+            ("lazy", lazy, "bad object"), ("hollow", hollow, "git checkout failed"), ("aged", aged, "git log failed"))
 
 
 def interrupted_paths_project(world, root):
