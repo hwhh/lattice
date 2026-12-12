@@ -190,11 +190,11 @@ def prove_bad_files(world):
         return ["other.json", "duo.json"], other.unlink
 
     def same_folder(root):
-        """One local folder in two files; two folders of one name, and a folder with nothing but its path, are no clash."""
+        """One local folder in two files, spelled in two letter cases; two folders of one name, and a folder with nothing but its path, are no clash."""
         write(root, "one", project_file({"local": "/x/one/app"}, key="ONE", name="app"))
         write(root, "two", project_file({"local": "/x/two/App", "baseBranch": "main"}, key="TWO", name="app"))
-        three = write(root, "three", project_file({"local": "/x/one/app"}, key="THREE", name="app"))
-        return ["three.json", "one.json", "/x/one/app"], three.unlink
+        three = write(root, "three", project_file({"local": "/X/one/APP"}, key="THREE", name="app"))
+        return ["three.json", "one.json", "/X/one/APP"], three.unlink
 
     def no_base(root):
         """Only a local folder may leave out its base branch, and one it states is checked."""

@@ -26,7 +26,7 @@ from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
 from lattice.runner.app_token import AppTokenError
 from lattice.runner.confined import Unconfined, check_confinement
 from lattice.runner.github import GithubError, open_pull_requests
-from lattice.runner.rundir import RunDirError, clone_path, is_folder, refreshed_base, sweep_pm
+from lattice.runner.rundir import GitLoginError, RunDirError, clone_path, is_folder, refreshed_base, sweep_pm
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.runner.session import Controller, controller_gh_config
 from lattice.state.model_tiers import TierError
@@ -222,6 +222,8 @@ def _checked(stages: Sequence[Any]) -> None:
             raise Refused(f"ghBin: {error}") from None
         except LocalRefused as error:
             _warn(str(error))
+        except GitLoginError as error:
+            raise Refused(f"host.json: githubApp: {error}") from None
         except DesignCheckError as error:
             raise Refused(f"host.json: impeccableBin: {error}") from None
         except PinError as error:  # the owner's user settings, which the sessions load, grant more than the sandbox allows
@@ -237,8 +239,12 @@ def resume_command(root: Path) -> str:
 def _git_probe(root: Path, controller: Controller, members: Sequence[tuple[str, str | None]], delivering: Sequence[str], reason: str) -> None:
     """Ask what failed: GitHub for the pause that names it, of each repo the worker delivers to (a folder has none to ask), else the
     git origin of every member (origin, base branch), read only ones too, and that the base branch is still there, as a claim needs it.
-    The pause is the worker's, so it clears only when all of them answer; a folder never causes one, so it is not asked."""
+    The pause is the worker's, so it clears only when all of them answer, and git has its login; a folder never causes one, so it is not asked."""
     if reason != INFRA_STREAK_GITHUB:
+        try:
+            controller_gh_config(controller)
+        except AppTokenError as error:
+            raise GitLoginError(str(error)) from error
         for origin, branch in members:
             if not is_folder(origin):
                 refreshed_base(root, controller, origin, branch)

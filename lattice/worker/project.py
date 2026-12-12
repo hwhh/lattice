@@ -200,7 +200,7 @@ def _without_named(project: Project, named: set[str]) -> Project:
     """A discovered project without the members another file names itself: that file's membership wins. One left with no member has a fault."""
     if not project.discovered or project.fault is not None:
         return project
-    taken = {key: member for key, member in project.members.items() if clone_name(member.origin).casefold() in named}
+    taken = {key: member for key, member in project.members.items() if member.origin.casefold() in named}
     members = {key: member for key, member in project.members.items() if key not in taken}
     skipped = (*project.skipped, *(f"members.{key}: {member.origin} is a member of another project file" for key, member in taken.items()))
     return replace(project, members=members, skipped=skipped, fault=None if members else f"paths: no member is left ({'; '.join(skipped)})")
@@ -208,10 +208,10 @@ def _without_named(project: Project, named: set[str]) -> Project:
 
 def load_projects(repos_dir: str | Path) -> list[Project]:
     """Every project file in the directory, each valid; one whose folders give it no member has a `fault`, which is not the others'. A
-    project key may belong to one file, and a clone to one member, so one repo is in one member. A repeat names both files before
+    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk). A repeat names both files before
     their directory: a message is cut at 300 characters, and the cut must leave the cause."""
     projects = [_load(path) for path in sorted(Path(repos_dir).glob("*.json"))]
-    named = {clone_name(member.origin).casefold() for project in projects if not project.discovered for member in project.members.values()}
+    named = {member.origin.casefold() for project in projects if not project.discovered for member in project.members.values()}
     projects = [_without_named(project, named) for project in projects]
     keys: dict[str, Project] = {}
     repos: dict[str, tuple[Project, str]] = {}
@@ -220,10 +220,9 @@ def load_projects(repos_dir: str | Path) -> list[Project]:
         if (other := keys.setdefault(project.key.upper(), project)) is not project:
             raise ProfileError(f"{file}: project: the key is also in {other.path.name}, at {project.path.parent}")
         for key, member in project.members.items():
-            clone = clone_name(member.origin)
-            first_project, first_key = repos.setdefault(clone.casefold(), (project, key))
+            first_project, first_key = repos.setdefault(member.origin.casefold(), (project, key))
             if (first_project, first_key) != (project, key):
-                raise ProfileError(f"{file}: members.{key}: {member.origin} shares the clone {clone} with members.{first_key} in "
+                raise ProfileError(f"{file}: members.{key}: {member.origin} is also members.{first_key} in "
                                    f"{first_project.path.name}, at {project.path.parent}")
     return projects
 
