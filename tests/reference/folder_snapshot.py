@@ -247,7 +247,7 @@ def prove_deep_folder(scratch):
         opened(root, name, folder)
     parked = ask(root, "deep")[1]
     question, issue = ask(root, "well")
-    script(world, (question, "app/note.txt:1@@HEAD(app)", {}))
+    script(world, (question, "note.txt:1@@HEAD", {}))
     limit = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (256, limit[1]))  # the worker inherits it
     try:
