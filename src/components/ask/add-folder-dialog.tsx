@@ -92,7 +92,7 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
               <Button type="button" variant="outline" className="size-11" aria-label="Up one folder" disabled={atHome} onClick={() => go(up)}>
                 <ArrowUp aria-hidden />
               </Button>
-              <Input id="folder-path" className="h-11" value={path} onChange={(e) => { moved.current = false; setTyped(e.target.value); }} placeholder="/path/to/folder" />
+              <Input id="folder-path" className="h-11" value={path} onFocus={() => { moved.current = false; before.current = null; }} onChange={(e) => setTyped(e.target.value)} placeholder="/path/to/folder" />
             </div>
           </div>
           <div ref={list} tabIndex={-1} role="group" aria-label={here ? `Folders in ${here.path}` : "Folders"} aria-busy={listing.isFetching}
