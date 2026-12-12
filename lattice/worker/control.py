@@ -27,14 +27,14 @@ _watched: list[tuple[Path, list[tuple[str, int, int]], Callable[[], str | None]]
 
 
 def _profiles(repos: Path) -> list[tuple[str, int, int]]:
-    """What the loader reads: each profile file's name, mtime and size."""
+    """What the loader judges: each profile file's name, ctime and size. ctime moves with the mode and links it also checks, not only the text."""
     found = []
     for path in sorted(repos.glob("*.json")):
         try:
             info = path.stat()
         except FileNotFoundError:
             continue
-        found.append((path.name, info.st_mtime_ns, info.st_size))
+        found.append((path.name, info.st_ctime_ns, info.st_size))
     return found
 
 

@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { Textarea } from "@/components/ui/textarea";
 import { MAX_ATTACHMENTS } from "@/contract/attachments";
 import { inlineError, useAsk, useHydrated, useProjects } from "@/lib/api";
+import { SKILLS, type SkillName } from "@/lib/domain/model";
 import { isPicture, PICTURE_ACCEPT } from "@/lib/picture";
 import { entersSubmit } from "@/lib/enter-submits";
 import { useOpenIssue } from "@/lib/use-search-param";
@@ -16,11 +17,27 @@ import { store, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
 /** The API refuses a longer description (lattice/api/issue_inputs.py); the count shows from COUNT_FROM. */
-const MAX_CHARS = 50_000;
+export const MAX_CHARS = 50_000;
 const COUNT_FROM = 45_000;
 const number = (n: number) => n.toLocaleString("en-US");
 
 const LAST_PROJECT = "lattice.project";
+
+const SKILL_HINTS: Record<SkillName, string> = {
+  debug: "Find the cause of a bug and fix it",
+  answer: "Answer a question from the code",
+  audit: "Review a part of the code, with citations",
+  refactor: "Restructure code without changing what it does",
+  tests: "Add or improve tests",
+};
+const SKILL_NAMES = Object.keys(SKILLS) as SkillName[];
+
+/** The skills a leading "/word" (no whitespace yet) names by prefix; none for any other text. */
+const skillMatches = (text: string): SkillName[] => {
+  const token = /^\/(\S*)$/.exec(text)?.[1]?.toLowerCase();
+  if (token === undefined) return [];
+  return SKILL_NAMES.filter((name) => name.startsWith(token) || SKILLS[name].toLowerCase().startsWith(token));
+};
 
 function PicturePreview({ file }: { file: File }) {
   const preview = useCallback((image: HTMLImageElement | null) => {
@@ -53,6 +70,9 @@ function Composer({ projectKey }: { projectKey?: string }) {
   const [text, setText] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [skill, setSkill] = useState<SkillName | null>(null);
+  const [active, setActive] = useState(0);
+  const [menuClosed, setMenuClosed] = useState(false);
   const [pictures, setPictures] = useState<{ key: string; file: File }[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   // Until the page has hydrated the projects are unknown, so Send stays disabled and no notice shows.
@@ -67,6 +87,13 @@ function Composer({ projectKey }: { projectKey?: string }) {
   const failure = inlineError(ask.error);
   const tooLong = text.length > MAX_CHARS;
   const disabled = !text.trim() || tooLong || ask.isPending || !project;
+  const matches = menuClosed || ask.isPending ? [] : skillMatches(text);
+  const highlighted = matches[Math.min(active, matches.length - 1)];
+
+  const pick = (name: SkillName) => {
+    setSkill(name);
+    setText("");
+  };
 
   const addPictures = (files: Iterable<File>) => {
     if (ask.isPending) return;
@@ -79,12 +106,13 @@ function Composer({ projectKey }: { projectKey?: string }) {
     if (disabled || !project) return;
     once((done) =>
       ask.mutate(
-        { projectId: project.id, text, files: pictures.map((picture) => picture.file) },
+        { projectId: project.id, text, files: pictures.map((picture) => picture.file), skill },
         {
           onSuccess: (issue) => {
             store(LAST_PROJECT, project.id);
             setText("");
             setPictures([]);
+            setSkill(null);
             openIssue(issue.identifier);
           },
           onSettled: done,
@@ -123,10 +151,26 @@ function Composer({ projectKey }: { projectKey?: string }) {
               readOnly={ask.isPending}
               aria-invalid={tooLong}
               aria-describedby={text.length >= COUNT_FROM ? `${id}-count` : undefined}
+              aria-controls={matches.length ? `${id}-skills` : undefined}
+              aria-activedescendant={highlighted ? `${id}-skill-${highlighted}` : undefined}
               placeholder="Describe a change, or ask a question"
               className="max-h-[40vh] min-h-[84px] resize-none overflow-y-auto rounded-none border-0 bg-transparent px-2 py-1.5 text-[17px] shadow-none focus-visible:ring-0 md:text-[17px] dark:bg-transparent"
-              onChange={(event) => setText(event.target.value)}
+              onChange={(event) => {
+                setText(event.target.value);
+                setActive(0);
+                setMenuClosed(false);
+              }}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (highlighted) {
+                  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+                  if (step) setActive((matches.indexOf(highlighted) + step + matches.length) % matches.length);
+                  else if (event.key === "Enter" || event.key === "Tab") pick(highlighted);
+                  else if (event.key === "Escape") setMenuClosed(true);
+                  else return;
+                  event.preventDefault();
+                  return;
+                }
                 if ((event.metaKey || event.ctrlKey) && entersSubmit(event)) submit(event);
               }}
               onPaste={(event) => {
@@ -135,6 +179,26 @@ function Composer({ projectKey }: { projectKey?: string }) {
                 addPictures(event.clipboardData.files);
               }}
             />
+            {highlighted && (
+              <ul id={`${id}-skills`} role="listbox" aria-label="Modes" className="flex flex-col gap-0.5">
+                {matches.map((name) => (
+                  <li
+                    key={name}
+                    id={`${id}-skill-${name}`}
+                    role="option"
+                    aria-selected={name === highlighted}
+                    className="flex cursor-pointer items-baseline gap-3 rounded-xl px-3 py-2 text-sm aria-selected:bg-accent"
+                    // The textarea keeps focus, so typing carries on after a click.
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setActive(matches.indexOf(name))}
+                    onClick={() => pick(name)}
+                  >
+                    <span className="font-medium">{SKILLS[name]}</span>
+                    <span className="truncate text-muted-foreground">{SKILL_HINTS[name]}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
             {pictures.length > 0 && (
               <ul aria-label="Attached pictures" className="flex flex-wrap gap-2 px-2">
                 {pictures.map(({ key, file }) => (
@@ -198,6 +262,15 @@ function Composer({ projectKey }: { projectKey?: string }) {
                 onClick={() => fileInput.current?.click()} disabled={ask.isPending || pictures.length >= MAX_ATTACHMENTS}>
                 <Paperclip aria-hidden />
               </Button>
+              {skill && (
+                <span className="inline-flex h-9 items-center gap-1 rounded-full border pr-1.5 pl-3 text-sm">
+                  {SKILLS[skill]}
+                  <button type="button" aria-label={`Remove mode ${SKILLS[skill]}`} disabled={ask.isPending}
+                    className="rounded-full p-1 text-muted-foreground hover:text-foreground" onClick={() => setSkill(null)}>
+                    <X size={14} aria-hidden />
+                  </button>
+                </span>
+              )}
               <span className="flex-1" />
               <Button type="submit" size="icon-lg" className="rounded-full" aria-label={ask.isPending ? "Sending" : "Send"} disabled={disabled}>
                 <ArrowUp aria-hidden />
@@ -214,7 +287,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
             <Button type="button" variant="outline" onClick={() => projects.refetch()}>Retry</Button>
           </p>
         )}
-        {list && list.length > 0 && <p className="text-center text-sm text-muted-foreground">Ask for a change or ask a question. Lattice works out which.</p>}
+        {list && list.length > 0 && <p className="text-center text-sm text-muted-foreground">Ask for a change or ask a question. Lattice works out which, or type / to pick a mode.</p>}
       </div>
     </>
   );

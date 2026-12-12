@@ -605,20 +605,27 @@ def prove_restart_on_new_profile(world, root, folder):
         other = world.scratch / "folder-new"
         git(world.home, world.scratch, "clone", str(world.origin), str(other))
         git(world.home, other, "config", "remote.origin.url", "https://github.com/example-owner/other.git")
-        (root.path / "repos/other.json").write_text(json.dumps({"project": "OTH", "branchPrefix": "lattice", "paths": [str(other)]}))
-        (root.path / "repos/other.json").chmod(0o600)
-        (root.path / "repos/bad.json").unlink()
+        # A valid profile that does not load yet, as `_write` leaves it for a moment: two names for one file. Once the spare name goes,
+        # its size and mtime stay the same, and the worker still notices that it loads now.
+        spare, named = root.path / "repos/.spare.tmp", root.path / "repos/.named.tmp"
+        spare.touch(0o600)
+        spare.write_text(json.dumps({"project": "OTH", "branchPrefix": "lattice", "paths": [str(other)]}))
+        named.hardlink_to(spare)
+        named.replace(root.path / "repos/bad.json")
+        ticks = [worker.stdout.readline().strip() for _ in range(3)]
+        require(ticks == ["idle"] * 3 and worker.poll() is None, f"the worker did not keep serving on a half-made profile: {ticks} {worker.poll()}")
+        spare.unlink()
         code = worker.wait(timeout=30)
         require(code == RESTART_EXIT, f"the worker exited {code} after a new profile appeared, not {RESTART_EXIT}")
         errors = [line for line in worker.stderr.read().splitlines() if line.startswith("error:")]
-        require(len(errors) == 1 and "bad.json" in errors[0], f"the bad profile was reported {errors}")
+        require(len(errors) == 2 and all("bad.json" in line for line in errors), f"the bad profiles were reported {errors}")
     finally:
         worker.kill()
         worker.wait()
         worker.stdout.close()
         worker.stderr.close()
-        (root.path / "repos/other.json").unlink(missing_ok=True)
-        (root.path / "repos/bad.json").unlink(missing_ok=True)
+        for name in ("bad.json", ".spare.tmp", ".named.tmp"):
+            (root.path / "repos" / name).unlink(missing_ok=True)
 
 
 def prove_folder_refusals(root, post, profiles, good, member, bare, local):
@@ -651,7 +658,17 @@ def prove_folder_refusals(root, post, profiles, good, member, bare, local):
     require("no work tree" in refused and str(bare) in refused, f"the refusal was {refused!r}")
     refused = post({**good, "path": str(local)}, 422)["error"]["message"]
     require("no origin remote" in refused and str(local) in refused, f"the refusal was {refused!r}")
-    # A busy database: 503 before any file is written (the row comes first), so the retry is not a conflict.
+    # A folder whose profile the loader refuses once it is written (another profile does not load): no file and no row, so the retry is not a conflict.
+    # Undoing it needs no second write: one that fails, as on a database grown busy, would leave the row.
+    write(root, "bad", "{not json")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as db:
+        db.execute("CREATE TRIGGER no_undo BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT, 'busy'); END")
+        try:
+            post(good, 422)
+        finally:
+            db.execute("DROP TRIGGER no_undo")
+            (root.path / "repos/bad.json").unlink()
+    # A busy database: 503 before any file is written, so the retry is not a conflict.
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as busy:
         busy.execute("BEGIN IMMEDIATE")
         post(good, 503)

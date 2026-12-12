@@ -20,7 +20,7 @@ from lattice.domain.summary import SUMMARY_RULE, summary_of
 from lattice.state.result_json import MAX_RESULT_BYTES
 from lattice.worker.profile import NAME_RULE
 from lattice.worker.queue_models import Nonempty, StrictProjection, WireInteger
-from lattice.worker.skills import SKILLS
+from lattice.worker.skills import SKILLS, playbook
 
 type OracleVerdict = Literal["answered", "unknown"]
 type FetchStatus = int | Literal["unverified", "transport-error"]
@@ -346,10 +346,11 @@ class _Output(StrictProjection):
 
 def oracle_prompt(
     *, protocol: str, ask: str, questions: Sequence[str], decisions: Sequence[OracleDecision], head: str, date: str,
-    history: Sequence[str] = (), members: Mapping[str, str] | None = None,
+    history: Sequence[str] = (), members: Mapping[str, str] | None = None, skill: str = "",
 ) -> str:
     """Quote the controller's trusted protocol and frame tracker text as data. `members` (key to head sha) is a project of
-    several members: its evidence rules name the member in each citation, and each member's head stands for `head`."""
+    several members: its evidence rules name the member in each citation, and each member's head stands for `head`. `skill`
+    is the ask's effective skill, whose playbook (audit's) follows the answer skill."""
     if not _HEAD.fullmatch(head) or calendar_date.fromisoformat(date).isoformat() != date:
         raise ValueError("Invalid oracle head or date")
     if len(protocol.encode("utf-8")) > 8192 or not 1 <= len(questions) <= 5:
@@ -370,7 +371,7 @@ def oracle_prompt(
     }
     block = json.dumps(data, ensure_ascii=True, indent=2).replace("`", r"\u0060")
     return "\n".join((
-        f"--- {ANSWER_SKILL} ---\n{(SKILLS / ANSWER_SKILL).read_text(encoding='utf-8').strip()}",
+        f"--- {ANSWER_SKILL} ---\n{(SKILLS / ANSWER_SKILL).read_text(encoding='utf-8').strip()}", *playbook(skill),
         "", protocol, "", EVIDENCE_SECTION if members is None else MEMBER_EVIDENCE_SECTION, "",
         "## Tools", f"You may use only: {', '.join(ORACLE_TOOLS)}.", "",
         "## Context", f"Head sha: {head}" if members is None else _member_heads(members), f"Today: {date}", "",

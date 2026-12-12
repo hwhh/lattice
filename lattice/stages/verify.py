@@ -314,7 +314,7 @@ class VerifyStage(GuardedStage):
         if claim.verdict == "infra-block":
             return Retry(VERIFY_INFRA_BLOCK, INFRA_STREAK, claim.reason or "", provider_of(artifact.model) or UNKNOWN)
         if claim.verdict not in ("verified", "rework"):
-            return await self._consulted(attempt, park(claim))
+            return await self._consulted(attempt, park(claim), scope)
         changed = await asyncio.to_thread(self._changes, run, head, checks)
         if changed:
             return Retry(f"verify changed the tree: {', '.join(changed[:3])}")

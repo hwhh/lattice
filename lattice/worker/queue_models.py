@@ -6,6 +6,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 
+from .skills import SkillName
+
 type Stage = Literal["plan", "build", "verify", "merge", "answer"]
 type IssueStage = Stage | Literal["close"]
 type DiscoveryKind = Literal["blocker", "follow-up"]
@@ -70,6 +72,8 @@ class Issue(RelatedIssue):
     origin: Literal["ordinary", "publication"] | None = None
     discoveryDepth: OptionalField[Annotated[WireInteger, Field(ge=0, le=2)]] = None
     discovery: OptionalField[Discovery] = None
+    skill: OptionalField[SkillName] = None  # the skill the owner forced (executionSettings.skill)
+    inheritedSkill: OptionalField[SkillName] = None  # the skill a Lattice-filed issue was filed carrying
     stage: Stage
 
 

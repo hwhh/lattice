@@ -9,8 +9,8 @@ from uuid import uuid4
 
 from ..cli.host import _within
 from ..state.errors import DomainError, conflict, invalid_request
-from ..state.projects import create_project, delete_project
-from ..state.workflow import Context
+from ..state.projects import insert_project
+from ..state.workflow import Context, writer_transaction
 from ..worker.profile import NAME, ProfileError
 from ..worker.discovery import discover
 from ..worker.project import project_named
@@ -96,18 +96,17 @@ def add_folder(
     if (repos_dir / f"{stem}.json").exists():
         raise conflict("profile_exists", f"A project file named {stem} already exists")
     profile = {"project": fields["key"], "branchPrefix": "lattice", "paths": [fields["path"]], "name": fields["name"]}
-    project = create_project(ctx, {"name": fields["name"], "key": fields["key"]})  # first: a busy database fails before any file shows
     target = None
     try:
-        target = _write(repos_dir, stem, profile)
-        try:
+        with writer_transaction(ctx) as tx:  # held first, so a busy database fails before any file shows, and committed last
+            project = insert_project(tx, {"name": fields["name"], "key": fields["key"]})
+            target = _write(repos_dir, stem, profile)
             project_named(stem, repos_dir)
-        except ProfileError as error:
-            raise DomainError(422, "invalid_folder", str(error)) from None
-    except BaseException:
+    except BaseException as error:
         if target is not None:
             target.unlink()
-        delete_project(ctx, key)
+        if isinstance(error, ProfileError):
+            raise DomainError(422, "invalid_folder", str(error)) from None
         raise
     repos[key] = stem
     return {"project": {**project, "repo": stem}}

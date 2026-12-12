@@ -109,6 +109,9 @@ def update_issue_in_transaction(tx: Context, ref: str, fields: UpdateIssueInput)
     next_fields = fields.copy()
     if parent_ref := next_fields.get("parentId"):
         next_fields["parentId"] = get_issue(tx.db, parent_ref)["id"]
+    if "executionSettings" in next_fields and (skill := (issue.get("executionSettings") or {}).get("skill")):
+        # only creation sets the forced skill, so an edit or clear of the sizing keeps it
+        next_fields["executionSettings"] = (next_fields["executionSettings"] or {}) | {"skill": skill}
     changes = [field for field in next_fields if next_fields[field] != issue.get(field)]  # ty: ignore[non-literal-typed-dict-key]
     if not changes:
         return issue

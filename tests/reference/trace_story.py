@@ -637,6 +637,34 @@ def prove_scope_words(ctx):
     print("PASS a published part's words are its own goal and done-when; a plain description is shown as written")
 
 
+def prove_skill(ctx):
+    """The trace's skill is the route's record: forced or picked, kept when the issue's settings are replaced; a published part reads its
+    own carried scope as picked. An old record, an unknown name and an owner ask pasting a published description read as none."""
+    create_project(ctx, {"name": "Trace", "key": "LAT"})
+    forced = create_issue(ctx, {"projectId": "LAT", "title": "forced", "description": "Fix the crash.", "stage": "plan",
+                                "executionSettings": {"skill": "debug"}})["identifier"]
+    require(get_trace(ctx, forced)["skill"] is None, "an ask not yet routed has a skill")
+    step(ctx, "plan", "build", {"scope": {"goal": "Do it"}, "skill": "debug", "skillForced": True})
+    update_issue(ctx, forced, {"executionSettings": {"maxBlocks": 3}})
+    require(get_trace(ctx, forced)["skill"] == {"name": "debug", "forced": True}, f"the forced ask's skill is {get_trace(ctx, forced)['skill']}")
+    picked = file(ctx, "picked")
+    out = published({**PLAN, "chunks": [CONTRACT | {"depends": []}]}, "planned", skill="refactor")
+    step(ctx, "plan", "close", {**out.result, "skill": "refactor", "skillForced": False}, **out.publication)
+    part = get_trace(ctx, picked)["children"][0]["identifier"]
+    shown = [get_trace(ctx, ref)["skill"] for ref in (picked, part)]
+    require(shown == [{"name": "refactor", "forced": False}] * 2, f"the picked ask and its part read {shown}")
+    for title, record in (("old record", {"scope": {"goal": "Do it"}}), ("unknown", {"scope": {"goal": "Do it"}, "skill": "deploy", "skillForced": False}),
+                          ("not a flag", {"scope": {"goal": "Do it"}, "skill": "debug", "skillForced": "yes"}),
+                          ("no mode", {"scope": {"goal": "Do it"}, "skill": "none", "skillForced": False})):
+        ask = file(ctx, title)
+        step(ctx, "plan", "build", record)
+        require(get_trace(ctx, ask)["skill"] is None, f"the {title} ask has a skill: {get_trace(ctx, ask)['skill']}")
+    pasted = create_issue(ctx, {"projectId": "LAT", "title": "pasted", "description": out.publication["children"][0]["description"]})["identifier"]
+    require(get_trace(ctx, pasted)["skill"] is None, "an owner ask pasting a published description read its skill")
+    print("PASS the trace's skill is the route's record, forced or picked, kept after the settings are replaced; a part reads its carried "
+          "skill as picked; an old record, an unknown name, a non-flag, no mode and a pasted description read as none")
+
+
 LEAF_SCOPE = {"goal": "Do it", "done_when": ["The page lists the runs", "No runs shows the empty state"], "scope": "the page", "out_of_scope": [],
               "plan": False, "build": {"difficulty": "low", "maxTurns": 5}, "verify": {"difficulty": "low", "maxTurns": 5}, "kind": "change"}
 
@@ -1184,6 +1212,8 @@ if __name__ == "__main__":
         prove_unreadable_model(Context(db, lambda: next(clock), "owner"))
     with TemporaryDirectory(prefix="lattice-words-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
         prove_scope_words(Context(db, lambda: next(clock), "owner"))
+    with TemporaryDirectory(prefix="lattice-skill-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
+        prove_skill(Context(db, lambda: next(clock), "owner"))
     for name, proof in (("plan", prove_plan_display), ("cost", prove_cost), ("proof", prove_proof), ("proof-changes", prove_proof_changes), ("proof-tree", prove_proof_tree), ("removed-mid-verify", prove_removed_mid_verify), ("trace-scrub", prove_trace_scrub), ("live-proof", prove_live_proof),
                         ("requeued-proof", prove_requeued_proof), ("edges", prove_edges)):
         with TemporaryDirectory(prefix=f"lattice-{name}-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:

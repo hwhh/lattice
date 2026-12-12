@@ -5,7 +5,7 @@ import re
 from typing import Any, cast
 
 from ..domain.planning import MAX_PLAN_DEPTH
-from ..domain.timeline import DEFAULT_MAX_BLOCKS
+from ..domain.timeline import DEFAULT_MAX_BLOCKS, SIZING_KEYS
 from ..state.errors import invalid_request
 from ..state.input_text import _SURROGATE, TRIM, key_name
 from ..state.projects import ProjectInput, ProjectUpdate
@@ -19,7 +19,7 @@ def validate_execution_settings(value: object) -> dict[str, Any] | None:
         return None
     if not isinstance(value, dict):
         raise ValueError("Expected an object")
-    unexpected = set(value) - {"scopeMode", "maxBlocks", "maxDepth"}
+    unexpected = set(value) - SIZING_KEYS
     if unexpected:
         raise ValueError("Unexpected executionSettings fields")
     clean: dict[str, Any] = {}

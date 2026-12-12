@@ -30,7 +30,7 @@ from types import SimpleNamespace
 
 from http_oracle import ROOT, require
 from live_transcript import release, start_worker, stop_worker, wait_held
-from support import browser
+from support import browser, skill_menu
 from support.api_server import api_start, available_port, serve
 from support.plan_world import PAGE, defect, review
 from support.project_http import install_wheel
@@ -356,6 +356,8 @@ def installed(scratch, binary):
           f"and brought back the Map ({canceled:.1f} s)")
     print("PASS a part on the Map opened in a docked pane with no dialog leaving the page at least 420 px, opening and closing it "
           "left the page scrolled where it was, pressing on the page left it open, a 736 px row gave the pane the whole row, and Close removed it")
+    with TemporaryDirectory(prefix="lattice-skill-menu-") as directory:
+        skill_menu.proof(Path(directory).resolve(), binary)
 
 
 if __name__ == "__main__":
