@@ -525,7 +525,8 @@ def prove_reply_cooldown(scratch: Path) -> None:
     worker = quick_worker(root, cooldown=3)
     wait_for(lambda: len(replies(root)) == 2, "the second message was not answered")
     require_exit(root.run("pause"), 0, "pause")
-    ended_with(worker, 3, "a cooldown")
+    out = ended_with(worker, 3, "a cooldown")
+    require(f"reply {ask} cooling down" in out.partition(f"reply {ask} answered")[0], f"the second message never met the cooldown: {out}")
     require(replies(root) == [("first", "system", GAVE_UP), ("second", "pm", "After the wait.")] and tries(root)[1] == ("second", 1),
             f"after the cooldown the replies are {replies(root)}, the tries {tries(root)}")
     require_exit(root.run("resume"), 0, "resume")
