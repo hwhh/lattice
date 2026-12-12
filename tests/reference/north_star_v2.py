@@ -116,7 +116,6 @@ def _asgi_client(root_path: Path, db_file: Path, host_config: Path | None = None
         store, oauth,
         open_issue_db=lambda: open_db(db_file),
         default_repo="lattice",
-        project_repos={"LAT": "lattice"},
         clock=lambda: 1_700_000_100.0,
         host_config=host_config,
     )
@@ -1334,7 +1333,7 @@ def prove_credential_boundary(scratch: Path) -> None:
     host = HostConfig(claudeBin="/usr/bin/true", ghBin="/usr/bin/true", claudeConfigDir=str(worker_home / ".claude"),
                       controllerGithubConfigDir=str(controller.gh_config), runsDir=str(controller.runs), **host_keys(scratch / "hk"))
     with patch.dict(os.environ, {"HOME": str(worker_home)}):
-        hidden = hidden_paths(root, host, controller)
+        hidden = hidden_paths(root, host)
     require(profile in hidden.dirs, "eval and onboard must protect the entire dedicated CLI profile")
     if sys.platform != "darwin":
         return

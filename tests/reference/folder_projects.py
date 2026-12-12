@@ -1,5 +1,5 @@
-"""Prove that a local folder is served by its path alone and that a lost folder harms only its own asks, through the real worker and API
-with the stand-in model CLI. Every folder here is named `app`, so their clones are also told apart by path."""
+"""Prove that a local folder is opened and served by its path alone and that a lost folder harms only its own asks, through the real
+worker and API with the stand-in model CLI. Every folder here is named `app`, so their clones are also told apart by path."""
 
 import json
 from pathlib import Path
@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 from http_oracle import require
-from project_files import write
+from project_files import FolderApi, write
 from support import stand_in_session
 from support.api_server import api_start, available_port, get, serve
 from support.worker_world import Root, World, git, require_exit
@@ -203,6 +203,52 @@ def prove_lost_folders(scratch):
           "while the rest are answered, a stale run is recovered, the pause probe heals and the API starts")
 
 
+def api_ask(api, project, question):
+    """File the question through the API, as the composer does with the Answer mode; its identifier."""
+    return api.send("POST", "/api/issues", 201, {"projectId": project["id"], "title": question, "description": question, "stage": "answer"})["issue"]["identifier"]
+
+
+def prove_opened_folders(scratch):
+    """Each folder is opened and asked through the API and answered by a worker started cold, though five of them are named app."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    shapes = list(readable(world))
+    for name, inner in (("clone", "app"), ("long", "x" * 255), ("blank", " "), ("nonascii", "\u00fcber \u5199")):
+        folder = world.scratch / name / inner
+        git(world.home, world.scratch, "clone", "-q", str(world.origin), str(folder))
+        git(world.home, folder, "config", "remote.origin.url", "https://github.com/example-owner/lattice.git")
+        shapes.append((name, folder, commit(world, folder, f"committed in {name}")))  # GitHub does not have this commit
+    shut = repository(world, "shut")
+    commit(world, shut, "shut")
+    api = FolderApi(root)
+    with api.running():
+        asked = []
+        for name, folder, cited in shapes:
+            project = api.open(folder)
+            question = f"What does {name} say?"
+            asked.append((question, cited.replace("app/", f"{project['repo']}/", 1), api_ask(api, project, question)))
+        parked = api_ask(api, api.open(shut), "What does shut say?")
+    script(world, *((question, cited, {}) for question, cited, _ in asked))
+    shut.chmod(0)  # after it was opened
+    try:
+        result = root.run("worker", "--until-idle")
+    finally:
+        shut.chmod(0o700)
+    require_exit(result, 0, "a cold worker over the opened folders")
+    done = {line for line in result.stdout.splitlines() if line.startswith("done ")}
+    require(done == {f"done {issue} answer" for *_, issue in asked}, f"not every opened folder answered: {result.stdout!r} {result.stderr!r} {root.claims()}")
+    require_parked(root, parked, str(shut))
+    # The next ask fetches into the clone the first one made, of a folder whose name git's output must keep whole.
+    blank = next(folder for name, folder, _ in shapes if name == "blank")
+    cited = commit(world, blank, "later").replace("app/", "folder/", 1)
+    question, issue = ask(root, "folder")
+    script(world, (question, cited, {}))
+    result = root.run("worker", "--repo", "folder", "--until-idle")
+    require(result.stdout == f"done {issue} answer\nidle\n", f"the blank-named folder's next ask: {result.stdout!r} {result.stderr!r}")
+    print("PASS a GitHub clone, no remote, a foreign one, no origin/HEAD, a linked work tree, a detached HEAD, the longest, a blank and a non-ASCII name are each "
+          "opened by path alone and answered from the commit checked out there; one made unreadable since parks its own ask")
+
+
 def prove_after_loss(world, root, name, folder):
     """The owner switches branch: the next ask reads the new commit. The lost project is refused by name, and the API starts."""
     git(world.home, folder, "checkout", "-q", "-b", "next")
@@ -283,6 +329,7 @@ def main():
     with TemporaryDirectory() as raw:
         scratch = Path(raw).resolve()
         prove_lost_folders(scratch / "lost-folders")
+        prove_opened_folders(scratch / "opened")
         prove_gated_folder(scratch)
         prove_rollback(scratch / "rollback")
 

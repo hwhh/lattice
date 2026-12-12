@@ -280,7 +280,7 @@ def main():
         queue.file("LAT", stage="build", title="Probe", description="d")
         app = create_app(
             store, GitHubOAuth("synthetic-app", "synthetic-oauth", ORIGIN + "/auth/github/callback"),
-            open_issue_db=lambda: open_db(issues), default_repo="lattice", project_repos={"LAT": "lattice"},
+            open_issue_db=lambda: open_db(issues), default_repo="lattice",
             clock=lambda: NOW,
         )
         ref, claim_id = asyncio.run(prove_queue(queue, issues))

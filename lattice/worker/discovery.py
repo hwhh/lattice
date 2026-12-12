@@ -74,11 +74,11 @@ def _folders(entry: str) -> tuple[list[Path], list[Path]]:
     return [child for child in children if _work_tree(child)], [child for child in children if not _work_tree(child)]
 
 
-def discover(paths: list[str]) -> tuple[dict[str, dict], list[str]]:
-    """The member of each work tree under the entries of `paths`, by key, and a line for each child left out: a folder that is not a
+def discover(paths: list[str]) -> tuple[dict[str, tuple[str, dict]], list[str]]:
+    """The folder and member of each work tree under the entries of `paths`, by key, and a line for each child left out: a folder that is not a
     work tree, or one whose folder name, origin or base branch is not valid. An entry with no work tree at or under it is refused naming
     `paths.<index>`."""
-    found: dict[str, dict] = {}
+    found: dict[str, tuple[str, dict]] = {}
     skipped: list[str] = []
     for index, entry in enumerate(paths):
         folders, others = _folders(entry)
@@ -94,5 +94,5 @@ def discover(paths: list[str]) -> tuple[dict[str, dict], list[str]]:
                 continue
             if key in found:
                 raise ProfileError(f"paths.{index}: {folder} is a second member with the key {key}")
-            found[key] = member
+            found[key] = str(folder), member
     return found, skipped

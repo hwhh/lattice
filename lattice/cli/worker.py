@@ -110,7 +110,7 @@ def _local_merge(root: Path, host: HostConfig, profile: RepoProfile, controller:
     """A folder's delivery runs the owner's gate under seatbelt, so the worker will not start where that cannot be confined."""
     if host.sandboxExecBin is None:
         raise Refused("host.json: sandboxExecBin: required to run a local profile's gate")
-    hidden = hidden_paths(root, host, controller)
+    hidden = hidden_paths(root, host)
     try:
         check_confinement(root, controller.runs, hidden, host.sandboxExecBin)
     except Unconfined as error:

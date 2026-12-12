@@ -1,5 +1,6 @@
 """Project reads and writes on the frozen SQLite workflow."""
 
+from collections.abc import Callable
 import json
 import sqlite3
 from typing import Any, NotRequired, TypedDict
@@ -107,7 +108,8 @@ def update_project(ctx: Context, ref: str, fields: ProjectUpdate) -> dict[str, A
     return write(ctx, update)
 
 
-def delete_project(ctx: Context, ref: str) -> None:
+def delete_project(ctx: Context, ref: str, last: Callable[[dict[str, Any]], None]) -> None:
+    """Delete a project and its issues; `last` is given the project just before the commit, and what it raises undoes the delete."""
     def delete(tx: Context) -> None:
         project = get_project(tx.db, ref)
         project_id, key = project["id"], project["key"]
@@ -133,5 +135,6 @@ def delete_project(ctx: Context, ref: str) -> None:
         for issue_id in issue_ids:
             emit(tx, ISSUES_TOPIC, issue_id, "issue.deleted", {"issueId": issue_id, "identifier": graph.label(issue_id)})
         emit(tx, ISSUES_TOPIC, project_id, "project.deleted", {"projectId": project_id, "key": key})
+        last(project)
 
     write(ctx, delete)

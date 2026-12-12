@@ -86,7 +86,7 @@ def _plant_break(args: argparse.Namespace) -> None:
     host = load_host(root)
     profile = load_repo(root, args.repo)
     controller = _controller(root, host)
-    hidden = hidden_paths(root, host, controller)
+    hidden = hidden_paths(root, host)
     if profile.local:  # the worker's own start check, before anything is made
         try:
             LocalMergeStage(root, controller, profile, host.sandboxExecBin or "", hidden).check()

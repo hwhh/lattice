@@ -235,7 +235,7 @@ def _fetch(controller: Controller, url: str, clone: Path) -> None:
     if not clone.exists():
         _git(controller, clone.parent, "clone", "--bare", url, clone.name)
         return
-    remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone)
+    remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
     if remote != url:
         raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
     _git(controller, clone, "fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone)
