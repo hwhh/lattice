@@ -5,9 +5,11 @@ from functools import partial
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import stat
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import sleep, time
@@ -16,7 +18,7 @@ from folder_projects import ask, commit, opened, require_parked, script, session
 from http_oracle import require
 from project_files import FolderApi, profiles
 from support.agent_host import agent_in
-from support.worker_world import Root, git, require_exit
+from support.worker_world import GITHUB, Root, git, require_exit
 from worker_scope import SCOPE, SCOPE_MODEL, query
 
 from lattice.runner import rundir
@@ -52,7 +54,7 @@ def as_it_is(folder):
 
 
 def captures(root):
-    return sorted((root.path / "clones/captured").glob("*/*"))
+    return sorted((root.path / "clones/captured").glob("[!s]*/*"))
 
 
 def answered(root, name, line, **more):
@@ -73,7 +75,7 @@ def with_secrets(world, root, folder):
     put(folder, "gone.txt", "EARLIER\n")
     put(folder, "later.txt", "EARLIER\n")
     put(folder, ".gitignore", "!.env\n!*.pem\nignored.txt\n")
-    for name in (".env", "sub/.ENV", "sub/server.PEM", ".ssh/config", "node_modules/x.js", "ignored.txt", "login/hosts.yml"):
+    for name in ("two\nlines.env", ".env", "sub/.ENV", "sub/server.PEM", "sub/server.key.bak", ".credentials.json", ".config/x/token", "secret.txt", ".netrc.old", ".ssh/config", "node_modules/x.js", "ignored.txt", "login/hosts.yml"):
         put(folder, name, "SECRET\n")
     put(world.home, ".netrc", "SECRET\n")
     put(world.scratch, "elsewhere/x.txt", "SECRET\n")
@@ -107,6 +109,9 @@ def prove_plain_folder(scratch):
     require(b"SECRET" not in held and b"KEPT" in held and b"EARLIER" in held, f"the session held {held!r}")
     require(held.endswith(b".gitignore\ngone.txt\nlater.txt\nnote.txt\nsub/page.md\n"), f"the session was given {held!r}")
     require(as_it_is(folder) == before, "the folder was changed")
+    prompt = Path(f"{world.claude}.prompt-0").read_text()
+    require(all(f"'{name}'" in prompt for name in (".env", "node_modules", "sub/.ENV", r"two\\nlines.env")) and "'login'" not in prompt and "twin.txt" not in prompt
+            and "what .gitignore names" in prompt, f"the brief does not say what was left out, or says what is private: {prompt[-2500:]}")
     (first,) = captures(root)
     answered(root, "app", 1)
     require(captures(root) == [first], "the same files were captured twice")
@@ -158,8 +163,7 @@ def sparse(path, size):
 
 def growing(root, path, stop):
     """Grow the file once the worker is copying it."""
-    copied = root.path / "clones/captured/staging/files" / path.name
-    while not copied.exists() and not stop.is_set():
+    while not any((root.path / "clones/captured").glob(f"staging*/files/{path.name}")) and not stop.is_set():
         sleep(0.001)
     os.truncate(path, 400_000_000)
 
@@ -228,6 +232,89 @@ def prove_refused_folders(scratch):
           "cannot be read, and a folder in a credential folder or whose link, .git file or shared git directory leads into one each park their own ask with the reason and publish nothing")
 
 
+def prove_deep_folder(scratch):
+    """With the 256 open files a macOS service may have, a folder nested 280 deep parks its ask and the next folder is answered, though a copy
+    an earlier worker left is too deep for this one to delete."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    deep, well = plain(world, "deep"), plain(world, "well")
+    left = root.path / "clones/captured/staging/files"
+    left.mkdir(parents=True)
+    for folder in (deep, left):
+        nested(folder, 280)
+    put(well, "note.txt", "well\n")
+    for name, folder in (("deep", deep), ("well", well)):
+        opened(root, name, folder)
+    parked = ask(root, "deep")[1]
+    question, issue = ask(root, "well")
+    script(world, (question, "app/note.txt:1@@HEAD(app)", {}))
+    limit = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (256, limit[1]))  # the worker inherits it
+    try:
+        result = root.run("worker", "--until-idle")
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, limit)
+    require(result.returncode == 0 and f"done {issue} answer" in result.stdout.splitlines(), f"{result.stdout!r} {result.stderr[-900:]!r}")
+    require_parked(root, parked, "nested too deep")
+    require(not list((root.path / "clones/captured").glob("staging?*")), "a copy was left")
+    subprocess.run(["rm", "-rf", str(deep), str(left)], check=True)
+    print("PASS a folder nested too deep for a worker with 256 open files parks its ask, and neither it nor an old copy as deep stops the next folder")
+
+
+def nested(folder, depth):
+    here = os.open(folder, os.O_RDONLY)
+    for _ in range(depth):
+        os.mkdir("d", dir_fd=here)
+        touch("t", here)
+        inner = os.open("d", os.O_RDONLY, dir_fd=here)
+        os.close(here)
+        here = inner
+    os.close(here)
+
+
+AT_OPEN = {}  # what to do, once, as this process opens a path of that name: a change made between a look at a folder and its opening
+
+
+def at_open(event, args):
+    if event == "open" and isinstance(args[0], (str, Path)) and (act := AT_OPEN.pop(str(args[0]), None)):
+        act()
+
+
+def prove_changed_between(scratch):
+    """The folder around it becomes a link into a credential folder after the check: nothing is read. A subfolder goes after it is listed: it is skipped."""
+    world = session_world(scratch)
+    root = Root(world, "captured", kind=None)  # a name that is also a folder's under `clones`
+    folder = plain(world, "notes")
+    put(folder, "note.txt", "KEPT\n")
+    put(folder, "passing/x.txt", "x\n")
+    secret = world.home / ".ssh"
+    put(secret, "plain/app/inner.txt", "SECRET\n")
+    controller = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=(secret,))
+    read = partial(rundir.refresh_clone, root.path, controller, str(folder), checked_out=True)
+
+    def swap():
+        folder.parent.rename(folder.parent.with_name("away"))
+        folder.parent.symlink_to(secret / "plain")
+
+    sys.addaudithook(at_open)
+    AT_OPEN[str(folder)] = swap
+    try:
+        found = read()
+    except rundir.FolderError as error:
+        require("private to Lattice" in str(error), f"refused for {error}")
+    else:
+        raise AssertionError(f"a credential folder was copied to {found}")
+    require(not AT_OPEN and not captures(root), "the folder was not swapped, or something was published")
+    folder.parent.unlink()
+    folder.parent.with_name("away").rename(folder.parent)
+    AT_OPEN["passing"] = partial(shutil.rmtree, folder / "passing")
+    found = read()
+    require(not AT_OPEN and git(world.home, found, "ls-tree", "-r", "--name-only", "refs/lattice/HEAD") == "note.txt", "a subfolder that went was not passed over")
+    hub = rundir.refresh_clone(root.path, controller, GITHUB)
+    require(rundir.is_capture(found) and not rundir.is_capture(hub), "a clone in a root named captured is taken for a capture")
+    print("PASS a folder whose parent becomes a link into a credential folder as it is opened is not read; a subfolder gone since it was listed is passed over")
+
+
 def prove_capture_chosen(scratch):
     """An ask keeps the capture it chose, though the folder is captured again before its checkout and that capture was first made days ago."""
     world = session_world(scratch)
@@ -258,6 +345,11 @@ def prove_capture_chosen(scratch):
     put(folder, "note.txt", "one\ntwo\nthree\n")
     newest = asking.capture_base()
     require(set(captures(root)) == {later.members[0].clone, newest.members[0].clone}, f"the captures kept are {captures(root)}")
+    for number in range(21):
+        put(folder, f"{number}.env", "x\n")
+    (fuller,) = asking.capture_base().members
+    said = git(world.home, fuller.clone, "log", "-1", "--format=%s", fuller.head)
+    require("'0.env'" in said and " and 1 more." in said, f"the same files with others left out are said to be {said!r}")
     try:
         session(controller=controller()).capture_base()
     except rundir.FolderError:
@@ -274,6 +366,8 @@ def main():
         scratch = Path(raw).resolve()
         prove_plain_folder(scratch / "plain")
         prove_refused_folders(scratch / "refused")
+        prove_deep_folder(scratch / "deep")
+        prove_changed_between(scratch / "changed")
         prove_capture_chosen(scratch / "chosen")
 
 
