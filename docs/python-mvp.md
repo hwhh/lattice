@@ -19,7 +19,7 @@ Each claim records, in `claims.files`, the normalised `files` its issue declared
 
 ### The API on this root
 
-`python -m lattice.api --issue-db "$ROOT/db/lattice.sqlite" --repos-dir "$ROOT/repos" ...` serves the worker's live database: it reads the worker's project, issues, runs and dispatcher liveness while the worker runs, and leaves the worker's claim and reports alone. The owner-only `POST /api/projects/folders {path, name, key}` checks the folder by discovery, then writes its profile and creates the project, both or (when the loader refuses the profile) neither. There is no `--root` flag. The auth database and the OAuth secret are separate private files outside `db/`. The API listens on loopback only, and answers 401 to a request without a session. A database that is not owner-private is refused at start, naming `--issue-db`, and nothing is changed; run `init --repo <name>` again to repair it.
+`python -m lattice.api --issue-db "$ROOT/db/lattice.sqlite" --repos-dir "$ROOT/repos" ...` serves the worker's live database: it reads the worker's project, issues, runs and dispatcher liveness while the worker runs, and leaves the worker's claim and reports alone. The owner-only `POST /api/projects/folders {path, name, key}` checks the folder by discovery, then writes its profile and creates the project, both or (when the loader refuses the profile) neither. A worker started with `--repo` serves only that repo, so it never takes the new project's asks. There is no `--root` flag. The auth database and the OAuth secret are separate private files outside `db/`. The API listens on loopback only, and answers 401 to a request without a session. A database that is not owner-private is refused at start, naming `--issue-db`, and nothing is changed; run `init --repo <name>` again to repair it.
 
 `GET /api/insights?window=24h|7d|30d` (7d by default, anything else 400) is the time ledger of the deliveries merged in the half-open window `[now - window, now)`: lead time split into running, system (queued, usage-hold, blocked, unknown) and you (parked, paused), with the biggest known class as the lever and the vitals against their targets (a vital with 1 to 4 samples is "few"; tokens is not measured yet). Lead p50 and p90 leave usage-hold time out. A worker that reported "paused" counts as you until its next report, even when it paused before the issue existed, and the trace page counts it the same way.
 
@@ -311,7 +311,7 @@ What to do about a park: `pr-identity` (at merge: the PR now targets another bra
 
 - `service install [--repo <name>]` (macOS only; elsewhere refused) installs the worker as a per-user launchd agent: it writes `~/Library/LaunchAgents/dev.lattice.worker.<12 hex of a hash of the root's real path>.plist` and loads it with `launchctl bootstrap gui/<uid>`. It first loads what the worker will load (the one profile, or every profile without `--repo`), so a bad profile is refused (exit 2) and no plist is written. The label belongs to the root, so a root has at most one service: installing a second is refused (exit 2), and a `worker` started by hand on a root whose service runs is refused by the slot lock. The agent runs `<this python> -I -m lattice --root <root> worker [--repo <name>] --service` (no `--repo`: every profile) with only `HOME`, `USER` and `PATH=/usr/bin:/bin`, starts at load, and logs to `$ROOT/state/service.out.log` and `service.err.log`. It is restarted after any non-zero exit (a crash, or a refused start, every 10 seconds, so read the logs if it keeps coming back). `--service` makes a paused worker exit 0 instead of 3: launchd leaves it down, and `resume` starts it again. Without that, a paused worker would be restarted, exit 3 again, and loop. `service uninstall` boots the agent out and removes the plist; it is refused when nothing is installed for the root.
 
-  `python -m lattice --root "$ROOT" service install --repo lattice`
+  `python -m lattice --root "$ROOT" service install`
 
   `python -m lattice --root "$ROOT" service uninstall`
 
@@ -374,7 +374,7 @@ Move an existing install onto the link once (the plist names the interpreter, an
 ```
 OLD/bin/python -m lattice --root "$ROOT" service uninstall
 (cd <checkout> && uv run python -m lattice --root "$ROOT" deploy . <commit>)
-"$ROOT/env/current/bin/python" -m lattice --root "$ROOT" service install --repo lattice
+"$ROOT/env/current/bin/python" -m lattice --root "$ROOT" service install
 ```
 
 If `host.json` has `autopilot`, remove that key before deploying an older commit (it refuses one it does not know); `state/autopilot.jsonl` may stay and `log` never reads it. A commit from before the autopilot has neither it nor the core verify rule (`lattice/stages/verify.py`), so there the model of a verify still waiting on a build the autopilot raised is chosen from the scope alone, without the build's launched model: let such a verify finish before rolling back that far. A commit from before the scope rated difficulty refuses `maxDifficulty`: rename it back to `maxModel` (`high` to `opus`, `medium` or `low` to `sonnet`) before deploying one, and a scope recorded after this change (`{difficulty, maxTurns}`) does not parse there, so let such issues finish first.

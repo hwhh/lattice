@@ -646,6 +646,8 @@ def prove_folder_refusals(root, post, profiles, good, member, bare, local):
     link.symlink_to(root.path / "repos")
     try:
         post({**good, "path": str(link)}, 400)
+        # `..` after a link is the parent of where the link leads, the root here, not the folder the text names.
+        post({**good, "path": f"{link}/../{Path(good['path']).relative_to(root.path.parent)}"}, 422)
     finally:
         link.unlink()
     shouted = root.path.with_name(root.path.name.upper())

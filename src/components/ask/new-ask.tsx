@@ -78,7 +78,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
   // Until the page has hydrated the projects are unknown, so Send stays disabled and no notice shows.
   const list = hydrated ? projects.data : undefined;
   const repos = [...new Set(list?.map((candidate) => candidate.repo))];
-  // A chosen project missing from the list (an add whose refetch failed) leaves none, never another one.
+  // A chosen project missing from the list (deleted since) leaves none, never another one.
   const project =
     chosen !== null
       ? list?.find((candidate) => candidate.id === chosen)
@@ -124,9 +124,16 @@ function Composer({ projectKey }: { projectKey?: string }) {
   return (
     <>
       <PageHeader>New ask</PageHeader>
+      <AddFolderDialog open={adding} onOpenChange={setAdding} onAdded={(added) => setChosen(added.id)} />
       <div className="mx-auto flex w-full max-w-[880px] flex-col gap-7 px-5 pt-8 pb-12 sm:px-8 sm:pt-[18vh]">
         {list?.length === 0 ? (
-          <p role="alert" className="text-center text-[15px] text-muted-foreground">Add a project in Settings to start an ask.</p>
+          <div className="flex flex-col items-center gap-4">
+            <p role="alert" className="text-center text-[15px] text-muted-foreground">Add a folder, or a project in Settings, to start an ask.</p>
+            <Button type="button" variant="outline" onClick={() => setAdding(true)}>
+              <FolderPlus aria-hidden />
+              Add folder…
+            </Button>
+          </div>
         ) : (
           <>
           <h1 className="text-center text-[28px] leading-[1.15] font-semibold tracking-[-0.025em] sm:text-[34px]">{project ? `What should we build in ${project.name}?` : "What do you want done?"}</h1>
@@ -225,9 +232,9 @@ function Composer({ projectKey }: { projectKey?: string }) {
             <div className="flex flex-wrap items-center gap-2">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button type="button" variant="outline" className="h-9 min-w-0 shrink rounded-full px-3 text-sm" disabled={ask.isPending || !project} aria-label={project ? `Project: ${project.name} (${project.key})` : "Project: loading"} title={project?.key}>
+                  <Button type="button" variant="outline" className="h-9 min-w-0 shrink rounded-full px-3 text-sm" disabled={ask.isPending || !list} aria-label={project ? `Project: ${project.name} (${project.key})` : list ? "Choose a project" : "Project: loading"} title={project?.key}>
                     <FolderClosed aria-hidden />
-                    <span className="truncate">{project?.name}</span>
+                    <span className="truncate">{project?.name ?? (list && "Choose a project")}</span>
                     <ChevronDown aria-hidden />
                   </Button>
                 </DropdownMenuTrigger>
@@ -278,7 +285,6 @@ function Composer({ projectKey }: { projectKey?: string }) {
             </div>
             {failure && <p role="alert" className="px-2 text-sm [overflow-wrap:anywhere] text-destructive">{failure}</p>}
           </form>
-          <AddFolderDialog open={adding} onOpenChange={setAdding} onAdded={(added) => setChosen(added.id)} />
           </>
         )}
         {hydrated && !projects.data && inlineError(projects.error) && (

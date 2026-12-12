@@ -10,7 +10,7 @@ from uuid import uuid4
 from ..cli.host import _within
 from ..state.errors import DomainError, conflict, invalid_request
 from ..state.projects import insert_project
-from ..state.workflow import Context, writer_transaction
+from ..state.workflow import Context, reconcile_expiry, writer_transaction
 from ..worker.profile import NAME, ProfileError
 from ..worker.discovery import discover
 from ..worker.project import project_named
@@ -34,8 +34,11 @@ def folder_input(value: object) -> dict[str, str]:
     path = value["path"]
     if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path or len(path) > _MAX_PATH or not _encodable(path):
         raise invalid_request("Folder path must be an absolute path")
+    path = os.path.realpath(path)  # the folder itself: `..` after a link means the link's target's parent, and a link may lead into the root
+    if not _encodable(path):
+        raise invalid_request("Folder path must lead to a folder whose name is valid text")
     project = project_create({"name": value["name"], "key": value["key"]})
-    return {"path": os.path.normpath(path), "name": project["name"], "key": project["key"]}
+    return {"path": path, "name": project["name"], "key": project["key"]}
 
 
 def _stem(name: str) -> str:
@@ -47,7 +50,7 @@ def _stem(name: str) -> str:
 
 def _outside(root: Path, path: str) -> None:
     try:
-        folder, root = Path(path).resolve(), root.resolve()  # a link outside the root may lead into it
+        folder, root = Path(path), root.resolve()
         inside = _within(folder, root) or _within(root, folder)
     except OSError:
         return  # no such folder: `_members` refuses it
@@ -65,20 +68,17 @@ def _members(path: str) -> None:
         raise DomainError(422, "invalid_folder", "; ".join(skipped))
 
 
-def _write(repos_dir: Path, stem: str, profile: dict) -> Path:
-    """Complete before it has its name, and never over a file already there."""
-    target, temp = repos_dir / f"{stem}.json", repos_dir / f".{stem}.{uuid4().hex}.tmp"
+def _write(target: Path, profile: dict) -> None:
+    """Complete before it has its name. A rename, not a link: the loader refuses a file with two names."""
+    temp = target.with_name(f".{target.stem}.{uuid4().hex}.tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w") as file:
             json.dump(profile, file)
-        try:
-            os.link(temp, target)
-        except FileExistsError:
-            raise conflict("profile_exists", f"A project file named {stem} already exists") from None
-    finally:
-        temp.unlink()
-    return target
+        temp.replace(target)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 def add_folder(
@@ -93,17 +93,20 @@ def add_folder(
     _members(fields["path"])
     if key in repos:
         raise conflict("key_taken", f"Project key {key} is already in use")
-    if (repos_dir / f"{stem}.json").exists():
-        raise conflict("profile_exists", f"A project file named {stem} already exists")
+    target = repos_dir / f"{stem}.json"
     profile = {"project": fields["key"], "branchPrefix": "lattice", "paths": [fields["path"]], "name": fields["name"]}
-    target = None
+    written = False
     try:
-        with writer_transaction(ctx) as tx:  # held first, so a busy database fails before any file shows, and committed last
+        with writer_transaction(ctx) as tx:  # held first, so adds take turns and a busy database fails before any file shows; committed last
+            if target.exists():
+                raise conflict("profile_exists", f"A project file named {stem} already exists")
             project = insert_project(tx, {"name": fields["name"], "key": fields["key"]})
-            target = _write(repos_dir, stem, profile)
+            _write(target, profile)
+            written = True
             project_named(stem, repos_dir)
+            reconcile_expiry(tx)
     except BaseException as error:
-        if target is not None:
+        if written:
             target.unlink()
         if isinstance(error, ProfileError):
             raise DomainError(422, "invalid_folder", str(error)) from None
