@@ -51,7 +51,7 @@ from lattice.worker.oracle import OracleProtocolError
 from lattice.worker.control import LockBusy, LockUnavailable, Superseded, locked_state, require_current
 from lattice.worker.dispatcher_models import DispatcherReport
 from lattice.worker.journal import (
-    OWNER_PAUSE, JournalReadError, clear_pause, new_request_id, pause_request, read_journal, recovery_for, request_slot, resume_if,
+    RunRecord, OWNER_PAUSE, JournalReadError, clear_pause, new_request_id, pause_request, read_journal, recovery_for, request_slot, resume_if,
     sticky_reason, take_pause_request, update,
 )
 from lattice.worker.ladder import INFRA_PAUSE_STREAK
@@ -62,7 +62,7 @@ from lattice.worker.profile import RepoProfile
 from lattice.worker.project import Project
 from lattice.worker.scope import SCOPE_TOOLS, scope_transport_schema
 from lattice.worker.skills import SKILLS, PinError, require_pinned_skills
-from lattice.worker.wire import QueueTransportError, WorkerQueueError
+from lattice.worker.wire import HttpStatusError, QueueTransportError, WorkerQueueError
 
 SLOT = 0
 # Nothing to do now: no work, or the provider's window is spent (the queue does not hold the issue, so claiming
@@ -311,10 +311,23 @@ async def _keep_reporting(queue: LocalQueue, last: list[str], lock: asyncio.Lock
         await _report(queue, last, lock, uptime)
 
 
+async def _message(queue: LocalQueue, run: RunRecord | None) -> str | None:
+    """The push a tick's run earned. None for one journaled before its claim receipt (a slot killed during claim acquisition), which
+    has no issue to report, and for one whose issue was removed with its project."""
+    if run is None or "issueId" not in run:
+        return None
+    try:
+        runs = await queue.runs(run["issueId"])
+    except HttpStatusError as error:
+        if error.status != 404:
+            raise
+        return None
+    return message(run, runs)
+
+
 async def _queue_pushes(outbox: Outbox, root: Path, queue: LocalQueue, tick: Tick) -> None:
     """Queue the push this tick earned and the day's digest when due."""
-    # A run journaled before its claim receipt (a slot killed during claim acquisition) has no issue to report.
-    if tick.run is not None and "issueId" in tick.run and (body := message(tick.run, await queue.runs(tick.run["issueId"]))) is not None:
+    if (body := await _message(queue, tick.run)) is not None:
         outbox.add(body)
     if outbox.new_day(datetime.now(UTC).date().isoformat()):
         outbox.add(await digest(root, queue))
@@ -469,7 +482,8 @@ async def _recover_stranded(
 ) -> dict[int, int]:
     """Recover the run each slot's journal names, one slot at a time, before the first claim: a past worker's leftover, on
     the repo its run names or else the first served: a run that holds its claim is only cleaned up, though its project was removed
-    since; the claim of a repo that is there but not served is left to run out. A higher slot's run of another slot, or one with no claim yet on a repo
+    since; the claim of a repo that is there but not served is left to run out. A run with no claim yet whose repo has no project file
+    any more is forgotten: it launched nothing, and its replay would claim in another repo's queue. A higher slot's run of another slot, or one with no claim yet on a repo
     not served, is a refused input: it is not that slot's to recover, or its replay would claim in the wrong repo's queue. Slot 0's is the worker's own journal; a pause a higher slot's journal
     carries (only an older worker or a hand edit writes one there) is the worker's, so it is copied to the worker journal
     first, then cleared from the slot. Returns, for each slot that recovered a run, the repo its next turn starts at."""
@@ -479,7 +493,11 @@ async def _recover_stranded(
         journal = read_journal(path)
         run = journal.get("run", {})
         named = run.get("repo")
-        if slot and ((run and request_slot(run["requestId"]) != slot) or (named and "token" not in run and all(repo.repo != named for repo in served))):
+        foreign = slot and run and request_slot(run["requestId"]) != slot
+        unclaimed = named and "token" not in run and all(repo.repo != named for repo in served)
+        if unclaimed and not foreign and not (root / "repos" / f"{named}.json").exists():
+            update(path, run=None)
+        elif foreign or (slot and unclaimed):
             raise Refused(f"{path}: its run belongs to another slot or names a repo this worker does not serve")
         paused = path != worker.journal and bool(journal.get("paused"))
         if paused:

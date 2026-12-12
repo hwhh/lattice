@@ -8,21 +8,26 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 import json
+import os
 import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 from time import sleep, time
 from pathlib import Path
+from unittest.mock import patch
 
 from http_oracle import require
+from lattice.api.folders import Folders
 from lattice.eval.any_repo import measure
 from lattice.eval.evidence import TIME_FORMAT
 from lattice.cli.worker import RESTART_EXIT
 from lattice.worker.project import project_named
 from lattice.auth.store import AuthStore
+from lattice.state.workflow import Context
 from support.api_server import OWNER, api_start, available_port, get, request, serve
 from support.worker_world import PROFILE, Root, World, git, project_file, require_exit
 
@@ -693,6 +698,8 @@ def prove_open_refusals(world):
     (good / "src/deep").mkdir(parents=True)
     (good / "notes.txt").touch()
     (place / "plain/notes").mkdir(parents=True)
+    git(world.home, world.scratch, "clone", "-q", str(world.origin), str(place / "owned/lattice"))  # the project lattice has this repo already
+    git(world.home, place / "owned/lattice", "config", "remote.origin.url", f"https://github.com/{PROFILE['github']}.git")
     locked = repository(world, place / "locked")
     secret = repository(world, world.home / ".ssh/keys")
     inside = repository(world, root.path / "state/inner")
@@ -707,7 +714,7 @@ def prove_open_refusals(world):
     # A path through a missing folder or a file names no folder, though the folder around it is a good one.
     refused += [(f"{place}/to-ssh/../good", "no folder")]  # `..` after a link is the parent of where the link leads
     refused += [(place / "missing", "no folder"), (good / "missing/..", "no folder"), (good / "notes.txt", "not a folder"), (good / ".git/config/../..", "not a folder"),
-                (locked, "permission"), (good / "src/deep", f"repository {good}:")]
+                (place / "owned", "another project file"), (locked, "permission"), (good / "src/deep", f"repository {good}:")]
     shouted = Path(str(root.path).upper())
     if shouted.exists():  # a volume that ignores case spells the root another way
         refused += [(shouted, ""), (shouted / "REPOS", "")]
@@ -803,6 +810,48 @@ def prove_failed_commit(world):
     print("PASS a commit that fails leaves no file of the folder being opened, and puts back the file of the one being removed")
 
 
+def prove_turns(world):
+    """A folder opened as a failed removal of another of its name is being undone waits: each project keeps its own file."""
+    root = Root(world, "turns", kind=None)
+    first, second = (repository(world, world.scratch / "turns-folders" / side / "app") for side in ("one", "two"))
+    (root.path / "host.json").chmod(0o600)
+    folders, opened = Folders(root.path / "repos", root.path / "host.json", {}, {}), []
+
+    def connected(kind=sqlite3.Connection):
+        return closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None, factory=kind))
+
+    def open_second():
+        with connected() as db:
+            opened.append(folders.open(Context(db, lambda: datetime.now(UTC)), str(second))["project"]["repo"])
+
+    other = Thread(target=open_second)
+
+    class Full(sqlite3.Connection):
+        """The disk is full at the commit, and the other folder is posted just after the rollback, when SQLite's lock is free."""
+
+        def execute(self, sql, *args):
+            if sql == "COMMIT":
+                raise sqlite3.OperationalError("disk full")
+            done = super().execute(sql, *args)
+            if sql == "ROLLBACK":
+                other.start()
+                other.join(1)  # it ends well within this unless it waits its turn
+            return done
+
+    with patch.dict(os.environ, {"HOME": str(world.home)}):
+        with connected() as db:
+            folders.open(Context(db, lambda: datetime.now(UTC)), str(first))
+        with connected(Full) as db:
+            try:
+                folders.remove(Context(db, lambda: datetime.now(UTC)), "APP")
+            except sqlite3.OperationalError:
+                pass
+        other.join()
+    places = {name: json.loads((root.path / "repos" / f"{name}.json").read_text())["members"][name]["local"] for name in ("app", *opened)}
+    require(places == {"app": str(first), "app-2": str(second)}, f"the files hold {places}")
+    print("PASS a folder opened while a failed removal is undone waits for it, and neither project loses its file")
+
+
 def prove_open_again(world):
     """A folder a project has already gives that project; a file whose row a kill lost is finished; a removed folder opens again."""
     root = Root(world, "again", kind=None)
@@ -883,6 +932,7 @@ def main():
         prove_open_names(world)
         prove_open_again(world)
         prove_failed_commit(world)
+        prove_turns(world)
         prove_restart_on_new_profile(world)
 
 

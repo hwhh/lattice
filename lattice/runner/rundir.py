@@ -188,12 +188,18 @@ def is_folder(origin: str) -> bool:
     return origin.startswith("/")
 
 
+def rename_paths(text: str, names: Mapping[str, str]) -> str:
+    """`text` with each path of `names`, as spelled or with its links followed, replaced by its name."""
+    spelled = {path: name for folder, name in names.items() for path in (folder, os.path.realpath(folder))}
+    for path in sorted(spelled, key=len, reverse=True):
+        text = re.sub(re.escape(path), lambda _, name=spelled[path]: name, text, flags=re.IGNORECASE)
+    return text
+
+
 def without_paths(text: str, folders: Iterable[str]) -> str:
     """`text` as an ask may record it, which members read: each of `folders` is its name alone, as spelled or with its links followed. Any
     other absolute path (a linked work tree's repository, or one a cut left short) goes, with what follows it: nothing says where it ends."""
-    spelled = {path: os.path.basename(folder) for folder in folders for path in (folder, os.path.realpath(folder))}
-    for path in sorted(spelled, key=len, reverse=True):
-        text = re.sub(re.escape(path), lambda _, name=spelled[path]: name, text, flags=re.IGNORECASE)
+    text = rename_paths(text, {folder: os.path.basename(folder) for folder in folders})
     return re.sub(r"(?<![\w.])/.*", "(path not shown)", text, flags=re.DOTALL)
 
 
