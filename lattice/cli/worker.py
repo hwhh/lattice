@@ -341,25 +341,27 @@ async def _keep_replying(
     state: Path, worker: Worker, served: list[Served], until_idle: bool, idle: asyncio.Event,
 ) -> int | None:
     """Answer the owner's messages one at a time beside the stages. Ends with a STOP_EXIT: at a usage limit under `until_idle`, or
-    once the stages are `idle` and no message is owed; with None when a reply ran or a pause came after they were: they look again."""
+    once the stages are `idle` and no message is owed; with None when a reply ran meanwhile or a pause came: the stages look again."""
     sessions = {repo.pm.project: repo.replies for repo in served if repo.pm is not None and repo.replies is not None}
+    ran = False
     while True:
         try:
             word, line = await reply.reply_next(state, worker, served[0].queue, sessions)
         except QueueBusy:
-            word, line = "retry", None
+            await asyncio.sleep(WAIT_SECONDS["retry"])
+            continue
         if line is not None:
             print(line, flush=True)
-        if (idle.is_set() and word == "idle") or (until_idle and word == "usage"):
+        if until_idle and word == "usage":
             return STOP_EXIT[word]
         if word not in STOP_EXIT:
+            ran = True
             await asyncio.sleep(WAIT_SECONDS.get(word, 0))
-        elif not idle.is_set():
-            with suppress(TimeoutError):
-                await asyncio.wait_for(idle.wait(), WAIT_SECONDS[word])
             continue
         if idle.is_set():
-            return None
+            return None if ran or word == "paused" else STOP_EXIT[word]
+        with suppress(TimeoutError):
+            await asyncio.wait_for(idle.wait(), WAIT_SECONDS[word])
 
 
 async def _finish[T](wanted: asyncio.Task[T], *others: asyncio.Task) -> T:

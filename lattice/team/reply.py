@@ -1,7 +1,8 @@
 """The reply to an owner's message: one short read-only session per message, whose only effect is one comment linked to it."""
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -90,20 +91,20 @@ def reply_prompt(
 def _reply(raw: bytes) -> str:
     try:
         found = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         found = None
     reply = found["reply"] if isinstance(found, dict) and set(found) == {"reply"} else None
-    if not isinstance(reply, str) or not 0 < len(reply.strip()) <= REPLY_CHARS:
-        raise InvalidOracleOutput(f"not one reply of 1 to {REPLY_CHARS} characters")
+    if not isinstance(reply, str) or not 0 < len(reply.strip()) <= REPLY_CHARS or "\0" in reply:  # SQLite's length() ends at a NUL
+        raise InvalidOracleOutput(f"not one reply of 1 to {REPLY_CHARS} characters, none of them NUL")
     return reply
 
 
-async def _give_back(queue: "LocalQueue", message: Mapping[str, Any]) -> bool:
-    try:
-        await asyncio.to_thread(queue.count_reply_try, message["id"], -1)
-    except QueueBusy:
-        return False
-    return True
+async def _landed(write: Callable[[], object]) -> None:
+    """Repeat a write a busy database refused until it lands; each call waits out the database's own busy timeout."""
+    while True:
+        with suppress(QueueBusy):
+            await asyncio.to_thread(write)
+            return
 
 
 async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: "LocalQueue", message: Mapping[str, Any]) -> None:
@@ -115,15 +116,19 @@ async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: 
         ref = message["identifier"]
         return reply_prompt(head, queue.trace(ref), queue.answers(ref), queue.comments(ref), message)
 
+    def give_back() -> None:
+        queue.count_reply_try(message["id"], -1)
+
     try:
         _, _, artifact = await session.run(attempt, prompt, issue=message["issueId"])
-        await asyncio.to_thread(queue.reply, message["id"], _reply(artifact.output), author_role="pm")
+        text = _reply(artifact.output)
+        await _landed(lambda: queue.reply(message["id"], text, author_role="pm"))
     except (Held, OracleUsageLimit):
-        while not await _give_back(queue, message):  # each call waits out the database's own busy timeout
-            pass
+        await _landed(give_back)
         raise
     except asyncio.CancelledError:
-        await _give_back(queue, message)  # once: the worker is stopping
+        with suppress(QueueBusy):  # once: the worker is stopping
+            await asyncio.to_thread(give_back)
         raise
     finally:
         await session.cleanup(state, attempt.request_id)
