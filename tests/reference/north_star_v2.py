@@ -580,25 +580,35 @@ def prove_old_comments_stay_silent(scratch: Path) -> None:
 
 
 def prove_fatal_reply_beside_a_build(scratch: Path) -> None:
-    """A reply whose session cannot be proven gone stops the worker, but only once the build in flight has settled."""
+    """A reply whose session cannot be proven gone stops the worker: the free slot claims nothing more, and the build in flight settles first."""
     world, root = build_case(scratch, "reply-fatal", [])
     (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
     reply_script(world, {"match": "You scope one ticket", **scoped}, {"match": "git bundle create", "hold": True, **building({"output": blocked(1)})},
                  replying("lost", hold=True), {"match": "A session parked an issue", **deciding(OWNER_ONLY, 0.9)})
+    host = root.path / "host.json"
+    host.write_text(json.dumps({**json.loads(host.read_text()), "slots": 2}))
     worker = quick_worker(root)
     wait_for(launched(world, 1, "held", "-0").exists, "the build was never held")
     asyncio.run(post_messages(root, "LAT-1", "How is it going?"))
     wait_for(launched(world, 2, "held", "-0").exists, "the reply never started")
     (identity,) = (root.path / "state").glob("oracle-process-pm-reply-*.json")
+    session = json.loads(identity.read_text())["pid"]
     identity.write_text("{}")
     launched(world, 2, "release", "-0").touch()
-    sleep(3)
-    require(worker.poll() is None and root.claims()[-1][0] == "active", f"the failed reply stopped the build: {root.claims()}")
+    wait_for(lambda: subprocess.run(["ps", "-p", str(session)], capture_output=True).returncode, "the reply's session never ended")
+    require_exit(root.run("change", "--repo", "lattice", "second ask"), 0, "file a second ask")
+
+    def second_claims() -> list[tuple]:
+        return query(root, "SELECT c.state FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 2")
+
+    require(worker.poll() is None and root.claims()[1][0] == "active", f"the failed reply stopped the build: {root.claims()}")
     launched(world, 1, "release", "-0").touch()
+    wait_for(lambda: worker.poll() is not None or second_claims(), "the worker went on after the failed reply")
+    require(not second_claims(), "the free slot claimed an ask after the reply had failed")
     out, _ = worker.communicate(timeout=60)
     require(worker.returncode == 1 and "OracleCleanupError" in out, f"the failed reply ended the worker with {worker.returncode}: {out}")
     require(root.claims()[-1][:2] == ("released", "owner") and "run" not in root.journal(), f"the build did not settle: {root.claims()}")
-    print("PASS replies: a fatal reply failure lets the build in flight settle, then stops the worker with exit 1")
+    print("PASS replies: a fatal reply failure lets the build in flight settle while the free slot claims nothing, then stops the worker with exit 1")
 
 
 def prove_reply_about_an_answer(scratch: Path) -> None:
