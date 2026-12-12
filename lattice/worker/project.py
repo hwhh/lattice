@@ -190,9 +190,10 @@ def _load(path: Path) -> Project:
 
 
 def clone_name(origin: str) -> str:
-    """The folder under `clones/` that holds the controller's bare clone of an origin: a local folder's by its name and a hash of its path."""
+    """The folder under `clones/` that holds the controller's bare clone of an origin: a local folder's by the start of its
+    name, which the disk lets be as long as a whole clone name, and a hash of its path."""
     if origin.startswith("/"):
-        return f"local-{posixpath.basename(origin)}-{hashlib.sha256(origin.encode()).hexdigest()[:12]}"
+        return f"local-{posixpath.basename(origin)[:48]}-{hashlib.sha256(origin.encode()).hexdigest()[:12]}"
     return origin.replace("/", "@", 1)
 
 
@@ -208,8 +209,9 @@ def _without_named(project: Project, named: set[str]) -> Project:
 
 def load_projects(repos_dir: str | Path) -> list[Project]:
     """Every project file in the directory, each valid; one whose folders give it no member has a `fault`, which is not the others'. A
-    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk). A repeat names both files before
-    their directory: a message is cut at 300 characters, and the cut must leave the cause."""
+    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk). Folders are compared by path, not
+    by what the disk holds there: two paths of one folder do no harm, as a delivery only ever moves a branch forward, while a link made later
+    must not stop the worker. A repeat names both files before their directory: a message is cut at 300 characters, and the cut must leave the cause."""
     projects = [_load(path) for path in sorted(Path(repos_dir).glob("*.json"))]
     named = {member.origin.casefold() for project in projects if not project.discovered for member in project.members.values()}
     projects = [_without_named(project, named) for project in projects]

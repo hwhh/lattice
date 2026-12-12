@@ -209,15 +209,26 @@ def _clones_locked(folder: Path) -> Generator[None]:
         os.close(descriptor)
 
 
+def takes_files(place: Path) -> bool:
+    """Whether the disk still takes what git writes in `place`."""
+    try:
+        with tempfile.TemporaryFile(dir=place) as file:
+            file.write(bytes(1024 * 1024))
+    except OSError:
+        return False
+    return True
+
+
 @contextmanager
-def folder_failures(origin: str) -> Generator[None]:
-    """A failure of git while it reads a local folder is a FolderError naming it; GitHub's, or of the login, stays what it is."""
+def folder_failures(origin: str, writes: Path | None = None) -> Generator[None]:
+    """A failure of git while it reads a local folder is a FolderError naming it; GitHub's, or of the login, stays what it is, and so does
+    one where git could not be run or where `writes`, the controller's place it writes to, takes no files."""
     try:
         yield
     except GitLoginError:
         raise
     except RunDirError as error:
-        if not is_folder(origin):
+        if not is_folder(origin) or isinstance(error.__cause__, ProcessError) or (writes is not None and not takes_files(writes)):
             raise
         raise FolderError(f"{origin}: {str(error).splitlines()[0]}") from error
 
@@ -253,7 +264,7 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
     """The controller's own bare clone of the branches: clone it when absent, else fetch. `checked_out` also fetches the commit a
     folder has checked out, which no branch need hold, as `refs/lattice/HEAD`."""
     url, clone = _location(root, origin)
-    with _clones_locked(clone.parent), folder_failures(origin):
+    with _clones_locked(clone.parent), folder_failures(origin, clone.parent):
         if is_folder(origin):
             _adopt_old_clone(controller, clone, origin)
         if checked_out:
@@ -444,7 +455,7 @@ def _clone(root: Path, controller: Controller, origin: str, request_id: str) -> 
 
 def _checkout(controller: Controller, origin: str, where: Path, *what: str) -> None:
     """Check `what` out in a run's clone. A damaged object of a folder passes every fetch and shows only here."""
-    with folder_failures(origin):
+    with folder_failures(origin, where):
         _git(controller, where, "checkout", *what, git_dir=where / ".git")
 
 

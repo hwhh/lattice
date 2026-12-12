@@ -295,6 +295,31 @@ def prove_login_outage(scratch):
     print("PASS an App login that cannot be renewed while a folder is read strikes and pauses the worker, and is not said to be the folder's")
 
 
+def prove_full_disk(scratch):
+    """Where the controller's own place takes no files, a readable folder is not blamed: its ask is tried again, and answered once it does."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder = repository(world, "full")
+    folder = folder.rename(folder.with_name("f" * 240))  # the clone's name, which adds to it, must still fit the disk
+    cited = commit(world, folder, "full")
+    opened(root, "full", folder)
+    question, issue = ask(root, "full")
+    script(world, (question, cited, {}))
+    clones = root.path / "clones"
+    clones.mkdir(mode=0o700, exist_ok=True)
+    clones.chmod(0o500)
+    try:
+        result = root.run("worker", "--repo", "full", "--until-idle")
+    finally:
+        clones.chmod(0o700)
+    require(result.returncode == 3 and f"retry {issue} answer" in result.stdout and "takes no files" in result.stdout
+            and not any(word in result.stdout for word in ("park ", "closed ", "resumed")) and root.journal().get("pauseReason") == "infra-streak",
+            f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    result = root.run("worker", "--repo", "full", "--until-idle")
+    require("resumed\n" in result.stdout and f"done {issue} answer" in result.stdout, f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    print("PASS a place of the controller's that takes no files pauses the worker until it does, and parks no ask of a folder")
+
+
 def prove_rollback(scratch):
     """The operator page's way back to a build that names a clone by its folder's name alone, with two such folders, and forward again."""
     world = session_world(scratch)
@@ -334,6 +359,7 @@ def main():
         prove_lost_folders(scratch / "lost-folders")
         prove_gated_folder(scratch)
         prove_login_outage(scratch / "outage")
+        prove_full_disk(scratch / "full")
         prove_rollback(scratch / "rollback")
 
 
