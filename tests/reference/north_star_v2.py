@@ -433,7 +433,7 @@ def launched(world: World, entry: int, what: str = "prompt", stage: str = "") ->
 async def post_messages(root: Root, ref: str, *bodies: str) -> list[httpx.Response]:
     client, _ = _asgi_client(root.path, root.path / "db/lattice.sqlite")
     async with client:
-        return [await client.post(f"/api/issues/{ref}/comments", json={"body": body, "notifyPm": False}) for body in bodies]
+        return [await client.post(f"/api/issues/{ref}/comments", content=json.dumps({"body": body, "notifyPm": False})) for body in bodies]
 
 
 def replies(root: Root) -> list[tuple]:
@@ -558,10 +558,11 @@ def prove_old_comments_stay_silent(scratch: Path) -> None:
     reply_script(world, replying("The new one."))
     ended_with(quick_worker(root, "--until-idle"), 0, "an upgraded root")
     require(not launched(world, 0).exists() and replies(root) == [], "an old comment started a session")
-    asyncio.run(post_messages(root, ask, "a new message"))
+    (posted,) = asyncio.run(post_messages(root, ask, "a new message\ud800"))
+    require(posted.status_code == 201 and posted.json()["comment"]["body"] == "a new message\ufffd", f"a lone surrogate was {posted.status_code}")
     ended_with(quick_worker(root, "--until-idle"), 0, "a new message beside an old one")
     prompt = launched(world, 0).read_text()
-    require(replies(root) == [("a new message", "pm", "The new one.")], f"the replies are {replies(root)}")
+    require(replies(root) == [("a new message\ufffd", "pm", "The new one.")], f"the replies are {replies(root)}")
     require("x" * 980 in prompt and TOKEN[:8] not in prompt, "the old comment's token, or part of it, is in the prompt")
     print("PASS replies: a version-29 database's comments stay silent beside a new message, and an old token is in no prompt")
 

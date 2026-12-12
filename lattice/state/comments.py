@@ -12,7 +12,7 @@ from lattice.domain.scrub import scrub
 
 from .board import history_by_issue, parked_at
 from .errors import invalid_request
-from .events import ISSUES_TOPIC, emit, iso_timestamp
+from .events import ISSUES_TOPIC, emit, iso_timestamp, sqlite_text
 from .issues import update_issue_in_transaction
 from .rows import get_issue, load_graph
 from .workflow import Context, write
@@ -53,7 +53,7 @@ def insert_comment(
         raise invalid_request("Invalid authorRole")
     if kind not in COMMENT_KINDS:
         raise invalid_request("Invalid comment kind")
-    clean_body = scrub(body).strip() if isinstance(body, str) else ""
+    clean_body = scrub(sqlite_text(body)).strip() if isinstance(body, str) else ""
     if not 1 <= len(clean_body) <= MAX_COMMENT_CHARS:
         raise invalid_request(f"Expected comment body of 1 to {MAX_COMMENT_CHARS} characters")
     clean_author = (author.strip() if isinstance(author, str) else "")[:64] or author_role
@@ -114,7 +114,8 @@ def reply_to_message(ctx: Context, message_id: str, body: str, *, author_role: s
 
 
 def backlog_due_for_pm(db: sqlite3.Connection, now: datetime, *, project_key: str | None = None, limit: int = 8) -> list[dict]:
-    """Open backlog issues due for PM review, for a notified comment or their age. A parked one never is: its question is the owner's."""
+    """Open backlog issues due for PM review, for a notified comment or their age. A parked one is due only for a
+    notice that is not the owner's: a message on it is answered, and its question stays the owner's."""
     now_iso = iso_timestamp(now)
     stale_cutoff = iso_timestamp(now - timedelta(hours=12))
     _, rows = load_graph(db)
@@ -128,12 +129,13 @@ def backlog_due_for_pm(db: sqlite3.Connection, now: datetime, *, project_key: st
     due: list[dict] = []
     for issue_id in candidates:
         row = rows[issue_id]
-        if parked_at(row, next(iter(histories.get(issue_id, ())), None)):
-            continue
-        unreviewed = db.execute(
-            "SELECT COUNT(*) FROM issue_comments WHERE issue_id = ? AND notify_pm = 1 AND pm_reviewed_at IS NULL",
+        unreviewed, notices = db.execute(
+            """SELECT COUNT(*), COUNT(*) FILTER (WHERE author_role <> 'owner') FROM issue_comments
+               WHERE issue_id = ? AND notify_pm = 1 AND pm_reviewed_at IS NULL""",
             (issue_id,),
-        ).fetchone()[0]
+        ).fetchone()
+        if parked_at(row, next(iter(histories.get(issue_id, ())), None)) and not notices:
+            continue
         meta = db.execute(
             "SELECT title, description, priority, created_at, updated_at, review_after FROM issues WHERE id = ?",
             (issue_id,),
