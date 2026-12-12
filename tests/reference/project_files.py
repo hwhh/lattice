@@ -650,6 +650,17 @@ def prove_folder_refusals(root, post, profiles, good, member, bare, local):
         post({**good, "path": f"{link}/../{Path(good['path']).relative_to(root.path.parent)}"}, 422)
     finally:
         link.unlink()
+    # A path through a missing folder or a file names no folder, though the folder around it is a good one.
+    for inner in ("missing/..", ".git/config/../.."):
+        post({**good, "path": f"{good['path']}/{inner}"}, 422)
+    # The project's file name is taken by a link that leads nowhere: refused, and the link stands.
+    taken = root.path / "repos/my-notes.json"
+    taken.symlink_to(root.path / "nowhere.json")
+    try:
+        post(good, 409)
+        require(taken.is_symlink(), "the add replaced a link")
+    finally:
+        taken.unlink()
     shouted = root.path.with_name(root.path.name.upper())
     if shouted.exists() and shouted.samefile(root.path):  # a case-insensitive volume spells the root another way
         post({**good, "path": str(shouted)}, 400)

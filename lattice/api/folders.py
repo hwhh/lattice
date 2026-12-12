@@ -34,7 +34,10 @@ def folder_input(value: object) -> dict[str, str]:
     path = value["path"]
     if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path or len(path) > _MAX_PATH or not _encodable(path):
         raise invalid_request("Folder path must be an absolute path")
-    path = os.path.realpath(path)  # the folder itself: `..` after a link means the link's target's parent, and a link may lead into the root
+    try:
+        path = os.path.realpath(path, strict=True)  # the folder itself: `..` after a link means the link's target's parent, and a link may lead into the root
+    except OSError as error:  # strictly: `missing/..` names no folder, and must not add the one around it
+        raise DomainError(422, "invalid_folder", f"No folder at {path}: {error.strerror}") from None
     if not _encodable(path):
         raise invalid_request("Folder path must lead to a folder whose name is valid text")
     project = project_create({"name": value["name"], "key": value["key"]})
@@ -98,7 +101,7 @@ def add_folder(
     written = False
     try:
         with writer_transaction(ctx) as tx:  # held first, so adds take turns and a busy database fails before any file shows; committed last
-            if target.exists():
+            if os.path.lexists(target):  # a link that leads nowhere is someone's file too
                 raise conflict("profile_exists", f"A project file named {stem} already exists")
             project = insert_project(tx, {"name": fields["name"], "key": fields["key"]})
             _write(target, profile)
