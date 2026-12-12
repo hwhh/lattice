@@ -39,6 +39,10 @@ class NoConfiguredExecutor(OracleProtocolError):
     """The host has no enabled executor for the requested access and provider."""
 
 
+class ExecutorsCoolingDown(OracleProcessError):
+    """Every eligible executor waits out its process failures; no session was started."""
+
+
 @dataclass(frozen=True, slots=True)
 class AgentCall:
     """Provider-neutral agent invocation contract."""
@@ -166,7 +170,7 @@ class AgentService:
                 return
             available = self._healthy(remaining) if admit else remaining
             if not available and all(self._states()[name].consecutive_failures >= FAILURE_THRESHOLD for name in remaining):
-                raise OracleProcessError("All eligible executors are cooling down after process failures")
+                raise ExecutorsCoolingDown("All eligible executors are cooling down after process failures")
             selected = route(call.role, call.difficulty, request_id, self.runner.root, available,
                              writer=call.writer, preferred=call.preferred_provider, admit=admit,
                              fallback_policy=self.runner.ollama_routing if admit else None)

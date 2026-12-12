@@ -380,8 +380,8 @@ def prove_recovered_merge_overlap(scratch: Path) -> None:
 QUICK_WORKER = """
 from lattice.cli import main, worker
 from lattice.runner import service
-worker.WAIT_SECONDS.update(idle=0.2, usage=1, retry=0, paused=0.2)
-service.COOLDOWN_SECONDS = 0.5
+worker.WAIT_SECONDS.update(idle=0.2, usage=1, retry=0, paused=0.2, cooling=0.2)
+service.COOLDOWN_SECONDS = {cooldown}
 main.main()
 """
 # Before it: a startup sweep slow enough for a reply that does not wait for it to start first.
@@ -408,8 +408,8 @@ def reply_script(world: World, *entries: dict) -> None:
     Path(f"{world.claude}.json").write_text(json.dumps({"sessions": entries}))
 
 
-def quick_worker(root: Root, *flags: str, first: str = "") -> subprocess.Popen:
-    return subprocess.Popen([sys.executable, "-I", "-B", "-c", first + QUICK_WORKER, "--root", str(root.path), "worker", "--repo", "lattice", *flags],
+def quick_worker(root: Root, *flags: str, first: str = "", cooldown: float = 0.5) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-I", "-B", "-c", first + QUICK_WORKER.format(cooldown=cooldown), "--root", str(root.path), "worker", "--repo", "lattice", *flags],
                             cwd=root.world.scratch, env=root.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 
@@ -516,6 +516,30 @@ def prove_reply_tries(scratch: Path) -> None:
     print("PASS replies: a kill on the third try, and three malformed outputs, leave one system line each and no fourth launch")
 
 
+def prove_reply_cooldown(scratch: Path) -> None:
+    """Three dead sessions spend one message's tries; the runner's cooldown after them spends none of the next message's."""
+    world, root, ask = quiet_root(scratch, "reply-cooldown")
+    dead = [replying("", die=True)] * 3
+    reply_script(world, *dead, replying("After the wait."))
+    asyncio.run(post_messages(root, ask, "first", "second"))
+    worker = quick_worker(root, cooldown=3)
+    wait_for(lambda: len(replies(root)) == 2, "the second message was not answered")
+    require_exit(root.run("pause"), 0, "pause")
+    ended_with(worker, 3, "a cooldown")
+    require(replies(root) == [("first", "system", GAVE_UP), ("second", "pm", "After the wait.")] and tries(root)[1] == ("second", 1),
+            f"after the cooldown the replies are {replies(root)}, the tries {tries(root)}")
+    require_exit(root.run("resume"), 0, "resume")
+
+    reply_script(world, *dead, replying("By the next worker."))
+    asyncio.run(post_messages(root, ask, "third", "fourth"))
+    ended_with(quick_worker(root, "--until-idle", cooldown=60), 4, "a cooldown under --until-idle")
+    require(replies(root)[2:] == [("third", "system", GAVE_UP)] and tries(root)[3] == ("fourth", 0), f"the replies are {replies(root)}, the tries {tries(root)}")
+    ended_with(quick_worker(root, "--until-idle"), 0, "the next worker")
+    require(replies(root)[3:] == [("fourth", "pm", "By the next worker.")], f"the next worker left {replies(root)}")
+    root.require_clean("reply-cooldown")
+    print("PASS replies: the runner's cooldown spends no try: a worker waits it out, and --until-idle exits 4 with the reply owed")
+
+
 def prove_reply_holds(scratch: Path) -> None:
     """A usage limit and a pause spend no try and leave the reply owed."""
     world, root, ask = quiet_root(scratch, "reply-holds")
@@ -582,18 +606,22 @@ def prove_old_comments_stay_silent(scratch: Path) -> None:
 
 
 def prove_ask_during_the_last_reply(scratch: Path) -> None:
-    """An ask filed while --until-idle waits for the last reply, or for the PM after one, is worked before the worker exits 0."""
+    """Under --until-idle an ask filed during a late reply is worked beside the next one, and one filed beside the PM after the last reply
+    is worked before the worker exits 0."""
     world, root, ask = quiet_root(scratch, "reply-last")
     closing = {"match": "You scope one ticket", **scope(), "output": {**SCOPE, "done_when": [], "close": "No repo holds it."}}
-    reply_script(world, replying("Nothing runs.", hold=True), closing)
-    asyncio.run(post_messages(root, ask, "Anything running?"))
+    reply_script(world, replying("Nothing runs.", hold=True), replying("Still nothing.", hold=True), closing)
+    asyncio.run(post_messages(root, ask, "Anything running?", "Sure?"))
     worker = quick_worker(root, "--until-idle")
     wait_for(launched(world, 0, "held", "-0").exists, "the reply never started")
     wait_for(lambda: query(root, "SELECT state FROM dispatcher_status ORDER BY seen_at DESC LIMIT 1") == [("idle",)], "the stages never went idle")
     require_exit(root.run("change", "--repo", "lattice", "second ask"), 0, "file a second ask")
     launched(world, 0, "release", "-0").touch()
-    ended_with(worker, 0, "an ask during the last reply")
-    require(len(replies(root)) == 1 and [claim[2] for claim in root.claims()] == ["closed"], f"replies {replies(root)}, claims {root.claims()}")
+    wait_for(launched(world, 1, "held", "-0").exists, "the second reply never started")
+    wait_for(lambda: [claim[2] for claim in root.claims()] == ["closed"], "the ask waited for every owed reply")
+    launched(world, 1, "release", "-0").touch()
+    ended_with(worker, 0, "an ask during the last replies")
+    require(len(replies(root)) == 2 and [claim[2] for claim in root.claims()] == ["closed"], f"replies {replies(root)}, claims {root.claims()}")
 
     local_queue(root).file("LAT", stage="plan", title="audit other", description="Due at once.", status="backlog")
     reply_script(world, replying("Still nothing.", hold=True), closing,
@@ -602,7 +630,7 @@ def prove_ask_during_the_last_reply(scratch: Path) -> None:
     worker = quick_worker(root, "--until-idle")
     wait_for(lambda: launched(world, 0, "held", "-0").exists() and launched(world, 2, "held", "-0").exists(), "the reply and the PM never ran together")
     launched(world, 0, "release", "-0").touch()
-    wait_for(lambda: len(replies(root)) == 2, "the reply was not written")
+    wait_for(lambda: len(replies(root)) == 3, "the reply was not written")
     require_exit(root.run("change", "--repo", "lattice", "third ask"), 0, "file a third ask")
     launched(world, 2, "release", "-0").touch()
     ended_with(worker, 0, "an ask after the last reply, beside the PM")
@@ -1767,7 +1795,7 @@ def _installed(scratch: Path) -> None:
     prove_pillar1_merge_and_ci(scratch)
     asyncio.run(_run_pillar2(scratch))
     prove_worker_merge_groom_and_wake(scratch)
-    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
+    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_cooldown, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
                   prove_reply_about_an_answer):
         prove(scratch)
     prove_pillar3_scope_and_timeline(scratch)
