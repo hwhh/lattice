@@ -110,7 +110,17 @@ def unreadable(world):
     (broken / ".git/HEAD").write_text("junk\n")
     commit(world, damaged, "damaged")
     (damaged / ".git/refs/heads/main").write_text("junk\n")  # a fetch takes this one for a repository with no commit
-    return (("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"))
+    lazy = repository(world, "lazy")  # its config names a command as the remote its missing commit would come from
+    commit(world, lazy, "lazy")
+    script = world.scratch / "lazy/fetch.sh"
+    script.write_text(f"#!/bin/sh\ntouch '{world.scratch / 'lazy/ran'}'\n")
+    script.chmod(0o755)
+    for name, value in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"),
+                        ("remote.origin.url", f"ext::{script}"), ("protocol.ext.allow", "always")):
+        git(world.home, lazy, "config", name, value)
+    (lazy / ".git/refs/heads/gone").write_text(f"{'1' * 40}\n")
+    return (("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"),
+            ("lazy", lazy, "bad object"))
 
 
 def interrupted_paths_project(world, root):
@@ -195,6 +205,7 @@ def prove_lost_folders(scratch):
     require_parked(root, interrupted, "paths.0: no work tree", str(lost))
     require("project lost: paths.0" in err, f"the lost folder was not said at the start: {err!r}")
     require(git(world.home, old, "config", "--get", "remote.origin.url") == str(foreign), "another folder's old clone was taken")
+    require(not (world.scratch / "lazy/ran").exists(), "reading a folder ran the command its config names")
     root.require_clean("lost folders")
 
     prove_after_loss(world, root, *shapes[0][:2])
@@ -292,6 +303,33 @@ def prove_gated_folder(scratch):
     print("PASS a gated folder's change built in an old-named clone is verified and merged; with the folder gone the worker starts, says so and parks the merge")
 
 
+def prove_login_outage(scratch):
+    """GitHub's App endpoint going down is the worker's trouble even while it reads a folder: it strikes and pauses, and no ask is parked
+    for it. At the start check of a folder delivered to, it is named as the login, not as that folder's."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder = repository(world, "outage")
+    commit(world, folder, "outage")
+    opened(root, "outage", folder)
+    ask(root, "outage")
+    app = root.enable_app(expires_in=(600,), fail_after=1)
+    try:
+        result = root.run("worker", "--repo", "outage", "--until-idle")
+        require(result.returncode == 3 and "HTTP 502" in result.stdout and "probe failed" in result.stdout and "park " not in result.stdout
+                and root.journal().get("pauseReason") == "infra-streak", f"{result.returncode} {result.stdout!r} {result.stderr!r} {root.journal()}")
+        world, gated = local_case(world.scratch, "gated-outage")
+        down = gated.enable_app(expires_in=(600,), fail_after=1)
+        try:
+            result = gated.worker()
+        finally:
+            down.close()
+        require(result.returncode == 2 and "githubApp" in result.stderr and "HTTP 502" in result.stderr and "no branch" not in result.stderr,
+                f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    finally:
+        app.close()
+    print("PASS an App login that cannot be renewed while a folder is read strikes and pauses the worker, and is not said to be the folder's")
+
+
 def prove_rollback(scratch):
     """The operator page's way back to a build that names a clone by its folder's name alone, with two such folders, and forward again."""
     world = session_world(scratch)
@@ -331,6 +369,7 @@ def main():
         prove_lost_folders(scratch / "lost-folders")
         prove_opened_folders(scratch / "opened")
         prove_gated_folder(scratch)
+        prove_login_outage(scratch / "outage")
         prove_rollback(scratch / "rollback")
 
 

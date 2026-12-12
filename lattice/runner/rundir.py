@@ -45,6 +45,10 @@ class RunDirError(RuntimeError):
     """Controller git failed, or an input was not one the run directory accepts."""
 
 
+class GitLoginError(RunDirError):
+    """Controller git has no login to run with: the worker's trouble, whatever it was about to read."""
+
+
 class FolderError(RunDirError):
     """Git could not read a local folder. It is that folder's trouble alone, so its ask parks and the worker is not struck."""
 
@@ -166,7 +170,9 @@ def _git(
     try:
         result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env=controller_env(controller),
                              deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
-    except (ProcessError, AppTokenError) as error:
+    except AppTokenError as error:
+        raise GitLoginError(f"git {verb} could not run: {error}") from error
+    except ProcessError as error:
         raise RunDirError(f"git {verb} could not run: {error}") from error
     if result.timed_out or result.status != 0:
         raise RunDirError(f"git {verb} failed: {cut(result.stderr.strip(), 300)}")
@@ -205,9 +211,11 @@ def _clones_locked(folder: Path) -> Generator[None]:
 
 @contextmanager
 def _folder_failures(origin: str) -> Generator[None]:
-    """A failure of git while it reads a local folder is a FolderError naming it; GitHub's stays what it is."""
+    """A failure of git while it reads a local folder is a FolderError naming it; GitHub's, or of the login, stays what it is."""
     try:
         yield
+    except GitLoginError:
+        raise
     except RunDirError as error:
         if not is_folder(origin):
             raise

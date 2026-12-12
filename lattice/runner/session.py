@@ -93,6 +93,7 @@ def controller_env(controller: Controller) -> dict[str, str]:
         "HOME": str(controller.home),
         "PATH": "/usr/bin:/bin",
         "GIT_TERMINAL_PROMPT": "0",
+        "GIT_NO_LAZY_FETCH": "1",  # a local folder's own config could name a command as the remote its missing objects come from
         "GH_PROMPT_DISABLED": "1",
         "GH_CONFIG_DIR": str(gh_config),
         **git_config_env(controller.gh_bin),
