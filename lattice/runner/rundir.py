@@ -19,7 +19,7 @@ from lattice.domain.scrub import cut
 from lattice.worker.agent_user import AgentUser
 from lattice.worker.journal import REQUEST_ID, request_slot
 from lattice.worker.oracle_process import OracleCleanupError, cleanup_oracle_process
-from lattice.worker.processes import ProcessError, run_bounded
+from lattice.worker.processes import ProcessError, ProcessSpawnError, run_bounded
 from lattice.worker.profile import NAME
 from lattice.worker.project import clone_name
 
@@ -45,8 +45,12 @@ class RunDirError(RuntimeError):
     """Controller git failed, or an input was not one the run directory accepts."""
 
 
-class GitLoginError(RunDirError):
-    """Controller git has no login to run with: the worker's trouble, whatever it was about to read."""
+class ControllerGitError(RunDirError):
+    """Controller git could not start, or its disk is full: the worker's trouble, whatever it was about to read."""
+
+
+class GitLoginError(ControllerGitError):
+    """Controller git has no login to run with."""
 
 
 class FolderError(RunDirError):
@@ -172,9 +176,14 @@ def _git(
                              deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
     except AppTokenError as error:
         raise GitLoginError(f"git {verb} could not run: {error}") from error
+    except ProcessSpawnError as error:
+        raise ControllerGitError(f"git {verb} could not run: {error}") from error
     except ProcessError as error:
         raise RunDirError(f"git {verb} could not run: {error}") from error
     if result.timed_out or result.status != 0:
+        full = os.strerror(errno.ENOSPC)  # git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
+        if full in result.stderr:
+            raise ControllerGitError(f"git {verb} failed: {full}")
         raise RunDirError(f"git {verb} failed: {cut(result.stderr.strip(), 300)}")
     return result.stdout.strip() if strip else result.stdout
 
@@ -221,14 +230,14 @@ def takes_files(place: Path) -> bool:
 
 @contextmanager
 def folder_failures(origin: str, writes: Path | None = None) -> Generator[None]:
-    """A failure of git while it reads a local folder is a FolderError naming it; GitHub's, or of the login, stays what it is, and so does
-    one where git could not be run or where `writes`, the controller's place it writes to, takes no files."""
+    """A failure of git while it reads a local folder is a FolderError naming it; GitHub's stays what it is, and so does
+    the controller's own, as where `writes`, the place git writes to, takes no files."""
     try:
         yield
-    except GitLoginError:
+    except ControllerGitError:
         raise
     except RunDirError as error:
-        if not is_folder(origin) or isinstance(error.__cause__, ProcessError) or (writes is not None and not takes_files(writes)):
+        if not is_folder(origin) or (writes is not None and not takes_files(writes)):
             raise
         raise FolderError(f"{origin}: {str(error).splitlines()[0]}") from error
 

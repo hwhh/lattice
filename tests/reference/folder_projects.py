@@ -130,7 +130,12 @@ def unreadable(world):
                         ("remote.origin.url", f"ext::{script}"), ("protocol.ext.allow", "always")):
         git(world.home, lazy, "config", name, value)
     (lazy / ".git/refs/heads/gone").write_text(f"{'1' * 40}\n")
-    return (("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"),
+    partial = repository(world, "partial")  # as a large clone that left its files behind: git names each at the checkout, past what is read of its output
+    listing = "".join(f"100644 blob {number:040x}\t{number:0200}\n" for number in range(1, 9001))
+    subprocess.run(["git", "update-index", "--index-info"], cwd=partial, input=listing, text=True, check=True)
+    tree = git(world.home, partial, "write-tree", "--missing-ok")
+    git(world.home, partial, "update-ref", "refs/heads/main", git(world.home, partial, "commit-tree", "-m", "partial", tree))
+    return (("partial", partial, "git checkout could not run"), ("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"),
             ("lazy", lazy, "bad object"), ("hollow", hollow, "git checkout failed"), ("aged", aged, "error: object file"))
 
 
@@ -318,10 +323,23 @@ def prove_full_disk(scratch):
     result = root.run("worker", "--repo", "full", "--until-idle")
     require("resumed\n" in result.stdout and f"done {issue} answer" in result.stdout, f"{result.returncode} {result.stdout!r} {result.stderr!r}")
     question, issue = ask(root, "full")  # read through the clone there is now
+    cited = commit(world, folder, "more")
+    script(world, (question, cited, {}))
+    config = root.state / "controller-home/.gitconfig"
+    as_it_was = config.read_text()
+    hook = world.scratch / "full.sh"  # git finds the disk full part way, and by the time it has failed there is space again
+    hook.write_text("#!/bin/sh\necho 'error: cannot write' >&2\necho 'fatal: write error: No space left on device' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    config.write_text(f'{as_it_was}[uploadpack]\n\tpackObjectsHook = {hook}\n')
+    result = root.run("worker", "--repo", "full", "--until-idle")
+    require(f"retry {issue} answer" in result.stdout and "park " not in result.stdout, f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    require("failed: No space left on device" in json.dumps(query(root, "SELECT result FROM claims")), "the ask that closed does not say why")
+    config.write_text(as_it_was)
+    question, issue = ask(root, "full")
     script(world, (question, cited, {}))
     result = root.run("worker", "--repo", "full", "--until-idle")
     require(result.stdout == f"done {issue} answer\nidle\n", f"{result.returncode} {result.stdout!r} {result.stderr!r}")
-    print("PASS a place of the controller's that takes no files pauses the worker until it does, and parks no ask of a folder")
+    print("PASS a place of the controller's that takes no files pauses the worker until it does, and parks no ask of a folder; nor does one that filled up while git wrote, which the ask is told")
 
 
 def prove_rollback(scratch):
