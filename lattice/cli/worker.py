@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from datetime import UTC, datetime
 from functools import partial
 import json
@@ -41,6 +41,7 @@ from lattice.stages.plan import PlanStage, plan_schema
 from lattice.stages.readonly import ReadOnlySession, Target, member_targets, solo
 from lattice.stages.scope import ScopeStage
 from lattice.stages.verify import VerifyStage, published_receipt
+from lattice.team import reply
 from lattice.team.audit import audit_schema
 from lattice.team.autopilot import Autopilot
 from lattice.team.milestone_audit import MilestoneAudit
@@ -160,6 +161,14 @@ def _targets(project: Project, *, goal: bool = False) -> tuple[tuple[Target, ...
     if (profile := project.served) is not None:
         return solo(profile, goal=goal), ()
     return member_targets(project, goal=goal)
+
+
+def _replies(root: Path, host: HostConfig, project: Project, controller: Controller) -> ReadOnlySession:
+    targets, read_only = _targets(project)
+    # Its own provider health: a usage limit or a failure a reply meets holds replies, never a stage.
+    runner = session_runner(root, host, project.profiles, controller)
+    return ReadOnlySession(root=root, controller=controller, runner=runner, targets=targets, read_only=read_only, role="oracle",
+                           difficulty="low", tools=SCOPE_TOOLS, schema=reply.SCHEMA, deadline_ms=reply.DEADLINE_MS)
 
 
 def _stages(
@@ -325,6 +334,37 @@ class Served(NamedTuple):
     stages: list[Stage]
     pm: ProjectManager | None = None
     audit: MilestoneAudit | None = None
+    replies: ReadOnlySession | None = None
+
+
+async def _keep_replying(
+    state: Path, worker: Worker, served: list[Served], until_idle: bool, swept: asyncio.Event, idle: asyncio.Event,
+) -> int:
+    """Answer the owner's messages one at a time beside the stages, from the startup sweep on (it removes every leftover reply
+    run). Ends with a STOP_EXIT: at a usage limit under `until_idle`, or once the stages are `idle` and no message can be answered."""
+    sessions = {repo.pm.project: repo.replies for repo in served if repo.pm is not None and repo.replies is not None}
+    await swept.wait()
+    while True:
+        word, line = await reply.reply_next(state, worker, served[0].queue, sessions)
+        if line is not None:
+            print(line, flush=True)
+        if word in STOP_EXIT and (idle.is_set() or (until_idle and word == "usage")):
+            return STOP_EXIT[word]
+        if word not in STOP_EXIT:
+            await asyncio.sleep(WAIT_SECONDS.get(word, 0))
+            continue
+        with suppress(TimeoutError):
+            await asyncio.wait_for(idle.wait(), WAIT_SECONDS[word])
+
+
+async def _finish(wanted: asyncio.Task[int], *others: asyncio.Task) -> int:
+    """The result of `wanted`; a failure of one of the others first is the loop's failure."""
+    pending = {wanted, *others}
+    while not wanted.done():
+        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    return wanted.result()
 
 
 async def _loop(
@@ -335,15 +375,18 @@ async def _loop(
     last, lock = ["running"], asyncio.Lock()
     await _report(queue, last, lock, uptime)
     keeper = asyncio.create_task(_keep_reporting(queue, last, lock, uptime))
-    ticks = asyncio.create_task(_ticks(root, state, controller, worker, stranded, lanes, served, until_idle, probe, push_url, last, lock, uptime))
+    swept, idle = asyncio.Event(), asyncio.Event()
+    ticks = asyncio.create_task(_ticks(root, state, controller, worker, stranded, lanes, served, until_idle, probe, push_url, last, lock, uptime, swept))
+    replies = asyncio.create_task(_keep_replying(state, worker, served, until_idle, swept, idle))
     try:
-        await asyncio.wait((ticks, keeper), return_when=asyncio.FIRST_COMPLETED)
-        if keeper.done():
-            keeper.result()  # the keeper only ends by failing: surface that as a failure of the loop
-        return ticks.result()
+        if code := await _finish(ticks, keeper, replies):
+            return code
+        idle.set()
+        return await _finish(replies, keeper)
     finally:
-        keeper.cancel()
-        ticks.cancel()
+        for task in (keeper, ticks, replies):
+            task.cancel()
+        await asyncio.wait((replies,))  # it gives its try back and removes its run
 
 
 async def _cleared(queue: LocalQueue, merge: MemberRouter, issue: dict, runs: list[dict]) -> Park | bool:
@@ -660,7 +703,7 @@ async def _advance(
 async def _ticks(
     root: Path, state: Path, controller: Controller, worker: Worker, stranded: Sequence[tuple[int, Path]], lanes: Sequence[tuple[int, Path]],
     served: list[Served], until_idle: bool, probe: Callable[[str], Awaitable[None]], push_url: str | None, last: list[str],
-    lock: asyncio.Lock, uptime: Uptime,
+    lock: asyncio.Lock, uptime: Uptime, swept: asyncio.Event,
 ) -> int:
     """The one loop over every slot: a step task per slot, each finished tick handled here and its slot stepped again
     after the wait the tick asks for. A stop clears `worker.admitting` and the loop drains: the steps in flight finish
@@ -669,7 +712,8 @@ async def _ticks(
     tick that did work."""
     outbox = Outbox(state, push_url) if push_url is not None else None
     starts = await _recover_stranded(root, [(SLOT, state), *stranded], worker, served, outbox)
-    await sweep_pm(root, controller.runs, controller.agent, state)  # no PM session runs yet: a PM directory now is a crashed PM's
+    await sweep_pm(root, controller.runs, controller.agent, state)  # no PM or reply session runs yet: a PM directory now is a crashed one's
+    swept.set()
     slots = _Slots({SLOT: state, **dict(lanes)}, worker, until_idle, starts, last)
     try:
         while True:
@@ -747,6 +791,7 @@ def run_worker(
         Served(
             project.name, queue_for(project), _stages(root, host, project, controller, health),
             _pm(root, host, project, controller, health), _milestone_audit(root, host, project, controller, health),
+            _replies(root, host, project, controller),
         )
         for project in projects
     ]

@@ -215,7 +215,7 @@ def _record(event: str, project: str, **fields: Any) -> dict[str, Any]:
             "usage": None, "raw": None, "proposals": None, **fields}
 
 
-def _hold(worker: Worker) -> str | None:
+def hold(worker: Worker) -> str | None:
     """Why no session may start now: a pause on file (see `pause_on_file`), or the worker no longer admitting (a slot's step,
     a peer's or the finishing one's, met a usage limit or failed). Read right before the session starts."""
     if (paused := pause_on_file(worker.journal)) is not None:
@@ -314,7 +314,7 @@ class ProjectManager:
             return run["identifier"]
         children = await self._children(queue, run["identifier"])
         known = summary(parent, await self._goal(queue, parent), children)
-        if (held := _hold(worker)) is not None:
+        if (held := hold(worker)) is not None:
             record.update(outcome="skipped", reason=held)
             return run["identifier"]
         cited = {parent["identifier"], *(child["identifier"] for child in children)}
@@ -390,7 +390,7 @@ class ProjectManager:
 
     async def groom_tick(self, state: Path, worker: Worker, queue: "LocalQueue") -> tuple[str | None, int]:
         """Sweep open backlog items with unreviewed notifications or due `review_after` timestamps; return `(line, promoted_count)`."""
-        if _hold(worker) is not None:
+        if hold(worker) is not None:
             return None, 0
         due = await asyncio.to_thread(queue.claim_backlog_due, self.project)
         if not due:

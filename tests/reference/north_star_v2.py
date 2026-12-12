@@ -30,9 +30,9 @@ from support.plan_world import chunk, plan, review
 from support.project_http import install_wheel
 from support.worker_world import GITHUB, Root, World, amend_member, git, require_exit
 from worker_answer import REAL
-from worker_build import case as build_case
+from worker_build import blocked, case as build_case
 from worker_merge import case as merge_case, gh as read_gh
-from worker_plan import planning, scope, scripted
+from worker_plan import building, deciding, local_queue, planning, scope, scripted
 from worker_verify import FLOORED, HONEST, OPUS, built, case as verify_case
 from worker_scope import SCOPE, SCOPE_MODEL, query
 
@@ -54,6 +54,7 @@ from lattice.runner.service import FAILURE_THRESHOLD, AgentCall, AgentService, N
 from lattice.runner.session import Controller, Host
 from lattice.team.decide import LATE, Decider
 from lattice.state.comments import notify_backlog_overlap
+from lattice.stages.consult import OWNER_ONLY
 from lattice.state.database import open_db
 from lattice.state.executors import write_quota_cache
 from lattice.state.queue import DispatchConfig, QueueScope
@@ -68,6 +69,7 @@ from lattice.cli.host import load_repo
 from lattice.worker.routing import Route
 from lattice.worker.scope import SCOPE_TOOLS
 from lattice.worker.skills import require_pinned_skills
+from lattice.team.reply import GAVE_UP
 
 
 def _make_runner(
@@ -372,6 +374,196 @@ def prove_recovered_merge_overlap(scratch: Path) -> None:
     require(rec_review_after is not None and [(r["event"], r["project"]) for r in pm_log] == [("groom", "LAT")] and pm_log[0]["outcome"] != "failed",
             f"the always-on PM did not groom the notified item: review_after={rec_review_after}, pm.jsonl={pm_log}")
     print("PASS Pillar 2 Worker E2E: MergeStage + recovered merge overlap notifications, optimistic concurrency, and --until-idle wake verified")
+
+
+# The installed worker with its waits shortened: what it does after each wait is the code under proof.
+QUICK_WORKER = """
+from lattice.cli import main, worker
+from lattice.runner import service
+worker.WAIT_SECONDS.update(idle=0.2, usage=1, retry=0, paused=0.2)
+service.COOLDOWN_SECONDS = 0.5
+main.main()
+"""
+# Before it: a startup sweep slow enough for a reply that does not wait for it to start first.
+SLOW_SWEEP = """
+import asyncio
+from lattice.cli import worker
+sweep_pm = worker.sweep_pm
+async def slow(*args):
+    await asyncio.sleep(2)
+    await sweep_pm(*args)
+worker.sweep_pm = slow
+"""
+TOKEN = "gh" + "p_" + "A1b2" * 9
+
+
+def replying(text: str, **entry) -> dict:
+    return {"match": "You answer one message from the owner", "model": "claude-sonnet-5-5", "tools": list(SCOPE_TOOLS),
+            "output": {"reply": text}, **entry}
+
+
+def reply_script(world: World, *entries: dict) -> None:
+    for path in world.claude.parent.glob(f"{world.claude.name}.*-*"):
+        path.unlink()
+    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": entries}))
+
+
+def quick_worker(root: Root, *flags: str, first: str = "") -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-I", "-B", "-c", first + QUICK_WORKER, "--root", str(root.path), "worker", "--repo", "lattice", *flags],
+                            cwd=root.world.scratch, env=root.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def ended_with(worker: subprocess.Popen, code: int, case: str) -> str:
+    out, _ = worker.communicate(timeout=90)
+    require(worker.returncode == code and "Traceback" not in out, f"{case}: exit {worker.returncode}, not {code}: {out}")
+    return out
+
+
+def wait_for(ready, why: str) -> None:
+    deadline = monotonic() + 60
+    while not ready():
+        require(monotonic() < deadline, why)
+        sleep(0.05)
+
+
+def launched(world: World, entry: int, what: str = "prompt", stage: str = "") -> Path:
+    return Path(f"{world.claude}.{what}-{entry}{stage}")
+
+
+async def post_messages(root: Root, ref: str, *bodies: str) -> list[httpx.Response]:
+    client, _ = _asgi_client(root.path, root.path / "db/lattice.sqlite")
+    async with client:
+        return [await client.post(f"/api/issues/{ref}/comments", json={"body": body, "notifyPm": False}) for body in bodies]
+
+
+def replies(root: Root) -> list[tuple]:
+    """Every reply as (the message it answers, its author role, its body), in the order written."""
+    return query(root, "SELECT m.body, r.author_role, r.body FROM issue_comments r JOIN issue_comments m ON m.id = r.reply_to ORDER BY r.rowid")
+
+
+def tries(root: Root) -> list[tuple]:
+    return query(root, "SELECT body, reply_tries FROM issue_comments WHERE reply_tries IS NOT NULL ORDER BY rowid")
+
+
+def quiet_root(scratch: Path, name: str) -> tuple[World, Root, str]:
+    """A root whose one ask waits in backlog, so no stage runs."""
+    world, root = build_case(scratch, name, [], filed=False)
+    return world, root, local_queue(root).file("LAT", stage="plan", title="Quiet ask", description="Nothing to run.", status="backlog")
+
+
+def prove_replies_beside_a_build(scratch: Path) -> None:
+    """Two messages during a held build, the worker killed while it answers the second: one reply each, in order, and while a
+    reply is held open the build parks, and a new build claim starts and settles."""
+    world, root = build_case(scratch, "reply-build", [])
+    (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
+    build = {"match": "git bundle create", **building({"output": blocked(1)})}
+    reply_script(
+        world, {"match": "You scope one ticket", **scoped}, {**build, "hold": True}, replying("It is being built."), replying("lost", hold=True),
+        build, {"match": "A session parked an issue", **deciding(OWNER_ONLY, 0.9)},
+        replying(f"Still building {TOKEN}.", hold=True, observe=f"ls {root.runs} > {launched(world, 6, 'runs')}"), build,
+    )
+    worker = quick_worker(root, "--until-idle")
+    wait_for(launched(world, 1, "held", "-0").exists, "the build was never held")
+    first, second, blank = asyncio.run(post_messages(root, "LAT-1", f"How is it going? {TOKEN}", "And now?", " \n "))
+    require(blank.status_code == 400 and len(tries(root)) == 2, f"a blank message was {blank.status_code}, owed {tries(root)}")
+    comment = first.json()["comment"]
+    require(second.status_code == 201 and comment["replyOwed"] and comment["body"] == "How is it going? [hidden]", f"the message came back as {comment}")
+    wait_for(launched(world, 3, "held", "-0").exists, "the second reply never started beside the held build")
+    worker.kill()
+    worker.communicate()
+    require(len(replies(root)) == 1, f"before the restart the replies are {replies(root)}")
+
+    worker = quick_worker(root, first=SLOW_SWEEP)
+    wait_for(launched(world, 6, "held", "-0").exists, "the killed reply was not started again")
+    wait_for(lambda: root.claims()[-1][:2] == ("released", "owner"), "the recovered build did not park")
+    require_exit(root.run("answer", "LAT-1", "Go on."), 0, "answer the park")
+    wait_for(lambda: root.claims()[-1][2] == "closed", "a build claim did not start and settle beside a held reply")
+    require(len(replies(root)) == 1, "the held reply was written early")
+    launched(world, 6, "release", "-0").touch()
+    wait_for(lambda: len(replies(root)) == 2, "the released reply was not written")
+    require_exit(root.run("pause"), 0, "pause")
+    ended_with(worker, 3, "reply-build")
+    require(replies(root) == [("How is it going? [hidden]", "pm", "It is being built."), ("And now?", "pm", "Still building [hidden].")],
+            f"the replies are {replies(root)}")
+    require([name.startswith("pm-") for name in launched(world, 6, "runs").read_text().split()].count(True) == 1,
+            "the killed reply's run was not swept before the next reply started")
+    listed = [(row["replyOwed"], row["replyTo"] is not None) for row in local_queue(root).comments("LAT-1") if row["kind"] == "comment"]
+    require(listed == [(False, False), (False, False), (False, True), (False, True)], f"the comments list shows {listed}")
+    stored = [*query(root, "SELECT body FROM issue_comments"), *query(root, "SELECT payload FROM outbox")]
+    require(TOKEN not in str(stored) + launched(world, 2).read_text() + launched(world, 6).read_text(), "a token was stored, emitted or prompted")
+    require("How is it going? [hidden]" in launched(world, 2).read_text().splitlines()[-2]
+            and "And now?" in launched(world, 6).read_text().splitlines()[-2],
+            "the prompt does not set its one message apart")
+    root.require_clean("reply-build")
+    print("PASS replies: two messages during a held build get one reply each, in order, across a kill, scrubbed, while the build settles")
+
+
+def prove_reply_tries(scratch: Path) -> None:
+    """A kill during the third try, and three malformed outputs, each leave one system line and no fourth launch."""
+    world, root, ask = quiet_root(scratch, "reply-tries")
+    bad = [replying("x" * 401), replying(" "), replying("", output={"answer": "x"})]
+    reply_script(world, *bad[:2], replying("lost", hold=True), *bad, replying("a launch too many"))
+    asyncio.run(post_messages(root, ask, "first", "second"))
+    worker = quick_worker(root, "--until-idle")
+    wait_for(launched(world, 2, "held", "-0").exists, "the third try never started")
+    require(tries(root) == [("first", 3), ("second", 0)], f"the tries are {tries(root)}")
+    worker.kill()
+    worker.communicate()
+    ended_with(quick_worker(root, "--until-idle"), 0, "reply-tries")
+    require(replies(root) == [("first", "system", GAVE_UP), ("second", "system", GAVE_UP)], f"the replies are {replies(root)}")
+    require(not launched(world, 6).exists(), "a message had a fourth launch")
+    root.require_clean("reply-tries")
+    print("PASS replies: a kill on the third try, and three malformed outputs, leave one system line each and no fourth launch")
+
+
+def prove_reply_holds(scratch: Path) -> None:
+    """A usage limit and a pause spend no try and leave the reply owed."""
+    world, root, ask = quiet_root(scratch, "reply-holds")
+    reply_script(world, replying("The first."), replying("", usage_limit=True))
+    asyncio.run(post_messages(root, ask, *(f"message {number} of twelve" for number in range(1, 13))))
+    ended_with(quick_worker(root, "--until-idle"), 4, "a usage-limited reply")
+    require(replies(root) == [("message 1 of twelve", "pm", "The first.")] and tries(root)[1] == ("message 2 of twelve", 0),
+            f"after the limit the replies are {replies(root)}, the tries {tries(root)}")
+    prompt = launched(world, 0).read_text()
+    require("message 1 of twelve" in prompt.splitlines()[-2] and "message 2 of twelve" not in prompt and "message 12 of twelve" in prompt,
+            "the first prompt does not hold the first message beside the last ten")
+
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("DELETE FROM issue_comments WHERE rowid > (SELECT rowid FROM issue_comments WHERE body = 'message 3 of twelve') AND reply_to IS NULL")
+    reply_script(world, replying("", usage_limit=True), replying("The second."), replying("lost", hold=True))
+    worker = quick_worker(root)
+    wait_for(launched(world, 2, "held", "-0").exists, "the limited reply was not answered after the wait")
+    require(replies(root)[1:] == [("message 2 of twelve", "pm", "The second.")], f"after the wait the replies are {replies(root)}")
+    require_exit(root.run("pause"), 0, "pause")
+    ended_with(worker, 3, "a pause during a reply")
+    require(tries(root)[2] == ("message 3 of twelve", 0), f"the stopped reply kept its try: {tries(root)}")
+    root.require_clean("reply-holds")
+    reply_script(world, replying("The third."))
+    ended_with(quick_worker(root, "--until-idle"), 3, "a paused worker")
+    require(not launched(world, 0).exists(), "a paused worker launched a reply")
+    require_exit(root.run("resume"), 0, "resume")
+    ended_with(quick_worker(root, "--until-idle"), 0, "a resumed worker")
+    require(replies(root)[2:] == [("message 3 of twelve", "pm", "The third.")], f"after the resume the replies are {replies(root)}")
+    print("PASS replies: a usage limit exits 4 or waits and is answered, a pause stops one, and neither spends a try")
+
+
+def prove_old_comments_stay_silent(scratch: Path) -> None:
+    """A version-29 database's owner comments owe nothing, and a token one of them holds reaches no prompt."""
+    world, root, ask = quiet_root(scratch, "reply-old")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.executescript("DROP INDEX issue_comments_reply; ALTER TABLE issue_comments DROP COLUMN reply_to; "
+                         "ALTER TABLE issue_comments DROP COLUMN reply_tries; PRAGMA user_version = 29")
+        db.execute("INSERT INTO issue_comments (id, issue_id, author_role, author, body, created_at) "
+                   "SELECT 'old', id, 'owner', 'owner', ?, '2026-01-01T00:00:00.000Z' FROM issues", ("x" * 980 + TOKEN,))
+    reply_script(world, replying("The new one."))
+    ended_with(quick_worker(root, "--until-idle"), 0, "an upgraded root")
+    require(not launched(world, 0).exists() and replies(root) == [], "an old comment started a session")
+    asyncio.run(post_messages(root, ask, "a new message"))
+    ended_with(quick_worker(root, "--until-idle"), 0, "a new message beside an old one")
+    prompt = launched(world, 0).read_text()
+    require(replies(root) == [("a new message", "pm", "The new one.")], f"the replies are {replies(root)}")
+    require("x" * 980 in prompt and TOKEN[:8] not in prompt, "the old comment's token, or part of it, is in the prompt")
+    print("PASS replies: a version-29 database's comments stay silent beside a new message, and an old token is in no prompt")
 
 
 def _five_chunk_plan() -> dict:
@@ -1482,6 +1674,8 @@ def _installed(scratch: Path) -> None:
     prove_pillar1_merge_and_ci(scratch)
     asyncio.run(_run_pillar2(scratch))
     prove_worker_merge_groom_and_wake(scratch)
+    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_holds, prove_old_comments_stay_silent):
+        prove(scratch)
     prove_pillar3_scope_and_timeline(scratch)
     asyncio.run(_run_pillar4(scratch))
     prove_repository_question_routing(scratch)

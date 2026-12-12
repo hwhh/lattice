@@ -1,7 +1,7 @@
 """The queue calls the lease code makes, run in process on the state functions."""
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,7 +16,8 @@ from lattice.state.assignments import Landed, LeafAssignment, NativeCompletion, 
 from lattice.state.attachments import pictures_for
 from lattice.state.board import history_by_issue, parked_at, result_object
 from lattice.state.comments import (
-    add_comment, apply_triage, backlog_due_for_pm, claim_backlog_for_pm, list_comments, notify_backlog_overlap,
+    add_comment, apply_triage, backlog_due_for_pm, claim_backlog_for_pm, count_reply_try, list_comments, notify_backlog_overlap, owed_message,
+    reply_to_message,
 )
 from lattice.state.database import open_db
 from lattice.state.dispatcher import dispatcher_status, record_dispatcher_status
@@ -38,6 +39,7 @@ from lattice.state.rows import get_issue, load_graph
 from lattice.state.settlement import complete_stage_job, release_stage_job, settlement_receipt
 from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.token_counts import session_counts
+from lattice.state.trace import get_trace
 from lattice.state.workflow import Actor, Context, closing_verdict
 from lattice.worker import wire
 from lattice.worker.dispatcher_models import DispatcherReport
@@ -370,13 +372,26 @@ class LocalQueue:
     ) -> dict:
         actor: Actor = "owner" if author_role == "owner" else "dispatcher"
         return self._run(
-            lambda ctx: add_comment(ctx, identifier, author_role=author_role, author=author, body=scrub_all(body), kind=kind,
+            lambda ctx: add_comment(ctx, identifier, author_role=author_role, author=author, body=body, kind=kind,
                                     notify_pm=notify_pm),
             actor,
         )
 
     def comments(self, identifier: str) -> list[dict]:
         return self._run(lambda ctx: list_comments(ctx.db, identifier))
+
+    def trace(self, identifier: str) -> dict:
+        """What the issue's page shows of its progress, leases not refreshed."""
+        return self._run(lambda ctx: get_trace(ctx, identifier, refresh_leases=False))
+
+    def owed_message(self, projects: Collection[str]) -> dict | None:
+        return self._run(lambda ctx: owed_message(ctx.db, projects))
+
+    def count_reply_try(self, message_id: str, by: Literal[1, -1]) -> None:
+        self._run(lambda ctx: count_reply_try(ctx, message_id, by))
+
+    def reply(self, message_id: str, body: str, *, author_role: str) -> dict | None:
+        return self._run(lambda ctx: reply_to_message(ctx, message_id, body, author_role=author_role))
 
     def backlog_due(self, project: str | None = None, limit: int = 8) -> list[dict]:
         return self._run(lambda ctx: backlog_due_for_pm(ctx.db, ctx.now(), project_key=project, limit=limit))
@@ -394,7 +409,7 @@ class LocalQueue:
         actor: Actor = "owner" if author_role == "owner" else "dispatcher"
         return self._run(
             lambda ctx: apply_triage(
-                ctx, identifier, action=action, reason=scrub_all(reason), author=author, author_role=author_role,
+                ctx, identifier, action=action, reason=reason, author=author, author_role=author_role,
                 priority=priority, resolution=resolution, defer_hours=defer_hours,
                 expected_updated_at=expected_updated_at,
             ),
