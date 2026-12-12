@@ -18,7 +18,7 @@ from lattice.gate.onboard import check_contract, facts_report
 from lattice.gate.recon import ReconRefused, read_patch, recon
 from lattice.runner.app_token import AppTokenError
 from lattice.runner.github import GithubError, login
-from lattice.runner.rundir import RunDirError
+from lattice.runner.rundir import GitLoginError, RunDirError
 from lattice.runner.session import Controller, controller_env
 from lattice.worker.profile import RepoProfile
 from lattice.worker.control import LockBusy, LockUnavailable, locked_state
@@ -90,7 +90,7 @@ def _plant_break(args: argparse.Namespace) -> None:
     if profile.local:  # the worker's own start check, before anything is made
         try:
             LocalMergeStage(root, controller, profile, host.sandboxExecBin or "", hidden).check()
-        except LocalRefused as error:
+        except (LocalRefused, GitLoginError) as error:
             raise Refused(f"{profile.name}: {error}") from None
     try:
         with locked_state(root, SLOT) as state:  # a worker tick would sweep the runs

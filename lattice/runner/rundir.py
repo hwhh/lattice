@@ -442,12 +442,18 @@ def _clone(root: Path, controller: Controller, origin: str, request_id: str) -> 
     return run
 
 
+def _checkout(controller: Controller, origin: str, where: Path, *what: str) -> None:
+    """Check `what` out in a run's clone. A damaged object of a folder passes every fetch and shows only here."""
+    with _folder_failures(origin):
+        _git(controller, where, "checkout", *what, git_dir=where / ".git")
+
+
 def prepare(root: Path, controller: Controller, origin: str, request_id: str, commit: str) -> Run:
     """A fresh run detached at the commit."""
     if not _COMMIT.fullmatch(commit):
         raise RunDirError("commit is not valid")
     run = _clone(root, controller, origin, request_id)
-    _git(controller, run.repo, "checkout", "--detach", commit, git_dir=run.repo / ".git")
+    _checkout(controller, origin, run.repo, "--detach", commit)
     return run
 
 
@@ -472,7 +478,7 @@ def prepare_members(
     for key, origin, commit in checkouts:
         where = run.repo if key is None else run.repo / key
         _clone_to(root, controller, origin, where)
-        _git(controller, where, "checkout", "--detach", commit, git_dir=where / ".git")
+        _checkout(controller, origin, where, "--detach", commit)
     return run
 
 
@@ -488,7 +494,7 @@ def prepare_branch(
     ref = f"refs/lattice/{branch}" if is_folder(origin) else f"refs/heads/{branch}"
     pushed = _tip(controller, clone, ref) if resume_pushed else ""
     run = _clone(root, controller, origin, request_id)
-    _git(controller, run.repo, "checkout", "-B", branch, pushed or base, git_dir=run.repo / ".git")
+    _checkout(controller, origin, run.repo, "-B", branch, pushed or base)
     return run
 
 
