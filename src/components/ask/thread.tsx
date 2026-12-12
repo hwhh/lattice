@@ -65,7 +65,7 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
   useEffect(() => {
     const thread = ref.current!;
     const moved = () => {
-      if (thread.clientWidth === place.current?.width) place.current = placeOf(thread);
+      if (thread.clientWidth > 0 && thread.clientWidth === place.current?.width) place.current = placeOf(thread);
       else settle(thread, place, ready);
     };
     // The log is as tall as its rows, where the thread is stretched to the page and may keep its size.
