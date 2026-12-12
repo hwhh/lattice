@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Mapping, Sequence
-from contextlib import suppress
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -99,6 +98,14 @@ def _reply(raw: bytes) -> str:
     return reply
 
 
+async def _give_back(queue: "LocalQueue", message: Mapping[str, Any]) -> bool:
+    try:
+        await asyncio.to_thread(queue.count_reply_try, message["id"], -1)
+    except QueueBusy:
+        return False
+    return True
+
+
 async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: "LocalQueue", message: Mapping[str, Any]) -> None:
     attempt = placeholder_attempt(state, f"{PM_PREFIX}reply")  # the prefix keeps a slot's sweep off a live run
 
@@ -111,9 +118,12 @@ async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: 
     try:
         _, _, artifact = await session.run(attempt, prompt, issue=message["issueId"])
         await asyncio.to_thread(queue.reply, message["id"], _reply(artifact.output), author_role="pm")
-    except (Held, OracleUsageLimit, asyncio.CancelledError):
-        with suppress(QueueBusy):  # the try stays spent; a cancel must still end this task
-            await asyncio.to_thread(queue.count_reply_try, message["id"], -1)
+    except (Held, OracleUsageLimit):
+        while not await _give_back(queue, message):  # each call waits out the database's own busy timeout
+            pass
+        raise
+    except asyncio.CancelledError:
+        await _give_back(queue, message)  # once: the worker is stopping
         raise
     finally:
         await session.cleanup(state, attempt.request_id)

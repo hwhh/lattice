@@ -579,6 +579,22 @@ def prove_old_comments_stay_silent(scratch: Path) -> None:
     print("PASS replies: a version-29 database's comments stay silent beside a new message, and an old token is in no prompt")
 
 
+def prove_ask_during_the_last_reply(scratch: Path) -> None:
+    """An ask filed while --until-idle waits for the last reply is worked before the worker exits 0."""
+    world, root, ask = quiet_root(scratch, "reply-last")
+    reply_script(world, replying("Nothing runs.", hold=True), {"match": "You scope one ticket", **scope(), "output": {**SCOPE, "done_when": [], "close": "No repo holds it."}})
+    asyncio.run(post_messages(root, ask, "Anything running?"))
+    worker = quick_worker(root, "--until-idle")
+    wait_for(launched(world, 0, "held", "-0").exists, "the reply never started")
+    wait_for(lambda: query(root, "SELECT state FROM dispatcher_status ORDER BY seen_at DESC LIMIT 1") == [("idle",)], "the stages never went idle")
+    require_exit(root.run("change", "--repo", "lattice", "second ask"), 0, "file a second ask")
+    launched(world, 0, "release", "-0").touch()
+    ended_with(worker, 0, "an ask during the last reply")
+    require(len(replies(root)) == 1 and [claim[2] for claim in root.claims()] == ["closed"], f"replies {replies(root)}, claims {root.claims()}")
+    root.require_clean("reply-last")
+    print("PASS replies: an ask filed during the last reply is worked before --until-idle exits 0")
+
+
 def prove_fatal_reply_beside_a_build(scratch: Path) -> None:
     """A reply whose session cannot be proven gone stops the worker: the free slot claims nothing more, and the build in flight settles first."""
     world, root = build_case(scratch, "reply-fatal", [])
@@ -1735,7 +1751,7 @@ def _installed(scratch: Path) -> None:
     prove_pillar1_merge_and_ci(scratch)
     asyncio.run(_run_pillar2(scratch))
     prove_worker_merge_groom_and_wake(scratch)
-    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_holds, prove_old_comments_stay_silent, prove_fatal_reply_beside_a_build,
+    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
                   prove_reply_about_an_answer):
         prove(scratch)
     prove_pillar3_scope_and_timeline(scratch)
