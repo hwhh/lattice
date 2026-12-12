@@ -295,7 +295,7 @@ def prove_opened_folders(scratch):
     require_exit(result, 0, "a cold worker over the opened folders")
     done = {line for line in result.stdout.splitlines() if line.startswith("done ")}
     require(done == {f"done {issue} answer" for *_, issue in asked}, f"not every opened folder answered: {result.stdout!r} {result.stderr!r} {root.claims()}")
-    require_parked(root, parked, "app: ", "not a git repository")
+    require_parked(root, parked, "app: ", "Permission denied")
     require(str(shut) in result.stderr, f"the worker's log does not say where the folder is: {result.stderr!r}")
     require_no_paths(root, [parked])
     # The next ask fetches into the clone the first one made, of a folder whose name git's output must keep whole.
