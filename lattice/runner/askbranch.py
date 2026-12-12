@@ -9,7 +9,7 @@ from typing import Literal
 from lattice.worker.queue_models import Job
 
 from .rundir import (
-    _CHECKED_OUT, PushResult, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, folder_failures, in_history, push_branch,
+    _CHECKED_OUT, PushResult, RunDirError, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, folder_failures, in_history, push_branch,
     refresh_clone,
 )
 from .session import Controller, config_env
@@ -52,14 +52,25 @@ def holding(root: Path, controller: Controller, folder: str, branch: str, landed
     return AskBranch("foreign" if lost or not tip else "holds", tip, _tip(controller, clone, _DELIVERED + branch) or "".join(lost[-1:]))
 
 
+def accept(root: Path, controller: Controller, folder: str, branch: str, head: str) -> None:
+    """Lattice left the branch at `head`, whoever committed it: its live check passed there, so what is delivered next stands on it."""
+    _, clone = _location(root, folder)
+    with _clones_locked(clone.parent):
+        for kind in (_INTENDED, _DELIVERED):  # the first is read as a push to settle, which would set the second back
+            _git(controller, clone, "update-ref", kind + branch, head, git_dir=clone)
+
+
 def receiving(controller: Controller, clone: Path, folder: str) -> tuple[str, dict[str, str]]:
     """The command that receives a push in the folder, and its whole environment: nothing of the controller's. Git also runs hooks a config
     names, which no one setting stops, so each is disabled. Its name is the folder's text, so it goes as a value the shell never reads:
-    git hands a local receiver every variable but the count."""
-    listed = _git(controller, clone, "config", "--list", "--includes", "--name-only", "-z", git_dir=Path(folder) / ".git", strip=False).split("\0")
+    git hands a local receiver every variable but the count. A name that is not UTF-8 is not read whole, so nothing is delivered beside one.
+    The home is empty, for a path in the folder's config that starts there."""
+    listed = _git(controller, clone, "config", "--list", "--name-only", "-z", git_dir=Path(folder) / ".git", strip=False).split("\0")
     hooks = dict.fromkeys(name.removeprefix("hook.").rpartition(".")[0] for name in listed if name.startswith("hook.") and name.count(".") > 1)
+    if any("\ufffd" in hook for hook in hooks):
+        raise RunDirError("its git config names a hook in letters that are not UTF-8, which Lattice cannot turn off: rename or remove that hook")
     env = config_env([(f"hook.{hook}.enabled", "false") for hook in hooks])
-    return f"GIT_CONFIG_COUNT={len(hooks)} {_RECEIVE}", {"PATH": "/usr/bin:/bin", "GIT_NO_LAZY_FETCH": "1", **env}
+    return f"GIT_CONFIG_COUNT={len(hooks)} {_RECEIVE}", {"PATH": "/usr/bin:/bin", "HOME": "/var/empty", "GIT_NO_LAZY_FETCH": "1", **env}
 
 
 def deliver(root: Path, controller: Controller, folder: str, branch: str, head: str) -> AskBranch:

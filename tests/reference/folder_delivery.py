@@ -89,7 +89,7 @@ def hooked(folder, ran):
         for hook in HOOKS:
             subprocess.run(["git", "config", "--file", config, "--add", f"hook.{name}.event", hook], check=True)
         subprocess.run(["git", "config", "--file", config, f"hook.{name}.command", f"echo config >> '{ran}'; true"], check=True)
-    for key, value in ((f"includeIf.gitdir:{folder}/.path", "included"), ("core.alternateRefsCommand", f"echo alternate >> '{ran}'; true")):
+    for key, value in ((f"includeIf.gitdir:{folder}/.path", "included"), ("core.alternateRefsCommand", f"echo alternate >> '{ran}'; true"), ("core.excludesFile", "~/.ignored")):
         subprocess.run(["git", "config", "--file", folder / ".git/config", key, value], check=True)
     other = folder.with_name("alternate.git")
     subprocess.run(["git", "clone", "-q", "--bare", folder, other], check=True)
@@ -496,6 +496,52 @@ def prove_prerequisite(scratch):
     print("PASS a prerequisite a part of a split ask found missing is scoped and built on the ask's own branch, and the part goes on with it")
 
 
+def prove_chain(scratch):
+    """A prerequisite of a prerequisite fails its live check, and the owner commits the fix it asks for: the others go on from there, on the one branch."""
+    def built(name, *needs):
+        session = block(name)[0]
+        return {**session, "commands": [*(f"test -f {need}" for need in needs), *session["commands"]]}
+
+    def missing(name):
+        return {"commands": ["true"], "output": {"status": "blocked", "pr": None, "head": None, "questions": [], "discovered": [
+            {"kind": "blocker", "title": f"{name} is missing", "done_when": f"{name} exists", "evidence": [{"kind": "command", "command": f"test -f {name}", "result": "exit 1"}]}]}}
+
+    found = {"commands": ["true"], "output": report("rework", findings=[finding("it says one line", lines=[("two.txt", 1)])])}
+    one, two_, change = (verified(name) for name in ("one.txt", "two.txt", "change.txt"))
+    world, root, folder = asked(scratch, "chain", SCOPED, missing("one.txt"), SCOPED, missing("two.txt"), SCOPED, built("two.txt"), two_, found, two_,
+                                built("one.txt", "two.txt", "fix.txt"), one, one, built("change.txt", "one.txt", "fix.txt"), change, change)
+    branch = branch_of(root, root.identifier)
+    require(root.worker().stdout.splitlines()[-2:] == ["park LAT-3 verify", "idle"], f"no failed live check: {root.claims()}")
+    tree = world.scratch / "fixing"
+    git(world.home, folder, "worktree", "add", "-q", str(tree), branch)
+    (tree / "fix.txt").write_text("fixed\n")
+    commit(world, tree, "fixed")
+    git(world.home, folder, "worktree", "remove", "--force", str(tree))
+    answer(root, "LAT-3")
+    said = root.worker().stdout.splitlines()
+    require([line for line in said if line.startswith("done")] == [f"done LAT-{number} verify" for number in (3, 2, 1)] and not any(line.startswith("park") for line in said),
+            f"{said} {query(root, 'SELECT result FROM claims')[-1]}")
+    require({"one.txt", "two.txt", "fix.txt", "change.txt"} <= names_at(world, folder, branch), "a part or the owner's fix is missing")
+    require(git(world.home, folder, "for-each-ref", "--format=%(refname:short)", "refs/heads/lattice") == branch, "there is another branch")
+    print("PASS a prerequisite of a prerequisite and both that wait for it land on the asking ask's branch, after a fix the owner committed there as a failed check asked")
+
+
+def prove_odd_hook(scratch):
+    """A hook of the folder's config whose name is not UTF-8 cannot be turned off, so nothing is pushed beside it."""
+    world, root, folder = asked(scratch, "odd", SCOPED, BUILD, CHECK, CHECK)
+    lat, branch, ran = root.identifier, branch_of(root, root.identifier), world.scratch / "ran"
+    config = folder / ".git/config"
+    as_it_was = config.read_bytes()
+    config.write_bytes(as_it_was + f'[hook "caf\xe9"]\n\tevent = post-receive\n\tcommand = touch {ran}\n'.encode("latin-1"))
+    require(root.worker().stdout.splitlines()[-2:] == [f"park {lat} merge", "idle"], f"not parked: {root.claims()}")
+    require_parked_last(root, lat, "not UTF-8")
+    require(not tip(world, folder, branch) and not ran.exists(), "it was delivered, or the hook ran")
+    config.write_bytes(as_it_was)
+    answer(root, lat)
+    require_words(root.worker(), f"advance {lat} merge", f"done {lat} verify", "idle")
+    print("PASS a hook whose name is not UTF-8 parks the merge with nothing pushed, and once it is gone the answer delivers")
+
+
 def prove_gated(scratch):
     """A local profile with a base and a gate moves its base branch after its gate, and makes no branch of the ask."""
     scratch.mkdir()
@@ -513,7 +559,7 @@ def prove_gated(scratch):
     print("PASS a local profile with a base branch and a gate moves that branch as before")
 
 
-PROOFS = (prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_split, prove_killed, prove_no_git, prove_gated)
+PROOFS = (prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_split, prove_killed, prove_no_git, prove_gated)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-delivery-") as scratch:

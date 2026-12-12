@@ -12,7 +12,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from lattice.domain.scrub import cut, scrub
-from lattice.runner.askbranch import holding
+from lattice.runner.askbranch import accept, holding
 from lattice.runner.github import CheckRun, GithubError, Mode, PullRequest, check_detail, check_runs_paginated, declared_mode, main_run, pull_request, same_login
 from lattice.runner.review_handoff import publish_handoff
 from lattice.runner.rundir import (
@@ -365,7 +365,10 @@ class VerifyStage(GuardedStage):
         checked = await self._session(attempt, scope, None, head, head, _launched(attempt.runs), run_url, gated=run_url is not None)
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
         if self.profile.by_branch:
-            return await self._concluded(checked, scope, head, revert, {**merged, **on_branch(self.profile)}, f"{self.profile.base_branch}@{head}", lines_of)
+            outcome = await self._concluded(checked, scope, head, revert, {**merged, **on_branch(self.profile)}, f"{self.profile.base_branch}@{head}", lines_of)
+            if isinstance(outcome, Done):  # before the next part builds: the owner may have committed the fix a failed check asked for
+                await asyncio.to_thread(accept, self.root, self.controller, self.profile.origin, self.profile.base_branch, head)
+            return outcome
         return await self._concluded(checked, scope, head, revert, merged, f"default-branch@{head}", lines_of)
 
     async def live_members(self, attempt: Attempt, plan: Mapping[str, Any], members: Mapping[str, "VerifyStage"]) -> Outcome:
