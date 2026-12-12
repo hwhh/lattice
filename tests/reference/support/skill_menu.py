@@ -31,9 +31,9 @@ def until(tab, expression, wanted, what, seconds=15):
 
 
 def press(tab, key, modifiers=0):
-    """A real key press on the focused element; an Enter nobody handles types a newline, as in a browser."""
+    """A real key press on the focused element; an Enter nobody handles, Shift (8) held or not, types a newline, as in a browser."""
     code = KEYS[key]
-    text = {"text": "\r"} if key == "Enter" and not modifiers else {}
+    text = {"text": "\r"} if key == "Enter" and modifiers in (0, 8) else {}
     tab.call("Input.dispatchKeyEvent", type="keyDown", key=key, code=key, windowsVirtualKeyCode=code, modifiers=modifiers, **text)
     tab.call("Input.dispatchKeyEvent", type="keyUp", key=key, code=key, windowsVirtualKeyCode=code, modifiers=modifiers)
 

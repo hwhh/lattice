@@ -1,0 +1,249 @@
+"""Prove the ask page is one conversation in the built UI (`pnpm build`: out/) on the real API.
+
+One headless Chrome tab (support/browser.py) through ui_preview's forwarder (the owner's cookie), with work, parks and replies written
+through the local queue as the worker writes them.
+k6: the request, the plan line, what happened, messages, a reply and an open question read top to bottom in time order in one thread, which
+opens on the question; a click answers it there and the answer stays. A finished ask's answer and a backlog ask's Queue work and Close are
+in the thread; the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
+holding a script tag is text; at 375 px a 400-character reply is readable to its end above the box and nothing overflows sideways.
+k7: a draft survives a reload; a reader who scrolled up is not moved by a new row, one at the end follows it. Bad input: a 503 keeps the
+draft and says so; a double Enter sends once, Shift+Enter is a new line and an Enter that confirms an IME composition sends nothing.
+k8: a message owed a reply says Replying…, or that the team is paused or stopped, until the reply arrives in the open page. Bad input: a
+member's session sees the thread with no box and no buttons, and its POST is a 403. Run by live_ui.py, which needs out/index.html."""
+
+import json
+import re
+from threading import Thread
+from time import sleep
+from types import SimpleNamespace
+
+from http_oracle import ROOT, require
+from support import browser
+from support.skill_menu import press, typed, until
+from support.ui_preview import BEAT, Seeder, api, forwarder
+
+from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
+from lattice.state.queue import QueueScope
+from lattice.worker.dispatcher_models import DispatcherReport
+
+THREAD = """document.querySelector('section[aria-label="Conversation"]')"""
+TEXT = f"{THREAD}?.innerText ?? ''"
+BOX = """document.querySelector('textarea[aria-label="Message the team"]')"""
+BUTTONS = f"[...{THREAD}.querySelectorAll('button')].map((button) => button.innerText || button.ariaLabel)"
+# Whether the message box, and the last row above it, are wholly in the window.
+BOX_SHOWN = f"(({{ top, bottom }}) => top >= 0 && bottom <= innerHeight)({BOX}.getBoundingClientRect())"
+SETTLED = "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(Math.round(scrollY)))))"
+MARKUP = "<script>window.__ran = true</script> and <b>bold</b>"
+LONG_REPLY = ("Yes. The check ran twenty thousand invoices in six seconds. " * 7)[:393].rstrip().ljust(393, ".") + " THEEND"
+QUESTION = "How long should an emailed link work?"
+
+
+class World:
+    """One seeded project, its worker's reports and the replies it writes."""
+
+    def __init__(self, seed):
+        self.seed, self.project = seed, seed.project("BEACON", "Billing app")
+        self.queue = LocalQueue(seed.issue_db, seed.config, QueueScope(LOCAL_AGENT, "beacon"))
+
+    def team(self, state):
+        self.queue.report(DispatcherReport(agent=LOCAL_AGENT, state=state, intervalSeconds=BEAT))
+
+    def say(self, ask, text):
+        return self.seed.call("POST", f"/api/issues/{ask['id']}/comments", 201, {"body": text, "notifyPm": True})["comment"]
+
+    def reply(self, message, text):
+        require(self.queue.reply(message["id"], text, author_role="pm") is not None, "the reply was refused")
+
+    def sent(self, ask):
+        return [comment["body"] for comment in self.seed.call("GET", f"/api/issues/{ask['id']}")["comments"] if comment["authorRole"] == "owner"]
+
+
+def running(world):
+    """Three parts in a row: two merged with a message and its reply between them, the third parked on a question after a message of markup."""
+    seed = world.seed
+    ask = seed.ask(world.project, "Export invoices", "plan",
+                   description="Let customers export their invoices from the billing page, as CSV or PDF. Email a big export instead.")
+    parts = seed.publish(ask, {"a": ("Make the export", "build"), "b": ("CSV and PDF files", "build"), "c": ("Email big exports", "build")},
+                         [("b", "a"), ("c", "b")], said="I split this into three parts: the export, the two file types, then email for big exports.")
+    seed.ship(parts["a"], 11)
+    world.reply(world.say(ask, "Will this be ok for customers with thousands of invoices?"), LONG_REPLY)
+    seed.ship(parts["b"], 12)
+    world.reply(world.say(ask, MARKUP), "That is only text here.")
+    seed.park(parts["c"], "build", "needs-input", "One question", [
+        {"q": QUESTION, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True}])
+    return ask
+
+
+def opened(tab, ask, wanted):
+    tab.go(f"http://{tab.authority}/issues/{ask['identifier']}")
+    until(tab, f"({TEXT}).includes({json.dumps(wanted)})", True, f"{ask['identifier']}'s thread never showed {wanted!r}")
+
+
+def settled(tab):
+    return tab.call("Runtime.evaluate", expression=SETTLED, awaitPromise=True, returnByValue=True)["result"]["value"]
+
+
+def size(tab, width, height=900):
+    tab.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=2, mobile=width < 768)
+
+
+def in_order(tab, *wanted):
+    text = tab.evaluate(TEXT)
+    places = [text.find(line) for line in wanted]
+    require(-1 not in places and places == sorted(places), f"not one thread in time order: {list(zip(wanted, places))} in {text!r}")
+
+
+def one_thread(tab, world, ask, shoot):
+    """k6 on the running ask; ends with its question answered."""
+    size(tab, 1440, 700)
+    opened(tab, ask, QUESTION)
+    in_order(tab, "Let customers export", "I split this into three parts", "Make the export", "Will this be ok", "THEEND", "CSV and PDF files",
+             MARKUP, "That is only text here.", QUESTION)
+    require(tab.evaluate("window.__ran") is None, "a message's script ran")
+    require(tab.evaluate("[...document.querySelectorAll('[role=tab]')].map((tab) => tab.innerText)") == ["Map", "Plan", "Evidence"], "the page has other tabs")
+    until(tab, """(({ top, bottom }) => top >= 0 && bottom <= innerHeight)(document.querySelector('[data-asks]').getBoundingClientRect())""", True,
+          "the page did not open on the question")
+    for at in ("0", "300", "document.body.scrollHeight"):
+        tab.evaluate(f"scrollTo(0, {at})")
+        settled(tab)
+        require(tab.evaluate(BOX_SHOWN), f"the message box left the window at scroll {at}")
+    require(tab.evaluate("scrollY") > 300, "the thread did not scroll")
+    for name, width, height in (("question-1440", 1440, 900), ("question-375", 375, 812)):
+        size(tab, width, height)
+        opened(tab, ask, QUESTION)
+        settled(tab)
+        shoot(tab, name)
+    require(tab.evaluate("document.documentElement.scrollWidth") <= 375, "the page overflows sideways at 375 px")
+    tab.evaluate(f"""[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText.startsWith('7 days')).click()""")
+    until(tab, f"/You answered\\s+{re.escape(QUESTION)}\\s+7 days/.test({TEXT})", True, "the answer did not stay in the thread")
+
+
+def readable_reply(tab, world, ask, shoot):
+    """A 400-character reply as the last row at 375 px: the page opens at its end, whose last words are not under the box."""
+    world.reply(world.say(ask, "And a really big one?"), LONG_REPLY)
+    size(tab, 375, 812)
+    opened(tab, ask, "And a really big one?")
+    until(tab, f"""(() => {{ const reply = [...{THREAD}.querySelectorAll('p')].findLast((p) => p.innerText.endsWith('THEEND')), range = document.createRange();
+  range.setStart(reply.firstChild, {len(LONG_REPLY)} - 6); range.setEnd(reply.firstChild, {len(LONG_REPLY)});
+  const {{ left, top, width, height }} = range.getBoundingClientRect();
+  return document.elementFromPoint(left + width / 2, top + height / 2) === reply; }})()""", True, "the end of a 400-character reply cannot be read at 375 px")
+    require(tab.evaluate("document.documentElement.scrollWidth") <= 375, "the page overflows sideways at 375 px")
+    shoot(tab, "running-375")
+
+
+def following(tab, world, ask):
+    """k7: at the end a new row is followed; scrolled up, the reader stays."""
+    size(tab, 1440, 700)
+    opened(tab, ask, "And a really big one?")
+    settled(tab)
+    world.say(ask, "First new row")
+    until(tab, f"(({{ bottom }}) => bottom <= {BOX}.getBoundingClientRect().top)([...{THREAD}.querySelectorAll('p')].findLast((p) => p.innerText === 'First new row')"
+               "?.getBoundingClientRect() ?? { bottom: Infinity })", True, "a reader at the end did not follow the new row")
+    tab.evaluate("scrollTo(0, 100)")
+    before = settled(tab)
+    world.say(ask, "Second new row")
+    until(tab, f"({TEXT}).includes('Second new row')", True, "the second row never arrived")
+    require(settled(tab) == before == 100, f"a new row moved a reader who had scrolled up from {before} to {tab.evaluate('scrollY')}")
+
+
+def sending(tab, world, ask, proxy):
+    """k7: the draft through a reload and a 503, then one message for a double Enter."""
+    box = f"{BOX}?.value"
+    typed(tab, "Put the button")
+    press(tab, "Enter", modifiers=8)
+    tab.call("Input.insertText", text="at the top")
+    draft = "Put the button\nat the top"
+    until(tab, box, draft, "Shift+Enter did not add a line")
+    before = world.sent(ask)
+    opened(tab, ask, "Second new row")
+    until(tab, box, draft, "the draft did not survive a reload")
+    tab.evaluate(f"{BOX}.focus(); {BOX}.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', isComposing: true, bubbles: true }}))")
+    proxy.options.failing = ("POST", re.compile(r"/comments$"))
+    press(tab, "Enter")
+    until(tab, f"({TEXT}).includes('Preview fault: this call fails')", True, "a refused message said nothing")
+    require(tab.evaluate(box) == draft and world.sent(ask) == before, "a 503 lost the draft or stored a message")
+    proxy.options.failing = None
+    press(tab, "Enter")
+    press(tab, "Enter")
+    until(tab, box, "", "a sent message stayed in the box")
+    sleep(0.5)
+    require(world.sent(ask) == [*before, draft], f"a double Enter sent {world.sent(ask)[len(before):]!r}")
+
+
+def owed(tab, world, ask, proxy, shoot):
+    """k8: the line under an owed message by what the team does, the reply in the open page, then a member's view."""
+    for state, line in (("running", "Replying…"), ("paused", "The team is paused."), ("stopped", "The team is stopped.")):
+        world.team(state)
+        until(tab, f"({TEXT}).includes({json.dumps(line)})", True, f"an owed message did not say {line!r} while the team was {state}")
+    world.team("running")
+    until(tab, f"({TEXT}).includes('Replying…')", True, "the line did not come back once the team ran")
+    size(tab, 1440)
+    settled(tab)
+    shoot(tab, "running-1440")
+    while (message := world.queue.owed_message(["BEACON"])) is not None:
+        world.reply(message, "Noted, and nothing changed yet.")
+    until(tab, f"[({TEXT}).includes('Noted, and nothing'), ({TEXT}).includes('Replying…')]", [True, False], "the reply did not take the line's place")
+    proxy.session, owner = proxy.member, proxy.session
+    opened(tab, ask, "Noted, and nothing")
+    sleep(0.5)
+    require(tab.evaluate(f"[!!{BOX}, {BUTTONS}]") == [False, []], f"a member was offered {tab.evaluate(BUTTONS)!r}")
+    done = tab.call("Runtime.evaluate", awaitPromise=True, returnByValue=True, expression=f"""fetch('/api/issues/{ask["identifier"]}/comments',
+  {{ method: 'POST', headers: {{ 'content-type': 'application/json' }}, body: '{{"body":"hi"}}' }}).then((answer) => answer.status)""")
+    require(done["result"]["value"] == 403, f"a member's message got {done['result']['value']}")
+    return owner
+
+
+def other_asks(tab, world, proxy, owner, shoot):
+    """k6: a backlog ask's buttons (none for a member), then a finished question's answer and a finished change, each in its thread."""
+    seed = world.seed
+    saved = seed.ask(world.project, "Add a dark theme", "build", status="backlog")
+    opened(tab, saved, "Add a dark theme")
+    sleep(0.5)
+    require(tab.evaluate(BUTTONS) == [], "a member was offered the backlog buttons")
+    proxy.session = owner
+    finished = seed.ask(world.project, "Which cache does the sidebar read?", "answer")
+    seed.finish(finished, "answer", {"verdict": "answered", "answers": [{
+        "answer": "The sidebar reads one shared list of asks, refreshed every few seconds.", "evidence": ["src/lib/api.ts:146"]}]})
+    tax = seed.project("SHIPYARD", "Tax")  # its own project: the answered question's part is claimable in the first
+    changed = seed.ask(tax, "Fix the tax rounding", "build")
+    seed.ship(changed, 21, said=("I fixed the rounding.", "Every invoice now adds up to the cent, and I checked it on the billing page."))
+    for width, height in ((1440, 900), (375, 812)):
+        size(tab, width, height)
+        opened(tab, finished, "The sidebar reads one shared list")
+        shoot(tab, f"answered-{width}")
+        opened(tab, changed, "Every invoice now adds up")
+        shoot(tab, f"finished-{width}")
+        opened(tab, saved, "Queue work")
+        require([name for name in tab.evaluate(BUTTONS) if name != "Send"] == ["Queue work", "Close"], "the backlog buttons are not in the thread")
+        shoot(tab, f"backlog-{width}")
+    tab.evaluate(f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Queue work').click()")
+    until(tab, f"({TEXT}).includes('Queue work')", False, "Queue work stayed after it was used")
+    require(seed.call("GET", f"/api/issues/{saved['id']}")["issue"]["status"] == "todo", "Queue work did not queue the ask")
+
+
+def proof(scratch, binary, shoot=lambda tab, name: None):
+    with api(scratch, ROOT / "out") as (port, session, member, db):
+        world = World(Seeder(port, session, db))
+        world.team("running")
+        ask = running(world)
+        proxy = forwarder(port, session, SimpleNamespace(failing=None, refuse_answers=None, delay_answers=0, no_session=False))
+        proxy.member = member
+        Thread(target=proxy.serve_forever, daemon=True).start()
+        try:
+            with browser.launched(binary) as chrome:
+                tab = chrome.open()
+                tab.authority = proxy.authority
+                one_thread(tab, world, ask, shoot)
+                readable_reply(tab, world, ask, shoot)
+                following(tab, world, ask)
+                sending(tab, world, ask, proxy)
+                owner = owed(tab, world, ask, proxy, shoot)
+                other_asks(tab, world, proxy, owner, shoot)
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+    print("PASS k6 the request, plan, parts, messages, reply and question read in time order in one thread with no tab of its own and the box in view; "
+          "the question was answered in it, a finished question's answer and the backlog buttons are in it; markup stayed text and a "
+          "400-character reply was readable to its end at 375 px")
+    print("PASS k7 the draft survived a reload and a 503, a double Enter sent once, and a new row moved only the reader who was at the end")
+    print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came; a member saw no box or buttons and its POST was a 403")

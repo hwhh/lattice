@@ -35,10 +35,12 @@ function useFollow(thread: RefObject<HTMLElement | null>, latest: string | null)
   }, [thread]);
   useEffect(() => {
     if (latest === null) return;
-    const question = opened.current ? null : thread.current!.querySelector("[data-needs-you]");
+    const question = opened.current ? null : thread.current!.querySelector("[data-asks]");
     opened.current = true;
-    if (question) question.scrollIntoView({ block: "center" });
-    else if (near.current) thread.current!.scrollIntoView({ block: "end" });
+    question?.scrollIntoView({ block: "center" });
+    // Centring a question near the end of a stacked page would scroll past the message box to the panel under it.
+    const past = thread.current!.getBoundingClientRect().bottom < window.innerHeight;
+    if (question ? past : near.current) thread.current!.scrollIntoView({ block: "end" });
   }, [thread, latest]);
 }
 
@@ -102,7 +104,7 @@ function Question({ park, trace, stale, owner, report }: View & { park: TracePar
   if (given) return <Answered by="You answered" items={park.questions.map(({ q }, index) => ({ q, answer: given.find((answer) => answer.index === index)?.answer ?? "" }))} />;
   const card = parkCard(park);
   const running = !stale && trace.liveness === "live" && trace.leaves.some((leaf) => leaf.state === "running");
-  return <div data-needs-you={parkWord(park) === "Needs you" ? "" : undefined}>
+  return <div data-asks={park.questions.length > 0 && !card.passive ? "" : undefined}>
     <WaitingCard park={park} part={park.identifier === trace.issue.identifier ? undefined : park.title} {...card} running={running} report={report}>
       {owner && park.questions.length > 0 && !card.passive && <ParkAnswer park={park} stale={stale} onAnswered={setGiven} />}
     </WaitingCard>
