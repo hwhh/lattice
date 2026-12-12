@@ -13,6 +13,7 @@ from lattice.worker.scope import Scope, carried_scope, latest_scope
 
 from .bounds import questions as bounded
 from .outcome import Attempt, Closed, Outcome, Park, Retry
+from .results import owner_park
 
 STATE_CHARS = 8 * 1024
 ASKED_CHARS = 300
@@ -70,6 +71,16 @@ def _closed(stage: str, question: str) -> Closed:
     asked = _asked(question)
     return Closed(f"{stage} asked a second question", f"Closed as failed: the {stage} session asked a question again after Lattice had already "
                   f"settled or parked one at this stage, so it is not decided again. The question: {asked} Follow up to try again.")
+
+
+def owner_asked(attempt: Attempt, ask: str, reason: str) -> Outcome:
+    """A question only the owner can settle, parked for the owner with no decide session, once: after one was decided, parked as
+    owner-only or left undecided at the stage (the owner's answer included), a second closes the ask."""
+    stage = attempt.job.issue.stage
+    if asked_before(attempt.runs, attempt.claim_id, stage):
+        return _closed(stage, ask)
+    park = owner_park("needs-input", ask)
+    return replace(park, reason=f"{park.reason}:{OWNER_ONLY_VERDICT}", oracle={"verdict": OWNER_ONLY_VERDICT, "reason": reason})
 
 
 async def consulted(decider: Decider, attempt: Attempt, park: Park, scope: Scope | None = None) -> Outcome:

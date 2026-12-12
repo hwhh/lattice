@@ -154,6 +154,36 @@ def prove_publication(api, project):
     return parent, published
 
 
+def prove_assumption(api, project):
+    """A scope completion's assumption becomes one system comment in the settlement transaction; a replay posts none, and only a
+    plan claim may carry one."""
+    ask = api.issue(project, "Vague ask", "plan")
+    claim = api.claim("plan", "assume", ask["id"], project)
+    other = api.issue(project, "Built ask", "build")
+    built = api.claim("build", "assume-build", other["id"], project)
+
+    def complete(**publication):
+        return api.queue.complete(ask["id"], claim.token, "advanced", "scoped", {"scope": {}}, next_stage="build", publication=publication)
+
+    api.invalid(lambda: complete(assumption="   "))
+    require(api.rows("SELECT state FROM claims WHERE id = ?", (claim.id,)) == [("active",)]
+            and api.rows("SELECT count(*) FROM issue_comments WHERE issue_id = ?", (ask["id"],)) == [(0,)],
+            "a blank assumption settled the claim or wrote a comment")
+    settled = asyncio.run(complete(assumption="the lease module is meant"))
+    require(settled.replayed is False, f"the assumption did not settle: {settled}")
+    comments = api.rows("SELECT author_role, kind, body, notify_pm FROM issue_comments WHERE issue_id = ?", (ask["id"],))
+    require(comments == [("system", "comment", "Assumed: the lease module is meant", 0)], f"the ask holds {comments}")
+    before = api.snapshot()
+    require(asyncio.run(complete(assumption="the lease module is meant")).replayed is True and api.snapshot() == before,
+            "a replayed completion wrote a second comment or changed the database")
+    refusal = api.fails(Refused, lambda: api.queue.complete(
+        other["id"], built.token, "advanced", "built", {"normal": True}, next_stage="verify", publication={"assumption": "a build's reading"}))
+    require(refusal.code == "invalid_transition" and api.rows("SELECT count(*) FROM issue_comments WHERE issue_id = ?", (other["id"],)) == [(0,)],
+            f"a build completion carried an assumption: {refusal.code}")
+    print("PASS a plan completion's assumption is one system comment starting Assumed:, a blank one is refused, a replay posts no second, "
+          "and a build completion carrying one is refused with nothing written")
+
+
 def prove_decision(api, project):
     issue = api.issue(project, "Needs the owner", "answer")
     claim = api.claim("answer", "decide", issue["id"], project)
@@ -454,7 +484,7 @@ def prove_summary(api, project):
 
 def prove_park_priority():
     # A per-case code is a deliberate change here; a general mechanism parks under an existing one (`prerequisites` names its facts).
-    require(set(PARKS) == {"needs-input", "blocked", "unanswered", "over-budget", "closed", "pr-identity", "pr-closed", "head-moved",
+    require(set(PARKS) == {"needs-input", "blocked", "over-budget", "closed", "pr-identity", "pr-closed", "head-moved",
                            "merged-unverified", "not-ready", "approve-merge", "preverify-ci", "preverify-head", "full-ci-not-green", "prerequisites"},
             f"the park codes changed: {sorted(PARKS)}")
     require(all(park_priority(code, "build") in ("P0", "P1", "P3") for code in PARKS), "a park code has no priority")
@@ -702,6 +732,8 @@ def installed(scratch):
         prove_decided_trace(api, api.owner_call("POST", "/api/projects", 201, {"key": "TD", "name": "Decided trace fixture"})["project"]["id"])
         prove_write_boundary(api, api.owner_call("POST", "/api/projects", 201, {"key": "WB", "name": "Write boundary fixture"})["project"]["id"])
         prove_summary(api, api.owner_call("POST", "/api/projects", 201, {"key": "SM", "name": "Summary fixture"})["project"]["id"])
+        # last: it leaves a todo build ask, which every later build claim would take
+        prove_assumption(api, api.owner_call("POST", "/api/projects", 201, {"key": "AS", "name": "Assumption fixture"})["project"]["id"])
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--installed":

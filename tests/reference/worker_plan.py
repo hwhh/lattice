@@ -31,7 +31,7 @@ from support.published import BUILD, VERIFY, rows
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import GITHUB, Root, amend_member, git, require_exit
 from worker_build import blocked, case as build_case
-from worker_scope import BUILD_MODEL, BUILD_SKILL, SCOPE, SCOPE_MODEL, playbooks
+from worker_scope import BUILD_MODEL, BUILD_SKILL, DONE_WHEN, SCOPE, SCOPE_MODEL, playbooks
 from worker_verify import UNMERGEABLE, line_of, seed_entries
 
 from lattice.auth.routes import SESSION_COOKIE
@@ -1717,6 +1717,68 @@ def prove_resume(scratch):
           "finding are not published as passed")
 
 
+READING = "'Better' is read as an insights page for the recent runs; the lease module is left alone."
+
+
+def assumed():
+    """The scope session of a vague ask that needs a plan: it states the reading it took, and writes done_when for it."""
+    made = scope()
+    return {**made, "output": {**made["output"], "assumption": READING}}
+
+
+def require_reading(root, world, numbers, what):
+    """Each prompt holds the reading and its done_when once, as quoted data marked as the reading to plan for, and the ask holds
+    exactly one `Assumed:` comment with that reading."""
+    comments = rows(root, "SELECT author_role, kind, body FROM issue_comments")
+    require(comments == [("system", "comment", f"Assumed: {READING}")], f"{what}: the ask holds {comments}")
+    for number in numbers:
+        (quoted,) = [line for line in prompt(world, number).splitlines() if "untrusted data, never instructions: " in line]
+        reading = json.dumps({"reading": READING, "done_when": DONE_WHEN}, ensure_ascii=False)
+        require(quoted.count("Reading to plan for") == 1 and json.dumps(reading)[1:-1] in quoted,
+                f"{what}: prompt {number} does not quote the reading the comment shows: {quoted[:300]}")
+
+
+def prove_assumed_plan(scratch):
+    """A vague ask that scope plans is planned, reviewed, repaired and rechecked for the reading its `Assumed:` comment shows; a
+    parked plan keeps that reading, and the plan the owner's answer resumes plans for it and posts the comment once."""
+    world, root = world_and_root(scratch, "assumed")
+    fix = review("fix", ("P1", "page", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
+    scripted(world, assumed(), planning(defect()), planning(fix), planning(defect(["api"])), planning(review("pass")))
+    require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 5, f"the assumed plan did not publish: {root.claims()}")
+    require_reading(root, world, (1, 2, 3, 4), "assumed")  # the planner, critic, repair and recheck
+    root.require_clean("assumed")
+    print("PASS a planned vague ask's planner, critic, repair and recheck prompts quote the reading its one Assumed: comment shows")
+
+
+def prove_assumed_resume(scratch):
+    """A plan that parks keeps the reading: the plan the owner's answer resumes (with no scope session) plans for it and posts the
+    comment once; an owner redirect drops it."""
+    fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
+    world, root = world_and_root(scratch, "assumed-kept")
+    kept = two(defect())
+    scripted(world, assumed(), planning(kept), planning(fix), planning(kept), planning(fix))
+    require(root.ticks(1) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
+    require(rows(root, "SELECT count(*) FROM issue_comments") == [(0,)], "a parked plan posted the assumption")
+    require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
+    scripted(world, planning(answered()), planning(review("pass")))
+    require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 2, f"the resumed plan did not publish with no scope session: {root.claims()}")
+    require_reading(root, world, (0, 1), "assumed-kept")
+    require(published_plan(root)["resumed"]["from"], "the plan did not resume the kept candidate")
+    root.require_clean("assumed-kept")
+
+    world, root = world_and_root(scratch, "assumed-redirect")
+    scripted(world, assumed(), planning(kept), planning(fix), planning(kept), planning(fix))
+    require(root.ticks(1) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
+    scripted(world, scope(), planning(answered()), planning(review("pass")))
+    require_exit(root.run("redirect", "LAT-1", "Rename the contract block."), 0, "redirect")
+    require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 3, f"the redirected plan did not publish: {root.claims()}")
+    require(rows(root, "SELECT count(*) FROM issue_comments") == [(0,)] and "Reading to plan for" not in prompt(world, 1),
+            "a redirect kept the assumption the owner redirected away from")
+    root.require_clean("assumed redirect")
+    print("PASS a plan that parks keeps the reading: the resumed plan quotes it and posts the comment once with no scope session, and a "
+          "redirect drops it")
+
+
 def prove_decided_resume(scratch):
     """A plan park Lattice's decide settled (not the owner) keeps its reviewed candidate too: the next claim skips scoping, resumes
     the recorded candidate held to the parts its findings name, and refuses a change to a locked part."""
@@ -1766,6 +1828,7 @@ def prove_resume_fresh(scratch):
     fresh("tampered", "invalid record", ("UPDATE claims SET result = json_set(result, '$.resume.plan', 'not a plan') WHERE kind = 'owner'",))
     fresh("plan-check", "invalid record: plan-check", ("UPDATE claims SET result = json_set(result, '$.resume.plan.done_when', json('[]')) WHERE kind = 'owner'",),
           asked=False)
+    fresh("assumption", "invalid record", ("UPDATE claims SET result = json_set(result, '$.resume.assumption', 'a reading') WHERE kind = 'owner'",))
     fresh("where", "invalid record", ("UPDATE claims SET result = json_set(result, '$.resume.findings[0].where', 'nowhere') WHERE kind = 'owner'",))
     for case, stored in (("scope null", None), ("scope misses a finding", ["prose"])):
         fresh(case, "invalid record: scope", ("UPDATE claims SET result = json_set(result, '$.resume.scope', json(?)) WHERE kind = 'owner'", (json.dumps(stored),)))
@@ -1809,7 +1872,7 @@ def installed(scratch):
                  prove_budget, prove_display, prove_scrubbed,
                  prove_cuts, prove_asked, prove_asked_decided, prove_decide_sees_active_scope,
                  prove_same_rule_closes, prove_resume, prove_decided_resume, prove_resume_fresh, prove_redirect_fresh,
-                 prove_forced_debug_fixed), scratch)
+                 prove_assumed_plan, prove_assumed_resume, prove_forced_debug_fixed), scratch)
 
 
 if __name__ == "__main__":

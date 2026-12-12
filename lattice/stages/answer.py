@@ -20,7 +20,7 @@ from lattice.worker.routing import provider_of
 
 from . import mixed
 from .handoff import last_refusal
-from .outcome import Attempt, Outcome, Park, Retry
+from .outcome import Attempt, Closed, Outcome, Retry
 from .readonly import MemberBase, ReadOnlyBase, ReadOnlySession
 
 
@@ -62,7 +62,7 @@ class ReadOnlyAnswerActor:
             protocol=self.protocol, ask=issue.title, questions=[issue.description], decisions=[], head=head,
             date=datetime.now(UTC).date().isoformat(), history=self._history(base),
             members=None if base.solo else {key: member.head for member in base.members if (key := member.target.key) is not None},
-            skill=_skill(attempt.runs),
+            skill=_skill(attempt.runs), reading=_reading(issue, attempt.runs),
         ), base=base)
         try:  # the stream no longer checks the output, so a session off the answer schema is still a failed run
             _parse(artifact.output)
@@ -95,6 +95,16 @@ class ReadOnlyAnswerActor:
 
     async def cleanup(self, state: Path, request_id: str) -> None:
         await self.session.cleanup(state, request_id)
+
+
+def _reading(issue: Issue, runs: Sequence[Mapping[str, Any]]) -> str:
+    """The reading scope took of a vague question, for the ask it read; "" for a record without one, a malformed one, or an ask edited since."""
+    record = mixed.plan_result(runs)
+    if not isinstance(record, dict) or record.get("askDigest") != mixed.ask_digest(issue):
+        return ""
+    scope = record.get("scope")
+    reading = scope.get("assumption") if isinstance(scope, dict) else None
+    return reading if isinstance(reading, str) else ""
 
 
 def _skill(runs: Sequence[Mapping[str, Any]]) -> str:
@@ -133,14 +143,10 @@ def _answered(issue: Issue, runs: Sequence[Mapping[str, Any]], head: str, decisi
     return mixed.answered(issue, runs, f"answered@{head}", result, decision.summary)
 
 
-def _unanswered(issue: Issue, decision: AnswerDecision) -> Outcome:
-    diagnostic = decision.adjudication_reason
-    recommendation = diagnostic or "; ".join(decision.findings) or "No answer."
-    reason = f"parked:unanswered:{decision.verdict}"
-    if diagnostic:
-        reason = f"{reason}: {diagnostic}"
-    question = {"q": issue.title, "options": [], "recommendation": recommendation, "blocking": True}
-    return Park("unanswered", reason, [question])
+def _unanswered(decision: AnswerDecision) -> Closed:
+    """The question closes with the diagnostic the controller wrote, never a session's own words about a citation."""
+    diagnostic = decision.adjudication_reason or "; ".join(decision.findings) or "No answer."
+    return Closed(f"unanswered:{decision.verdict}", f"could not answer with citations: {diagnostic}")
 
 
 REFUSED = "answer refused: "  # the reason of a retry after the controller refused what a session returned
@@ -164,10 +170,10 @@ class AnswerStage:
         if decision.verdict == "answered":
             return _answered(issue, attempt.runs, answered.head, decision)
         # A refusal (a citation in the wrong format) can be one session's slip: the next session is told why, once.
-        # The session's own `unknown`, and a second refusal in a row, park for the owner.
+        # The session's own `unknown`, and a second refusal in a row, close the question.
         if decision.adjudication_reason and not (last_refusal(attempt.runs, attempt.claim_id) or "").startswith(REFUSED):
             return Retry(f"{REFUSED}{decision.adjudication_reason}", detail=decision.reason or "")
-        return _unanswered(issue, decision)
+        return _unanswered(decision)
 
     async def cleanup(self, state: Path, request_id: str) -> None:
         await self._actor.cleanup(state, request_id)
