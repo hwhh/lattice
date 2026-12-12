@@ -63,7 +63,7 @@ function ProjectFolder({ project, open, onOpenChange, ...props }: Props & { proj
     <SidebarMenuItem>
       <Collapsible open={open} onOpenChange={onOpenChange}>
         <CollapsibleTrigger asChild>
-          <SidebarMenuButton className={cn(ROW, "pr-9")} title={`${project.name} (${project.key})`}>
+          <SidebarMenuButton className={cn(ROW, "pr-9")} title={project.name}>
             <Icon aria-hidden />
             <span className="min-w-0 flex-1 truncate">{project.name}</span>
             <ChevronRight aria-hidden className={cn("size-4 text-muted-foreground transition-transform", open && "rotate-90")} />
@@ -82,10 +82,10 @@ function ProjectFolder({ project, open, onOpenChange, ...props }: Props & { proj
 /** One folder per project. The project in the address starts open; the owner's own toggles hold while moving between pages. */
 export function ProjectFolders({ projects, current, ...props }: Props & { projects: RepoProject[]; current: string | null }) {
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
-  if (!projects.length) return <p className={QUIET}>No projects yet</p>;
+  if (!projects.length) return <p className={QUIET}>No folders yet</p>;
   return (
-    <section aria-label="Projects" className="flex flex-col gap-0.5">
-      <h2 className="flex h-8 items-center px-2.5 text-[13px] font-normal text-muted-foreground">Projects</h2>
+    <section aria-label="Folders" className="flex flex-col gap-0.5">
+      <h2 className="flex h-8 items-center px-2.5 text-[13px] font-normal text-muted-foreground">Folders</h2>
       <SidebarMenu className="gap-0.5">
         {projects.map((project) => (
           <ProjectFolder key={project.id} project={project} open={toggled[project.key] ?? project.key.toUpperCase() === current?.toUpperCase()}
