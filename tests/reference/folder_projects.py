@@ -110,7 +110,7 @@ def unreadable(world):
     (broken / ".git/HEAD").write_text("junk\n")
     commit(world, damaged, "damaged")
     (damaged / ".git/refs/heads/main").write_text("junk\n")  # a fetch takes this one for a repository with no commit
-    aged = repository(world, "aged")  # a fetch takes it whole: only the history in the brief reads that commit
+    aged = repository(world, "aged")  # git 2.56 refuses it at the fetch; an older one takes it whole, and the history in the brief reads that commit
     commit(world, aged, "first")
     first = git(world.home, aged, "rev-parse", "HEAD")
     for text in ("second", "third", "fourth"):
@@ -131,7 +131,7 @@ def unreadable(world):
         git(world.home, lazy, "config", name, value)
     (lazy / ".git/refs/heads/gone").write_text(f"{'1' * 40}\n")
     return (("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("lazy", lazy, "bad object"), ("hollow", hollow, "git checkout failed"),
-            ("aged", aged, "git log failed"))
+            ("aged", aged, "error: object file"))
 
 
 def interrupted_paths_project(world, root):
@@ -218,8 +218,8 @@ def prove_lost_folders(scratch):
     git(world.home, world.scratch / "orphan/app", "worktree", "add", "-q", "-b", "side", str(orphan))
     shutil.rmtree(world.scratch / "orphan")
     bad["orphan"] = orphan, "not a git repository"
-    (world.scratch / "to-empty").symlink_to(world.scratch / "empty")  # opened by a link: git may name the folder either way
-    bad["empty"] = world.scratch / "to-empty/app", bad["empty"][1]
+    (world.scratch / "to-broken").symlink_to(world.scratch / "broken")  # opened by a link: git may name the folder either way
+    bad["broken"] = world.scratch / "to-broken/app", bad["broken"][1]
     vanished = repository(world, "vanished")
     commit(world, vanished, "vanished")
     for name, folder in [*((name, folder) for name, (folder, _) in bad.items()), ("vanished", vanished)]:

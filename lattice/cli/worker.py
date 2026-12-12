@@ -470,8 +470,8 @@ async def _recover_stranded(
     root: Path, slots: Sequence[tuple[int, Path]], worker: Worker, served: list[Served], outbox: Outbox | None,
 ) -> dict[int, int]:
     """Recover the run each slot's journal names, one slot at a time, before the first claim: a past worker's leftover, on
-    the repo its run names or else the first served: a run that holds its claim is only cleaned up and released, which any
-    repo's queue does, though its project was removed since. A higher slot's run of another slot, or one with no claim yet on a repo
+    the repo its run names or else the first served: a run that holds its claim is only cleaned up, though its project was removed
+    since; the claim of a repo that is there but not served is left to run out. A higher slot's run of another slot, or one with no claim yet on a repo
     not served, is a refused input: it is not that slot's to recover, or its replay would claim in the wrong repo's queue. Slot 0's is the worker's own journal; a pause a higher slot's journal
     carries (only an older worker or a hand edit writes one there) is the worker's, so it is copied to the worker journal
     first, then cleared from the slot. Returns, for each slot that recovered a run, the repo its next turn starts at."""
