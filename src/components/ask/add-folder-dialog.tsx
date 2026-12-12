@@ -38,7 +38,7 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
         <form onSubmit={submit} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>Open folder</DialogTitle>
-            <DialogDescription>A git repository, or a folder holding GitHub clones, on the machine Lattice runs on. Uncommitted changes are not read.</DialogDescription>
+            <DialogDescription>Any folder on the machine Lattice runs on. In a git repository, Lattice reads what is committed. Files in a folder without git are copied when an ask starts; secret-looking names, dependencies and build output are left out.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-1.5">
             <Label htmlFor="folder-path">Folder path</Label>

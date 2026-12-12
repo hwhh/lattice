@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from lattice.runner.github import GithubError, pull_request, workflow_run_commit
-from lattice.runner.rundir import clone_path, history, in_history, is_folder
+from lattice.runner.rundir import history, in_history, is_folder
 from lattice.runner.session import Controller
 from lattice.worker.oracle import OracleProtocolError
 from lattice.worker.oracle import (
@@ -79,12 +79,11 @@ class ReadOnlyAnswerActor:
         session = self.session
         return tuple(
             line if member.target.key is None else f"{member.target.key}: {line}" for member in base.members
-            for line in history(clone_path(session.root, member.target.origin), session.controller, member.head)
+            for line in history(member.clone, session.controller, member.head)
         )
 
     def _checkout(self, member: MemberBase, repo: Path, runs: frozenset[str]) -> Checkout:
-        session, origin = self.session, member.target.origin
-        clone = clone_path(session.root, origin)
+        session, origin, clone = self.session, member.target.origin, member.clone
         records = Records(
             in_history=partial(in_history, clone, session.controller, member.head),
             pull_exists=partial(_pull_exists, session.controller, origin),

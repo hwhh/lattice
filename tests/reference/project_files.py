@@ -692,18 +692,17 @@ def prove_open_refusals(world):
     good = repository(world, place / "good")
     (good / "src/deep").mkdir(parents=True)
     (good / "notes.txt").touch()
-    (place / "plain/notes").mkdir(parents=True)
     locked = repository(world, place / "locked")
     secret = repository(world, world.home / ".ssh/keys")
     inside = repository(world, root.path / "state/inner")
     running = repository(world, root.runs / "run-1")
     for private in (world.home, root.path, root.runs):  # each would open were it not private
         git(world.home, private, "init", "-q")
-    for name, target in (("to-root", root.path), ("to-ssh", secret.parent), ("to-home", world.home), ("to-plain", place / "plain")):
+    for name, target in (("to-root", root.path), ("to-ssh", secret.parent), ("to-home", world.home)):
         (place / name).symlink_to(target)
     refused = [(path, "") for path in (
         "/", world.home, world.home.parent, root.path, root.path / "repos", inside, root.runs, running, secret.parent, secret, world.host / "controller-gh",
-        place / "to-root", place / "to-root/state/inner", place / "to-ssh", place / "to-ssh/keys", place / "to-home", place / "to-plain", place / "plain", place / "x" / ("y" * 300))]
+        place / "to-root", place / "to-root/state/inner", place / "to-ssh", place / "to-ssh/keys", place / "to-home", place / "x" / ("y" * 300))]
     # A path through a missing folder or a file names no folder, though the folder around it is a good one.
     refused += [(f"{place}/to-ssh/../good", "no folder")]  # `..` after a link is the parent of where the link leads
     refused += [(place / "missing", "no folder"), (good / "missing/..", "no folder"), (good / "notes.txt", "not a folder"), (good / ".git/config/../..", "not a folder"),
@@ -740,7 +739,7 @@ def prove_open_refusals(world):
         require("--host-config" in unset.open(good, 422), "an API that cannot tell what is private opened a folder")
     require(profiles(root) == before and keys(root) == ["LAT"], f"a refusal left {profiles(root)} {keys(root)}")
     print("PASS opening home, /, the Lattice root, the runs folder, a credential folder, one inside or around them, a link or another spelling of one, a missing, "
-          "unreadable or plain folder, a file, a subfolder of a repo, and any folder without --host-config is refused 422 and leaves no file and no row")
+          "unreadable folder, a file, a subfolder of a repo, and any folder without --host-config is refused 422 and leaves no file and no row")
 
 
 def prove_open_names(world):

@@ -90,14 +90,15 @@ def _holds_clones(folder: Path) -> bool:
 
 
 def _contents(folder: Path, stem: str) -> dict:
-    """What a profile says of the folder: one local member for a git folder, whatever its remote; `paths` for a plain one holding GitHub clones."""
+    """What a profile says of the folder: `paths` for one with no git that holds GitHub clones, else one local member."""
+    local = {"members": {stem: {"local": str(folder)}}}
     if (folder / ".git").exists():
-        return {"members": {stem: {"local": str(folder)}}}
+        return local
     if _holds_clones(folder):
         return {"paths": [str(folder)]}
     if repo := next((parent for parent in folder.parents if (parent / ".git").exists()), None):
         raise _refused(f"{folder} is inside the git repository {repo}: open that folder instead")
-    raise _refused(f"{folder} is not a git repository and holds no GitHub clone")
+    return local
 
 
 def _title(folder: Path) -> str:

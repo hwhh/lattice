@@ -5,6 +5,7 @@ composite head over the members' commits, a goal per member origin that has a pr
 Each `.git` is a directory of its own, and cleanup leaves no run. Faked: the claude and gh binaries."""
 
 import asyncio
+from functools import partial
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -179,9 +180,9 @@ def prove_duo(fixture):
 def prove_codex(fixture):
     """The Codex read launch over a container skips the repository check, and its profile never writes."""
     spec = lambda run: SessionSpec(run, "p", SCHEMA, (), Route("codex", "gpt-5.5", "medium"), 5, 1000, "read")  # noqa: E731
-    runs = fixture.controller.runs
-    both = rundir.prepare_members(fixture.root.path, fixture.controller, "duo-codex", [("api", GITHUB, fixture.world.head), ("web", OTHER, fixture.second)])
-    one = rundir.prepare_members(fixture.root.path, fixture.controller, "solo-codex", [(None, GITHUB, fixture.world.head)])
+    runs, clone_of = fixture.controller.runs, partial(rundir.clone_path, fixture.root.path)
+    both = rundir.prepare_members(fixture.root.path, fixture.controller, "duo-codex", [("api", GITHUB, clone_of(GITHUB), fixture.world.head), ("web", OTHER, clone_of(OTHER), fixture.second)])
+    one = rundir.prepare_members(fixture.root.path, fixture.controller, "solo-codex", [(None, GITHUB, clone_of(GITHUB), fixture.world.head)])
     try:
         container = fixture.runner.launch(spec(both))[1]
         plain = fixture.runner.launch(spec(one))[1]
@@ -202,8 +203,9 @@ def prove_codex(fixture):
 def prove_refused_member(fixture):
     """A refused origin as a later member makes no path: no run directory and no clone of the member before it."""
     root = fixture.root.path
+    clone = rundir.clone_path(root, GITHUB)
     try:
-        rundir.prepare_members(root, fixture.controller, "refused-1", [("api", GITHUB, fixture.world.head), ("web", "not an origin", fixture.second)])
+        rundir.prepare_members(root, fixture.controller, "refused-1", [("api", GITHUB, clone, fixture.world.head), ("web", "not an origin", clone, fixture.second)])
     except rundir.RunDirError:
         pass
     else:

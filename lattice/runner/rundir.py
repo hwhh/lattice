@@ -14,6 +14,7 @@ import shutil
 import stat
 import sys
 import tempfile
+from time import time
 
 from lattice.domain.scrub import cut
 from lattice.worker.agent_user import AgentUser
@@ -21,11 +22,12 @@ from lattice.worker.journal import REQUEST_ID, request_slot
 from lattice.worker.oracle_process import OracleCleanupError, cleanup_oracle_process
 from lattice.worker.processes import ProcessError, run_bounded
 from lattice.worker.profile import NAME
-from lattice.worker.project import clone_name
+from lattice.worker.project import clone_name, folder_hash
 
 from .app_token import AppTokenError
 from .inrun import make_dir, open_dir, write_file
 from .session import Controller, controller_env
+from .snapshot import SnapshotError, copy_folder, identities, within
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
@@ -36,6 +38,8 @@ _GIT_DEADLINE_MS = 120_000
 _GIT_OUTPUT_BYTES = 1024 * 1024
 _BUNDLE_BYTES = 64 * 1024 * 1024
 _CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a folder has checked out
+_CAPTURED = "captured"  # under `clones`: the copies of the folders that have no git
+_CAPTURE_KEPT_S = 24 * 60 * 60  # longer than any run, so no session still reads a capture deleted after it
 PM_PREFIX = "pm-"  # the PM names its run directory this; no slot owns one
 _REGULAR = {"100644", "100755"}
 _EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
@@ -232,11 +236,89 @@ def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
         old.rename(clone)
 
 
-def _require_commit(controller: Controller, cwd: Path, folder: str) -> None:
-    """A repository with nothing committed yet reads well and lists no commit; git fails here on a damaged one, which a fetch
-    can take for an empty one."""
-    if not _git(controller, cwd, "rev-list", "--all", "--max-count=1", git_dir=Path(folder) / ".git"):
-        raise RunDirError("nothing is committed there yet")
+def _git_dirs(folder: Path) -> list[Path]:
+    """Where a folder's `.git` leads: its git directory, which a file there may name, and the one a linked work tree shares. None without one."""
+    git_dir = folder / ".git"
+    if git_dir.is_file():
+        git_dir = folder / os.fsdecode(git_dir.read_bytes()).removeprefix("gitdir: ").rstrip("\r\n")
+    shared = git_dir / "commondir"
+    found = [git_dir, git_dir / os.fsdecode(shared.read_bytes()).rstrip("\r\n")] if shared.is_file() else [git_dir]
+    return [place for place in found if place.exists()]
+
+
+def _protected(controller: Controller, folder: str) -> set[tuple[int, int]]:
+    """What no session may read, once neither the folder nor its git directory is in it: either may lead elsewhere since it was opened."""
+    if controller.protected is None:
+        raise RunDirError("what is private on this Mac is not known, so it is not read")
+    try:
+        protected = identities(controller.protected)
+        private = any(within(place, protected) for place in (Path(folder), *_git_dirs(Path(folder))))
+    except OSError as error:
+        raise RunDirError(f"it cannot be read: {error.strerror}") from error
+    if private:
+        raise RunDirError("it is private to Lattice or holds credentials")
+    return protected
+
+
+def _has_git(controller: Controller, cwd: Path, folder: str) -> bool:
+    """Whether there is a commit to read: not without a `.git`, nor in one that git reads and finds empty, its branch unborn. Git fails
+    here on a damaged one, which a fetch can take for an empty one."""
+    git_dir = Path(folder) / ".git"
+    try:
+        git_dir.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise RunDirError(f".git cannot be read: {error.strerror}") from error
+    if _git(controller, cwd, "rev-list", "--all", "--max-count=1", git_dir=git_dir):
+        return True
+    _git(controller, cwd, "symbolic-ref", "HEAD", git_dir=git_dir)  # fails on branches it may not read, which rev-list passes over
+    return False
+
+
+def _capture(root: Path, controller: Controller, folder: str, protected: set[tuple[int, int]]) -> Path:
+    """The copy of a folder that has no git as it is now: a bare repository of one commit, named for it. The last one is returned again
+    while the files are the same. Each is apart, so a session's clone never holds what another capture held. Being returned sets its time,
+    and one not returned for a day is deleted. The caller holds the lock."""
+    captures, staging = root / "clones" / _CAPTURED / folder_hash(folder), root / "clones" / _CAPTURED / "staging"
+    captures.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if staging.exists():  # a kill left it
+        shutil.rmtree(staging)
+    files = staging / "files"
+    files.mkdir(parents=True)
+    try:
+        copy_folder(Path(folder), files, protected)
+        capture = _commit_files(controller, files, staging / "repo", captures)
+    except SnapshotError as error:
+        raise RunDirError(str(error)) from error
+    finally:
+        shutil.rmtree(staging)
+    os.utime(capture)
+    for other in captures.iterdir():
+        if other != capture and other.stat().st_mtime < time() - _CAPTURE_KEPT_S:
+            shutil.rmtree(other)
+    return capture
+
+
+def _commit_files(controller: Controller, files: Path, repo: Path, captures: Path) -> Path:
+    """The newest capture when it holds these files, else `repo` made, committed and moved in among the captures."""
+    _git(controller, files, "init", "--bare", "--quiet", "--template=", str(repo))
+    _git(controller, files, "add", "--all", git_dir=repo, work_tree=files, config=("core.safecrlf=false",))  # else a warning for each file
+    tree = _git(controller, files, "write-tree", git_dir=repo)
+    newest = max(captures.iterdir(), key=lambda capture: capture.stat().st_mtime_ns, default=None)
+    if newest is not None and _git(controller, newest, "rev-parse", f"{newest.name}^{{tree}}", git_dir=newest) == tree:
+        return newest
+    commit = _git(controller, files, "commit-tree", "-m", "The folder's files; secret-looking names, dependencies and build output are left out", tree,
+                  git_dir=repo, config=("user.name=Lattice", "user.email=lattice@localhost"))
+    _git(controller, files, "update-ref", _CHECKED_OUT, commit, git_dir=repo)
+    capture = captures / commit
+    if not capture.exists():  # the same files twice in one second, with others between, are the same commit
+        repo.rename(capture)
+    return capture
+
+
+def is_capture(clone: Path) -> bool:
+    return clone.parent.parent.name == _CAPTURED
 
 
 def _fetch(controller: Controller, url: str, clone: Path) -> None:
@@ -251,13 +333,15 @@ def _fetch(controller: Controller, url: str, clone: Path) -> None:
 
 def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_out: bool = False) -> Path:
     """The controller's own bare clone of the branches: clone it when absent, else fetch. `checked_out` also fetches the commit a
-    folder has checked out, which no branch need hold, as `refs/lattice/HEAD`."""
+    folder has checked out, which no branch need hold, as `refs/lattice/HEAD`. With it a folder that has no git gives its capture, whose
+    commit has that ref."""
     url, clone = _location(root, origin)
     with _clones_locked(clone.parent), _folder_failures(origin):
         if is_folder(origin):
+            protected = _protected(controller, origin)
+            if checked_out and not _has_git(controller, clone.parent, origin):
+                return _capture(root, controller, origin, protected)
             _adopt_old_clone(controller, clone, origin)
-        if checked_out:
-            _require_commit(controller, clone.parent, origin)
         _fetch(controller, url, clone)
         if checked_out:
             _git(controller, clone, "fetch", "origin", f"+HEAD:{_CHECKED_OUT}", git_dir=clone)
@@ -426,19 +510,19 @@ def _run_dir(root: Path, controller: Controller, request_id: str) -> Run:
     return run
 
 
-def _clone_to(root: Path, controller: Controller, origin: str, where: Path) -> None:
-    """The session's own clone of the controller clone, origin set to GitHub, nothing checked out."""
-    url, source = _location(root, origin)
-    with _clones_locked(source.parent):
-        _git(controller, where.parent, "clone", "--no-hardlinks", "--no-checkout", str(source), where.name)
+def _clone_to(root: Path, controller: Controller, origin: str, clone: Path, where: Path) -> None:
+    """The session's own clone of `clone`, the controller's, origin set to GitHub, nothing checked out."""
+    url, _ = _location(root, origin)
+    with _clones_locked(root / "clones"):
+        _git(controller, where.parent, "clone", "--no-hardlinks", "--no-checkout", str(clone), where.name)
     _git(controller, where, "remote", "set-url", "origin", url, git_dir=where / ".git")
 
 
 def _clone(root: Path, controller: Controller, origin: str, request_id: str) -> Run:
     """A fresh run: its own clone of the controller clone, origin set to GitHub, nothing checked out."""
-    _location(root, origin)  # a refused repository makes no path
+    clone = clone_path(root, origin)  # a refused repository makes no path
     run = _run_dir(root, controller, request_id)
-    _clone_to(root, controller, origin, run.repo)
+    _clone_to(root, controller, origin, clone, run.repo)
     return run
 
 
@@ -457,21 +541,21 @@ def composite_head(heads: Mapping[str | None, str]) -> str:
 
 
 def prepare_members(
-    root: Path, controller: Controller, request_id: str, checkouts: Sequence[tuple[str | None, str, str]],
+    root: Path, controller: Controller, request_id: str, checkouts: Sequence[tuple[str | None, str, Path, str]],
 ) -> Run:
-    """A fresh run of a project: a clone of each `(key, origin, commit)` detached at run.repo for the key None (a project of
+    """A fresh run of a project: for each `(key, origin, clone, commit)` a clone of the controller's `clone` detached at run.repo for the key None (a project of
     one member), else at run.repo/<key>. Each is the session's own plain clone: it holds its own objects and reads nothing
     of the controller's directories."""
-    if not checkouts or any(not _COMMIT.fullmatch(commit) or (key is not None and not NAME.fullmatch(key)) for key, _, commit in checkouts):
+    if not checkouts or any(not _COMMIT.fullmatch(commit) or (key is not None and not NAME.fullmatch(key)) for key, _, _, commit in checkouts):
         raise RunDirError("commit or member key is not valid")
-    for _, origin, _ in checkouts:
+    for _, origin, _, _ in checkouts:
         _location(root, origin)  # a refused repository makes no path
     run = _run_dir(root, controller, request_id)
     if checkouts[0][0] is not None:
         make_dir(run.path, run.repo)
-    for key, origin, commit in checkouts:
+    for key, origin, clone, commit in checkouts:
         where = run.repo if key is None else run.repo / key
-        _clone_to(root, controller, origin, where)
+        _clone_to(root, controller, origin, clone, where)
         _git(controller, where, "checkout", "--detach", commit, git_dir=where / ".git")
     return run
 

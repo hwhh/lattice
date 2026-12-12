@@ -203,11 +203,15 @@ def parse_project(path: Path, data: object) -> Project:
     return Project(name, title, data["project"], path, members, tuple(paths), tuple(skipped), data.get("askTokenBudget"), fault)
 
 
+def folder_hash(folder: str) -> str:
+    return hashlib.sha256(folder.encode()).hexdigest()[:12]
+
+
 def clone_name(origin: str) -> str:
     """The folder under `clones/` that holds the controller's bare clone of an origin: a local folder's by the start of its
     name, which the disk lets be as long as a whole clone name, and a hash of its path."""
     if origin.startswith("/"):
-        return f"local-{posixpath.basename(origin)[:48]}-{hashlib.sha256(origin.encode()).hexdigest()[:12]}"
+        return f"local-{posixpath.basename(origin)[:48]}-{folder_hash(origin)}"
     return origin.replace("/", "@", 1)
 
 

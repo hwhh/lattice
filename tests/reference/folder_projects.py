@@ -105,7 +105,7 @@ def readable(world):
 
 def unreadable(world):
     """Each folder git cannot give a commit of, with what its park says."""
-    broken, damaged, empty = (repository(world, name) for name in ("broken", "damaged", "empty"))
+    broken, damaged = (repository(world, name) for name in ("broken", "damaged"))
     commit(world, broken, "broken")
     (broken / ".git/HEAD").write_text("junk\n")
     commit(world, damaged, "damaged")
@@ -119,8 +119,7 @@ def unreadable(world):
                         ("remote.origin.url", f"ext::{script}"), ("protocol.ext.allow", "always")):
         git(world.home, lazy, "config", name, value)
     (lazy / ".git/refs/heads/gone").write_text(f"{'1' * 40}\n")
-    return (("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"),
-            ("lazy", lazy, "bad object"))
+    return (("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("lazy", lazy, "bad object"))
 
 
 def interrupted_paths_project(world, root):
@@ -190,7 +189,7 @@ def prove_lost_folders(scratch):
     alive, alive_issue = ask(root, "lattice")
     asked = {name: ask(root, name) for name, *_ in shapes}
     parked = [(ask(root, name)[1], str(folder), why) for name, (folder, why) in bad.items()]
-    parked += [(ask(root, "vanished")[1], str(vanished), "not a git repository") for _ in range(3)]
+    parked += [(ask(root, "vanished")[1], str(vanished), "No such file or directory") for _ in range(3)]
     # The first shape's session is held: by then every project is loaded, and no ask of the folder that goes meanwhile is claimed.
     script(world, *((asked[name][0], cited, {"hold": name == shapes[0][0]}) for name, _, cited in shapes), (alive, f"{ALIVE}@{world.head}", {}))
     update(root.state / "journal.json", paused=True, pauseReason="infra-streak", infraStreak=3)
@@ -210,7 +209,7 @@ def prove_lost_folders(scratch):
 
     prove_after_loss(world, root, *shapes[0][:2])
     print("PASS a folder given by its path alone is answered from its checked-out commit (no remote, a foreign one, no origin/HEAD, detached, "
-          "linked, after a switch); a deleted, broken, damaged or empty one parks its own asks with the reason, with no strike or pause, "
+          "linked, after a switch); a deleted, broken or damaged one parks its own asks with the reason, with no strike or pause, "
           "while the rest are answered, a stale run is recovered, the pause probe heals and the API starts")
 
 
