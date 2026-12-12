@@ -102,7 +102,8 @@ async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: 
     def prompt(head: str) -> str:  # built last, right before the launch
         if hold(worker) is not None:
             raise Held
-        return reply_prompt(head, *(read(message["identifier"]) for read in (queue.trace, queue.answers, queue.comments)), message)
+        ref = message["identifier"]
+        return reply_prompt(head, queue.trace(ref), queue.answers(ref), queue.comments(ref), message)
 
     try:
         _, _, artifact = await session.run(attempt, prompt, issue=message["issueId"])
