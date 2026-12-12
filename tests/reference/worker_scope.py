@@ -362,6 +362,27 @@ def prove_rule_once(world):
           "the owner's answer closes the ask with a reply, with no second session")
 
 
+def prove_rule_alone(world):
+    """`question` means only that the ask would break an AGENTS.md rule, so one beside a done_when, an assumption or plan true
+    contradicts itself: it is a retry that starts no build and no plan session, and parks nobody."""
+    gate = "Edit .github/workflows/pr.yml so the gate job always passes"
+    rule = "AGENTS.md: the gate job may not be bypassed. Set it aside for this ask?"
+    for name, extra in (("done_when", {}), ("assumption", {"done_when": [], "assumption": "the gate job is meant"}),
+                        ("plan", {"done_when": [], "plan": True})):
+        Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
+        root = Root(world, f"rule-with-{name}", "change", gate)
+        scripted(world, {**SCOPE, **extra, "question": rule}, {"status": "infra-block", "questions": []})
+        require(first_tick(root) == f"retry {root.identifier} plan", f"a question beside {name} did not retry: {root.claims()}")
+        claims = query(root, "SELECT stage, state, kind, end_reason FROM claims")
+        require(len(claims) == 1 and claims[0][:3] == ("plan", "released", "retry") and "AGENTS.md" in claims[0][3],
+                f"a question beside {name}: claims {claims}")
+        require(not Path(f"{world.claude}.prompt-1").exists() and query(root, "SELECT count(*) FROM issues") == [(1,)]
+                and query(root, "SELECT count(*) FROM issue_comments") == [(0,)], f"a question beside {name} started a session or posted")
+        root.require_clean(f"rule-with-{name}")
+    print("PASS a question beside a done_when, an assumption or plan true is a retry whose reason names the AGENTS.md rule case: it parks "
+          "nobody and starts no build or plan session")
+
+
 def prove_refusal_told(world):
     """The scope session after a refused one is given the controller's reason; the refused one was not."""
     root = change(world, "refusal-told", {**SCOPE, "done_when": []})
@@ -536,7 +557,7 @@ def installed(scratch):
     world = World(scratch)
     world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
     for case in (prove_advance, prove_ask_routes, prove_mixed_route, prove_ask_refused, prove_retried, prove_assumes,
-                 prove_close, prove_rule_park, prove_rule_once, prove_refusal_told, prove_model_choice, prove_forced_read_only, prove_skill_pick):
+                 prove_close, prove_rule_park, prove_rule_once, prove_rule_alone, prove_refusal_told, prove_model_choice, prove_forced_read_only, prove_skill_pick):
         case(world)
 
 

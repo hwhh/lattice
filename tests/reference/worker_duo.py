@@ -243,7 +243,7 @@ def closed_of(fixture, identifier):
 
 def prove_change_parks(fixture):
     high = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "match": ""}
-    for name, output, sessions in (("plan", {**SCOPE, "plan": True}, 1), ("no done_when, a question", {**SCOPE, "plan": True, "done_when": [], "question": "Which?"}, 1),
+    for name, output, sessions in (("plan", {**SCOPE, "plan": True}, 1), ("no done_when, a question", {**SCOPE, "done_when": [], "question": "Which?"}, 1),
                                    ("split chunk", None, 0)):
         fixture.sessions(*([{**high, "output": output}] if output else []))
         text = json.dumps({"split": True, "plan": {"slug": "wide", "depth": 0}, "goal": "Insights page"}) if output is None else "Insights page"

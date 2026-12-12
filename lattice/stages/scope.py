@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+import json
 from pathlib import Path
 
 from lattice.state.completion_inputs import MAX_ASSUMPTION, MAX_DESCRIPTION
@@ -42,6 +43,26 @@ def _fitting(kind: str, skill: str) -> str:
     return skill if skill and (skill in READ_ONLY) == reads else ("answer" if reads else "none")
 
 
+def _assumed(scope: Scope) -> dict | None:
+    """The reading the session took of a vague ask and the done_when it wrote for it, bounded and scrubbed, else None; raises
+    UnicodeEncodeError for text the queue would refuse."""
+    if not scope.assumption:
+        return None
+    return {"reading": line(scope.assumption, MAX_ASSUMPTION), "done_when": [line(item, MAX_ASSUMPTION) for item in scope.done_when]}
+
+
+def _told(assumed: dict | None) -> str:
+    """What the planner and critic are told of the reading, quoted as the data it is (the planner's prompts quote the ask the same way)."""
+    return "" if assumed is None else "Reading to plan for, taken by the scope session of this vague ask: " + json.dumps(assumed, ensure_ascii=False)
+
+
+def _posted(outcome: Outcome, assumed: dict | None) -> Outcome:
+    """An advance carries the reading, which settlement posts on the ask once."""
+    if not isinstance(outcome, Advance) or assumed is None:
+        return outcome
+    return replace(outcome, publication={**(outcome.publication or {}), "assumption": assumed["reading"]})
+
+
 def _stored(record: dict, skill: str, forced: bool, planned: Planned) -> dict:
     """The plan's result with its route, summary and display record. A corrected review's receipt (its rounds) is required, so
     the summary, then the route, yield to it; the result without the rounds parks."""
@@ -75,16 +96,17 @@ class ScopeStage:
 
     async def _planned(
         self, attempt: Attempt, base: ReadOnlyBase, skill: str, forced: bool, parent: Parent | None = None,
-        scope: Scope | None = None,
+        scope: Scope | None = None, assumed: dict | None = None,
     ) -> Outcome:
-        """The scope run's directory goes first: the planner's sessions reuse the claim's request id."""
+        """The scope run's directory goes first: the planner's sessions reuse the claim's request id. `assumed` is the reading the
+        planner and critic plan for, and what a parked plan keeps for its resume."""
         if not base.can_deliver:
             return _undeliverable(base)
         await self._session.cleanup(attempt.state, attempt.request_id)
         try:
             planned = await self._planner.run(
                 attempt, repo=self._repo, ask=attempt.job.issue.description, base=base,
-                policy=attempt.scope_policy, parent=parent,
+                policy=attempt.scope_policy, parent=parent, reading=_told(assumed),
             )
             record = {key: value for key, value in base.with_record(planned.plan).items() if key != "resumed"}  # only the controller says
             if planned.resumed:
@@ -110,7 +132,7 @@ class ScopeStage:
                 questions = bounded([{"options": [], **question, "blocking": True} for question in asked.args])  # as settlement stores them
             except UnicodeEncodeError:
                 return Retry("agent text is not valid unicode")
-            resume = {**asked.resume, "skill": skill} if asked.resume is not None else None
+            resume = {**asked.resume, "skill": skill, **({"assumption": assumed} if assumed else {})} if asked.resume is not None else None
             kept = resume is not None and result_size({"questions": questions, "resume": resume}) + RESUME_HEADROOM <= MAX_RESULT_BYTES
             park = Park("needs-input", "parked:needs-input:plan", questions, record={"resume": resume} if kept else None)
             return await consulted(Decider(self._session.root, self._session.runner), attempt, park, scope)
@@ -128,7 +150,8 @@ class ScopeStage:
                                        replace(parent, redirected=redirected(attempt.runs)))
         if isinstance(kept := resumable(attempt, base, issue.description, attempt.scope_policy, None), Kept):
             # scope chose to plan before the park; a fresh scope session must not overrule it
-            return await self._planned(attempt, base, forced or _fitting("change", kept.skill), bool(forced))
+            return _posted(await self._planned(attempt, base, forced or _fitting("change", kept.skill), bool(forced), assumed=kept.assumption),
+                           kept.assumption)
         return await self._scoped(attempt, base, forced)
 
     async def _scoped(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
@@ -148,16 +171,18 @@ class ScopeStage:
         if forced and scope.kind in ("question", "mixed"):
             return Closed("forced change skill on a question", f"Closed as failed: this ask is set to the {forced} skill, which changes code, but it "
                           "reads as a question. File it again without the skill, or with the change to make.")
-        outcome = await self._routed(attempt, base, scope, forced, head, said)
-        if not isinstance(outcome, Advance) or not scope.assumption:
-            return outcome
+        if scope.question and (scope.done_when or scope.assumption or scope.plan):
+            return Retry("question is only for an ask that would break a rule in AGENTS.md, and it parks the ask before any scoping: "
+                         "with it, leave done_when empty and omit assumption and plan; without it, omit question and scope the ask")
         try:
-            assumption = line(scope.assumption, MAX_ASSUMPTION)
+            assumed = _assumed(scope)
         except UnicodeEncodeError:
             return Retry("agent text is not valid unicode")
-        return replace(outcome, publication={**(outcome.publication or {}), "assumption": assumption})
+        return _posted(await self._routed(attempt, base, scope, forced, head, said, assumed), assumed)
 
-    async def _routed(self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, forced: str, head: str, said: str | None) -> Outcome:
+    async def _routed(
+        self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, forced: str, head: str, said: str | None, assumed: dict | None,
+    ) -> Outcome:
         issue = attempt.job.issue
         scope = replace(scope, skill=forced or _fitting(scope.kind, issue.inheritedSkill or scope.skill))  # a published child keeps its skill
         carried = base.with_record({"scope": scope.as_wire(), "head": head})
@@ -171,19 +196,20 @@ class ScopeStage:
             return mixed.scoped(scope, issue, carried, head, said, bool(forced))
         if scope.kind != "change":
             return Retry("scope did not say whether the ask is a question or a change")
-        return await self._change(attempt, base, scope, carried, head, said, bool(forced))
+        return await self._change(attempt, base, scope, carried, head, said, bool(forced), assumed)
 
     async def _change(
         self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, carried: dict, head: str, said: str | None, forced: bool,
+        assumed: dict | None,
     ) -> Outcome:
         if not base.can_deliver:  # before the done_when check: an empty done_when or a question must not slip past it
             return _undeliverable(base)
-        if not scope.done_when and (scope.question or not scope.plan):
-            if not scope.question:
-                return Retry("scope has no done_when")
+        if scope.question:  # only for a rule in AGENTS.md: the scope holds no done_when, assumption or plan beside it (_scoped)
             return owner_asked(attempt, scope.question, "scope found a rule in AGENTS.md that the ask would break")
+        if not scope.done_when and not scope.plan:
+            return Retry("scope has no done_when")
         if scope.plan or not base.solo:  # a project of several members plans every change: only a plan names the member
-            return await self._planned(attempt, base, scope.skill, forced, scope=scope)
+            return await self._planned(attempt, base, scope.skill, forced, scope=scope, assumed=assumed)
         return Advance("build", f"scoped@{head}", summarized(routed(carried, scope.skill, forced), said))
 
     async def cleanup(self, state: Path, request_id: str) -> None:

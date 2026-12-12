@@ -157,17 +157,16 @@ def prove_bad_inputs(fixture):
 
 
 def prove_question(fixture):
-    for planned in (False, True):
-        asked_once(fixture, planned)
-    print("PASS a scope of a project of two members with no done_when and a question parks needs-input with that question, whether or "
-          "not it says plan; no planner starts")
+    asked_once(fixture)
+    print("PASS a scope of a project of two members with no done_when and a question parks needs-input with that question; "
+          "no planner starts (one that also says plan is a retry: worker_scope)")
 
 
-def asked_once(fixture, planned):
+def asked_once(fixture):
     identifier = fixture.ask()
     asked = "Which runs belong on the page?"
-    scope = {**SCOPE, "done_when": [], "question": asked, "plan": planned}
-    require(settle(fixture, scope, scoped=False) == "park", f"the scope (plan {planned}) did not park: {fixture.claims(identifier)}")
+    scope = {**SCOPE, "done_when": [], "question": asked}
+    require(settle(fixture, scope, scoped=False) == "park", f"the scope did not park: {fixture.claims(identifier)}")
     require([claim[:3] for claim in fixture.claims(identifier)] == [("released", "owner", "needs-input")], f"claims {fixture.claims(identifier)}")
     ((record,),) = fixture.sql("SELECT result FROM claims WHERE issue_id = ?", fixture.queue.show(identifier)["id"])
     require([item["q"] for item in json.loads(record)["questions"]] == [asked], f"the park holds {record}")
