@@ -186,15 +186,15 @@ class ScopeStage:
     ) -> Outcome:
         issue = attempt.job.issue
         scope = replace(scope, skill=forced or _fitting(scope.kind, issue.inheritedSkill or scope.skill))  # a published child keeps its skill
+        scope = replace(scope, assumption=assumed["reading"] if assumed else "")  # the reading its Assumed: comment shows, kept in the scope
         carried = base.with_record({"scope": scope.as_wire(), "head": head})
-        if assumed and scope.kind in ("question", "mixed"):  # the answer session reads the reading its Assumed: comment shows
-            carried = {**carried, "assumption": assumed["reading"]}
         if scope.kind == "question" and (scope.done_when or scope.plan):
             return Retry("a question has no done_when and no plan: scope a change with kind change")
         if scope.kind == "question" and len(issue.description) > MAX_QUESTION:
             return mixed.too_long()
         if scope.kind == "question":
-            return Advance("answer", f"scoped@{head}", summarized(routed(carried, scope.skill, bool(forced)), said))
+            bound = {**carried, "askDigest": mixed.ask_digest(issue)} if assumed else carried  # a reading is answered only for the ask it read
+            return Advance("answer", f"scoped@{head}", summarized(routed(bound, scope.skill, bool(forced)), said))
         if scope.kind == "mixed":
             return mixed.scoped(scope, issue, carried, head, said, bool(forced))
         if scope.kind != "change":

@@ -62,7 +62,7 @@ class ReadOnlyAnswerActor:
             protocol=self.protocol, ask=issue.title, questions=[issue.description], decisions=[], head=head,
             date=datetime.now(UTC).date().isoformat(), history=self._history(base),
             members=None if base.solo else {key: member.head for member in base.members if (key := member.target.key) is not None},
-            skill=_skill(attempt.runs), reading=_reading(attempt.runs),
+            skill=_skill(attempt.runs), reading=_reading(issue, attempt.runs),
         ), base=base)
         try:  # the stream no longer checks the output, so a session off the answer schema is still a failed run
             _parse(artifact.output)
@@ -97,10 +97,13 @@ class ReadOnlyAnswerActor:
         await self.session.cleanup(state, request_id)
 
 
-def _reading(runs: Sequence[Mapping[str, Any]]) -> str:
-    """The reading scope took of a vague question; "" for a record without one, or a malformed one."""
+def _reading(issue: Issue, runs: Sequence[Mapping[str, Any]]) -> str:
+    """The reading scope took of a vague question, for the ask it read; "" for a record without one, a malformed one, or an ask edited since."""
     record = mixed.plan_result(runs)
-    reading = record.get("assumption") if isinstance(record, dict) else None
+    if not isinstance(record, dict) or record.get("askDigest") != mixed.ask_digest(issue):
+        return ""
+    scope = record.get("scope")
+    reading = scope.get("assumption") if isinstance(scope, dict) else None
     return reading if isinstance(reading, str) else ""
 
 

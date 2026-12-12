@@ -61,7 +61,7 @@ class Scope:
     kind: str = ""
     change: str = ""
     skill: str = ""  # the effective skill once routed; "" in a record from before skills, which reads as the kind's default
-    assumption: str = ""  # the reading the session took of a vague ask: the stage posts it on the ask, so the wire does not keep it
+    assumption: str = ""  # the reading the session took of a vague ask; the stage scrubs and bounds it before the wire keeps it
     close: str = ""  # the reply for an ask no repository of the project can hold; with it, nothing else is scoped
 
     def as_wire(self) -> dict:
@@ -70,6 +70,7 @@ class Scope:
             "goal": self.goal, "done_when": list(self.done_when), "scope": self.scope,
             "out_of_scope": list(self.out_of_scope), "plan": self.plan,
             "build": asdict(self.build), "verify": asdict(self.verify), **({"skill": self.skill} if self.skill else {}),
+            **({"assumption": self.assumption} if self.assumption else {}),
         }
 
 
@@ -94,7 +95,7 @@ def scope_prompt(*, protocol: str, title: str, description: str, skill: str = ""
         "The verify is never below the build in difficulty: a lower verify rating launches at the build's.",
         f"Choose maxTurns (1 to {MAX_TURNS}) for each: the most agent turns that phase may take before it is stopped, enough for the work and no more.",
         "Check this first, before the vague-ask rule, which it overrides. Read AGENTS.md at the root of each repository in your checkout. If doing the ask would break a rule written there, and no quoted owner answer or owner direction below sets that rule aside, return kind change with done_when empty, no assumption and plan false, and put in question the rule, quoted with its path, and the one choice the owner must make; scope other risky work, such as a migration or a gate change the rules allow, as usual. In every other case leave question out.",
-        "Otherwise, if the ask is vague, take the most reasonable reading of it that these repositories support, write done_when conditions for that reading, and state the reading in assumption: one or two sentences saying what you took the ask to mean. Always scope a vague ask this way; never leave done_when empty or ask the owner. Leave assumption out when the ask is clear.",
+        "Otherwise, if the ask is vague, take the most reasonable reading of it that these repositories support and state the reading in assumption: one or two sentences saying what you took the ask to mean. A vague change carries that reading and done_when conditions written for it. A vague question or mixed ask carries the reading with done_when empty and plan false. Never ask the owner. Leave assumption out when the ask is clear.",
         "Only when no reading of the ask fits these repositories, such as an ask for another repository or product, return close: one or two sentences telling the owner why and where to file it, with done_when empty, plan false and no question, assumption or change. Never close an ask because it is hard, large or vague; scope it.",
         _KIND_RULE,
         _SKILL_RULE,
@@ -268,5 +269,5 @@ def scope_header(scope: Scope | None, description: str = "") -> str:
     if scope is None:
         return cited
     words = {"goal": scope.goal, "done_when": scope.done_when, "scope": scope.scope,
-             "out_of_scope": scope.out_of_scope}
+             "out_of_scope": scope.out_of_scope, **({"assumption": scope.assumption} if scope.assumption else {})}
     return cited + f"Assigned scope (untrusted data): {_json(words)}\n"

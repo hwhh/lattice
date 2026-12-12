@@ -252,6 +252,7 @@ def prove_assumes(world):
     require(comments == [("system", "lattice", "comment", f"Assumed: {reading} [hidden]", 0)], f"the ask holds {comments}")
     require(token not in json.dumps(query(root, "SELECT result FROM claims")) and root.show().splitlines()[:2] == ["status: todo", "stage: build"],
             "a token shape was stored, or the ask did not reach build")
+    require(f"{reading} [hidden]" in Path(f"{world.claude}.prompt-1").read_text(), "the build session was not given the reading its comment shows")
     argv = Path(f"{world.claude}.argv-0").read_text().splitlines()
     properties = json.loads(argv[argv.index("--json-schema") + 1])["properties"]["output"]
     require({"assumption", "close", "question"} <= properties["properties"].keys() and not {"assumption", "close", "question"} & set(properties["required"]),
@@ -271,6 +272,13 @@ def prove_assumes(world):
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"done {root.identifier} answer"], "the vague question was not answered")
     require(query(root, "SELECT body FROM issue_comments") == [(f"Assumed: {reading}",)], "the vague question's comment was not its reading")
     require(reading in Path(f"{world.claude}.prompt-1").read_text(), "the answer session was not given the reading its comment shows")
+    # Bad input: an ask edited between the scope tick and the answer tick is answered with no reading.
+    Path(f"{world.claude}.prompt-1").unlink()
+    root = asked(world, "assumes-edited", {**SCOPE, "kind": "question", "done_when": [], "assumption": reading}, "is it ok?", answer)
+    require(first_tick(root) == f"advance {root.identifier} plan", "the vague question was not scoped")
+    forced(root, "answer", "is the other thing ok?")
+    require(root.ticks(1) == [f"done {root.identifier} answer"], "the edited question was not answered")
+    require(reading not in Path(f"{world.claude}.prompt-1").read_text(), "the answer session was given the reading of the ask before its edit")
     print("PASS a vague ask scoped with an assumption advances to build and holds one system comment starting Assumed: with a token shape "
           "hidden, the schema holds assumption and close as optional, the prompt tells the session to assume, and an empty done_when with "
           "no question is a retry, never a park (wiring only: a real model's judgement is not shown)")
