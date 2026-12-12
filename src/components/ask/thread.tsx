@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { answerRun, AskAnswer } from "@/components/ask/answer";
 import { Composer } from "@/components/ask/composer";
 import { EventLine } from "@/components/ask/event-line";
@@ -24,7 +24,11 @@ const TOP = 80;
 const pastEnd = (thread: HTMLElement) => thread.getBoundingClientRect().bottom - window.innerHeight;
 const toEnd = (thread: HTMLElement) => thread.scrollIntoView({ block: "end" });
 const rowsOf = (thread: HTMLElement) => [...thread.querySelectorAll("[data-row]")];
-const inView = (thread: HTMLElement) => rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight);
+/** Where the reader is: whether the end is in view (not exactly 0: scroll positions are rounded), and the rows they see. */
+const placeOf = (thread: HTMLElement) => ({
+  end: pastEnd(thread) < 8,
+  rows: rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight),
+});
 
 /**
  * Where the page stands as the conversation opens and changes. It opens on a question waiting for the owner, else on the latest row: all of it, or its
@@ -33,20 +37,16 @@ const inView = (thread: HTMLElement) => rowsOf(thread).map((row) => ({ row, at: 
  * The returned function takes the reader to the end: what they send or answer brings them along.
  */
 function useFollow(thread: RefObject<HTMLElement | null>, ready: boolean) {
-  const near = useRef(true);
   const opened = useRef(false);
-  const seen = useRef<ReturnType<typeof inView>>([]);
-  const track = useCallback(() => {
-    near.current = pastEnd(thread.current!) < 8; // not 0: scroll positions are rounded
-    seen.current = inView(thread.current!);
-  }, [thread]);
+  const place = useRef<ReturnType<typeof placeOf>>({ end: true, rows: [] });
   useEffect(() => {
+    const track = () => { place.current = placeOf(thread.current!); };
     // The log is as tall as its rows, where the thread is stretched to the page and may keep its size.
     const log = thread.current!.querySelector("[role=log]")!;
     let width = log.clientWidth;
     // Lines that rewrap, as a pane opens, keep the end in view. Text the reader opens ("Show more") stays where they opened it.
     const resized = new ResizeObserver(() => {
-      if (log.clientWidth !== width && near.current && pastEnd(thread.current!) > 0) toEnd(thread.current!);
+      if (log.clientWidth !== width && place.current.end && pastEnd(thread.current!) > 0) toEnd(thread.current!);
       width = log.clientWidth;
       track();
     });
@@ -56,7 +56,7 @@ function useFollow(thread: RefObject<HTMLElement | null>, ready: boolean) {
       resized.disconnect();
       window.removeEventListener("scroll", track);
     };
-  }, [thread, track]);
+  }, [thread]);
   useLayoutEffect(() => {
     if (!ready) return;
     const page = thread.current!;
@@ -68,17 +68,16 @@ function useFollow(thread: RefObject<HTMLElement | null>, ready: boolean) {
       if (!target || pastEnd(page) < 0) toEnd(page);
     } else {
       // The smallest move, because a row in view may itself have moved to the end.
-      const [moved] = seen.current.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
+      const [moved] = place.current.rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
       if (moved) window.scrollBy(0, moved);
-      if (near.current && pastEnd(page) > 0) toEnd(page);
+      if (place.current.end && pastEnd(page) > 0) toEnd(page);
     }
-    track();
+    place.current = placeOf(page);
   });
   return () => {
-    near.current = true; // the new row may render only after this
     if (!thread.current) return;
     toEnd(thread.current);
-    seen.current = inView(thread.current); // a render before the scroll event would otherwise put them back
+    place.current = placeOf(thread.current); // a render before the scroll event would otherwise put them back
   };
 }
 
