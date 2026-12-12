@@ -145,6 +145,18 @@ def interrupted_paths_project(world, root):
     return folder, issue
 
 
+def faded_paths_project(world, root):
+    """The ask of a folder project whose one clone is no longer of GitHub: its fault names a folder inside the project's own."""
+    clones = world.scratch / "clones-of"
+    git(world.home, world.scratch, "clone", "-q", str(world.origin), str(clones / "moved"))
+    git(world.home, clones / "moved", "config", "remote.origin.url", "https://github.com/example-owner/moved.git")
+    write(root, "faded", {"project": "FADED", "branchPrefix": "lattice", "paths": [str(clones)]})
+    require_exit(root.run("init", "--repo", "faded"), 0, "init faded")
+    _, issue = ask(root, "faded")
+    git(world.home, clones / "moved", "config", "remote.origin.url", "https://gitlab.example/example-owner/moved.git")
+    return issue
+
+
 def require_parked(root, issue, *named):
     ((code, result),) = query(root, "SELECT c.code, c.result FROM claims c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id "
                                     f"WHERE p.key || '-' || i.number = '{issue}' AND c.kind = 'owner'")
@@ -207,15 +219,7 @@ def prove_lost_folders(scratch):
     old = root.path / "clones/local-app"
     git(world.home, world.scratch, "clone", "-q", "--bare", str(foreign), str(old))
 
-    # A folder whose one clone is no longer of GitHub: the fault names a folder in the project's own.
-    clones = world.scratch / "clones-of"
-    git(world.home, world.scratch, "clone", "-q", str(world.origin), str(clones / "moved"))
-    git(world.home, clones / "moved", "config", "remote.origin.url", "https://github.com/example-owner/moved.git")
-    write(root, "faded", {"project": "FADED", "branchPrefix": "lattice", "paths": [str(clones)]})
-    require_exit(root.run("init", "--repo", "faded"), 0, "init faded")
-    faded = ask(root, "faded")[1]
-    git(world.home, clones / "moved", "config", "remote.origin.url", "https://gitlab.example/example-owner/moved.git")
-
+    faded = faded_paths_project(world, root)
     alive, alive_issue = ask(root, "lattice")
     asked = {name: ask(root, name) for name, *_ in shapes}
     parked = [(ask(root, name)[1], folder, why) for name, (folder, why) in bad.items()]
