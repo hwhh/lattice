@@ -1,13 +1,15 @@
 """What the controller reads of an agent's result: only the fields it acts on."""
 
 from collections.abc import Callable, Mapping, Sequence
+import sys
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from lattice.domain.scrub import scrub, scrub_all
+from lattice.domain.scrub import one_line, scrub, scrub_all
 from lattice.domain.summary import summary_of
 from lattice.runner.github import MAX_THREADS, GithubError
+from lattice.runner.rundir import without_paths
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.ladder import TURN_LIMIT, turn_limit_hit
 
@@ -209,9 +211,10 @@ def owner_park(code: str, ask: str) -> Park:
     return Park(code, f"parked:{code}", question(ask))
 
 
-def folder_park(reason: str) -> Park:
-    """The park of an ask whose local folder cannot be used."""
-    return owner_park("blocked", f"{reason}. Put that folder right, then answer.")
+def folder_park(reason: str, folder: str) -> Park:
+    """The park of an ask whose local folder cannot be used. Where the folder is goes to the worker's log alone."""
+    print(f"error: {one_line(reason, 1000)}", file=sys.stderr, flush=True)
+    return owner_park("blocked", f"{one_line(without_paths(reason, [folder]), 300)}. Put that folder right, then answer.")
 
 
 def park(result: "BuildResult | VerifyResult") -> Park:

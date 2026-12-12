@@ -155,7 +155,7 @@ def _profile_of(repos_dir: Path, key: str) -> Path | None:
     for path in sorted(repos_dir.glob("*.json")):
         try:
             data = json.loads(path.read_bytes())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if isinstance(data, dict) and str(data.get("project")).upper() == key:
             return path
@@ -190,7 +190,7 @@ class Folders:
                 project = next((project for project in catalogue(files) if any(_same(folder, place) for place in project.folders)), None)
                 data = None
                 if project is None:
-                    project, data = _new(root / "repos", folder, {*rows, *(other.key.upper() for other in files)}, {other.name for other in files})
+                    project, data = _new(root / "repos", folder, {*rows, *(other.key.upper() for other in files)}, {path.stem.casefold() for path in (root / "repos").iterdir()})
                     catalogue([*files, project])
                 # A file with no row is what a kill before the commit leaves: opening the folder again finishes it.
                 row = rows.get(project.key.upper()) or insert_project(tx, {"name": project.title or project.name, "key": project.key})

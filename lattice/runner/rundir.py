@@ -1,6 +1,6 @@
 """The run directory of one phase: a throwaway clone, an empty GitHub config directory and room for settings."""
 
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -51,6 +51,10 @@ class GitLoginError(RunDirError):
 
 class FolderError(RunDirError):
     """Git could not read a local folder. It is that folder's trouble alone, so its ask parks and the worker is not struck."""
+
+    def __init__(self, folder: str, why: str):
+        super().__init__(f"{folder}: {why}")
+        self.folder = folder
 
 
 class PushRefused(RunDirError):
@@ -184,6 +188,15 @@ def is_folder(origin: str) -> bool:
     return origin.startswith("/")
 
 
+def without_paths(text: str, folders: Iterable[str]) -> str:
+    """`text` as an ask may record it, which members read: each of `folders` is its name alone, as spelled or with its links followed. Any
+    other absolute path (a linked work tree's repository, or one a cut left short) goes, with what follows it: nothing says where it ends."""
+    spelled = {path: os.path.basename(folder) for folder in folders for path in (folder, os.path.realpath(folder))}
+    for path in sorted(spelled, key=len, reverse=True):
+        text = re.sub(re.escape(path), lambda _, name=spelled[path]: name, text, flags=re.IGNORECASE)
+    return re.sub(r"(?<![\w.])/.*", "(path not shown)", text, flags=re.DOTALL)
+
+
 def _location(root: Path, origin: str) -> tuple[str, Path]:
     """Where an origin is fetched from and where the controller keeps its bare clone."""
     if is_folder(origin):
@@ -219,7 +232,7 @@ def _folder_failures(origin: str) -> Generator[None]:
     except RunDirError as error:
         if not is_folder(origin):
             raise
-        raise FolderError(f"{origin}: {str(error).splitlines()[0]}") from error
+        raise FolderError(origin, str(error).splitlines()[0]) from error
 
 
 def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:

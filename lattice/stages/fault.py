@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lattice.runner.phase import cleanup_phase
-from lattice.runner.rundir import run_at
+from lattice.runner.rundir import run_at, without_paths
 from lattice.worker.agent_user import AgentUser
 from lattice.worker.queue_models import Stage as StageName
 
@@ -16,6 +16,7 @@ from .results import owner_park
 class FaultStage:
     stage: StageName
     fault: str
+    folders: tuple[str, ...]  # the project's, which the fault names by path
     root: Path
     runs: Path
     agent: AgentUser
@@ -24,7 +25,7 @@ class FaultStage:
         """Nothing to refuse: the fault is reported by each ask."""
 
     async def run(self, attempt: Attempt) -> Outcome:
-        return owner_park("blocked", f"{self.fault}. Put that right and restart the worker, then answer.")
+        return owner_park("blocked", f"{without_paths(self.fault, self.folders)}. Put that right and restart the worker, then answer.")
 
     async def cleanup(self, state: Path, request_id: str) -> None:
         await cleanup_phase(run_at(self.root, self.runs, request_id), state, self.agent)

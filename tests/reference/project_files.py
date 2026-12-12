@@ -654,7 +654,7 @@ class FolderApi:
     def send(self, method, path, expected, body=None, *, who=None, origin=None):
         who = who or self.owner
         _, raw = request(self.port, method, path, expected, host=self.owner["host"], cookies=who["cookies"], origin=origin or self.origin, body=body)
-        return json.loads(raw or "null")
+        return json.loads(raw or "null") if expected != 500 else None
 
     def open(self, path, expected=200, **options):
         reply = self.send("POST", "/api/projects/folders", expected, {"path": str(path)}, **options)
@@ -753,8 +753,11 @@ def prove_open_names(world):
               (f"1/{long}", long[:100], "X" * 10, "x" * 32), (f"2/{long}", long[:100], "X" * 9 + "2", "x" * 30 + "-2")]
     folders = [repository(world, place / name) for name, *_ in wanted]
     apps = [repository(world, place / side / "app") for side in ("one", "two")]
+    by_hand = root.path / "repos/delta.JSON"  # no profile to the loader, but the same file as delta.json where a disk ignores case
+    by_hand.write_text("mine")
     api = FolderApi(root)
     with api.running():
+        require(api.open(repository(world, place / "delta"))["repo"] == "delta-2" and by_hand.read_text() == "mine", "a file made by hand was replaced")
         for folder, (_, *names) in zip(folders, wanted, strict=True):
             made = api.open(folder)
             require([made["name"], made["key"], made["repo"]] == names and made["folder"] == str(folder), f"{folder.name[:9]!r} gave {made}")
@@ -774,6 +777,30 @@ def prove_open_names(world):
     require_exit(root.run("worker", "--until-idle"), 0, "a cold worker over every derived name")
     print("PASS 2048, \u00fcber, \u65e5\u672c, a blank name, one letter, a name in use and the longest names give letter-first unique keys and files that survive "
           "a cold start, and two folders named app opened together give two projects")
+
+
+def prove_failed_commit(world):
+    """A commit that fails leaves no file of a folder being opened, and puts back the file of one being removed."""
+    root = Root(world, "commit", kind=None)
+    place = world.scratch / "commit-folders"
+    kept, new = repository(world, place / "kept"), repository(world, place / "new")
+    api = FolderApi(root)
+    with api.running():
+        api.open(kept)
+        before = profiles(root), api.listed()
+        with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as db:
+            # A reference to nothing, checked only at the commit.
+            db.execute("CREATE TABLE unmet (id TEXT REFERENCES projects (id) DEFERRABLE INITIALLY DEFERRED)")
+            for event in ("INSERT", "DELETE"):
+                db.execute(f"CREATE TRIGGER unmet_{event} AFTER {event} ON projects BEGIN INSERT INTO unmet VALUES ('none'); END")
+            api.send("POST", "/api/projects/folders", 500, {"path": str(new)})
+            require((profiles(root), api.listed()) == before, f"a failed open left {profiles(root)} {api.listed()}")
+            api.send("DELETE", "/api/projects/KEPT", 500)
+            require((profiles(root), api.listed()) == before, f"a failed removal left {profiles(root)} {api.listed()}")
+            for event in ("INSERT", "DELETE"):
+                db.execute(f"DROP TRIGGER unmet_{event}")
+        require(api.open(new)["key"] == "NEW", "the folder does not open once the commit can succeed")
+    print("PASS a commit that fails leaves no file of the folder being opened, and puts back the file of the one being removed")
 
 
 def prove_open_again(world):
@@ -819,9 +846,11 @@ def prove_open_again(world):
         api.send("DELETE", "/api/projects/NOTES", 409)
         require("notes.json" in profiles(root) and "NOTES" in api.listed(), "a refused removal took the file")
         api.send("DELETE", "/api/projects/OTHER", 204)
-        write(root, "bad", "{not json")  # another file that does not load is no reason to keep this one
+        for name, text in (("bad", "{not json"), ("deep", "[" * 1_000_000)):  # other files that do not load are no reason to keep this one
+            write(root, name, text)
         api.send("DELETE", "/api/projects/NOTES", 204)
-        (root.path / "repos/bad.json").unlink()
+        for name in ("bad", "deep"):
+            (root.path / "repos" / f"{name}.json").unlink()
         require("NOTES" not in api.listed() and not (root.path / "repos/notes.json").exists(), "the removed project is still there")
         (aside,) = (root.path / "repos").glob("notes.*.removed")
         require(json.loads(aside.read_text())["members"] == {"notes": {"local": str(notes)}}, "the settings of a removed project are lost")
@@ -853,6 +882,7 @@ def main():
         prove_open_refusals(world)
         prove_open_names(world)
         prove_open_again(world)
+        prove_failed_commit(world)
         prove_restart_on_new_profile(world)
 
 
