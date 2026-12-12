@@ -1,7 +1,7 @@
 """Prove the worker command answers a question end to end and recovers from a crash, from an installed wheel. An answer whose
 citation does not check (a commit outside main's history, a missing pull request, a pull request of another repository, another
-issue's run) is retried once with the reason, then parked unanswered if the retry is refused too (an answer the session itself
-calls unknown parks at once); a cut stream is a retried protocol error, never a guessed result; a stored answer shows as
+issue's run) is retried once with the reason, then the question closes with the diagnostic if the retry is refused too (an answer
+the session itself calls unknown closes at once); a cut stream is a retried protocol error, never a guessed result; a stored answer shows as
 plain text; a rate-limited session holds the worker with exit 4; a worker idle between ticks still owns its slot.
 
 A local bare repository stands in for GitHub through an insteadOf entry in a scratch home, seeded with the files the
@@ -139,12 +139,25 @@ def prove_codex_only_answer(world):
 REFUSED = "answer refused: "
 
 
-def require_refused_then_parked(root, case, stdout):
-    """The refused answer was retried once and the retry was refused too: two sessions, then the park, as a lone refusal parked before."""
-    require(stdout == f"retry {root.identifier} answer\npark {root.identifier} answer\nidle\n", f"{case}: the worker printed {stdout!r}")
+REPLY = "could not answer with citations: "
+
+
+def require_closed(root, case, issue=None):
+    """The question is canceled with the one closure comment, whose reply is the diagnostic; `show` prints it. Returns `show`'s lines."""
+    issue = issue or root.identifier
+    shown = root.run("show", issue).stdout.splitlines()
+    (reply,) = [line.removeprefix("closed: ") for line in shown if line.startswith("closed: ")]
+    require(shown[0] == "status: canceled" and reply.startswith(REPLY) and len(reply) > len(REPLY), f"{case}: show printed {shown}")
+    require(root.claims()[-1][:3] == ("released", "owner", "closed") and root.claims()[-1][3].startswith("closed:unanswered:"), f"{case}: claims {root.claims()}")
+    return shown
+
+
+def require_refused_then_closed(root, case, stdout):
+    """The refused answer was retried once and the retry was refused too: two sessions, then the close."""
+    require(stdout == f"retry {root.identifier} answer\nclosed {root.identifier} answer\nidle\n", f"{case}: the worker printed {stdout!r}")
     claims = root.claims()
     require(len(claims) == 2 and claims[0][:3] == ("released", "retry", None) and claims[0][3].startswith(REFUSED)
-            and claims[1][:3] == ("released", "owner", "unanswered"), f"{case}: claims {claims}")
+            and claims[1][:3] == ("released", "owner", "closed"), f"{case}: claims {claims}")
 
 
 def prove_uncited(world):
@@ -152,15 +165,13 @@ def prove_uncited(world):
     seen = world.stand_in(UNCITED)
     result = root.worker()
     require_exit(result, 0, "uncited")
-    require_refused_then_parked(root, "uncited", result.stdout)
-    shown = root.show().splitlines()
-    require(shown[:2] == ["status: backlog", "stage: answer"] and shown[2].startswith("park: parked:unanswered:")
-            and shown[3] == f"question: {QUESTION}" and shown[4].startswith("recommended: question 0:") and len(shown) == 7, f"show printed {shown}")
-    require(shown[5].startswith("seconds: ") and shown[6].startswith("usage: claude "), f"show lost its cost lines: {shown}")
-    require(root.claims()[-1] == ("released", "owner", "unanswered", shown[2].removeprefix("park: ")), root.claims())
+    require_refused_then_closed(root, "uncited", result.stdout)
+    shown = require_closed(root, "uncited")
+    require(any(line.startswith("seconds: ") for line in shown) and any(line.startswith("usage: claude ") for line in shown), f"show lost its cost lines: {shown}")
+    require(root.run("list", "--parked").stdout.count(root.identifier) == 0, "the closed question is on the desk")
     root.require_clean("uncited", seen)
-    print("PASS an answer whose citation does not check is retried once, then parked unanswered when refused again: show prints "
-          "the reason and the question, the worker exits idle, no third session")
+    print("PASS an answer whose citation does not check is retried once, then the question closes with the diagnostic when refused again: "
+          "show prints the reply, the ask is canceled and on no desk, the worker exits idle, no third session")
 
 
 def prove_refused_close_keeps_words(world):
@@ -205,7 +216,7 @@ def prove_refusal_retried(world):
 
 
 def prove_session_unknown(world):
-    """A session that says `unknown` itself is the owner's to answer at once: no retry."""
+    """A session that says `unknown` itself closes the question at once: no retry."""
     event = json.loads(REAL.read_bytes().splitlines()[-1])
     event["structured_output"]["output"].update(verdict="unknown", answers=[])
     event["result"] = json.dumps(event["structured_output"], separators=(",", ":"))
@@ -215,10 +226,11 @@ def prove_session_unknown(world):
     seen = world.stand_in(path)
     result = root.worker()
     require_exit(result, 0, "unknown")
-    require(result.stdout == f"park {root.identifier} answer\nidle\n", f"the worker printed {result.stdout!r}")
-    require([claim[:3] for claim in root.claims()] == [("released", "owner", "unanswered")], root.claims())
+    require(result.stdout == f"closed {root.identifier} answer\nidle\n", f"the worker printed {result.stdout!r}")
+    require([claim[:3] for claim in root.claims()] == [("released", "owner", "closed")], root.claims())
+    require_closed(root, "unknown")
     root.require_clean("unknown", seen)
-    print("PASS an answer the session itself calls unknown is parked unanswered at once, with no retry")
+    print("PASS an answer the session itself calls unknown closes the question at once, with the reply, and no retry")
 
 
 def broken(scratch, name, cut):
@@ -311,12 +323,24 @@ def prove_commit_not_in_history(world, side):
     seen = world.stand_in(citing(world.scratch, "side-commit", f"commit:{side}"))
     result = root.worker()
     require_exit(result, 0, "side-commit")
-    require_refused_then_parked(root, "side-commit", result.stdout)
-    shown = root.show().splitlines()
-    require(shown[2].startswith("park: parked:unanswered:") and side not in "\n".join(shown), f"show printed {shown}")
-    require(root.claims()[-1] == ("released", "owner", "unanswered", shown[2].removeprefix("park: ")), root.claims())
+    require_refused_then_closed(root, "side-commit", result.stdout)
+    shown = require_closed(root, "side-commit")
+    require(side not in "\n".join(shown) and side not in json.dumps(root.claims()), f"the commit is named: {shown}")
     root.require_clean("side-commit", seen)
-    print("PASS an answer citing a commit outside the head's history is retried, then parked unanswered without naming the commit")
+    print("PASS an answer citing a commit outside the head's history is retried, then the question closes without naming the commit")
+
+
+def prove_line_missing(world):
+    """A citation of a line the file does not have is refused like any other, then the question closes with the diagnostic."""
+    root = Root(world, "line-missing")
+    seen = world.stand_in(citing(world.scratch, "line-missing", f"lattice/state/database.py:99999@{world.head}"))
+    result = root.worker()
+    require_exit(result, 0, "line-missing")
+    require_refused_then_closed(root, "line-missing", result.stdout)
+    shown = require_closed(root, "line-missing")
+    require("99999" not in "\n".join(shown), f"the missing line is named: {shown}")
+    root.require_clean("line-missing", seen)
+    print("PASS an answer citing a line the file does not have is retried once, then the question closes without naming the citation")
 
 
 def citations_world(scratch, served=None):
@@ -359,24 +383,23 @@ def require_accepted(world, name, evidence, calls, root=None):
     require(taken == calls, f"{name}: the fake gh took {taken} calls, not {calls}")
 
 
-def require_parked(world, name, evidence, calls, why="", root=None, issue=None):
-    """The answer is parked unanswered, the citation is not in what `show` prints, and `why` is in the park line."""
+def require_unanswered(world, name, evidence, calls, why="", root=None, issue=None):
+    """The question is closed with the diagnostic, the citation is not in what `show` prints, and `why` is in the reply."""
     stdout, root, taken = cite_case(world, name, *evidence, root=root)
     issue = issue or root.identifier
-    require(stdout == f"retry {issue} answer\npark {issue} answer\nidle\n", f"{name}: the worker printed {stdout!r}")
-    shown = root.run("show", issue).stdout.splitlines()
-    require(shown[2].startswith("park: parked:unanswered:") and why in shown[2], f"{name}: show printed {shown}")
+    require(stdout == f"retry {issue} answer\nclosed {issue} answer\nidle\n", f"{name}: the worker printed {stdout!r}")
+    shown = require_closed(root, name, issue)
+    require(any(why in line for line in shown if line.startswith("closed: ")), f"{name}: the reply lacks {why!r}: {shown}")
     require(not any(cite in "\n".join(shown) for cite in evidence), f"{name}: show printed a citation: {shown}")
-    require(root.claims()[-1] == ("released", "owner", "unanswered", shown[2].removeprefix("park: ")), root.claims())
     require(taken == 2 * calls, f"{name}: the fake gh took {taken} calls, not {calls} for each of the two sessions")
 
 
 def prove_pr_cited(world, other):
     require_accepted(world, "pr-cited", ["pr:1", "pr:1", "pr:2", "pr:3", "pr:4"], 4)
-    require_parked(world, "pr-missing", ["pr:99"], 1)
-    require_parked(other, "pr-other-repo", ["pr:1"], 1)
+    require_unanswered(world, "pr-missing", ["pr:99"], 1)
+    require_unanswered(other, "pr-other-repo", ["pr:1"], 1)
     print("PASS an answer citing pull requests the served repository has is accepted with one pr view per distinct number; "
-          "one that is missing or in another repository is parked unanswered without naming the citation")
+          "one that is missing or in another repository closes the question without naming the citation")
 
 
 def claim_ids(root, state):
@@ -392,10 +415,10 @@ def prove_run_cited(world):
     (earlier,) = claim_ids(root, "released")
     require_accepted(world, "run-earlier", [f"run:{earlier}"], 0, root=root)
     other = root.run("question", "--repo", "lattice", QUESTION).stdout.strip()
-    require_parked(world, "run-other-issue", [f"run:{earlier}"], 0, root=root, issue=other)
+    require_unanswered(world, "run-other-issue", [f"run:{earlier}"], 0, root=root, issue=other)
     require(not world.gh_calls.exists(), "a run citation called gh")
     print("PASS an answer citing an earlier ended attempt of its own issue is accepted with no gh call; the same citation from "
-          "another issue is parked unanswered")
+          "another issue closes the question")
 
 
 def started(seen):
@@ -637,6 +660,7 @@ def installed(scratch):
     side_root, side = side_world(scratch / "commits")
     prove_commit_not_in_history(side_root, side)
     prove_run_cited(world)
+    prove_line_missing(world)
     cited = citations_world(scratch / "citations")
     other = citations_world(scratch / "other-repo", "other")
     prove_pr_cited(cited, other)
