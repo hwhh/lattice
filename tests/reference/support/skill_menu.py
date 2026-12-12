@@ -5,11 +5,9 @@ composer opens a listbox of the five modes; '/de' then Enter shows a removable D
 executionSettings is {"skill": "debug"}. Once its plan run records the forced route, its ask page says "Debug · chosen by you", still
 after a PATCH replaces the issue's executionSettings. An unforced ask whose plan run picked refactor says "Refactor · picked by
 Lattice". Bad input: '/' typed mid-text opens no menu; '/xyz' then Enter picks nothing, and Send files '/xyz…' as literal text with no
-executionSettings and no label. No out/index.html exits 1."""
+executionSettings and no label. Run by live_ui.py, which needs out/index.html."""
 
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Thread
 from time import sleep, time
 from types import SimpleNamespace
@@ -21,7 +19,7 @@ from support.ui_preview import Seeder, api, forwarder
 OPTIONS = SimpleNamespace(failing=None, refuse_answers=None, delay_answers=0, no_session=False)
 OPTIONS_TEXT = """[...document.querySelectorAll('[role="listbox"][aria-label="Modes"] [role="option"]')].map((o) => o.innerText.split("\\n")[0])"""
 TEXT = "document.querySelector('textarea').value"
-PILL = "document.querySelector('button[aria-label=\"Remove skill Debug\"]') !== null"
+PILL = "document.querySelector('button[aria-label=\"Remove mode Debug\"]') !== null"
 KEYS = {"Enter": 13, "Escape": 27, "ArrowDown": 40}
 
 
@@ -92,7 +90,7 @@ def literal_ask(tab, seed, shoot):
     until(tab, TEXT, "/xyz\nstays literal", "Enter on an unmatched /word did not stay literal text")
     require(not tab.evaluate(PILL), "an unmatched /word made a pill")
     literal = sent(tab, seed)
-    require(literal["description"] == "/xyz\nstays literal" and not literal.get("executionSettings"),
+    require(literal["description"] == "/xyz\nstays literal" and literal.get("executionSettings") is None,
             f"the literal ask was filed as {literal['description']!r} with settings {literal.get('executionSettings')!r}")
     return literal
 
@@ -143,10 +141,3 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
           "its page said 'Debug · chosen by you' after a PATCH replaced its settings; a picked refactor said 'Refactor · picked by Lattice'")
     print("PASS '/' mid-text opened nothing; '/xyz' then Enter picked nothing and was filed as literal text with no settings and no label")
 
-
-if __name__ == "__main__":
-    binary = browser.find()
-    if not (ROOT / "out/index.html").is_file():
-        raise SystemExit("no built UI at out/index.html: run pnpm build first")
-    with TemporaryDirectory(prefix="lattice-skill-menu-") as directory:
-        proof(Path(directory).resolve(), binary)

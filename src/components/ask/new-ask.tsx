@@ -158,6 +158,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
                 setMenuClosed(false);
               }}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 if (highlighted) {
                   const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
                   if (step) setActive((matches.indexOf(highlighted) + step + matches.length) % matches.length);
@@ -256,7 +257,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
               {skill && (
                 <span className="inline-flex h-9 items-center gap-1 rounded-full border pr-1.5 pl-3 text-sm">
                   {SKILLS[skill]}
-                  <button type="button" aria-label={`Remove skill ${SKILLS[skill]}`} disabled={ask.isPending}
+                  <button type="button" aria-label={`Remove mode ${SKILLS[skill]}`} disabled={ask.isPending}
                     className="rounded-full p-1 text-muted-foreground hover:text-foreground" onClick={() => setSkill(null)}>
                     <X size={14} aria-hidden />
                   </button>
