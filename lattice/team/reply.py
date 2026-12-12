@@ -66,7 +66,10 @@ def reply_prompt(
         "ask": {**_part(trace["leaf"]), "words": trace["words"][:WORDS_CHARS]},
         "done_when": _lines((plan.get("scope") or plan).get("doneWhen", [])[:ITEMS]),
         "parts": _lines([_part(leaf) for leaf in trace["leaves"][:ITEMS]]),
-        "open_questions": [{"part": park["identifier"], "questions": _lines(park["questions"])} for park in trace["parks"][:ITEMS]],
+        "open_questions": [  # options and recommendation are short as stored
+            {"part": park["identifier"], "questions": [{**question, "q": question["q"][:SAID_CHARS]} for question in park["questions"]]}
+            for park in trace["parks"][:ITEMS]
+        ],
         "answer": "\n".join(answers)[:WORDS_CHARS],
         "latest_summary": (trace["said"] or "")[:SAID_CHARS],
         "recent_events": _lines([_event(row) for row in trace["story"][-RECENT:]]),

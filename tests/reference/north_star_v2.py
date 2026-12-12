@@ -579,6 +579,28 @@ def prove_old_comments_stay_silent(scratch: Path) -> None:
     print("PASS replies: a version-29 database's comments stay silent beside a new message, and an old token is in no prompt")
 
 
+def prove_fatal_reply_beside_a_build(scratch: Path) -> None:
+    """A reply whose session cannot be proven gone stops the worker, but only once the build in flight has settled."""
+    world, root = build_case(scratch, "reply-fatal", [])
+    (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
+    reply_script(world, {"match": "You scope one ticket", **scoped}, {"match": "git bundle create", "hold": True, **building({"output": blocked(1)})},
+                 replying("lost", hold=True), {"match": "A session parked an issue", **deciding(OWNER_ONLY, 0.9)})
+    worker = quick_worker(root)
+    wait_for(launched(world, 1, "held", "-0").exists, "the build was never held")
+    asyncio.run(post_messages(root, "LAT-1", "How is it going?"))
+    wait_for(launched(world, 2, "held", "-0").exists, "the reply never started")
+    (identity,) = (root.path / "state").glob("oracle-process-pm-reply-*.json")
+    identity.write_text("{}")
+    launched(world, 2, "release", "-0").touch()
+    sleep(3)
+    require(worker.poll() is None and root.claims()[-1][0] == "active", f"the failed reply stopped the build: {root.claims()}")
+    launched(world, 1, "release", "-0").touch()
+    out, _ = worker.communicate(timeout=60)
+    require(worker.returncode == 1 and "OracleCleanupError" in out, f"the failed reply ended the worker with {worker.returncode}: {out}")
+    require(root.claims()[-1][:2] == ("released", "owner") and "run" not in root.journal(), f"the build did not settle: {root.claims()}")
+    print("PASS replies: a fatal reply failure lets the build in flight settle, then stops the worker with exit 1")
+
+
 def prove_reply_about_an_answer(scratch: Path) -> None:
     """The prompt of a message on an answered question holds the answer and the agent's summary."""
     world, root, _ = quiet_root(scratch, "reply-answer")
@@ -1703,7 +1725,8 @@ def _installed(scratch: Path) -> None:
     prove_pillar1_merge_and_ci(scratch)
     asyncio.run(_run_pillar2(scratch))
     prove_worker_merge_groom_and_wake(scratch)
-    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_holds, prove_old_comments_stay_silent, prove_reply_about_an_answer):
+    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_holds, prove_old_comments_stay_silent, prove_fatal_reply_beside_a_build,
+                  prove_reply_about_an_answer):
         prove(scratch)
     prove_pillar3_scope_and_timeline(scratch)
     asyncio.run(_run_pillar4(scratch))

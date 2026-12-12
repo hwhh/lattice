@@ -311,7 +311,7 @@ def prove_groom_refused(scratch):
 def prove_message_on_a_question(scratch):
     """An owner message on an ask parked on a question is answered, and the PM, woken by another item, cannot act on the ask."""
     world, root = world_and_root(scratch, "message-park")
-    scripted(world, scoping(), planning(asking()))
+    scripted(world, scoping(), planning(asking("x" * 600)))
     require(root.worker().stdout == "park LAT-1 plan\nidle\n", f"the question did not park: {root.claims()}")
     require_exit(root.run("comment", "LAT-1", "Go with web?"), 0, "comment")
     local_queue(root).file("LAT", stage="plan", title="audit other", description="Due at once.", status="backlog")
@@ -321,7 +321,7 @@ def prove_message_on_a_question(scratch):
     require_exit(root.worker(), 0, "a message on a question")
     prompts = [Path(f"{world.claude}.prompt-{entry}").read_text() for entry in (0, 1)]
     require("LAT-1" not in prompts[0] and "LAT-2" in prompts[0], "the parked ask was put to the PM")
-    require(all(text in prompts[1] for text in ("which platform first?", "ios", "Go with web?")), "the reply prompt lacks the question or the message")
+    require(all(text in prompts[1] for text in ("which platform first", '"options": ["web", "ios"], "recommendation": "web"', "Go with web?")), "the reply prompt lacks the question or the message")
     ((stored,),) = query(root, "SELECT result FROM claims WHERE kind = 'owner'")
     require(issue_row(root, 1)[:2] == ("plan", "backlog") and "answers" not in json.loads(stored), f"LAT-1 is {issue_row(root, 1)[:2]}: {stored}")
     require(rows(root, "SELECT body FROM issue_comments WHERE reply_to IS NOT NULL") == [("Use the buttons of the question.",)], "the message has no reply")
@@ -331,7 +331,8 @@ def prove_message_on_a_question(scratch):
     require([item["identifier"] for item in local_queue(root).backlog_due("LAT")] == ["LAT-1"], "a merge overlap notice no longer reaches the PM")
     require_exit(root.worker(), 0, "a message and an overlap notice on a question")
     prompt = Path(f"{world.claude}.prompt-2").read_text()
-    require("PR #9" in prompt and "Go with web?" not in prompt and "Still web?" not in prompt, "the PM lacks the notice or reads the owner's messages")
+    require("PR #9" in prompt and not any(text in prompt for text in ("Go with web?", "Still web?", "Use the buttons")),
+            "the PM lacks the notice, or reads the owner's messages or their replies")
     ((parked,),) = query(root, "SELECT id FROM claims WHERE kind = 'owner'")
     owner(root, answer_park, "LAT-1", parked, [{"index": 0, "answer": "web\ud800"}])  # the API stores an answer's lone surrogate
     owner(root, update_issue, "LAT-1", {"status": "backlog"})

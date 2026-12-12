@@ -115,7 +115,7 @@ def reply_to_message(ctx: Context, message_id: str, body: str, *, author_role: s
 
 def backlog_due_for_pm(db: sqlite3.Connection, now: datetime, *, project_key: str | None = None, limit: int = 8) -> list[dict]:
     """Open backlog issues due for PM review, for a notified comment or their age. A parked one is due only for a
-    notice that is not the owner's, and shown without the owner's messages: those are answered, and its question stays the owner's."""
+    notice that is not the owner's, and shown without the owner's messages and the replies to them: its question stays the owner's."""
     now_iso = iso_timestamp(now)
     stale_cutoff = iso_timestamp(now - timedelta(hours=12))
     _, rows = load_graph(db)
@@ -153,7 +153,9 @@ def backlog_due_for_pm(db: sqlite3.Connection, now: datetime, *, project_key: st
         if not review_ready:
             continue
         identifier = f"{row['project_key']}-{row['number']}"
-        comments = [c for c in list_comments(db, issue_id) if not (parked and (c["authorRole"], c["kind"]) == ("owner", "comment"))][-5:]
+        comments = list_comments(db, issue_id)
+        if parked:
+            comments = [c for c in comments if not c["replyTo"] and (c["authorRole"], c["kind"]) != ("owner", "comment")]
         due.append({
             "identifier": identifier,
             "title": title,
@@ -162,7 +164,7 @@ def backlog_due_for_pm(db: sqlite3.Connection, now: datetime, *, project_key: st
             "createdAt": created_at,
             "updatedAt": updated_at,
             "unreviewedComments": unreviewed,
-            "comments": [{"authorRole": c["authorRole"], "kind": c["kind"], "body": c["body"][:400]} for c in comments],
+            "comments": [{"authorRole": c["authorRole"], "kind": c["kind"], "body": c["body"][:400]} for c in comments[-5:]],
         })
         if len(due) >= limit:
             break

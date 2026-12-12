@@ -338,12 +338,11 @@ class Served(NamedTuple):
 
 
 async def _keep_replying(
-    state: Path, worker: Worker, served: list[Served], until_idle: bool, swept: asyncio.Event, idle: asyncio.Event,
+    state: Path, worker: Worker, served: list[Served], until_idle: bool, idle: asyncio.Event,
 ) -> int:
-    """Answer the owner's messages one at a time beside the stages, from the startup sweep on (it removes every leftover reply
-    run). Ends with a STOP_EXIT: at a usage limit under `until_idle`, or once the stages are `idle` and no message can be answered."""
+    """Answer the owner's messages one at a time beside the stages. Ends with a STOP_EXIT: at a usage limit under `until_idle`, or
+    once the stages are `idle` and no message can be answered."""
     sessions = {repo.pm.project: repo.replies for repo in served if repo.pm is not None and repo.replies is not None}
-    await swept.wait()
     while True:
         try:
             word, line = await reply.reply_next(state, worker, served[0].queue, sessions)
@@ -362,14 +361,17 @@ async def _keep_replying(
             await asyncio.wait_for(idle.wait(), WAIT_SECONDS[word])
 
 
-async def _finish(wanted: asyncio.Task[int], *others: asyncio.Task) -> int:
-    """The result of `wanted`; a failure of one of the others first is the loop's failure."""
+async def _finish[T](wanted: asyncio.Task[T], *others: asyncio.Task) -> T:
+    """The result of `wanted`; a failure of one of the others first is raised, and `wanted` cancelled."""
     pending = {wanted, *others}
-    while not wanted.done():
-        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            task.result()
-    return wanted.result()
+    try:
+        while not wanted.done():
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        return wanted.result()
+    finally:
+        wanted.cancel()
 
 
 async def _loop(
@@ -380,20 +382,12 @@ async def _loop(
     last, lock = ["running"], asyncio.Lock()
     await _report(queue, last, lock, uptime)
     keeper = asyncio.create_task(_keep_reporting(queue, last, lock, uptime))
-    swept, idle = asyncio.Event(), asyncio.Event()
-    ticks = asyncio.create_task(_ticks(root, state, controller, worker, stranded, lanes, served, until_idle, probe, push_url, last, lock, uptime, swept))
-    replies = asyncio.create_task(_keep_replying(state, worker, served, until_idle, swept, idle))
+    ticks = asyncio.create_task(_ticks(root, state, controller, worker, stranded, lanes, served, until_idle, probe, push_url, last, lock, uptime))
     try:
-        if code := await _finish(ticks, keeper, replies):
-            return code
-        idle.set()
-        return await _finish(replies, keeper)
+        return await _finish(ticks, keeper)
     finally:
-        for task in (keeper, ticks, replies):
-            task.cancel()
-        await asyncio.wait((replies,))  # it gives its try back and removes its run
-        if sys.exception() is None and not replies.cancelled():  # an earlier failure, or Ctrl-C, stays the loop's outcome
-            replies.result()
+        keeper.cancel()
+        await asyncio.wait((ticks,))  # a cancelled one still ends its reply
 
 
 async def _cleared(queue: LocalQueue, merge: MemberRouter, issue: dict, runs: list[dict]) -> Park | bool:
@@ -580,6 +574,10 @@ class _Slots:
         self.failure = self.failure or error
         self.worker.admitting = False
 
+    def replied(self, replies: asyncio.Task[int]) -> None:
+        if not replies.cancelled() and isinstance(error := replies.exception(), Exception):
+            self.fail(error)
+
     def reopen(self) -> None:
         """A healed pause or a spent usage window: every slot steps again."""
         self.worker.admitting, self.stop, self.holding = True, None, False
@@ -598,10 +596,7 @@ class _Slots:
 async def _drained(
     slots: _Slots, root: Path, state: Path, probe: Callable[[str], Awaitable[None]], outbox: Outbox | None,
 ) -> int | None:
-    """Nothing is in flight: raise a step's failure, give a pause its chance to heal, and say the exit code once the
-    worker is done; None when it goes on."""
-    if slots.failure is not None:
-        raise slots.failure
+    """Nothing is in flight: give a pause its chance to heal, and say the exit code once the worker is done; None when it goes on."""
     healed = slots.stop == STOP_EXIT["paused"] and await _paused(root, state, probe, slots.until_idle, outbox)
     if outbox is not None and slots.stop is not None:
         await outbox.flush()
@@ -710,28 +705,41 @@ async def _advance(
 async def _ticks(
     root: Path, state: Path, controller: Controller, worker: Worker, stranded: Sequence[tuple[int, Path]], lanes: Sequence[tuple[int, Path]],
     served: list[Served], until_idle: bool, probe: Callable[[str], Awaitable[None]], push_url: str | None, last: list[str],
-    lock: asyncio.Lock, uptime: Uptime, swept: asyncio.Event,
+    lock: asyncio.Lock, uptime: Uptime,
 ) -> int:
-    """The one loop over every slot: a step task per slot, each finished tick handled here and its slot stepped again
+    """The one loop over every slot, and the replies beside it: a step task per slot, each finished tick handled here and its slot stepped again
     after the wait the tick asks for. A stop clears `worker.admitting` and the loop drains: the steps in flight finish
-    and settle (nothing is cancelled), then the first stop's exit code is the worker's, a failure of a step, or an error of the loop's own work, is raised, and
+    and settle (nothing is cancelled), then the first stop's exit code is the worker's, a failure of a step or of the replies, or an error of the loop's own work, is raised, and
     a pause is given the chance to heal. With until_idle the worker ends when every slot has been idle since the last
-    tick that did work."""
+    tick that did work and every owed reply is written."""
     outbox = Outbox(state, push_url) if push_url is not None else None
     starts = await _recover_stranded(root, [(SLOT, state), *stranded], worker, served, outbox)
     await sweep_pm(root, controller.runs, controller.agent, state)  # no PM or reply session runs yet: a PM directory now is a crashed one's
-    swept.set()
     slots = _Slots({SLOT: state, **dict(lanes)}, worker, until_idle, starts, last)
+    idle = asyncio.Event()
+    replies = asyncio.create_task(_keep_replying(state, worker, served, until_idle, idle))
+    replies.add_done_callback(slots.replied)
     try:
         while True:
             [error] = await asyncio.gather(_advance(slots, root, served, outbox, lock, uptime), return_exceptions=True)
             if isinstance(error, Exception):  # the loop's own work failed like a step: the runs in flight finish and settle, not cancelled
                 slots.fail(error)
-            if not slots.running and (code := await _drained(slots, root, state, probe, outbox)) is not None:
-                return code
+            if slots.running:
+                continue
+            if slots.failure is not None:
+                raise slots.failure
+            # A pause or a usage window is waited out here, so a reply that fails meanwhile ends the wait.
+            code = await _finish(asyncio.create_task(_drained(slots, root, state, probe, outbox)), replies)
+            if code is None:
+                continue
+            idle.set()
+            return code or await replies
     finally:
-        for task in slots.running:
+        for task in (*slots.running, replies):
             task.cancel()
+        await asyncio.wait((replies,))  # it gives its try back and removes its run
+        if sys.exception() is None and not replies.cancelled():  # an earlier failure, or Ctrl-C, stays the loop's outcome
+            replies.result()
 
 
 def drive(root: Path, state: Path, controller: Controller, served: list[Served], members: list[tuple[str, str]], delivering: list[str], until_idle: bool,
