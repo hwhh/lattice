@@ -75,7 +75,7 @@ switcher and lists asks as Needs you, Running and Done, and opens Settings as a 
 
 Every ask has one page (`/issues/<ref>`), read as one conversation in time order: the owner's words, the plan in one line, one line for
 each thing that happened, questions with their answer buttons where they were asked, messages with the team's replies, and the final
-answer. How the ask stands now and the message box stay pinned under it (a member sees the conversation but no box or buttons), and the
+answer. How the ask stands now and the message box stay pinned under it (a member sees the conversation but no message box or action buttons), and the
 work panel beside it holds the Map, Plan and Evidence. A line opens the part or run it is about in a pane. A part opens the same page for itself, and an agent
 (`?run=<claim>`) shows what it said it did, then its transcript with tool calls folded. The transcript shows what the agent said and
 the names of the tools it used, never a tool's input or output. Only the owner can read it (`GET /api/issues/<ref>/runs/<claim>/transcript`);

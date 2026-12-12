@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { answerRun, AskAnswer } from "@/components/ask/answer";
 import { Composer } from "@/components/ask/composer";
 import { EventLine } from "@/components/ask/event-line";
@@ -18,59 +18,61 @@ import { threadRows, type ThreadRow } from "@/lib/domain/thread";
 import { teamHalted } from "@/lib/domain/work-view";
 import { cn } from "@/lib/utils";
 
-/** How close to the end, in pixels, a reader counts as following along. */
-const NEAR = 120;
 /** Where a row starts clear of the sticky header: `scroll-mt-20`. */
 const TOP = 80;
 
-const atEnd = (thread: HTMLElement) => Math.abs(thread.getBoundingClientRect().bottom - window.innerHeight) < NEAR;
+const pastEnd = (thread: HTMLElement) => thread.getBoundingClientRect().bottom - window.innerHeight;
 const toEnd = (thread: HTMLElement) => thread.scrollIntoView({ block: "end" });
 const rowsOf = (thread: HTMLElement) => [...thread.querySelectorAll("[data-row]")];
 const inView = (thread: HTMLElement) => rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight);
 
 /**
  * Where the page stands as the conversation opens and changes. It opens on a question waiting for the owner, else on the latest row: all of it, or its
- * start when it is too long to fit. Then a reader at the end follows new rows, and for anyone else the rows in view stay where they are on screen.
+ * start when it is too long to fit. Then a reader who has the end in view keeps it there, and for anyone else the rows in view stay where they are.
  * The browser's own scroll anchoring cannot do that (Safari has none, Chrome anchors to the sidebar, which never moves), so the thread opts out of it.
  * The returned function takes the reader to the end: what they send or answer brings them along.
  */
-function useFollow(thread: RefObject<HTMLElement | null>, latest: string | null) {
+function useFollow(thread: RefObject<HTMLElement | null>, ready: boolean) {
   const near = useRef(true);
-  const last = useRef<string | null>(null);
+  const opened = useRef(false);
   const seen = useRef<ReturnType<typeof inView>>([]);
-  useEffect(() => {
-    const track = () => {
-      near.current = atEnd(thread.current!);
-      seen.current = inView(thread.current!);
-    };
-    window.addEventListener("scroll", track, { passive: true });
-    // What grows or rewraps on its own ("Show more", a pane opening) is where the reader now is, not a move to undo at the next poll.
-    // The log is as tall as its rows, where the thread is stretched to the page and may keep its size.
-    const resized = new ResizeObserver(track);
-    resized.observe(thread.current!.querySelector("[role=log]")!);
-    return () => {
-      window.removeEventListener("scroll", track);
-      resized.disconnect();
-    };
+  const track = useCallback(() => {
+    near.current = pastEnd(thread.current!) < 8; // not 0: scroll positions are rounded
+    seen.current = inView(thread.current!);
   }, [thread]);
+  useEffect(() => {
+    // The log is as tall as its rows, where the thread is stretched to the page and may keep its size.
+    const log = thread.current!.querySelector("[role=log]")!;
+    let width = log.clientWidth;
+    // Lines that rewrap, as a pane opens, keep the end in view. Text the reader opens ("Show more") stays where they opened it.
+    const resized = new ResizeObserver(() => {
+      if (log.clientWidth !== width && near.current && pastEnd(thread.current!) > 0) toEnd(thread.current!);
+      width = log.clientWidth;
+      track();
+    });
+    resized.observe(log);
+    window.addEventListener("scroll", track, { passive: true });
+    return () => {
+      resized.disconnect();
+      window.removeEventListener("scroll", track);
+    };
+  }, [thread, track]);
   useLayoutEffect(() => {
-    if (latest === null) return;
+    if (!ready) return;
     const page = thread.current!;
-    if (last.current === null) {
+    if (!opened.current) {
+      opened.current = true;
       const target = page.querySelector("[data-asks]") ?? rowsOf(page).at(-1);
       target?.scrollIntoView({ block: "start" });
       // A row that fits would leave a gap, or on a stacked page the panel, under the message box.
-      if (!target || page.getBoundingClientRect().bottom < window.innerHeight) toEnd(page);
-      near.current = atEnd(page);
-    } else if (near.current && latest !== last.current) {
-      toEnd(page);
+      if (!target || pastEnd(page) < 0) toEnd(page);
     } else {
       // The smallest move, because a row in view may itself have moved to the end.
       const [moved] = seen.current.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
       if (moved) window.scrollBy(0, moved);
+      if (near.current && pastEnd(page) > 0) toEnd(page);
     }
-    last.current = latest;
-    seen.current = inView(page);
+    track();
   });
   return () => {
     near.current = true; // the new row may render only after this
@@ -194,7 +196,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   // A finished question's answer is a request of its own: the page takes its place once the answer has its full length.
   const runs = useRuns(answerRun(trace) ? trace.issue.identifier : null);
   const loading = !!answerRun(trace) && !runs.data && !runs.isError && runs.failureCount === 0;
-  const follow = useFollow(thread, rows && !loading ? `${rows.length} ${rows.at(-1)?.key}` : null);
+  const follow = useFollow(thread, !!rows && !loading);
 
   return <section ref={thread} aria-label="Conversation" className="flex flex-1 flex-col [overflow-anchor:none]">
     <div role="log" className="flex flex-col pb-8">

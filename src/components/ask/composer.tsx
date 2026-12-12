@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { inlineError, useAddComment } from "@/lib/api";
 import { entersSubmit } from "@/lib/enter-submits";
-import { store, useStored } from "@/lib/stored";
+import { readStored, store, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
 /** The owner's message box. The draft is kept per ask in this browser until its message is saved. */
@@ -23,8 +23,8 @@ export function Composer({ issueRef, onSent }: { issueRef: string; onSent: () =>
     event.preventDefault();
     if (disabled) return;
     box.current?.focus(); // the button is about to be disabled, which would drop its focus
-    // mutateAsync, not mutate's onSuccess: a message saved after the owner left the page must still clear its draft.
-    once((done) => add.mutateAsync({ ref: issueRef, body: draft.trim(), notifyPm: true }).then(() => { store(key, ""); onSent(); }, () => undefined).finally(done));
+    // mutateAsync, not mutate's onSuccess: a message saved after the owner left the page must still clear its draft, but not one written since.
+    once((done) => add.mutateAsync({ ref: issueRef, body: draft.trim(), notifyPm: true }).then(() => { if (readStored(key) === draft) store(key, ""); onSent(); }, () => undefined).finally(done));
   };
 
   return <form onSubmit={submit} aria-label="Message" className="flex flex-col gap-2">
