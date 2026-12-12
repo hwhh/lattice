@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { deriveKey } from "@/components/layout/new-project-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -11,8 +10,19 @@ import type { Project } from "@/lib/domain/model";
 
 const lastSegment = (path: string) => path.trim().replace(/\/+$/, "").split("/").pop() ?? "";
 
-/** Adds a folder on the machine the API runs on as a project. Name and key follow the path until edited. */
-export function AddFolderDialog({ open, onOpenChange, onAdded }: { open: boolean; onOpenChange: (open: boolean) => void; onAdded: (project: Project) => void }) {
+const deriveKey = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => word[0])
+    .join("")
+    .replace(/[^A-Za-z0-9]/g, "")
+    .toUpperCase()
+    .slice(0, 4)
+    .padEnd(2, "X");
+
+/** Adds a folder on the machine the API runs on. Name and key follow the path until edited. */
+export function AddFolderDialog({ open, onOpenChange, onAdded }: { open: boolean; onOpenChange: (open: boolean) => void; onAdded?: (project: Project) => void }) {
   const addFolder = useAddFolder();
   const [path, setPath] = useState("");
   const [name, setName] = useState<string | null>(null);
@@ -30,7 +40,7 @@ export function AddFolderDialog({ open, onOpenChange, onAdded }: { open: boolean
           setPath("");
           setName(null);
           setKey(null);
-          onAdded(project);
+          onAdded?.(project);
         },
       },
     );
@@ -42,7 +52,7 @@ export function AddFolderDialog({ open, onOpenChange, onAdded }: { open: boolean
         <form onSubmit={submit} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>Add folder</DialogTitle>
-            <DialogDescription>A clone of a GitHub repo, or a folder holding such clones, on the machine Lattice runs on becomes a project you can ask in.</DialogDescription>
+            <DialogDescription>A clone of a GitHub repo, or a folder holding such clones, on the machine Lattice runs on opens here to ask in.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-1.5">
             <Label htmlFor="folder-path">Folder path</Label>
