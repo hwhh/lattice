@@ -30,7 +30,7 @@ from types import SimpleNamespace
 
 from http_oracle import ROOT, require
 from live_transcript import release, start_worker, stop_worker, wait_held
-from support import browser, skill_menu
+from support import ask_thread, browser, skill_menu
 from support.api_server import api_start, available_port, serve
 from support.plan_world import PAGE, defect, review
 from support.project_http import install_wheel
@@ -237,9 +237,9 @@ def docked(tab):
     """A part on the Map opens in a pane docked beside the page, not a dialog: pressing on the page leaves it open, Close removes it.
     Opening and closing it leave the page scrolled where it was. Docked, the page keeps at least 420 px and the pane 400; in a row
     too narrow for both the pane takes the whole row."""
-    viewport(tab, 1440, 400)
-    scrolled = tab.evaluate("""document.querySelector('a[href*="part="]').scrollIntoView({ block: "end" }); Math.round(scrollY)""")
-    require(scrolled > 0, "the page did not scroll in a 400 px window")
+    viewport(tab, 1440, 300)
+    scrolled = tab.evaluate("""document.querySelector('a[href*="part="]').scrollIntoView({ block: "end" }); scrollTo(0, 40); Math.round(scrollY)""")
+    require(scrolled == 40, "the page did not scroll in a 300 px window")
     press(tab, 'a[href*="part="]')
     until(tab, "!!document.querySelector('aside')", True, "a click on a part did not open the pane")
     sleep(0.3)
@@ -260,7 +260,7 @@ def docked(tab):
     # Docked, the page is taller than the window and shows the scrollbar; filled, it is not. With the row 826 px wide without
     # the scrollbar (1090 px less the 264 px sidebar) and 811 px with it, the layout must hold still, not flip every frame.
     tab.evaluate(CLASSIC)
-    viewport(tab, 1090, 400)
+    viewport(tab, 1090, 300)
     sleep(0.3)
     frames = tab.call("Runtime.evaluate", expression=FRAMES, awaitPromise=True, returnByValue=True)["result"]["value"]
     shown = sorted(set(map(tuple, frames)))
@@ -358,6 +358,8 @@ def installed(scratch, binary):
           "left the page scrolled where it was, pressing on the page left it open, a 736 px row gave the pane the whole row, and Close removed it")
     with TemporaryDirectory(prefix="lattice-skill-menu-") as directory:
         skill_menu.proof(Path(directory).resolve(), binary)
+    with TemporaryDirectory(prefix="lattice-ask-thread-") as directory:
+        ask_thread.proof(Path(directory).resolve(), binary)
 
 
 if __name__ == "__main__":

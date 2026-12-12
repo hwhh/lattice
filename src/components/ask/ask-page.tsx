@@ -83,7 +83,7 @@ function Page({ trace, stale }: { trace: Trace; stale: boolean }) {
       !panel && "max-w-[760px] @4xl:grid-cols-1")}>
       <div className="mx-auto flex w-full max-w-[720px] min-w-0 flex-col gap-6">
         {stale && <p role="status" className="text-sm text-muted-foreground">Showing the last seen state. The request could not refresh.</p>}
-        <h1 className="text-[26px] leading-[1.15] font-semibold tracking-[-0.025em] [overflow-wrap:anywhere] sm:text-[32px]">{issue.title}</h1>
+        <h1 className="text-[22px] leading-[1.2] font-semibold tracking-[-0.02em] [overflow-wrap:anywhere] sm:text-[26px]">{issue.title}</h1>
         {trace.skill && <p className="-mt-4 text-sm text-muted-foreground">
           {SKILLS[trace.skill.name]} · {trace.skill.forced ? "chosen by you" : "picked by Lattice"}
         </p>}

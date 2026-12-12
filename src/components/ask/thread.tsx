@@ -139,9 +139,8 @@ function Row({ row, ...view }: View & { row: ThreadRow }) {
         <Link href={runHref(page, page, row.event.runId)} scroll={false} className="text-sm text-muted-foreground underline underline-offset-4">See the plan</Link>
       </p>;
     }
-    case "event":
-      // The ask's own end is told in the agent's words when it left any.
-      return row.event.kind === "done" && !row.event.part && trace.said ? <Words text={outcome(trace.said)} /> : <EventLine event={row.event} page={page} live={trace.liveness === "live"} />;
+    case "end": return <Words text={trace.said ? outcome(trace.said) : "All done."} />;
+    case "event": return <EventLine event={row.event} page={page} live={trace.liveness === "live"} />;
   }
 }
 

@@ -9,6 +9,8 @@ export type ThreadRow = { key: string; at: string } & (
   | { kind: "event"; event: StoryEvent }
   /** A question ask's latest answer; the answer itself is read from the run history. */
   | { kind: "answer" }
+  /** The ask itself is done. */
+  | { kind: "end" }
   | { kind: "question"; park: TracePark }
   | { kind: "answered"; decision: TraceDecision }
   | { kind: "message"; comment: IssueComment }
@@ -22,6 +24,7 @@ const answered = (event: StoryEvent) => (event.kind === "answered" || event.kind
 function eventRow(event: StoryEvent, answer: StoryEvent | undefined): ThreadRow {
   const row = { key: `${event.kind}:${runOf(event) ?? event.part?.identifier ?? "ask"}`, at: event.at };
   if (event === answer) return { ...row, kind: "answer" };
+  if (event.kind === "done" && !event.part) return { ...row, kind: "end" };
   return event.kind === "planned" && !event.part ? { ...row, kind: "plan", event } : { ...row, kind: "event", event };
 }
 
