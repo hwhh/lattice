@@ -5,7 +5,8 @@ from dataclasses import replace
 import json
 from typing import Any
 
-from lattice.domain.scrub import cut, scrub
+from lattice.domain.scrub import cut, scrub, scrub_all
+from lattice.state.worker_history import redirect_of
 from lattice.team.decide import Decider
 from lattice.worker.ladder import OWNER_ONLY_VERDICT, UNDECIDED, asked_before
 from lattice.worker.scope import Scope, carried_scope, latest_scope
@@ -24,7 +25,7 @@ OWNER_ONLY = ("Only the owner can settle this: it needs a secret or a sign-in, a
 
 def _fit(known: dict[str, Any], key: str, value: Any) -> dict[str, Any]:
     """`known` with `value` under `key`, cut from its end until the whole JSON fits, or without it when none of it does."""
-    while len(json.dumps({**known, key: value})) > STATE_CHARS:
+    while len(json.dumps({**known, key: value}, ensure_ascii=False)) > STATE_CHARS:
         if not value:
             return known
         value = value[:len(value) // 2] if isinstance(value, str) else value[:-1]
@@ -32,24 +33,27 @@ def _fit(known: dict[str, Any], key: str, value: Any) -> dict[str, Any]:
 
 
 def _state(attempt: Attempt, question: Mapping[str, Any], active: Scope | None) -> str | None:
-    """What decide may know of the issue: its ask, the scope that governs the stage and what it excludes, the question's
-    recommendation, the description unless it carries the scope, and the context left for it. The title, the recommendation, the
-    goal and the exclusions are kept whole, else None (nothing fits to decide on); each other field is cut to what is left, in
-    priority order, so the JSON is always valid and the exclusions are never cut."""
+    """What decide may know of the issue: its ask, the scope that governs the stage, its boundary and what it excludes, the owner's
+    latest redirect, the question's recommendation, the description unless it carries the scope, and the context left for it. The
+    title, the recommendation, the redirect, the goal, the boundary and the exclusions are kept whole, else None (nothing fits to
+    decide on); each other field is cut to what is left, in priority order, so the JSON is always valid and the exclusions are
+    never cut."""
     issue = attempt.job.issue
     carried = carried_scope(issue.description)
     scope = active or latest_scope(attempt.runs) or carried
     known: dict[str, Any] = {"title": issue.title, "recommendation": question["recommendation"]}
+    if redirect := next((direction for run in reversed(attempt.runs) if (direction := redirect_of(run)) is not None), None):
+        known["redirect"] = redirect
     if scope:
-        known |= {"goal": scope.goal, "out_of_scope": list(scope.out_of_scope)}
-    if len(json.dumps(known)) > STATE_CHARS:
+        known |= {"goal": scope.goal, "scope": scope.scope, "out_of_scope": list(scope.out_of_scope)}
+    known = scrub_all(known)
+    if len(json.dumps(known, ensure_ascii=False)) > STATE_CHARS:
         return None
     if scope:
         known = _fit(known, "done_when", [cut(item, 500) for item in scope.done_when])
-        known = _fit(known, "scope", cut(scope.scope, 2000))
     if not carried:
         known = _fit(known, "description", cut(issue.description, 2000))
-    return json.dumps(_fit(known, "context", list(attempt.context)))
+    return json.dumps(_fit(known, "context", list(attempt.context)), ensure_ascii=False)
 
 
 def _options(question: Mapping[str, Any]) -> list[str]:
