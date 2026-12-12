@@ -6,6 +6,8 @@ import json
 
 from ..domain.scrub import scrub_all
 from ..worker.prices import session_cost
+from ..worker.scope import carried_scope
+from ..worker.skills import MODES
 from ..domain.timeline import assess_plan_timeline
 from ..domain.trace_spans import build_span_tree, completeness, run_cost, run_tokens, sessions_of
 from ..domain.waits import canceled_at, classify_waits, milliseconds
@@ -189,6 +191,18 @@ def _plan_timeline(runs: list[dict], today) -> dict | None:
     return None
 
 
+def _skill(issue: dict, runs: list[dict]) -> dict | None:
+    """The mode the issue runs: what its newest completed plan run recorded of its route, else, for a published part, the mode its
+    carried scope names (picked by Lattice); None for no mode ("none"), an unknown or a missing value."""
+    plan = next((run for run in reversed(runs) if (run["stage"], run["state"]) == ("plan", "completed")), None)
+    record = plan["result"] if plan else None
+    if isinstance(record, dict) and "skill" in record:
+        name, forced = record["skill"], record.get("skillForced")
+        return {"name": name, "forced": forced} if name in MODES and type(forced) is bool else None
+    scope = carried_scope(issue["description"]) if issue["origin"] == "publication" else None
+    return {"name": scope.skill, "forced": False} if scope and scope.skill in MODES else None
+
+
 def get_trace(ctx: Context, ref: str, *, refresh_leases: bool = True) -> dict:
     with refreshed_snapshot(ctx, refresh_leases=refresh_leases) as frozen:
         return _assemble(frozen, ref)
@@ -304,7 +318,7 @@ def _assemble(ctx: Context, ref: str) -> dict:
         "issue": issue | {"resolvedAt": resolved_at},
         "park": owner_park["step"] if owner_park else None, "parkClaimId": owner_park["claimId"] if owner_park else None,
         "parks": parks, "decisions": decisions, "plan": scrub_all(plan), "edges": edges, "proof": scrub_all(proof_of(runs, changed_at, set(descendants))),
-        "timeline": _plan_timeline(runs, now.date()),
+        "timeline": _plan_timeline(runs, now.date()), "skill": _skill(issue, runs),
         "story": story, "said": said,
         "progress": progress(parts, histories, bool(descendants)), "waitingOnOwnerMs": waiting_on_owner,
         "effort": {"runs": len(tree_runs), "runMs": sum(duration(run, now_ms) for run in tree_runs),

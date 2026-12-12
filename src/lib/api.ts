@@ -27,7 +27,7 @@ import type {
   UpdateIssueInput,
   Work,
 } from "@/lib/api-types";
-import type { Project } from "@/lib/domain/model";
+import type { Project, SkillName } from "@/lib/domain/model";
 import { askTitle } from "@/lib/domain/work-view";
 import { pictureUpload } from "@/lib/picture";
 
@@ -413,11 +413,12 @@ export const useStageWritePending = () => useIsMutating({ mutationKey: STAGE_WRI
  */
 export const useAsk = () =>
   useApiMutation(
-    async ({ projectId, text, files }: { projectId: string; text: string; files: File[] }) => {
+    async ({ projectId, text, files, skill }: { projectId: string; text: string; files: File[]; skill: SkillName | null }) => {
       const create = (status: "todo" | "backlog") =>
         request<{ issue: IssueDetail["issue"] }>("/issues", {
           method: "POST",
-          body: { projectId, title: askTitle(text), description: text, status, stage: "plan" },
+          // The API takes a forced skill only with stage plan, where scope reads it.
+          body: { projectId, title: askTitle(text), description: text, status, stage: "plan", ...(skill && { executionSettings: { skill } }) },
         }).then((r) => r.issue);
       if (files.length === 0) return create("todo");
       // Prepared before anything is saved: a picture the browser cannot read stops the ask here.

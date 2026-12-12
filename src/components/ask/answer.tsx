@@ -57,7 +57,7 @@ function FixIt({ askRef, projectId, question, answers }: { askRef: string; proje
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (disabled) return;
-    once((done) => ask.mutate({ projectId, text: fixText(draft, askRef, question, answers), files: [] }, {
+    once((done) => ask.mutate({ projectId, text: fixText(draft, askRef, question, answers), files: [], skill: null }, {
       onSuccess: (issue) => {
         store(key, issue.identifier);
         setDraft("");
