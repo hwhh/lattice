@@ -136,14 +136,3 @@ def kick(root: Path) -> None:
     if result.returncode:
         raise Refused(f"service: the pause is cleared but the service did not start: {result.stderr.strip()}")
 
-
-def unserved_notice(root: Path, name: str) -> str | None:
-    """The running worker loads `repos/` once at start, so a project added since is not served until it restarts. None when
-    no service of this root is loaded (a worker started by hand is the owner's to restart)."""
-    if not plist_path(root).exists():
-        return None
-    label = label_for(root)
-    if not _loaded(label):
-        return None
-    return (f"the running worker serves only the projects it loaded at start; restart it to serve {name}: "
-            f"launchctl kickstart -k {_domain()}/{label}")

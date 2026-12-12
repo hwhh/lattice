@@ -29,7 +29,7 @@ from lattice.state.executors import PROVIDERS
 from lattice.state.model_tiers import TierError
 from lattice.state.queue import DEFAULT_REPO, DispatchConfig, QueueScope
 from lattice.team.autopilot import AutopilotError, undo
-from lattice.worker.control import LockBusy, pin_environment
+from lattice.worker.control import LockBusy, pin_environment, watch_repos
 from lattice.worker.oracle import MAX_QUESTION
 from lattice.worker.profile import RepoProfile
 from lattice.worker.project import Project
@@ -110,14 +110,12 @@ def _init(args: argparse.Namespace) -> None:
     database.parent.chmod(0o700)
     database.touch(mode=0o600)
     database.chmod(0o600)
-    created = _queue(root, project.name, {project.key.upper(): project.name}).ensure_project(project.title or project.name, project.key.upper(), rename=project.title is not None)
+    _queue(root, project.name, {project.key.upper(): project.name}).ensure_project(project.title or project.name, project.key.upper(), rename=project.title is not None)
     for key, member in project.members.items():
         deliver = "yes" if member.undeliverable is None else f"no ({member.undeliverable})"
         print(f"{key}  {member.origin}  {member.base_branch}  can deliver: {deliver}")
     for line in project.skipped:
         print(f"left out: {printable_line(line)}", file=sys.stderr)
-    if created and (notice := service.unserved_notice(root, project.name)) is not None:
-        print(notice)
 
 
 def _open_queue(root: Path, profile: RepoProfile) -> LocalQueue:
@@ -186,10 +184,20 @@ def _list(args: argparse.Namespace) -> None:
         print(line)
 
 
+def _load_problem(root: Path) -> str | None:
+    try:
+        load_repos(root)
+    except Refused as error:
+        return printable_line("; ".join(error.args))
+    return None
+
+
 def _worker(args: argparse.Namespace) -> int:
     pin_environment()
     root = check_root(args.root)
     host = load_host(root)
+    if args.service and args.repo is None:  # only launchd relaunches the exit a change causes
+        watch_repos(root / "repos", lambda: _load_problem(root))  # first: a file that lands while loading restarts the worker
     projects = [load_project(root, args.repo)] if args.repo is not None else load_repos(root)
     if not _database(root).is_file():
         raise Refused("--root: no database here; run init first")
