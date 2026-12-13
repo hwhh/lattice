@@ -493,7 +493,7 @@ def proof_of(runs: list[dict], changed_at: list[int], tree: set[str]) -> dict | 
     proof, verified_at = None, 0
     for run in sorted(runs, key=lambda row: milliseconds(row["claimedAt"]) or 0):
         stage, state = run["stage"], run["state"]
-        if stage == "build" or run["code"] == REDIRECTED or (stage == "merge" and state == "completed" and run["nextStage"] is not None and not is_merge(stage, state, run["result"])):
+        if stage == "build" or redirect_of(run) is not None or (stage == "merge" and state == "completed" and run["nextStage"] is not None and not is_merge(stage, state, run["result"])):
             proof = None
         if stage != "verify":
             continue

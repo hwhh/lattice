@@ -13,6 +13,7 @@ to verify after the controller updates its branch. A refused merge call by itsel
 ghBin is not the gh on the merge PATH is refused at start."""
 
 from contextlib import closing
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -35,6 +36,8 @@ from worker_scope import query
 from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, SONNET, TWO, built, case as verified, closing_view, completed, finding, report, row, settled_retries
 
 from lattice.cli import worker as cli_worker
+from lattice.state.database import open_db
+from lattice.state.workflow import Context, refresh
 from lattice.stages.consult import PROCEED
 from lattice.worker.ladder import criteria_signature
 
@@ -203,7 +206,9 @@ def prove_redirect_merging(scratch):
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db:
         db.execute("UPDATE claims SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE state = 'active'")
         db.commit()
-    root.run("list")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        refresh(Context(db, lambda: datetime.now(UTC), "system"))  # a write: the lease sweep runs inside it
+    require(root.claims()[-1][0] == "expired", f"the merge claim is {root.claims()[-1]}, not expired")
     merging_refused(root, "redirect after the merge claim expired")
     result = root.worker()
     require_exit(result, 0, "recover")

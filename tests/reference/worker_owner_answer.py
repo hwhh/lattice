@@ -392,6 +392,7 @@ def prove_redirect(scratch):
     result = root.run("redirect", lat, ANSWER)
     require_exit(result, 0, "redirect")
     require(result.stdout == f"redirected {lat} -> todo at plan\n", f"redirect printed {result.stdout!r}")
+    require(owner(root, get_trace, lat)["proof"] is None, "the trace still shows the proof from before the redirect of a parked leaf")
     set_gh(world, checks=GREEN)
     require(root.ticks(1) == [f"advance {lat} plan"], f"the redirected leaf was not planned: {root.claims()}")
     direction_in(Path(f"{world.claude}.prompt-3").read_text(), ANSWER)
