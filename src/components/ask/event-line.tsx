@@ -3,11 +3,10 @@ import { StationGlyph } from "@/components/workspace/route";
 import type { LeafState } from "@/lib/api-types";
 import { partHref, runHref } from "@/lib/domain/route";
 import { firstSentence, type StoryEvent } from "@/lib/domain/story";
+import { working } from "@/lib/domain/words";
 
 /** `alone` is the line's title when the event is the ask's own; a part's line is titled by the part and ends with `word`. */
 type Line = { glyph: LeafState; alone: string; word: string; why?: string | null };
-
-const WORKING = { build: "building", verify: "checking", merge: "merging" } as const;
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const line = (glyph: LeafState, word: string, why?: string | null): Line => ({ glyph, alone: capital(word), word, why });
@@ -15,7 +14,7 @@ const line = (glyph: LeafState, word: string, why?: string | null): Line => ({ g
 function attemptLine(event: Extract<StoryEvent, { kind: "attempt" }>, live: boolean): Line {
   if (event.outcome === "merged") return line("done", "merged");
   if (event.outcome === "sent-back") return line("blocked", event.count > 1 ? `sent back ${event.count} times` : "sent back", event.why);
-  if (event.working) return live ? line("running", WORKING[event.working]) : line("queued", "started");
+  if (event.working) return live ? line("running", working(event.working)) : line("queued", "started");
   return line("done", event.verified ? "checked" : "built");
 }
 
