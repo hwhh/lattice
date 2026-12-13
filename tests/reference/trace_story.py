@@ -1103,7 +1103,7 @@ def prove_trace_scrub(ctx):
     described = create_issue(ctx, {"projectId": "LAT", "title": "edited", "description": f"Rotate {token} soon."})["identifier"]
     require(get_trace(ctx, described)["issue"]["description"] == f"Rotate {token} soon.", "the trace rewrote an issue's description")
     # A token straddling the queue's cut of a question or the cap on a stored plan is scrubbed before the cut, never left in part.
-    long_claim = "x" * (1000 - len("[d2] ") - 30) + token
+    long_claim = "x" * (600 - 30) + token
     cut = leaf_verified(ctx, "cut park", verified("d1", "d2"))
     repaired(ctx, cut, _kept_findings([Finding(severity="P1", claim=long_claim, evidence="app.py:3", criterion="d2")])["listed"])
     base = {**PUBLISHED.result, "summary": "x"}
@@ -1139,7 +1139,7 @@ def prove_live_proof(ctx):
     repaired(ctx, parked, _kept_findings([Finding(severity="P1", claim="the empty state crashes", evidence="app.py:3", criterion="d2")])["listed"])
     trace = get_trace(ctx, parked)
     proof = trace["proof"]
-    check(proof is not None and (proof["state"], proof["reason"], proof["runId"], proof["criteria"]) == ("failed", "[d2] the empty state crashes", trace["runs"][-1]["id"], []),
+    check(proof is not None and (proof["state"], proof["reason"], proof["runId"], proof["criteria"]) == ("failed", "[d2] the empty state crashes; evidence: app.py:3", trace["runs"][-1]["id"], []),
           f"a failed live check is not a failed proof whose criteria are unknown: {proof}")
     # The owner's remedy for a failed live check is a new change, not a build of this issue, so date its first build after the park.
     ctx.db.execute("UPDATE claims SET claimed_at = '2099-01-01T00:00:00.000Z' WHERE stage = 'build' AND issue_id = (SELECT id FROM issues WHERE number = ?)",

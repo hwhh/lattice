@@ -919,7 +919,7 @@ def prove_fix_forward(scratch):
     filed = query(root, "SELECT number, stage, status, title, description FROM issues WHERE number > 1")
     require(len(held["listed"]) == 15 and held["omitted"] == 0 and "revert PR #1" in held["reply"] and "defect 1:" in held["reply"] and "defect 4:" not in held["reply"]
             and len(filed) == 1 and filed[0][1:3] == ("plan", "todo") and lat in filed[0][3] and all(f"defect {number}: calc.double(2) is 6" in filed[0][4] for number in range(1, 16))
-            and filed[0][4].count("(calc.py:1) Evidence: double(2) returned 6") == 15,
+            and filed[0][4].count("(calc.py:1); evidence: double(2) returned 6") == 15,
             f"the record is {held}, the filed changes {filed}")
     require(rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id JOIN issues b ON b.id = d.depends_on_id "
                        "WHERE a.number = 1 AND b.number = 2") == [(1,)], "the ask does not wait on its repair alone")
