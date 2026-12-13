@@ -72,6 +72,8 @@ def with_secrets(world, root, folder):
     """Files an ask may read, KEPT in each, and what it may not, SECRET in each."""
     put(folder, "note.txt", "KEPT\n")
     put(folder, "sub/page.md", "KEPT\n")
+    for name in ("Head", "Objects", "Refs"):  # a project's own folders, not git's
+        put(folder, f"models/{name}/a.txt", "KEPT\n")
     put(folder, "gone.txt", "EARLIER\n")
     put(folder, "later.txt", "EARLIER\n")
     put(folder, ".gitignore", "!.env\n!*.pem\nignored.txt\n")
@@ -109,7 +111,7 @@ def prove_plain_folder(scratch):
 
     held = answered(root, "app", 1)
     require(b"SECRET" not in held and b"KEPT" in held and b"EARLIER" in held, f"the session held {held!r}")
-    require(held.endswith(b".gitignore\ngone.txt\nlater.txt\nnote.txt\nsub/page.md\n"), f"the session was given {held!r}")
+    require(held.endswith(b".gitignore\ngone.txt\nlater.txt\nmodels/Head/a.txt\nmodels/Objects/a.txt\nmodels/Refs/a.txt\nnote.txt\nsub/page.md\n"), f"the session was given {held!r}")
     require(as_it_is(folder) == before, "the folder was changed")
     prompt = Path(f"{world.claude}.prompt-0").read_text()
     require(all(f"'{name}'" in prompt for name in (".env", "kept.git", "node_modules", "sub/.ENV", r"two\\nlines.env")) and "'login'" not in prompt and "twin.txt" not in prompt
@@ -172,7 +174,7 @@ def growing(root, path, stop):
 
 def uncopied(world):
     """Each folder that is not read, by name, with what its park says."""
-    names = ("files", "bytes", "entries", "grows", "shut", "damaged", "branches", "pointed", "shared", "bare", "endless", "sha256")
+    names = ("files", "bytes", "entries", "grows", "shut", "damaged", "branches", "pointed", "shared", "bare", "endless", "nul", "sha256")
     found = {name: plain(world, name) for name in names}
     many(found["files"], 20_001, touch)
     many(found["entries"], 100_001, os.mkdir)
@@ -196,12 +198,16 @@ def uncopied(world):
     put(found["shared"], ".git/commondir", f"{secret / 'app/.git'}\n")
     git(world.home, found["bare"], "init", "-q", "--bare")
     git(world.home, found["bare"], "config", "remote.origin.url", "https://SECRET@example.invalid/x.git")
+    (found["bare"] / "refs/heads").rmdir()
+    (found["bare"] / "refs/tags").rmdir()
+    (found["bare"] / "refs").rmdir()  # as a copy that keeps no empty folder leaves it
     sparse(found["endless"] / ".git", 1 << 40)
+    (found["nul"] / ".git").write_bytes(f"gitdir: {secret / 'app/.git'}".encode() + b"\0x\n")
     found["swapped"] = world.scratch / "swapped/app"
     found["swapped"].parent.mkdir()
     found["swapped"].symlink_to(secret / "app")
     return found, {"files": "20,000 files", "bytes": "200 MB", "entries": "100,000 files and folders", "grows": "200 MB", "shut": "'inner' cannot be copied: Permission denied",
-                   "damaged": "not a git repository", "branches": "HEAD", "bare": "a bare git repository", "endless": "its .git is too long", "sha256": "names objects by SHA-256", **dict.fromkeys(("private", "pointed", "shared", "swapped"), "private to Lattice")}
+                   "damaged": "not a git repository", "branches": "HEAD", "bare": "a bare git repository", "endless": "its .git is too long", "nul": "its .git holds a NUL", "sha256": "names objects by SHA-256", **dict.fromkeys(("private", "pointed", "shared", "swapped"), "private to Lattice")}
 
 
 def prove_refused_folders(scratch):
@@ -236,7 +242,7 @@ def prove_refused_folders(scratch):
         require_parked(root, parked[name], reason)
     require(len(captures(root)) == 1, f"a refused folder left {captures(root)}")
     print("PASS 20,001 files, 201 MB, 100,001 empty folders, a file that grows while it is copied, an unreadable folder inside, a damaged .git, one whose branches "
-          "cannot be read, a bare repository, a .git file of a terabyte, one that names objects by SHA-256, and a folder in a credential folder or whose link, .git file or shared git directory leads into one each park their own ask with the reason and publish nothing")
+          "cannot be read, a bare repository, a .git file of a terabyte or with a NUL, one that names objects by SHA-256, and a folder in a credential folder or whose link, .git file or shared git directory leads into one each park their own ask with the reason and publish nothing")
 
 
 def prove_deep_folder(scratch):
@@ -376,7 +382,7 @@ def prove_copy_kept_nowhere(scratch):
     put(folder, "note.txt", "kept\n")
     opened(root, "kept", folder)
     question, issue = ask(root, "kept")
-    script(world, (question, "app/note.txt:1@@HEAD(app)", {}))
+    script(world, (question, "note.txt:1@@HEAD(app)", {}))
     clones.mkdir(mode=0o700, exist_ok=True)
     clones.chmod(0o500)
     try:
@@ -385,6 +391,7 @@ def prove_copy_kept_nowhere(scratch):
         clones.chmod(0o700)
     require(result.returncode == 3 and f"retry {issue} answer" in result.stdout and "park " not in result.stdout and root.journal().get("pauseReason") == "infra-streak",
             f"{result.returncode} {result.stdout!r} {result.stderr!r} {root.journal()}")
+    require(str(root.path) not in json.dumps(query(root, "SELECT end_reason, result FROM claims")), f"a reason tells where the root is: {root.claims()}")
     result = root.run("worker", "--repo", "kept", "--until-idle")
     require("resumed\n" in result.stdout and f"done {issue} answer" in result.stdout, f"{result.returncode} {result.stdout!r} {result.stderr!r}")
     print("PASS a copy that cannot be kept pauses the worker until it can, and parks no ask")

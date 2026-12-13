@@ -218,13 +218,20 @@ def clone_name(origin: str) -> str:
     return origin.replace("/", "@", 1)
 
 
-def _without_named(project: Project, named: set[str]) -> Project:
-    """A discovered project without the members another file names itself: that file's membership wins. One left with no member has a fault."""
+def _without_taken(project: Project, taken: set[str]) -> Project:
+    """A discovered project without the members that are one already, here or in another file, as a second clone of a repo is; what it keeps is added to `taken`.
+    One left with no member has a fault."""
     if not project.paths or project.fault is not None:
         return project
-    taken = {key: member for key, member in project.members.items() if member.origin.casefold() in named}
-    members = {key: member for key, member in project.members.items() if key not in taken}
-    skipped = (*project.skipped, *(f"members.{key}: {member.origin} is a member of another project file" for key, member in taken.items()))
+    members, left = {}, []
+    for key, member in project.members.items():
+        origin = member.origin.casefold()
+        if origin in taken:
+            left.append(f"members.{key}: {member.origin} is already a member, here or in another project file")
+        else:
+            taken.add(origin)
+            members[key] = member
+    skipped = (*project.skipped, *left)
     return replace(project, members=members, skipped=skipped, fault=None if members else f"paths: no member is left ({'; '.join(skipped)})")
 
 
@@ -240,12 +247,13 @@ def load_projects(repos_dir: str | Path) -> list[Project]:
 
 def catalogue(projects: list[Project]) -> list[Project]:
     """The projects as they stand beside each other; one whose folders give it no member has a `fault`, which is not the others'. A
-    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk). Folders are
+    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk): a file that names it, else the first file that
+    finds it under its `paths`. Folders are
     compared by path, not by what the disk holds there: two paths of one folder do no harm, as a delivery only ever moves a branch forward,
     while a link made later must not stop the worker. A repeat names both files before their directory: a message is cut at 300 characters,
     and the cut must leave the cause."""
-    named = {member.origin.casefold() for project in projects if not project.paths for member in project.members.values()}
-    projects = [_without_named(project, named) for project in projects]
+    taken = {member.origin.casefold() for project in projects if not project.paths for member in project.members.values()}
+    projects = [_without_taken(project, taken) for project in projects]
     keys: dict[str, Project] = {}
     repos: dict[str, tuple[Project, str]] = {}
     for project in projects:
