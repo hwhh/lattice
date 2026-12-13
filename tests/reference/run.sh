@@ -42,6 +42,7 @@ for priority in \
   tests/reference/worker_merge_boundary.py \
   tests/reference/project_files.py \
   tests/reference/folder_projects.py \
+  tests/reference/folder_finder.py \
   tests/reference/agent_summary.py \
   tests/reference/worker_answer.py \
   tests/reference/parent_verify.py \
