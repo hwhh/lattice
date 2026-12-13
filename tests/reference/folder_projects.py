@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+from resource import RLIM_INFINITY, RLIMIT_NPROC, getrlimit, setrlimit
 import shutil
 import subprocess
 import sys
@@ -12,15 +13,20 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
 
-from http_oracle import require
+from http_oracle import OracleFailure, require
 from project_files import FolderApi, write
 from support import stand_in_session
+from support.agent_host import agent_in
 from support.api_server import api_start, available_port, get, request, serve
 from support.worker_world import Root, World, git, require_exit
 from worker_scope import query
 from worker_verify import completed
 from worker_verify_ci_wait import local_case
 
+from lattice.cli.host import load_repo
+from lattice.gate.local import LocalMergeStage
+from lattice.runner.rundir import ControllerGitError
+from lattice.runner.session import Controller
 from lattice.worker.journal import new_request_id, update
 from lattice.worker.oracle import ORACLE_TOOLS
 from lattice.worker.project import load_projects
@@ -90,7 +96,7 @@ def started(root, *argv):
 
 def readable(world):
     """Each shape of folder whose checked-out commit an ask reads: its name, the folder and the citation of that commit."""
-    for name in ("nohead", "plain", "foreign", "detached", "linked", "moving"):
+    for name in ("nohead", "plain", "foreign", "detached", "linked", "moving", "based"):
         folder = repository(world, name)
         cited = commit(world, folder, name)
         if name in ("foreign", "nohead"):
@@ -103,6 +109,10 @@ def readable(world):
             tree = world.scratch / "linked-tree/app"
             git(world.home, folder, "worktree", "add", "-q", "-b", "side", str(tree))
             folder, cited = tree, commit(world, tree, "linked side")
+        if name == "based":  # a ref the work does not need names nothing
+            cited = f"app/{cited}"  # with a base branch and no gate it delivers nothing, so it is read as one member among others
+            (folder / ".git/refs/remotes/origin").mkdir(parents=True)
+            (folder / ".git/refs/remotes/origin/gone").write_text(f"{'1' * 40}\n")
         if name == "moving":  # git cannot link its objects, as when one goes while it does, and can read them
             (folder / ".git/objects/gone").symlink_to("nowhere")
         yield name, folder, cited
@@ -112,6 +122,7 @@ def unreadable(world):
     """Each folder git cannot give a commit of, with what its park says."""
     broken, damaged = (repository(world, name) for name in ("broken", "damaged"))
     commit(world, broken, "broken")
+    broken = broken.parent.rename(world.scratch / "No space left on device") / "app"  # its name is not git's reason
     (broken / ".git/HEAD").write_text("junk\n")
     commit(world, damaged, "damaged")
     (damaged / ".git/refs/heads/main").write_text("junk\n")  # a fetch takes this one for a repository with no commit
@@ -120,7 +131,7 @@ def unreadable(world):
     first = git(world.home, aged, "rev-parse", "HEAD")
     for text in ("second", "third", "fourth"):
         commit(world, aged, text)
-    hollow = repository(world, "hollow")  # a fetch takes it whole: only the checkout reads the tree
+    hollow = repository(world, "hollow")
     commit(world, hollow, "hollow")
     for folder, name in ((aged, first), (hollow, git(world.home, hollow, "rev-parse", "HEAD^{tree}"))):
         blank = folder / ".git/objects" / name[:2] / name[2:]
@@ -138,13 +149,14 @@ def unreadable(world):
     garbled = repository(world, "garbled")
     commit(world, garbled, "garbled")
     (garbled / ".git/refs/heads/other").write_text("junk\n")
-    partial = repository(world, "partial")  # as a large clone that left its files behind: git names each at the checkout, past what is read of its output
-    listing = "".join(f"100644 blob {number:040x}\t{number:0200}\n" for number in range(1, 9001))
-    subprocess.run(["git", "update-index", "--index-info"], cwd=partial, input=listing, text=True, check=True)
-    tree = git(world.home, partial, "write-tree", "--missing-ok")
-    git(world.home, partial, "update-ref", "refs/heads/main", git(world.home, partial, "commit-tree", "-m", "partial", tree))
-    return (("partial", partial, "git checkout could not run"), ("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"),
-            ("lazy", lazy, "bad object"), ("garbled", garbled, "refs/heads/other"), ("hollow", hollow, "git checkout failed"), ("aged", aged, "error: object file"))
+    whole = repository(world, "whole")
+    for text in ("first", "second"):
+        commit(world, whole, text)
+    git(world.home, whole, "config", "uploadpack.allowFilter", "true")
+    partial = world.scratch / "partial/app"  # left its old files behind
+    git(world.home, world.scratch, "clone", "-q", "--filter=blob:none", f"file://{whole}", str(partial))
+    return (("partial", partial, "could not fetch"), ("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"),
+            ("lazy", lazy, "bad object"), ("garbled", garbled, "not our ref"), ("hollow", hollow, "is empty"), ("aged", aged, "error: object file"))
 
 
 def interrupted_paths_project(world, root):
@@ -223,8 +235,9 @@ def prove_lost_folders(scratch):
     lost, interrupted = interrupted_paths_project(world, root)
     shapes = list(readable(world))
     for name, folder, _ in shapes:
-        said = opened(root, name, folder)
-        require(said == f"app  {folder}  HEAD  can deliver: yes\n", f"init said {said!r}")
+        based = name == "based"
+        said = opened(root, name, folder, **({"baseBranch": "main"} if based else {}))
+        require(said == f"app  {folder}  {'main' if based else 'HEAD'}  can deliver: {'no (missing installCmd, gateCmd, pathPrepend)' if based else 'yes'}\n", f"init said {said!r}")
     bad = {name: (folder, why) for name, folder, why in unreadable(world)}
     orphan = world.scratch / "orphan-tree/app"  # a linked work tree whose repository is gone: git names that one's path
     commit(world, repository(world, "orphan"), "orphan")
@@ -235,7 +248,7 @@ def prove_lost_folders(scratch):
     commit(world, sibling, "sibling")
     (sibling / ".git").rename(f"{sibling}.git")
     bad["sibling"] = sibling, "it has no git repository"
-    (world.scratch / "to-broken").symlink_to(world.scratch / "broken")  # opened by a link: git may name the folder either way
+    (world.scratch / "to-broken").symlink_to(bad["broken"][0].parent)  # opened by a link: git may name the folder either way
     bad["broken"] = world.scratch / "to-broken/app", bad["broken"][1]
     vanished = repository(world, "vanished")
     commit(world, vanished, "vanished")
@@ -287,7 +300,7 @@ def prove_opened_folders(scratch):
     """Each folder is opened and asked through the API and answered by a worker started cold, though five of them are named app."""
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
-    shapes = list(readable(world))
+    shapes = [shape for shape in readable(world) if shape[0] != "based"]  # that one is answered only by its base branch, which opening does not name
     for name, inner in (("clone", "app"), ("long", "x" * 255), ("blank", " "), ("nonascii", "\u00fcber \u5199")):
         folder = world.scratch / name / inner
         git(world.home, world.scratch, "clone", "-q", str(world.origin), str(folder))
@@ -344,6 +357,23 @@ def prove_after_loss(world, root, name, folder):
     require({"lost", "vanished", "plain"} <= repos, f"the API named {repos}")
 
 
+def require_git_blamed(root):
+    """With no process left to start, the check before a merge says git could not run, and nothing of the folder."""
+    controller = Controller(root.state / "controller-home", root.world.gh, root.world.host / "controller-gh", root.runs, agent_in(root.world.host))
+    stage = LocalMergeStage(root.path, controller, load_repo(root.path, "lattice"), "", ())
+    soft, hard = getrlimit(RLIMIT_NPROC)
+    setrlimit(RLIMIT_NPROC, (0, hard))
+    try:
+        stage.check()
+    except ControllerGitError as error:
+        require("could not run: helper spawn failed" in str(error), str(error))
+    else:
+        raise OracleFailure("the check passed with no process to start")
+    finally:
+        _, hard = getrlimit(RLIMIT_NPROC)  # macOS lowers it to its own most as one is set
+        setrlimit(RLIMIT_NPROC, (min(soft, hard), hard) if hard != RLIM_INFINITY else (soft, hard))
+
+
 def prove_gated_folder(scratch):
     """A change built under an earlier build's clone name goes on through verify and merge; a folder lost before the merge parks only that merge."""
     world, root = local_case(scratch, "gated")
@@ -360,6 +390,11 @@ def prove_gated_folder(scratch):
     require(result.stdout == f"park {lat} merge\nidle\n" and f"{folder} is not a git work tree" in result.stderr, f"{result.stdout!r} {result.stderr!r}")
     require_parked(root, lat, "local: local is not a git work tree")
     away.rename(folder)
+    (folder / ".git").chmod(0)  # git cannot be started in there: still the folder's trouble, and the worker starts
+    result = root.worker()
+    (folder / ".git").chmod(0o700)
+    require(result.stdout == "idle\n" and f"{folder} has no branch main" in result.stderr, f"{result.stdout!r} {result.stderr!r}")
+    require_git_blamed(root)
     require_exit(root.run("answer", lat, "It is back."), 0, "answer")
     require(root.worker().stdout == f"park {lat} merge\nidle\n", f"a checked-out base did not park: {root.claims()}")
     git(world.home, folder, "checkout", "-q", "-b", "elsewhere")
@@ -541,7 +576,8 @@ def prove_full_disk(scratch):
     config = root.state / "controller-home/.gitconfig"
     as_it_was = config.read_text()
     hook = world.scratch / "full.sh"  # run by the git that writes: it finds the disk full part way, and by the time it has failed there is space again
-    hook.write_text("#!/bin/sh\necho 'error: cannot write' >&2\necho 'fatal: write error: No space left on device' >&2\nexit 1\n")
+    once = world.scratch / "full.once"  # git has two ways to say it
+    hook.write_text(f"#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\necho 'error: cannot write' >&2\nif mkdir '{once}' 2>/dev/null; then echo 'fatal: write error. Out of diskspace' >&2; else echo 'fatal: write error: No space left on device' >&2; fi\nexit 1\n")
     hook.chmod(0o755)
     config.write_text(f'{as_it_was}[hook "full"]\n\tevent = reference-transaction\n\tcommand = {hook}\n')
     result = root.run("worker", "--repo", "full", "--until-idle")
@@ -589,6 +625,49 @@ def prove_rollback(scratch):
     print("PASS two folders of one name are rolled back to one clone by its old name and forward again, with its refs")
 
 
+def prove_committed_only(scratch):
+    """A session's copy of a folder holds what is committed and not what is staged or stashed, though the controller's own clone, of an earlier build, does. A folder
+    of one commit, cut again at a newer one, is answered from the newer one."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    staged, deep = (repository(world, name) for name in ("staged", "deep"))
+    commit(world, staged, "staged")
+    secrets = []
+    for text in ("stashed", "left staged"):
+        (staged / "note.txt").write_text(f"{text}\n")
+        git(world.home, staged, "add", ".")
+        secrets.append(git(world.home, staged, "rev-parse", ":note.txt"))
+        if text == "stashed":
+            git(world.home, staged, "stash", "-q")
+    commit(world, deep, "deep")
+    shallow = world.scratch / "shallow/app"
+    git(world.home, world.scratch, "clone", "-q", "--depth", "1", f"file://{deep}", str(shallow))
+    (root.path / "clones").mkdir(mode=0o700, exist_ok=True)
+    git(world.home, world.scratch, "clone", "-q", "--bare", str(staged), str(root.path / "clones/local-app"))
+    opened(root, "staged", staged)
+    opened(root, "shallow", shallow, baseBranch="main")
+
+    def answered(observe):
+        asked = {name: ask(root, name) for name in ("staged", "shallow")}
+        script(world, *((question, f"{'app/' if name == 'shallow' else ''}note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}", {"observe": observe} if name == "staged" else {})
+                        for (name, (question, _)), folder in zip(asked.items(), (staged, shallow), strict=True)))
+        result = root.run("worker", "--until-idle")
+        require(sorted(result.stdout.splitlines()) == sorted([*(f"done {issue} answer" for _, issue in asked.values()), "idle"]), f"{result.stdout!r} {result.stderr!r}")
+
+    held_by = world.scratch / "objects"
+    answered(f"git -C \"$(dirname \"$(find . -name .git | head -1)\")\" cat-file --batch-all-objects --batch-check > '{held_by}'")
+    (clone,) = (clone for clone in (root.path / "clones").iterdir() if git(world.home, clone, "config", "--get", "remote.origin.url") == str(staged))
+    copied = held_by.read_text()
+    require(git(world.home, staged, "rev-parse", "HEAD") in copied, f"the session's copy was not read: {copied!r}")
+    require(not any(secret in copied for secret in secrets), "the session's copy holds what was never committed")
+    require(all(git(world.home, clone, "cat-file", "-t", secret) == "blob" for secret in secrets), "the controller's clone has none of it, so this proves nothing")
+    commit(world, deep, "deeper")
+    git(world.home, shallow, "fetch", "-q", "--depth", "1")
+    git(world.home, shallow, "reset", "-q", "--hard", "origin/main")
+    answered("true")
+    print("PASS a session is given no staged or stashed content of a folder, and a shallow folder cut at a newer commit is answered from it")
+
+
 def main():
     with TemporaryDirectory() as raw:
         scratch = Path(raw).resolve()
@@ -601,6 +680,7 @@ def main():
         prove_login_outage(scratch / "outage")
         prove_full_disk(scratch / "full")
         prove_rollback(scratch / "rollback")
+        prove_committed_only(scratch / "committed")
 
 
 if __name__ == "__main__":

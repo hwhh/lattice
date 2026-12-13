@@ -1,5 +1,5 @@
 import type { Stage } from "@/contract/dispatch";
-import type { Trace, WorkLeaf } from "@/lib/api-types";
+import type { ParkPriority, Trace, WorkLeaf } from "@/lib/api-types";
 import { STATUS_LABELS } from "./model";
 import { truncate, viewOutcome } from "./reasons";
 import { whereWord } from "./words";
@@ -80,15 +80,15 @@ export function firstSentence(text: string, max = WHY_MAX): string {
   return truncate(sentence, max) === sentence ? sentence : `${truncate(sentence, max - 1).trimEnd()}…`;
 }
 
-/** How the ask page words a park, as the rest of the app does: only a current P0 park needs the owner, a P3 park (CI or main not green) waits and clears by itself, any other, or one no longer current, is stopped. */
+/** How the ask page words a park, as the rest of the app does: a current P0 park, or one with a question to answer, needs the owner; a P3 park (CI or main not green) waits and clears by itself; any other, or one no longer current, is stopped. */
 export type ParkWord = "Needs you" | "Waiting" | "Stopped";
-export const parkWord = (park: Pick<Trace["parks"][number], "priority"> | undefined): ParkWord =>
-  park?.priority === "P0" ? "Needs you" : park?.priority === "P3" ? "Waiting" : "Stopped";
+export const parkWord = (park: { priority: ParkPriority; questions?: readonly unknown[] } | undefined): ParkWord =>
+  park?.priority === "P3" ? "Waiting" : park?.priority === "P0" || park?.questions?.length ? "Needs you" : "Stopped";
 
 /** The current park of a part, if it has one. */
 export const partPark = ({ parks }: Pick<Trace, "parks">, part: WorkLeaf) => parks.find((park) => park.identifier === part.identifier);
 
-/** A part asks the owner when it is parked on a current P0 park. */
+/** A part asks the owner when its current park needs them. */
 export const asksOwner = (trace: Pick<Trace, "parks">, part: WorkLeaf) => part.state === "needs-you" && parkWord(partPark(trace, part)) === "Needs you";
 
 /** The text of a parked line, "Needs you · why", reworded for a park that waits ("Waiting") or is stopped ("Stopped"). */
@@ -100,12 +100,12 @@ export const reworded = (label: string, word: string) => label.replace(/^Needs y
  */
 export function askStatus({ issue, leaf, children: all, parks, liveness }: Pick<Trace, "issue" | "leaf" | "children" | "parks" | "liveness">): string {
   if (issue.status === "canceled") return `${STATUS_LABELS.canceled}.`;
-  const own = `${leaf.state === "needs-you" ? reworded(leaf.reason.label, parkWord(partPark({ parks }, leaf))) : leaf.state === "running" && liveness !== "live" ? whereWord(leaf, false) : viewOutcome(leaf.reason)}.`;
+  const own = `${leaf.state === "needs-you" ? reworded(leaf.reason.label, asksOwner({ parks }, leaf) ? "Waiting for you" : parkWord(partPark({ parks }, leaf))) : leaf.state === "running" && liveness !== "live" ? whereWord(leaf, false) : viewOutcome(leaf.reason)}.`;
   const children = all.filter((part) => !part.canceled); // a canceled part is not left to do
   if (children.length === 0) return own;
   const count = (state: WorkLeaf["state"]) => children.filter((part) => part.state === state).length;
-  const done = count("done"), running = liveness === "live" ? count("running") : 0, waiting = children.filter((part) => asksOwner({ parks }, part)).length;
-  const tally = `${done} of ${children.length} ${children.length === 1 ? "part" : "parts"} done${running ? `, ${running} in progress` : ""}${waiting ? `, ${waiting} waiting for you` : ""}.`;
+  const done = count("done"), running = liveness === "live" ? count("running") : 0, waiting = parks.filter((park) => park.identifier !== leaf.identifier && parkWord(park) === "Needs you").length;
+  const tally = `${done} of ${children.length} ${children.length === 1 ? "part" : "parts"} done${running ? `, ${running} in progress` : ""}.${waiting ? ` ${waiting} waiting for you.` : ""}`;
   // Once every part is done the ask itself moves: its own check, a question on it, then its close.
   return done === children.length && issue.status !== "done" ? `${tally} ${own}` : tally;
 }

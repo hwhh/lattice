@@ -504,10 +504,14 @@ export const useAddAttachment = () =>
 
 export const useDeleteAttachment = () => useApiMutation((id: string) => request<void>(`/attachments/${encodeURIComponent(id)}`, { method: "DELETE" }));
 
+/** `onSaved` runs as soon as the message is stored, before the views refetch. */
 export const useAddComment = () =>
   useApiMutation(
-    ({ ref, body, notifyPm = true }: { ref: string; body: string; notifyPm?: boolean }) =>
-      request<{ comment: IssueComment }>(`/issues/${encodeURIComponent(ref)}/comments`, { method: "POST", body: { body, notifyPm } }).then((r) => r.comment),
+    ({ ref, body, onSaved }: { ref: string; body: string; onSaved: () => void }) =>
+      request<{ comment: IssueComment }>(`/issues/${encodeURIComponent(ref)}/comments`, { method: "POST", body: { body, notifyPm: true } }).then((r) => {
+        onSaved();
+        return r.comment;
+      }),
     undefined,
     true,
   );

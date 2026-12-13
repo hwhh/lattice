@@ -27,7 +27,7 @@ from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
 from lattice.runner.app_token import AppTokenError
 from lattice.runner.confined import Unconfined, check_confinement
 from lattice.runner.github import GithubError, open_pull_requests
-from lattice.runner.rundir import GitLoginError, RunDirError, clone_path, is_folder, refreshed_base, require_git, sweep_pm, takes_files
+from lattice.runner.rundir import ControllerGitError, GitLoginError, RunDirError, clone_path, is_folder, refreshed_base, require_git, sweep_pm, takes_files
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.runner.session import Controller, controller_gh_config
 from lattice.state.model_tiers import TierError
@@ -247,7 +247,7 @@ def _checked(stages: Sequence[Any]) -> None:
             raise Refused(f"host.json: impeccableBin: {error}") from None
         except PinError as error:  # the owner's user settings, which the sessions load, grant more than the sandbox allows
             raise Refused(f"the agent config directory: {error}") from None
-        except TierError as error:
+        except (ControllerGitError, TierError) as error:
             raise Refused(str(error)) from None
 
 

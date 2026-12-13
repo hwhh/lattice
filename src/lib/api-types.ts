@@ -164,6 +164,10 @@ export interface IssueComment {
   notifyPm: boolean;
   pmReviewedAt: string | null;
   createdAt: string;
+  /** The message this one answers; null when it answers none. */
+  replyTo: string | null;
+  /** An owner's message still waiting for its one reply. */
+  replyOwed: boolean;
 }
 
 export type IssueDetail = {
