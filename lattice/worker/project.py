@@ -37,6 +37,7 @@ class Member:
     undeliverable: str | None  # why the worker cannot deliver to it; none for a member it can
     profile: RepoProfile | None  # what delivering to it uses; none exactly when it is undeliverable
     goal_file: str | None = None  # the member's own goalFile: a read-only member keeps it, though it has no profile
+    folder: str | None = None  # where it is on this Mac; none for a GitHub repo the file names
     reading: RepoProfile | None = None  # a GitHub member as `onboard` reads it: the delivery settings it lacks are empty text
 
 
@@ -47,10 +48,15 @@ class Project:
     key: str
     path: Path
     members: dict[str, Member]
-    discovered: bool  # its members come from `paths`
+    paths: tuple[str, ...]  # the folders its members were found in; none when the file names the members
     skipped: tuple[str, ...]  # what was left out of the members, each with its reason
     ask_token_budget: int | None  # the file's top-level askTokenBudget, which a project with no member that can deliver has no profile to carry
     fault: str | None = None  # why its folders give it no member, so its asks park; only a project with no member has one
+
+    @property
+    def folders(self) -> list[str]:
+        """Every folder on this Mac the project is of, the one it was opened by first."""
+        return [*self.paths, *(member.folder for member in self.members.values() if member.folder is not None)]
 
     @property
     def served(self) -> RepoProfile | None:
@@ -95,12 +101,12 @@ def _member_problems(key: str, member: object) -> list[str]:
 _UNSET = {"installCmd": "", "gateCheck": "", "mainWorkflow": "", "mainJob": "", "pathPrepend": []}
 
 
-def _member(member: dict, many: bool, profile: Callable[[dict], RepoProfile]) -> Member:
+def _member(member: dict, folder: str | None, many: bool, profile: Callable[[dict], RepoProfile]) -> Member:
     local = "local" in member
     missing = [field for field in (_LOCAL_DELIVERY if local else _HUB_DELIVERY) if field not in member]
     why = f"missing {', '.join(missing)}" if missing else "local member in a multi-member project" if local and many else None
     return Member(member.get("local") or member["github"], member.get("baseBranch"), local, why, None if why else profile(member), member.get("goalFile"),
-                  None if local else profile({**_UNSET, **member}))
+                  folder, None if local else profile({**_UNSET, **member}))
 
 
 def _override_problems(key: str, override: object) -> list[str]:
@@ -146,21 +152,21 @@ def _problems(data: dict) -> list[str]:
     return problems
 
 
-def _discovered(paths: list[str], overrides: dict[str, dict], label: str) -> tuple[dict[str, dict], list[str], str | None]:
-    """The members found under `paths` with their overrides on, each as valid as a member the file gives (one the worker cannot
+def _discovered(paths: list[str], overrides: dict[str, dict], label: str) -> tuple[dict[str, tuple[str | None, dict]], list[str], str | None]:
+    """The members found under `paths`, each with its folder and its overrides on, each as valid as a member the file gives (one the worker cannot
     serve), what was left out, and why the folders themselves cannot be read as members: a fault of this project alone."""
     try:
         found, skipped = discover(paths)
     except ProfileError as error:
         return {}, [], str(error)
     skipped += [f"members.{key}: no member with this key was found under paths" for key in sorted(overrides.keys() - found.keys())]
-    merged = {key: {**member, **overrides.get(key, {})} for key, member in found.items()}
-    if problems := [problem for key, member in merged.items() for problem in _member_problems(key, member)]:
+    merged: dict[str, tuple[str | None, dict]] = {key: (folder, {**member, **overrides.get(key, {})}) for key, (folder, member) in found.items()}
+    if problems := [problem for key, (_, member) in merged.items() for problem in _member_problems(key, member)]:
         raise ProfileError(f"{label}: {'; '.join(problems)}")
     return merged, skipped, None
 
 
-def _load(path: Path) -> Project:
+def read_project(path: Path) -> Project:
     name = path.stem
     if not NAME.fullmatch(name):
         raise ProfileError(f"project file {path} must be named {NAME_RULE}.json")
@@ -170,6 +176,13 @@ def _load(path: Path) -> Project:
         data = json.loads(raw, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
         raise ProfileError(f"{label} is not valid JSON") from None
+    return parse_project(path, data)
+
+
+def parse_project(path: Path, data: object) -> Project:
+    """The project that `data` at `path` makes, on its own; `catalogue` holds it against the others."""
+    name = path.stem
+    label = f"project {name} at {path}"
     if not isinstance(data, dict):
         raise ProfileError(f"{label}: <root> must be an object")
     if old := sorted(data.keys() & MEMBER_FIELDS):
@@ -178,15 +191,16 @@ def _load(path: Path) -> Project:
         raise ProfileError(f"{label}: <root>: unknown key")
     if problems := _problems(data):
         raise ProfileError(f"{label}: {'; '.join(problems)}")
-    discovered = "paths" in data
-    raw, skipped, fault = _discovered(data["paths"], data.get("members", {}), label) if discovered else (data["members"], [], None)
+    paths = data.get("paths", [])
+    raw, skipped, fault = _discovered(paths, data.get("members", {}), label) if paths else (
+        {key: (member.get("local"), member) for key, member in data["members"].items()}, [], None)
 
     def profile(member: dict) -> RepoProfile:
         return member_profile(member, name, data["project"], data["branchPrefix"], data.get("askTokenBudget"))
 
-    members = {key: _member(member, len(raw) > 1, profile) for key, member in raw.items()}
+    members = {key: _member(member, folder, len(raw) > 1, profile) for key, (folder, member) in raw.items()}
     title = data["name"].strip(TRIM) if "name" in data else None
-    return Project(name, title, data["project"], path, members, discovered, tuple(skipped), data.get("askTokenBudget"), fault)
+    return Project(name, title, data["project"], path, members, tuple(paths), tuple(skipped), data.get("askTokenBudget"), fault)
 
 
 def clone_name(origin: str) -> str:
@@ -197,24 +211,50 @@ def clone_name(origin: str) -> str:
     return origin.replace("/", "@", 1)
 
 
-def _without_named(project: Project, named: set[str]) -> Project:
-    """A discovered project without the members another file names itself: that file's membership wins. One left with no member has a fault."""
-    if not project.discovered or project.fault is not None:
+def _holders(projects: list[Project]) -> dict[str, tuple[Project, str]]:
+    """Which member each repo or folder is, where several are the same one: one a file names itself, else a found one that can deliver, else the
+    first by file and key."""
+    held = [(bool(project.paths), member.profile is None, member.origin.casefold(), project, key) for project in projects for key, member in sorted(project.members.items())]
+    holders: dict[str, tuple[Project, str]] = {}
+    for *_, origin, project, key in sorted(held, key=lambda entry: entry[:2]):
+        holders.setdefault(origin, (project, key))
+    return holders
+
+
+def _with_its_own(project: Project, holders: dict[str, tuple[Project, str]]) -> Project:
+    """A project whose members were found, without those another member is already, as of a second clone of a repo. One left with none has a fault."""
+    if not project.paths or project.fault is not None:
         return project
-    taken = {key: member for key, member in project.members.items() if member.origin.casefold() in named}
-    members = {key: member for key, member in project.members.items() if key not in taken}
-    skipped = (*project.skipped, *(f"members.{key}: {member.origin} is a member of another project file" for key, member in taken.items()))
+    members, left = {}, []
+    for key, member in project.members.items():
+        holder, held_as = holders[member.origin.casefold()]
+        if (holder, held_as) == (project, key):
+            members[key] = member
+        else:
+            left.append(f"members.{key}: {member.origin} is already members.{held_as} in {holder.path.name}")
+    skipped = (*project.skipped, *left)
     return replace(project, members=members, skipped=skipped, fault=None if members else f"paths: no member is left ({'; '.join(skipped)})")
 
 
+def read_projects(repos_dir: str | Path) -> list[Project]:
+    """Every project file in the directory, each valid on its own."""
+    return [read_project(path) for path in sorted(Path(repos_dir).glob("*.json"))]
+
+
 def load_projects(repos_dir: str | Path) -> list[Project]:
-    """Every project file in the directory, each valid; one whose folders give it no member has a `fault`, which is not the others'. A
-    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk). Folders are compared by path, not
-    by what the disk holds there: two paths of one folder do no harm, as a delivery only ever moves a branch forward, while a link made later
-    must not stop the worker. A repeat names both files before their directory: a message is cut at 300 characters, and the cut must leave the cause."""
-    projects = [_load(path) for path in sorted(Path(repos_dir).glob("*.json"))]
-    named = {member.origin.casefold() for project in projects if not project.discovered for member in project.members.values()}
-    projects = [_without_named(project, named) for project in projects]
+    """Every project file in the directory, each valid beside the others."""
+    return catalogue(read_projects(repos_dir))
+
+
+def catalogue(projects: list[Project]) -> list[Project]:
+    """The projects as they stand beside each other; one whose folders give it no member has a `fault`, which is not the others'. A
+    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk), which `_holders` picks where
+    they were found under `paths`. Folders are
+    compared by path, not by what the disk holds there: two paths of one folder do no harm, as a delivery only ever moves a branch forward,
+    while a link made later must not stop the worker. A repeat names both files before their directory: a message is cut at 300 characters,
+    and the cut must leave the cause."""
+    holders = _holders(projects)
+    projects = [_with_its_own(project, holders) for project in projects]
     keys: dict[str, Project] = {}
     repos: dict[str, tuple[Project, str]] = {}
     for project in projects:

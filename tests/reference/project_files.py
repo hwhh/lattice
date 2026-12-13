@@ -4,25 +4,31 @@ project by its file's stem.
 
 No model runs; the commands that start a worker only reach an idle queue."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 import json
+import os
 import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 from time import sleep, time
 from pathlib import Path
+from unittest.mock import patch
 
 from http_oracle import require
+from lattice.api.folders import Folders
 from lattice.eval.any_repo import measure
 from lattice.eval.evidence import TIME_FORMAT
 from lattice.cli.worker import RESTART_EXIT
 from lattice.worker.project import project_named
 from lattice.auth.store import AuthStore
-from support.api_server import api_start, available_port, get, request, serve
+from lattice.state.workflow import Context
+from support.api_server import OWNER, api_start, available_port, get, request, serve
 from support.worker_world import PROFILE, Root, World, git, project_file, require_exit
 
 
@@ -353,7 +359,7 @@ def prove_left_out(world, root, fixture, duo_file, result):
     reasons = {line.split(": ")[1].removeprefix(f"{fixture}/"): line for line in result.stderr.splitlines()}
     require(sorted(reasons) == ["My_Repo", "badhead", "elsewhere", "line forged", "members.ghost", "members.owned", "noorigin", "plain", "selfhead"],
             f"init left out {result.stderr!r}")
-    require("another project file" in result.stderr and "gitlab" not in result.stderr, f"the reasons are wrong: {result.stderr!r}")
+    require("is already members." in result.stderr and "gitlab" not in result.stderr, f"the reasons are wrong: {result.stderr!r}")
     require("no origin remote" in reasons["noorigin"] and "github.com URL" in reasons["elsewhere"], f"noorigin and elsewhere read alike: {result.stderr!r}")
     require("member key" in reasons["My_Repo"] and "a..b" not in reasons["badhead"] and "origin/HEAD" in reasons["badhead"] and "baseBranch" in reasons["selfhead"], f"the reasons are wrong: {result.stderr!r}")
     # A checkout with a bad identity found after a valid one of the same key is left out; two valid ones are still refused.
@@ -443,7 +449,7 @@ def prove_taken_member(world):
     write(root, "mine", project_file({**PROFILE, "github": "example-owner/alpha"}, key="MINE", name="alpha"))
     result = root.run("init", "--repo", "disc")
     require_exit(result, 0, "init of the paths project that lost its member")
-    require("another project file" in result.stderr and result.stdout.splitlines() == ["beta  example-owner/beta  main  can deliver: no (missing installCmd, gateCheck, mainWorkflow, mainJob, pathPrepend)"],
+    require("is already members." in result.stderr and result.stdout.splitlines() == ["beta  example-owner/beta  main  can deliver: no (missing installCmd, gateCheck, mainWorkflow, mainJob, pathPrepend)"],
             f"init printed {result.stdout!r} and {result.stderr!r}")
     for argv in (("worker", "--until-idle"), ("worker", "--repo", "disc", "--until-idle")):
         result = root.run(*argv)
@@ -457,6 +463,37 @@ def prove_taken_member(world):
         require(name in result.stderr and "no member is left" in result.stderr and "members.alpha" in result.stderr, f"{argv[0]}: the empty project was not named: {result.stderr!r}")
     print("PASS a project file naming a member takes it from a paths project, which the worker serves with and without --repo on what is left; "
           "one left with no member is refused by init naming its file and said by the worker, which serves the rest")
+
+
+def prove_second_clone(world):
+    """A repo cloned twice in one opened folder and again in others is one member, the clone that can deliver: no folder stops the worker or
+    another, and one that would take a repo from an open folder is not opened."""
+    root = Root(world, "second-clone", kind=None)
+    place = world.scratch / "second-clone-fixture"
+    for folder, names in (("w", ("alpha", "gamma")), ("x", ("alpha", "alpha-again")), ("y", ("Alpha", "beta")), ("z", ("alpha",)), ("early", ("gamma", "delta")), ("zz", ("gamma", "delta"))):
+        for name in names:
+            git(world.home, world.scratch, "clone", "-q", str(world.origin), str(place / folder / name))
+            git(world.home, place / folder / name, "config", "remote.origin.url", f"https://github.com/example-owner/{name.removesuffix('-again')}.git")
+    delivery = {field: value for field, value in PROFILE.items() if field not in ("github", "baseBranch")}
+    for folder in "wxyz":
+        members = {"members": {"alpha-again": delivery}} if folder == "x" else {}
+        write(root, folder, {"project": folder.upper() * 3, "paths": [str(place / folder)], "branchPrefix": "work/", **members})
+    for folder, kept in (("w", "gamma"), ("x", "alpha-again"), ("y", "beta")):
+        result = root.run("init", "--repo", folder)
+        require_exit(result, 0, f"init of {folder}")
+        require([line.split()[0] for line in result.stdout.splitlines()] == [kept] and "lpha is already members.alpha-again in x.json" in result.stderr,
+                f"init of {folder} printed {result.stdout!r} and {result.stderr!r}")
+    result = root.run("worker", "--until-idle")
+    require_exit(result, 0, "the worker over folders with one repo")
+    require("project z" in result.stderr and "no member is left" in result.stderr, f"the folder left with nothing was not said: {result.stderr!r}")
+    api, before = FolderApi(root), profiles(root)
+    with api.running():
+        said = api.open(place / "early", 422)
+        require("example-owner/gamma is already in w, which is open" in said and profiles(root) == before, f"a folder that takes a repo: {said!r} {profiles(root)}")
+        api.open(place / "zz")
+    require(root.run("init", "--repo", "w").stdout.startswith("gamma "), "the folder opened last took the repo")
+    print("PASS a repo cloned twice in one opened folder and again in others is a member once, as the clone that can deliver, and the worker serves the rest; "
+          "a folder that would take a repo from one already open is refused")
 
 
 def prove_taken_member_left_one(world):
@@ -598,9 +635,10 @@ def prove_catalog(world):
           "of github, baseBranch or local is refused naming the field; onboard --member reads that member; a local member beside others cannot deliver")
 
 
-def prove_restart_on_new_profile(world, root, folder):
+def prove_restart_on_new_profile(world):
     """A worker serving every profile goes on while `repos/` is as it loaded it, and once a profile file appears it finishes the step it
     is on and exits RESTART_EXIT, which the service relaunches."""
+    root = Root(world, "restart", kind=None)
     worker = subprocess.Popen(root.command("worker", "--service"), cwd=world.scratch, env=root.env(), stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
@@ -633,123 +671,284 @@ def prove_restart_on_new_profile(world, root, folder):
         worker.wait()
         worker.stdout.close()
         worker.stderr.close()
-        for name in ("bad.json", ".spare.tmp", ".named.tmp"):
-            (root.path / "repos" / name).unlink(missing_ok=True)
+    print("PASS a worker serving every profile restarts when a profile appears and loads, and goes on while one does not load")
 
 
-def prove_folder_refusals(root, post, profiles, good, member, bare, local):
-    """What the API refuses leaves no file and no row."""
-    before = profiles()
-    # Bad input: a member, another origin, a relative path, a key in use, a folder in or around the root, a lone surrogate no file name can hold.
-    post(good, 403, member)
-    post(good, 403, origin="https://elsewhere.test")
-    post({**good, "path": "notes"}, 400)
-    post({**good, "key": "LAT"}, 409)
-    post({**good, "path": str(root.path / "repos")}, 400)
-    post({**good, "path": str(root.path.parent)}, 400)
-    post({**good, "path": "/\ud800"}, 400)
-    post({**good, "path": "/\udc80"}, 400)
-    post({**good, "path": "/\udc80/x"}, 400)
-    # A link beside the Lattice root, outside it, that leads into it.
-    link = root.path.with_name(f"{root.path.name}-link")
-    link.symlink_to(root.path / "repos")
-    try:
-        post({**good, "path": str(link)}, 400)
-        # `..` after a link is the parent of where the link leads, the root here, not the folder the text names.
-        post({**good, "path": f"{link}/../{Path(good['path']).relative_to(root.path.parent)}"}, 422)
-    finally:
-        link.unlink()
+class FolderApi:
+    """The API of a root that may open folders, as its signed-in owner."""
+
+    def __init__(self, root, *, host=True):
+        self.root, self.port = root, available_port()
+        scratch = root.world.scratch
+        self.command, self.env, self.owner, self.session = api_start(root, scratch, self.port, host=host)
+        self.origin = "https://" + self.owner["host"]
+        self.store = AuthStore(scratch / f"auth-{self.port}" / "auth.sqlite")
+
+    def running(self):
+        return serve(self.command, self.root.world.scratch, self.env, self.port, [self.session])
+
+    def send(self, method, path, expected, body=None, *, who=None, origin=None):
+        who = who or self.owner
+        _, raw = request(self.port, method, path, expected, host=self.owner["host"], cookies=who["cookies"], origin=origin or self.origin, body=body)
+        return json.loads(raw or "null") if expected != 500 else None
+
+    def open(self, path, expected=200, **options):
+        reply = self.send("POST", "/api/projects/folders", expected, {"path": str(path)}, **options)
+        return reply["project"] if expected == 200 else reply["error"]["message"]
+
+    def listed(self):
+        return {project["key"]: project for project in get(self.port, self.owner, "/api/projects")["projects"]}
+
+    def member(self):
+        require(self.store.admit_member(self.session, "202", clock=time) is not None, "admit a member")
+        return {"cookies": {next(iter(self.owner["cookies"])): self.store.create_session(202, now=int(time()), ttl=900)}}
+
+    def native(self):
+        """The header of an owner's native session."""
+        grant = self.store.create_native_grant(OWNER, "challenge", now=int(time()), ttl=900)
+        credential, _ = self.store.redeem_native_grant(grant, "challenge", clock=time, ttl=900)
+        return "Authorization", f"Bearer {credential}"
+
+
+def profiles(root):
+    return sorted(path.name for path in (root.path / "repos").iterdir())
+
+
+def repository(world, folder):
+    folder.mkdir(parents=True)
+    git(world.home, folder, "init", "-q", "-b", "main")
+    git(world.home, folder, "commit", "-q", "--allow-empty", "-m", "c")
+    return folder
+
+
+def prove_open_refusals(world):
+    """What the API refuses leaves no file and no row, and says why in one line."""
+    root = Root(world, "refusals", kind=None)
+    place = world.scratch / "refusals-folders"
+    good = repository(world, place / "good")
+    (good / "src/deep").mkdir(parents=True)
+    (good / "notes.txt").touch()
+    (place / "plain/notes").mkdir(parents=True)
+    git(world.home, world.scratch, "clone", "-q", str(world.origin), str(place / "owned/lattice"))  # the project lattice has this repo already
+    git(world.home, place / "owned/lattice", "config", "remote.origin.url", f"https://github.com/{PROFILE['github']}.git")
+    locked = repository(world, place / "locked")
+    secret = repository(world, world.home / ".ssh/keys")
+    inside = repository(world, root.path / "state/inner")
+    running = repository(world, root.runs / "run-1")
+    for private in (world.home, root.path, root.runs):  # each would open were it not private
+        git(world.home, private, "init", "-q")
+    for name, target in (("to-root", root.path), ("to-ssh", secret.parent), ("to-home", world.home), ("to-plain", place / "plain")):
+        (place / name).symlink_to(target)
+    refused = [(path, "") for path in (
+        "/", world.home, world.home.parent, root.path, root.path / "repos", inside, root.runs, running, secret.parent, secret, world.host / "controller-gh",
+        place / "to-root", place / "to-root/state/inner", place / "to-ssh", place / "to-ssh/keys", place / "to-home", place / "to-plain", place / "plain", place / "x" / ("y" * 300))]
     # A path through a missing folder or a file names no folder, though the folder around it is a good one.
-    for inner in ("missing/..", ".git/config/../.."):
-        post({**good, "path": f"{good['path']}/{inner}"}, 422)
-    # The project's file name is taken by a link that leads nowhere: refused, and the link stands.
-    taken = root.path / "repos/my-notes.json"
-    taken.symlink_to(root.path / "nowhere.json")
+    refused += [(f"{place}/to-ssh/../good", "no folder")]  # `..` after a link is the parent of where the link leads
+    refused += [(place / "missing", "no folder"), (good / "missing/..", "no folder"), (good / "notes.txt", "not a folder"), (good / ".git/config/../..", "not a folder"),
+                (place / "owned", "is already in lattice, which is open"), (locked, "permission"), (good / "src/deep", f"repository {good}:")]
+    shouted = Path(str(root.path).upper())
+    if shouted.exists():  # a volume that ignores case spells the root another way
+        refused += [(shouted, ""), (shouted / "REPOS", "")]
+    before = profiles(root)
+    api = FolderApi(root)
+    locked.chmod(0)
     try:
-        post(good, 409)
-        require(taken.is_symlink(), "the add replaced a link")
-    finally:
-        taken.unlink()
-    shouted = root.path.with_name(root.path.name.upper())
-    if shouted.exists() and shouted.samefile(root.path):  # a case-insensitive volume spells the root another way
-        post({**good, "path": str(shouted)}, 400)
-        post({**good, "path": str(shouted / "repos")}, 400)
-    require(profiles() == before and keys(root) == ["LAT"], f"a refused request left {profiles()} {keys(root)}")
-    # A folder with no work tree: refused with the loader's words. A work tree that is no GitHub clone: with the reason discovery gives.
-    refused = post({**good, "path": str(bare)}, 422)["error"]["message"]
-    require("no work tree" in refused and str(bare) in refused, f"the refusal was {refused!r}")
-    refused = post({**good, "path": str(local)}, 422)["error"]["message"]
-    require("no origin remote" in refused and str(local) in refused, f"the refusal was {refused!r}")
-    # A folder whose profile the loader refuses once it is written (another profile does not load): no file and no row, so the retry is not a conflict.
-    # Undoing it needs no second write: one that fails, as on a database grown busy, would leave the row.
-    write(root, "bad", "{not json")
-    with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as db:
-        db.execute("CREATE TRIGGER no_undo BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT, 'busy'); END")
-        try:
-            post(good, 422)
-        finally:
-            db.execute("DROP TRIGGER no_undo")
+        with api.running():
+            for path, why in refused:
+                said = api.open(path, 422)
+                require(why in said and "\n" not in said, f"{path} was refused with {said!r}")
+            # Bad requests: another origin, a member, no session, text that is no absolute path, and the form this replaced.
+            api.open(good, 403, who=api.member())
+            api.open(good, 403, origin="https://elsewhere.test")
+            api.open(good, 401, who={"cookies": None})
+            for path in ("notes", "", "//good", f"{good}\n", "/\ud800", "/\udc80/x"):
+                api.open(path, 400)
+            api.send("POST", "/api/projects/folders", 400, {"path": str(good), "name": "Good", "key": "GOOD"})
+            # A profile that does not load, and a busy database.
+            write(root, "bad", "{not json")
+            api.open(good, 422)
             (root.path / "repos/bad.json").unlink()
-    # A busy database: 503 before any file is written, so the retry is not a conflict.
-    with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as busy:
-        busy.execute("BEGIN IMMEDIATE")
-        post(good, 503)
-    require(profiles() == before and keys(root) == ["LAT"], f"a refusal left {profiles()} {keys(root)}")
+            with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as busy:
+                busy.execute("BEGIN IMMEDIATE")
+                api.open(good, 503)
+    finally:
+        locked.chmod(0o700)
+    unset = FolderApi(root, host=False)
+    with unset.running():
+        require("--host-config" in unset.open(good, 422), "an API that cannot tell what is private opened a folder")
+    require(profiles(root) == before and keys(root) == ["LAT"], f"a refusal left {profiles(root)} {keys(root)}")
+    print("PASS opening home, /, the Lattice root, the runs folder, a credential folder, one inside or around them, a link or another spelling of one, a missing, "
+          "unreadable or plain folder, a file, a subfolder of a repo, and any folder without --host-config is refused 422 and leaves no file and no row")
 
 
-def prove_add_folder(world):
-    """The API adds a local folder as a project: a profile file the loader accepts, a row, and the repo map, so the list groups it at once;
-    a folder that is no work tree leaves nothing behind; the owner on the same origin alone may, and a bad path, key or folder is refused."""
-    root = Root(world, "add-folder", kind=None)
-    folder = world.scratch / "folder-add" / "notes"
-    git(world.home, world.scratch, "clone", str(world.origin), str(folder))
-    git(world.home, folder, "config", "remote.origin.url", "https://github.com/example-owner/notes.git")
-    bare = world.scratch / "folder-bare"
-    bare.mkdir()
-    local = world.scratch / "folder-local"
-    local.mkdir()
-    git(world.home, local, "init", "-q")
-    git(world.home, local, "commit", "-q", "--allow-empty", "-m", "c")
-    port = available_port()
-    command, env, owner, session = api_start(root, world.scratch, port)
-    store = AuthStore(world.scratch / f"auth-{port}" / "auth.sqlite")
-    require(store.admit_member(session, "202", clock=time) is not None, "admit a member")
-    cookie = next(iter(owner["cookies"]))
-    member = {**owner, "cookies": {cookie: store.create_session(202, now=int(time()), ttl=900)}}
-    origin = "https://" + owner["host"]
+def prove_open_names(world):
+    """Name, key and file are derived, letter-first and unique, and each project survives a cold start of the API and the loader."""
+    root = Root(world, "names", kind=None)
+    place = world.scratch / "names-folders"
+    long = "x" * 200
+    wanted = [("2048", "2048", "F2048", "f-2048"), ("\u00fcber", "\u00fcber", "UBER", "uber"), ("\u65e5\u672c", "\u65e5\u672c", "FOLDER", "folder"),
+              (" ", "Folder", "FOLDER2", "folder-2"), ("a", "a", "AX", "a"), ("My_Notes", "My_Notes", "MYNOTES", "my-notes"), ("lattice", "lattice", "LATTICE", "lattice-2"),
+              (f"1/{long}", long[:100], "X" * 10, "x" * 32), (f"2/{long}", long[:100], "X" * 9 + "2", "x" * 30 + "-2")]
+    folders = [repository(world, place / name) for name, *_ in wanted]
+    apps = [repository(world, place / side / "app") for side in ("one", "two")]
+    by_hand = root.path / "repos/delta.JSON"  # no profile to the loader, but the same file as delta.json where a disk ignores case
+    by_hand.write_text("mine")
+    api = FolderApi(root)
+    with api.running():
+        require(api.open(repository(world, place / "delta"))["repo"] == "delta-2" and by_hand.read_text() == "mine", "a file made by hand was replaced")
+        for folder, (_, *names) in zip(folders, wanted, strict=True):
+            made = api.open(folder)
+            require([made["name"], made["key"], made["repo"]] == names and made["folder"] == str(folder), f"{folder.name[:9]!r} gave {made}")
+        with ThreadPoolExecutor() as pool:  # posted together
+            both = list(pool.map(api.open, apps))
+        require({(made["key"], made["repo"]) for made in both} == {("APP", "app"), ("APP2", "app-2")}, f"two folders named app gave {both}")
+        listed = api.listed()
+    file = root.path / "repos/uber.json"
+    require(file.stat().st_mode & 0o777 == 0o600, "the profile is not 0600")
+    require(json.loads(file.read_text()) == {"project": "UBER", "name": "\u00fcber", "branchPrefix": "lattice", "members": {"uber": {"local": str(folders[1])}}},
+            f"the profile is {file.read_text()!r}")
+    again = FolderApi(root)
+    with again.running():
+        require(again.listed() == listed, "a cold start of the API lists other projects")
+    for stem in ("uber", "folder-2", "x" * 30 + "-2"):
+        require_exit(root.run("init", "--repo", stem), 0, f"init of {stem}")
+    require_exit(root.run("worker", "--until-idle"), 0, "a cold worker over every derived name")
+    print("PASS 2048, \u00fcber, \u65e5\u672c, a blank name, one letter, a name in use and the longest names give letter-first unique keys and files that survive "
+          "a cold start, and two folders named app opened together give two projects")
 
-    def post(body, expected, who=owner, *, origin=origin):
-        _, raw = request(port, "POST", "/api/projects/folders", expected, host=who["host"], cookies=who["cookies"], origin=origin, body=body)
-        return json.loads(raw)
 
-    def profiles():
-        return sorted(path.name for path in (root.path / "repos").iterdir())
+def prove_failed_commit(world):
+    """A commit that fails leaves no file of a folder being opened, and puts back the file of one being removed."""
+    root = Root(world, "commit", kind=None)
+    place = world.scratch / "commit-folders"
+    kept, new = repository(world, place / "kept"), repository(world, place / "new")
+    api = FolderApi(root)
+    with api.running():
+        api.open(kept)
+        before = profiles(root), api.listed()
+        with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as db:
+            # A reference to nothing, checked only at the commit.
+            db.execute("CREATE TABLE unmet (id TEXT REFERENCES projects (id) DEFERRABLE INITIALLY DEFERRED)")
+            for event in ("INSERT", "DELETE"):
+                db.execute(f"CREATE TRIGGER unmet_{event} AFTER {event} ON projects BEGIN INSERT INTO unmet VALUES ('none'); END")
+            api.send("POST", "/api/projects/folders", 500, {"path": str(new)})
+            require((profiles(root), api.listed()) == before, f"a failed open left {profiles(root)} {api.listed()}")
+            api.send("DELETE", "/api/projects/KEPT", 500)
+            require((profiles(root), api.listed()) == before, f"a failed removal left {profiles(root)} {api.listed()}")
+            for event in ("INSERT", "DELETE"):
+                db.execute(f"DROP TRIGGER unmet_{event}")
+        require(api.open(new)["key"] == "NEW", "the folder does not open once the commit can succeed")
+    print("PASS a commit that fails leaves no file of the folder being opened, and puts back the file of the one being removed")
 
-    good = {"path": str(folder), "name": "My Notes", "key": "NOTE"}
-    with serve(command, world.scratch, env, port, [session]):
-        before = profiles()
-        request(port, "POST", "/api/projects/folders", 401, host=owner["host"], origin=origin, body=good)  # signed out
-        prove_folder_refusals(root, post, profiles, good, member, bare, local)
-        # A work tree, the lock released: the retry makes the profile, the row and the grouping.
-        created = post(good, 201)["project"]
-        require(created["key"] == "NOTE" and created["name"] == "My Notes", f"created {created}")
-        file = root.path / "repos/my-notes.json"
-        require(file.stat().st_mode & 0o777 == 0o600, "the profile is not 0600")
-        shape = {"project": "NOTE", "branchPrefix": "lattice", "paths": [str(folder)], "name": "My Notes"}
-        require(json.loads(file.read_text()) == shape, f"the profile is {file.read_text()!r}")
-        require(project_named("my-notes", root.path / "repos").title == "My Notes", "the loader does not read the profile")
-        projects = {project["key"]: project["repo"] for project in get(port, owner, "/api/projects")["projects"]}
-        require(projects == {"LAT": "lattice", "NOTE": "my-notes"}, f"the API named the projects {projects}")
-        require(profiles() == sorted([*before, "my-notes.json"]), f"the repos folder holds {profiles()}")
-        # The same key, and the same name under another key, are refused and the first project stands.
-        post(good, 409)
-        post({**good, "key": "NOTE2"}, 409)
-        require(profiles() == sorted([*before, "my-notes.json"]) and keys(root) == ["LAT", "NOTE"], "a refusal changed the projects")
-    prove_restart_on_new_profile(world, root, folder)
-    print("PASS the API adds a folder as a project: 0600 profile the loader reads, a row, grouped under its file's name at once; a folder "
-          "with no work tree or no GitHub origin is refused with the loader's words, and a busy database answers 503, each leaving nothing; "
-          "a worker serving every profile restarts when a profile appears; a member, another origin, a relative path, a lone surrogate, a used key or name and a path in or around the root, spelled as it is or in "
-          "another case, are refused")
+
+def prove_turns(world):
+    """A folder opened as a failed removal of another of its name is being undone waits: each project keeps its own file."""
+    root = Root(world, "turns", kind=None)
+    first, second = (repository(world, world.scratch / "turns-folders" / side / "app") for side in ("one", "two"))
+    (root.path / "host.json").chmod(0o600)
+    folders, opened = Folders(root.path / "repos", root.path / "host.json", {}, {}), []
+
+    def connected(kind=sqlite3.Connection):
+        return closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None, factory=kind))
+
+    def open_second():
+        with connected() as db:
+            opened.append(folders.open(Context(db, lambda: datetime.now(UTC)), str(second))["project"]["repo"])
+
+    other = Thread(target=open_second)
+
+    class Full(sqlite3.Connection):
+        """The disk is full at the commit, and the other folder is posted just after the rollback, when SQLite's lock is free."""
+
+        def execute(self, sql, *args):
+            if sql == "COMMIT":
+                raise sqlite3.OperationalError("disk full")
+            done = super().execute(sql, *args)
+            if sql == "ROLLBACK":
+                other.start()
+                other.join(1)  # it ends well within this unless it waits its turn
+            return done
+
+    with patch.dict(os.environ, {"HOME": str(world.home)}):
+        with connected() as db:
+            folders.open(Context(db, lambda: datetime.now(UTC)), str(first))
+        with connected(Full) as db:
+            try:
+                folders.remove(Context(db, lambda: datetime.now(UTC)), "APP")
+            except sqlite3.OperationalError:
+                pass
+        other.join()
+    places = {name: json.loads((root.path / "repos" / f"{name}.json").read_text())["members"][name]["local"] for name in ("app", *opened)}
+    require(places == {"app": str(first), "app-2": str(second)}, f"the files hold {places}")
+    print("PASS a folder opened while a failed removal is undone waits for it, and neither project loses its file")
+
+
+def require_key_kept(world, root, api, namesake):
+    """A worker that has not restarted would answer a project of the key NOTES from the folder that was removed, so nothing else takes it."""
+    (root.path / "repos/old.1.removed").write_text('{"project": "OLD", "members": []}')  # edited by hand since: no reason to open nothing
+    api.send("POST", "/api/projects", 409, {"key": "notes", "name": "Notes"})
+    found = api.open(repository(world, namesake))
+    require((found["key"], found["repo"]) == ("NOTES2", "notes-2"), f"another folder took a removed project's key or name: {found}")
+
+
+def prove_open_again(world):
+    """A folder a project has already gives that project; a file whose row a kill lost is finished; a removed folder opens again."""
+    root = Root(world, "again", kind=None)
+    place = world.scratch / "again-folders"
+    notes, clones = repository(world, place / "Notes"), place / "clones"
+    for name in ("alpha", "beta"):
+        git(world.home, world.scratch, "clone", "-q", str(world.origin), str(clones / name))
+        git(world.home, clones / name, "config", "remote.origin.url", f"https://github.com/example-owner/{name}.git")
+    other = repository(world, clones / "other")  # no GitHub clone, so the project of the folder around it does not have it
+    (place / "link").symlink_to(notes)
+    api = FolderApi(root)
+    with api.running():
+        first = api.open(notes)
+        spelled = [notes, place / "link", f"{notes}/", *([place / "NOTES"] if (place / "NOTES").exists() else [])]
+        require(all(api.open(path) == first for path in spelled), "opening a folder again did not give its project")
+        around = api.open(clones)
+        data = json.loads((root.path / "repos/clones.json").read_text())
+        require(data["paths"] == [str(clones)] and "members" not in data, f"a folder of clones gave {data}")
+        require([api.open(clones / name) for name in ("alpha", "beta")] == [around, around], "a clone a project has made another project")
+        require(api.open(other)["key"] == "OTHER", "a folder no project has was not opened")
+        require(profiles(root) == ["clones.json", "lattice.json", "notes.json", "other.json"], f"the repos folder holds {profiles(root)}")
+
+        # Only the owner's browser is told a path.
+        native = request(api.port, "GET", "/api/projects", 200, host=api.owner["host"], extra=[api.native()])[1]
+        member = request(api.port, "GET", "/api/projects", 200, host=api.owner["host"], cookies=api.member()["cookies"])[1]
+        for raw in (native, member):
+            require(b"Notes" in raw and str(world.scratch).encode() not in raw and b'"folder"' not in raw, f"a path was told: {raw!r}")
+    # What a kill between the file and the commit leaves.
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite", isolation_level=None)) as db:
+        db.execute("DELETE FROM projects WHERE key = 'NOTES'")
+    require_exit(root.run("worker", "--until-idle"), 0, "a cold worker beside a file with no row")
+    api = FolderApi(root)
+    with api.running():
+        finished = api.open(notes)
+        require((finished["key"], finished["repo"]) == ("NOTES", "notes") and api.listed()["NOTES"] == finished, f"opening it again gave {finished}")
+        # Removing: refused, it changes nothing; done, the file is out of service and the folder is as it was.
+        tree_before = sorted(notes.rglob("*"))
+        project, blocker = api.listed()["OTHER"]["id"], finished["id"]
+        waits, held = (api.send("POST", "/api/issues", 201, {"projectId": of, "title": "t", "stage": "answer"})["issue"]["id"] for of in (project, blocker))
+        api.send("POST", f"/api/issues/{waits}/dependencies", 201, {"dependsOn": held})
+        api.send("DELETE", "/api/projects/NOTES", 409)
+        require("notes.json" in profiles(root) and "NOTES" in api.listed(), "a refused removal took the file")
+        api.send("DELETE", "/api/projects/OTHER", 204)
+        for name, text in (("bad", "{not json"), ("deep", "[" * 1_000_000), ("early", '{"project": "NOTES"}')):  # other files that do not load are no reason to keep this one
+            write(root, name, text)
+        api.send("DELETE", "/api/projects/NOTES", 204)
+        for name in ("bad", "deep", "early"):
+            (root.path / "repos" / f"{name}.json").unlink()
+        require("NOTES" not in api.listed() and not (root.path / "repos/notes.json").exists(), "the removed project is still there")
+        (aside,) = (root.path / "repos").glob("notes.*.removed")
+        require(json.loads(aside.read_text())["members"] == {"notes": {"local": str(notes)}}, "the settings of a removed project are lost")
+        require_exit(root.run("worker", "--until-idle"), 0, "a cold worker after a removal")
+        require_key_kept(world, root, api, place / "another/notes")
+        reopened = api.open(notes)
+        require((reopened["key"], reopened["repo"]) == ("NOTES", "notes") and reopened["id"] != finished["id"], f"a removed folder reopened as {reopened}")
+        require(sorted(notes.rglob("*")) == tree_before, "the folder was touched")
+    print("PASS a folder opened twice, through a link or another spelling, or one a folder of clones has, gives the project that has it; a file with no row starts "
+          "cold and is finished; a removed folder's file is set aside and it opens again, while another of its name does not take its key; a member and a native session are told no path")
 
 
 def main():
@@ -766,10 +965,16 @@ def main():
         prove_ask_token_budget(world)
         prove_paths_unserved(world)
         prove_taken_member(world)
+        prove_second_clone(world)
         prove_taken_member_left_one(world)
         prove_catalog(world)
         prove_reviewer_optional(world)
-        prove_add_folder(world)
+        prove_open_refusals(world)
+        prove_open_names(world)
+        prove_open_again(world)
+        prove_failed_commit(world)
+        prove_turns(world)
+        prove_restart_on_new_profile(world)
 
 
 if __name__ == "__main__":

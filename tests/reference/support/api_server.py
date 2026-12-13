@@ -136,8 +136,9 @@ def private_file(path, raw):
     return path
 
 
-def api_start(root, scratch, port):
-    """The API's command on this root's two paths, with the auth database and OAuth secret apart in a private folder."""
+def api_start(root, scratch, port, *, host=False):
+    """The API's command on this root's two paths, with the auth database and OAuth secret apart in a private folder. With `host` it is given the
+    root's host.json, as opening a folder needs, and the owner's HOME."""
     folder = scratch / f"auth-{port}"
     folder.mkdir(mode=0o700)
     store = AuthStore(folder / "auth.sqlite")
@@ -149,8 +150,10 @@ def api_start(root, scratch, port):
     authority = f"{LOOPBACK}:{port}"
     command = [sys.executable, "-I", "-B", "-m", "lattice.api", *map(str, args(
         folder / "auth.sqlite", root.path / "db/lattice.sqlite", folder / "oauth", port,
-        origin="https://" + authority, repos_dir=root.path / "repos"))]
-    env = {"PATH": str(Path(sys.executable).parent), "HOME": str(scratch), "TMPDIR": str(scratch)}
+        origin="https://" + authority, repos_dir=root.path / "repos", host_config=root.path / "host.json" if host else None))]
+    if host:
+        (root.path / "host.json").chmod(0o600)
+    env = {"PATH": str(Path(sys.executable).parent), "HOME": str(root.world.home if host else scratch), "TMPDIR": str(scratch)}
     return command, env, {"host": authority, "cookies": {SESSION_COOKIE: session}}, session
 
 

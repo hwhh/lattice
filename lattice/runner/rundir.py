@@ -1,6 +1,6 @@
 """The run directory of one phase: a throwaway clone, an empty GitHub config directory and room for settings."""
 
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -26,6 +26,7 @@ from lattice.worker.project import clone_name
 from .app_token import AppTokenError
 from .inrun import make_dir, open_dir, write_file
 from .session import Controller, controller_env
+from .snapshot import identities, within
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
@@ -34,6 +35,7 @@ _GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 _RECEIVE = "git -c receive.denyCurrentBranch=refuse receive-pack"
 _GIT_DEADLINE_MS = 120_000
 _GIT_OUTPUT_BYTES = 1024 * 1024
+_POINTER_BYTES = 4096  # four times the longest path macOS opens
 _BUNDLE_BYTES = 64 * 1024 * 1024
 _CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a folder has checked out
 PM_PREFIX = "pm-"  # the PM names its run directory this; no slot owns one
@@ -55,6 +57,10 @@ class GitLoginError(ControllerGitError):
 
 class FolderError(RunDirError):
     """Git could not read a local folder. It is that folder's trouble alone, so its ask parks and the worker is not struck."""
+
+    def __init__(self, folder: str, why: str):
+        super().__init__(f"{folder}: {why}")
+        self.folder = folder
 
 
 class PushRefused(RunDirError):
@@ -196,6 +202,26 @@ def is_folder(origin: str) -> bool:
     return origin.startswith("/")
 
 
+def shown_origin(origin: str) -> str:
+    """An origin as a session is told it: a folder's name alone, as what a session says is read by members."""
+    return os.path.basename(origin) if is_folder(origin) else origin
+
+
+def rename_paths(text: str, names: Mapping[str, str]) -> str:
+    """`text` with each path of `names`, as spelled or with its links followed, replaced by its name."""
+    spelled = {path: name for folder, name in names.items() for path in (folder, os.path.realpath(folder))}
+    for path in sorted(spelled, key=len, reverse=True):
+        text = re.sub(re.escape(path), lambda _, name=spelled[path]: name, text, flags=re.IGNORECASE)
+    return text
+
+
+def without_paths(text: str, folders: Iterable[str]) -> str:
+    """`text` as an ask may record it, which members read: each of `folders` is its name alone, as spelled or with its links followed. Any
+    other absolute path (a linked work tree's repository, or one a cut left short) goes, with what follows it: nothing says where it ends."""
+    text = rename_paths(text, {folder: os.path.basename(folder) for folder in folders})
+    return re.sub(r"(?<![\w.])/.*", "(path not shown)", text, flags=re.DOTALL)
+
+
 def _location(root: Path, origin: str) -> tuple[str, Path]:
     """Where an origin is fetched from and where the controller keeps its bare clone."""
     if is_folder(origin):
@@ -242,7 +268,7 @@ def folder_failures(origin: str, writes: Path | None = None) -> Generator[None]:
     except RunDirError as error:
         if not is_folder(origin) or (writes is not None and not takes_files(writes)):
             raise
-        raise FolderError(f"{origin}: {str(error).splitlines()[0]}") from error
+        raise FolderError(origin, str(error).splitlines()[0]) from error
 
 
 def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
@@ -253,6 +279,50 @@ def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
         return
     if _git(controller, old, "config", "--default", "", "--get", "remote.origin.url", git_dir=old, strip=False).removesuffix("\n") == folder:
         old.rename(clone)
+
+
+def _pointed(file: Path, prefix: str = "") -> Path:
+    """The place a file of git's names, read no further than a path can be: the folder's owner, or a program, may have made it any size.
+    Refused unless it is found, as git may open what Python does not find: it reads a path up to a NUL, and follows one too long to open whole."""
+    if not file.is_file():
+        raise RunDirError(f"its {file.name} is not a regular file")
+    with file.open("rb") as opened:
+        text = opened.read(_POINTER_BYTES + 1)
+    if len(text) > _POINTER_BYTES:
+        raise RunDirError(f"its {file.name} is too long to name a git directory")
+    if b"\0" in text:
+        raise RunDirError(f"its {file.name} holds a NUL, so it names no git directory")
+    try:
+        return (file.parent / os.fsdecode(text).rstrip("\r\n").removeprefix(prefix)).resolve(strict=True)
+    except OSError as error:
+        raise RunDirError(f"its {file.name} names a place that cannot be read: {error.strerror}") from error
+
+
+def _git_dirs(folder: Path) -> list[Path]:
+    """Where a folder's `.git` leads: its git directory, which a file there may name, the one a linked work tree shares, and
+    what either links to, as `git-new-workdir` does for commits and branches. None without one."""
+    git_dir = folder / ".git"
+    if not os.path.lexists(git_dir):
+        return []
+    git_dir = _pointed(git_dir, "gitdir: ") if git_dir.is_file() else git_dir.resolve(strict=True)
+    shared = git_dir / "commondir"
+    common = _pointed(shared) if os.path.lexists(shared) else git_dir
+    return [git_dir, common, *(entry for place in {git_dir, common} for entry in place.iterdir() if entry.is_symlink() and entry.exists())]
+
+
+def _require_open(controller: Controller, folder: str) -> None:
+    """Neither the folder nor its git directory is in what no session may read: either may lead elsewhere since it was opened.
+    Git then opens the path itself, so a program that swaps the folder in between is not caught: one that runs as the owner can read those places without Lattice, and a folder
+    that others may write is not one to open."""
+    if controller.protected is None:
+        raise RunDirError("what is private on this Mac is not known, so it is not read")
+    try:
+        protected = identities(controller.protected)
+        private = any(within(place, protected) for place in (Path(folder), *_git_dirs(Path(folder))))
+    except OSError as error:
+        raise RunDirError(f"it cannot be read: {error.strerror}") from error
+    if private:
+        raise RunDirError("it is private to Lattice or holds credentials")
 
 
 def _require_commit(controller: Controller, cwd: Path, folder: str) -> None:
@@ -280,6 +350,7 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
     url, clone = _location(root, origin)
     with _clones_locked(clone.parent), folder_failures(origin, clone.parent):
         if is_folder(origin):
+            _require_open(controller, origin)
             _adopt_old_clone(controller, clone, origin)
         if checked_out:
             _require_commit(controller, clone.parent, origin)
@@ -467,6 +538,7 @@ def _clone_to(root: Path, controller: Controller, origin: str, where: Path, comm
         _git(controller, where.parent, "clone", "--quiet", copied, "--no-checkout", str(source), where.name)
         if is_folder(origin):  # which no branch need hold
             _git(controller, where, "fetch", "--quiet", "--no-tags", "origin", commit, git_dir=where / ".git")
+            url = f"./{shown_origin(origin)}"
     _git(controller, where, "remote", "set-url", "origin", url, git_dir=where / ".git")
 
 
