@@ -19,7 +19,7 @@ from lattice.domain.scrub import cut
 from lattice.worker.agent_user import AgentUser
 from lattice.worker.journal import REQUEST_ID, request_slot
 from lattice.worker.oracle_process import OracleCleanupError, cleanup_oracle_process
-from lattice.worker.processes import ProcessError, run_bounded
+from lattice.worker.processes import ProcessError, ProcessSpawnError, run_bounded
 from lattice.worker.profile import NAME
 from lattice.worker.project import clone_name
 
@@ -45,8 +45,12 @@ class RunDirError(RuntimeError):
     """Controller git failed, or an input was not one the run directory accepts."""
 
 
-class GitLoginError(RunDirError):
-    """Controller git has no login to run with: the worker's trouble, whatever it was about to read."""
+class ControllerGitError(RunDirError):
+    """Controller git could not start, or its disk is full: the worker's trouble, whatever it was about to read."""
+
+
+class GitLoginError(ControllerGitError):
+    """Controller git has no login to run with."""
 
 
 class FolderError(RunDirError):
@@ -176,9 +180,14 @@ def _git(
                              deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
     except AppTokenError as error:
         raise GitLoginError(f"git {verb} could not run: {error}") from error
+    except ProcessSpawnError as error:
+        raise ControllerGitError(f"git {verb} could not run: {error}") from error
     except ProcessError as error:
         raise RunDirError(f"git {verb} could not run: {error}") from error
     if result.timed_out or result.status != 0:
+        full = os.strerror(errno.ENOSPC)  # git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
+        if full in result.stderr:
+            raise ControllerGitError(f"git {verb} failed: {full}")
         raise RunDirError(f"git {verb} failed: {cut(result.stderr.strip(), 300)}")
     return result.stdout.strip() if strip else result.stdout
 
@@ -228,15 +237,26 @@ def _clones_locked(folder: Path) -> Generator[None]:
         os.close(descriptor)
 
 
+def takes_files(place: Path) -> bool:
+    """Whether the disk still takes what git writes in `place`. The files already in there are not asked: only the controller writes them."""
+    try:
+        with tempfile.TemporaryFile(dir=place) as file:
+            file.write(bytes(1024 * 1024))
+    except OSError:
+        return False
+    return True
+
+
 @contextmanager
-def folder_failures(origin: str) -> Generator[None]:
-    """A failure of git while it reads a local folder is a FolderError naming it; GitHub's, or of the login, stays what it is."""
+def folder_failures(origin: str, writes: Path | None = None) -> Generator[None]:
+    """A failure of git while it reads a local folder is a FolderError naming it; GitHub's stays what it is, and so does
+    the controller's own, as where `writes`, the place git writes to, takes no files."""
     try:
         yield
-    except GitLoginError:
+    except ControllerGitError:
         raise
     except RunDirError as error:
-        if not is_folder(origin):
+        if not is_folder(origin) or (writes is not None and not takes_files(writes)):
             raise
         raise FolderError(origin, str(error).splitlines()[0]) from error
 
@@ -247,7 +267,7 @@ def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
     old = clone.with_name(f"local-{Path(folder).name}")
     if clone.exists() or not old.exists():
         return
-    if _git(controller, old, "config", "--default", "", "--get", "remote.origin.url", git_dir=old) == folder:
+    if _git(controller, old, "config", "--default", "", "--get", "remote.origin.url", git_dir=old, strip=False).removesuffix("\n") == folder:
         old.rename(clone)
 
 
@@ -272,7 +292,7 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
     """The controller's own bare clone of the branches: clone it when absent, else fetch. `checked_out` also fetches the commit a
     folder has checked out, which no branch need hold, as `refs/lattice/HEAD`."""
     url, clone = _location(root, origin)
-    with _clones_locked(clone.parent), folder_failures(origin):
+    with _clones_locked(clone.parent), folder_failures(origin, clone.parent):
         if is_folder(origin):
             _adopt_old_clone(controller, clone, origin)
         if checked_out:
@@ -281,6 +301,11 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
         if checked_out:
             _git(controller, clone, "fetch", "origin", f"+HEAD:{_CHECKED_OUT}", git_dir=clone)
     return clone
+
+
+def require_git(root: Path, controller: Controller) -> None:
+    """Controller git starts, whatever it is then asked to read."""
+    _git(controller, root, "version")
 
 
 def base_head(clone: Path, controller: Controller, branch: str) -> str:
@@ -463,7 +488,7 @@ def _clone(root: Path, controller: Controller, origin: str, request_id: str) -> 
 
 def _checkout(controller: Controller, origin: str, where: Path, *what: str) -> None:
     """Check `what` out in a run's clone. A damaged object of a folder passes every fetch and shows only here."""
-    with folder_failures(origin):
+    with folder_failures(origin, where):
         _git(controller, where, "checkout", *what, git_dir=where / ".git")
 
 
