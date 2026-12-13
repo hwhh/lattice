@@ -227,13 +227,17 @@ def prove_lost_folders(scratch):
     commit(world, repository(world, "orphan"), "orphan")
     git(world.home, world.scratch / "orphan/app", "worktree", "add", "-q", "-b", "side", str(orphan))
     shutil.rmtree(world.scratch / "orphan")
-    bad["orphan"] = orphan, "not a git repository"
+    bad["orphan"] = orphan, "its .git names a place that cannot be read"
+    sibling = repository(world, "sibling")  # with a base branch and no git, beside a repository that git would read instead
+    commit(world, sibling, "sibling")
+    (sibling / ".git").rename(f"{sibling}.git")
+    bad["sibling"] = sibling, "it has no git repository"
     (world.scratch / "to-broken").symlink_to(world.scratch / "broken")  # opened by a link: git may name the folder either way
     bad["broken"] = world.scratch / "to-broken/app", bad["broken"][1]
     vanished = repository(world, "vanished")
     commit(world, vanished, "vanished")
     for name, folder in [*((name, folder) for name, (folder, _) in bad.items()), ("vanished", vanished)]:
-        opened(root, name, folder)
+        opened(root, name, folder, **({"baseBranch": "main"} if name == "sibling" else {}))
     # An earlier build's clone of another folder named app.
     foreign = repository(world, "elsewhere")
     commit(world, foreign, "elsewhere")

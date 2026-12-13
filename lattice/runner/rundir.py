@@ -419,7 +419,9 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
     with _clones_locked(clone.parent), folder_failures(origin, clone.parent):
         if is_folder(origin):
             protected = _protected(controller, origin)
-            if checked_out and not _has_git(controller, clone.parent, origin):
+            if not _has_git(controller, clone.parent, origin):
+                if not checked_out:
+                    raise RunDirError("it has no git repository with a commit")  # git would read one beside it, of its name and `.git`
                 try:
                     return _capture(root, controller, origin, protected)
                 except OSError as error:
