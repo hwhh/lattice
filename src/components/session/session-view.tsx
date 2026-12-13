@@ -170,7 +170,7 @@ function RunMeta({ facts }: { facts: Fact[] }) {
 type Block = { kind: "text" | "truncated"; text: string } | { kind: "tool"; call: ToolCall } | { kind: "explored"; calls: ToolCall[] };
 
 /** Consecutive reads and searches fold into one Explored block; any other tool call stands alone. */
-function blocks(rows: readonly TranscriptRow[]): Block[] {
+export function blocks(rows: readonly TranscriptRow[]): Block[] {
   const out: Block[] = [];
   for (const row of rows) {
     if (row.kind !== "tool") {
