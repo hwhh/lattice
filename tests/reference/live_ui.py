@@ -353,7 +353,7 @@ ROW_NAMES = f"[...document.querySelectorAll('{DIALOG} ul button')].map((row) => 
 FOCUSED = "document.activeElement?.getAttribute('aria-label')"
 HEIGHTS = f"[...document.querySelectorAll('{DIALOG} ul button, {DIALOG} button[aria-label=\"Up one folder\"], {DIALOG} button[type=submit]')].map((b) => Math.round(b.getBoundingClientRect().height))"
 FITS = f"(() => {{ const d = document.querySelector('{DIALOG}'); return d.scrollWidth <= d.clientWidth && document.documentElement.scrollWidth <= innerWidth; }})()"
-UP_OFF = f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').disabled"
+UP_OFF = f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').ariaDisabled === 'true'"
 OPENABLE = f"!document.querySelector('{DIALOG} button[type=submit]').disabled"
 SUBMIT_FITS = f"(() => {{ const r = document.querySelector('{DIALOG} button[type=submit]').getBoundingClientRect(), d = document.querySelector('{DIALOG}').getBoundingClientRect(); return r.left >= d.left && r.right <= d.right; }})()"
 # The Open button is reachable: scrolled to, it is inside the window.
@@ -378,8 +378,9 @@ def browsed_on(tab, home):
     until(tab, ROW_NAMES, ["inner"], "zebra was not listed")
     tab.evaluate(clicked(f"{DIALOG} ul button", "inner"))
     until(tab, SHOWN, f"{home}/work/zebra/inner", "the path did not follow into inner")
-    tab.evaluate(f"document.querySelector('{DIALOG} button[type=submit]').click()")
+    tab.evaluate(f"(() => {{ const open = document.querySelector('{DIALOG} button[type=submit]'); open.focus(); open.click(); }})()")
     until(tab, f"document.querySelector('{DIALOG} [role=alert]')?.innerText.includes('is inside the git repository')", True, "a folder inside a repository showed no refusal")
+    require(tab.evaluate("document.activeElement.type") == "submit", "a refused Open lost the focus")
     for shown in (f"{home}/work/zebra", f"{home}/work"):
         tab.evaluate(f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').click()")
         until(tab, f"[{SHOWN}, !!document.querySelector('{DIALOG} [role=alert]')]", [shown, False], "the refusal stayed after browsing on")

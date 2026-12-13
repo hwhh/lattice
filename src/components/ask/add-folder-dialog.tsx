@@ -68,6 +68,8 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (openFolder.isPending) return;
+    moved.current = false; // a listing still on its way leaves the focus on Open
     openFolder.mutate(path, { onSuccess: (project) => { close(false); onOpened?.(project); } });
   };
 
@@ -80,7 +82,7 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
             <DialogDescription className="sr-only">Choose a folder on the machine Lattice runs on.</DialogDescription>
           </DialogHeader>
           <div className="flex min-w-0 items-center gap-3">
-            <Button type="button" variant="outline" className="size-11" aria-label="Up one folder" disabled={atHome} onClick={() => go(up)}>
+            <Button type="button" variant="outline" className="size-11 aria-disabled:opacity-50" aria-label="Up one folder" aria-disabled={atHome} onClick={() => { if (!atHome) go(up); }}>
               <ArrowUp aria-hidden />
             </Button>
             <p id="folder-path" className="min-w-0 flex-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{path}</p>
@@ -120,7 +122,7 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
           </div>
           {openFolder.error && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{inlineError(openFolder.error)}</p>}
           <DialogFooter className="min-w-0">
-            <Button type="submit" className="h-11 min-w-0 max-w-full px-4" disabled={openFolder.isPending || atHome}>
+            <Button type="submit" className="h-11 min-w-0 max-w-full px-4 aria-disabled:opacity-50" disabled={atHome} aria-disabled={openFolder.isPending}>
               <span className="truncate">{atHome ? "Open folder" : `Open ${name}`}</span>
             </Button>
           </DialogFooter>
