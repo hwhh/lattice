@@ -465,6 +465,26 @@ def prove_taken_member(world):
           "one left with no member is refused by init naming its file and said by the worker, which serves the rest")
 
 
+def prove_second_clone(world):
+    """A repo cloned twice in one opened folder and again in another is one member, of the first: neither folder stops the worker or the other."""
+    root = Root(world, "second-clone", kind=None)
+    for place, name in (("x", "alpha"), ("x", "alpha-again"), ("y", "alpha"), ("y", "beta"), ("z", "alpha")):
+        folder = world.scratch / "second-clone-fixture" / place / name
+        git(world.home, world.scratch, "clone", "-q", str(world.origin), str(folder))
+        git(world.home, folder, "config", "remote.origin.url", f"https://github.com/example-owner/{name.removesuffix('-again')}.git")
+    for place in ("y", "x", "z"):
+        write(root, place, {"project": place.upper() * 3, "paths": [str(world.scratch / "second-clone-fixture" / place)], "branchPrefix": "work/"})
+    for place, kept, left in (("x", "alpha", "members.alpha-again"), ("y", "beta", "members.alpha")):
+        result = root.run("init", "--repo", place)
+        require_exit(result, 0, f"init of {place}")
+        require([line.split()[0] for line in result.stdout.splitlines()] == [kept] and f"{left}: example-owner/alpha is already a member" in result.stderr,
+                f"init of {place} printed {result.stdout!r} and {result.stderr!r}")
+    result = root.run("worker", "--until-idle")
+    require_exit(result, 0, "the worker over folders with one repo")
+    require("project z" in result.stderr and "no member is left" in result.stderr, f"the folder left with nothing was not said: {result.stderr!r}")
+    print("PASS a repo cloned twice in one opened folder and again in two others is a member of the first alone, and the worker serves the rest")
+
+
 def prove_taken_member_left_one(world):
     """When another project file takes one of two members that can deliver, the member left is what a command on one repo works on:
     audit gets past the one-repo check and stops later, at the issue it does not know (exit 2)."""
@@ -924,6 +944,7 @@ def main():
         prove_ask_token_budget(world)
         prove_paths_unserved(world)
         prove_taken_member(world)
+        prove_second_clone(world)
         prove_taken_member_left_one(world)
         prove_catalog(world)
         prove_reviewer_optional(world)

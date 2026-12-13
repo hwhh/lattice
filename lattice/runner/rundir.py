@@ -192,8 +192,8 @@ def _git(
     except ProcessError as error:
         raise RunDirError(f"git {verb} could not run: {error}") from error
     if result.timed_out or result.status != 0:
-        full = os.strerror(errno.ENOSPC)  # git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
-        if full in result.stderr:
+        full = os.strerror(errno.ENOSPC)  # or in git's own words; git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
+        if full in result.stderr or "Out of diskspace" in result.stderr:
             raise ControllerGitError(f"git {verb} failed: {full}")
         raise RunDirError(f"git {verb} failed: {cut(result.stderr.strip(), 300)}")
     return result.stdout.strip() if strip else result.stdout
@@ -279,11 +279,14 @@ def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
 
 
 def _pointed(file: Path) -> str:
-    """The path a file of git's holds, read no further than one can be: the folder's owner, or a program, may have made it any size."""
+    """The path a file of git's holds, read no further than one can be: the folder's owner, or a program, may have made it any size. Git reads a
+    path up to a NUL, and Python finds nothing at one that holds it, so it is refused: git would open what was not looked at."""
     with file.open("rb") as opened:
         text = opened.read(_POINTER_BYTES + 1)
     if len(text) > _POINTER_BYTES:
         raise RunDirError(f"its {file.name} is too long to name a git directory")
+    if b"\0" in text:
+        raise RunDirError(f"its {file.name} holds a NUL, so it names no git directory")
     return os.fsdecode(text).rstrip("\r\n")
 
 
@@ -299,7 +302,8 @@ def _git_dirs(folder: Path) -> list[Path]:
 
 def _protected(controller: Controller, folder: str) -> set[tuple[int, int]]:
     """What no session may read, once neither the folder nor its git directory is in it: either may lead elsewhere since it was opened.
-    Git then opens the path itself, so a program that swaps the folder in between is not caught: it runs as the owner, and can read those places without Lattice."""
+    Git then opens the path itself, so a program that swaps the folder in between is not caught: one that runs as the owner can read those places without Lattice, and a folder
+    that others may write is not one to open."""
     if controller.protected is None:
         raise RunDirError("what is private on this Mac is not known, so it is not read")
     try:
@@ -403,7 +407,7 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
                 try:
                     return _capture(root, controller, origin, protected)
                 except OSError as error:
-                    raise ControllerGitError(f"a copy of a folder cannot be kept in {clone.parent}: {error.strerror}") from error
+                    raise ControllerGitError(f"a folder's copy cannot be kept: {error.strerror}") from error
             _adopt_old_clone(controller, clone, origin)
         _fetch(controller, url, clone)
         if checked_out:

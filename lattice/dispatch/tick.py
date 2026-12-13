@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 from lattice.domain.scrub import one_line
 from lattice.localqueue.queue import LocalQueue
-from lattice.runner.rundir import FolderError, RunDirError, sweep
+from lattice.runner.rundir import FolderError, RunDirError, rename_paths, sweep
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Outcome, Park, Retry, Stage, TurnLimit, Usage
 from lattice.state.assignments import NativeCompletion, origins_of
@@ -26,7 +26,7 @@ from lattice.worker.wire import Fenced, HttpStatusError
 
 from .awake import keep_awake
 from .budget import over
-from .probe import ProviderProbe, whose
+from .probe import whose
 from .settle import admitted, commit_run, failed_run, settle
 from .telemetry import record_sessions, with_live_telemetry
 from .worker import Worker
@@ -163,7 +163,7 @@ async def _over_budget(queue: LocalQueue, stage: Stage, run: RunRecord) -> Park 
 async def _work(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
     """A defect anywhere in the stage or in mapping its exception pauses the worker."""
     try:
-        return await _outcome(stage, attempt, worker.provider)
+        return await _outcome(stage, attempt, worker)
     except (Fenced, OracleCleanupError):
         raise
     except Exception:
@@ -177,14 +177,16 @@ def _line(error: Exception) -> str:
     return one_line(str(error), 300)
 
 
-def _git_failed(error: RunDirError) -> Outcome:
-    """A local folder git cannot read is its own ask's trouble; any other git failure may be the worker's, so it strikes."""
+def _git_failed(error: RunDirError, worker: Worker) -> Outcome:
+    """A local folder git cannot read is its own ask's trouble; any other git failure may be the worker's, so it strikes. Members read the reason,
+    so it does not say where the worker keeps its files."""
     if isinstance(error, FolderError):
         return folder_park(str(error), error.folder)
-    return Retry(f"controller git failed: {_line(error)}", INFRA_STREAK)
+    told = rename_paths(str(error), {str(worker.root): "<root>", str(worker.runs): "<runs>"})
+    return Retry(f"controller git failed: {one_line(told, 300)}", INFRA_STREAK)
 
 
-async def _outcome(stage: Stage, attempt: Attempt, provider: ProviderProbe | None) -> Outcome:
+async def _outcome(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
     """The same exception means the same outcome for every stage."""
     try:
         outcome = await stage.run(attempt)
@@ -202,8 +204,8 @@ async def _outcome(stage: Stage, attempt: Attempt, provider: ProviderProbe | Non
     except InvalidOracleOutput:
         return Retry("invalid oracle output")
     except OracleProtocolError as error:
-        return await whose(provider, attempt, Retry(f"oracle protocol error: {_line(error)}", INFRA_STREAK), error.provider)
+        return await whose(worker.provider, attempt, Retry(f"oracle protocol error: {_line(error)}", INFRA_STREAK), error.provider)
     except OracleProcessError as error:
-        return await whose(provider, attempt, Retry("oracle process failed", INFRA_STREAK), error.provider)
+        return await whose(worker.provider, attempt, Retry("oracle process failed", INFRA_STREAK), error.provider)
     except RunDirError as error:
-        return _git_failed(error)
+        return _git_failed(error, worker)
