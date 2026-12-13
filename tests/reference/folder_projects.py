@@ -228,6 +228,32 @@ def worker_losing(root, folder):
     return out.splitlines(), err
 
 
+def misplaced(world, broken):
+    """Folders whose `.git` leads nowhere or to a private place, one with none beside a repository, and one opened by a link, with what each park says."""
+    orphan = world.scratch / "orphan-tree/app"  # a linked work tree whose repository is gone: git names that one's path
+    commit(world, repository(world, "orphan"), "orphan")
+    git(world.home, world.scratch / "orphan/app", "worktree", "add", "-q", "-b", "side", str(orphan))
+    shutil.rmtree(world.scratch / "orphan")
+    bad = {}
+    bad["orphan"] = orphan, "its .git names a place that cannot be read"
+    sibling = repository(world, "sibling")  # with a base branch and no git, beside a repository that git would read instead
+    commit(world, sibling, "sibling")
+    (sibling / ".git").rename(f"{sibling}.git")
+    bad["sibling"] = sibling, "it has no git repository"
+    (world.scratch / "to-broken").symlink_to(broken.parent)  # opened by a link: git may name the folder either way
+    bad["broken"] = world.scratch / "to-broken/app", "not a git repository"
+    vault = repository(world, world.host / "controller-gh/vault")  # where no session may read, with a work tree outside it
+    commit(world, vault, "vault")
+    git(world.home, vault, "worktree", "add", "-q", "-b", "side", str(world.scratch / "vaulted/app"))
+    bad["vaulted"] = world.scratch / "vaulted/app", "it is private to Lattice or holds credentials"
+    workdir = repository(world, "workdir")  # as git-new-workdir makes one
+    for name in ("objects", "refs"):
+        shutil.rmtree(workdir / ".git" / name)
+        (workdir / ".git" / name).symlink_to(vault / ".git" / name)
+    bad["workdir"] = workdir, bad["vaulted"][1]
+    return bad
+
+
 def prove_lost_folders(scratch):
     """One worker over every shape: it starts paused, so its probe must pass over the folders, and it is told to recover a lost project's run."""
     world = session_world(scratch)
@@ -239,17 +265,7 @@ def prove_lost_folders(scratch):
         said = opened(root, name, folder, **({"baseBranch": "main"} if based else {}))
         require(said == f"app  {folder}  {'main' if based else 'HEAD'}  can deliver: {'no (missing installCmd, gateCmd, pathPrepend)' if based else 'yes'}\n", f"init said {said!r}")
     bad = {name: (folder, why) for name, folder, why in unreadable(world)}
-    orphan = world.scratch / "orphan-tree/app"  # a linked work tree whose repository is gone: git names that one's path
-    commit(world, repository(world, "orphan"), "orphan")
-    git(world.home, world.scratch / "orphan/app", "worktree", "add", "-q", "-b", "side", str(orphan))
-    shutil.rmtree(world.scratch / "orphan")
-    bad["orphan"] = orphan, "its .git names a place that cannot be read"
-    sibling = repository(world, "sibling")  # with a base branch and no git, beside a repository that git would read instead
-    commit(world, sibling, "sibling")
-    (sibling / ".git").rename(f"{sibling}.git")
-    bad["sibling"] = sibling, "it has no git repository"
-    (world.scratch / "to-broken").symlink_to(bad["broken"][0].parent)  # opened by a link: git may name the folder either way
-    bad["broken"] = world.scratch / "to-broken/app", bad["broken"][1]
+    bad |= misplaced(world, bad["broken"][0])
     vanished = repository(world, "vanished")
     commit(world, vanished, "vanished")
     for name, folder in [*((name, folder) for name, (folder, _) in bad.items()), ("vanished", vanished)]:
@@ -423,18 +439,19 @@ def prove_moved_base(scratch):
 
 
 def prove_failed_gate(scratch):
-    """The gate fails and prints where the folder and the run are, often enough that the kept window starts inside one: neither is stored."""
+    """The gate fails and prints where the folder and the run are, often enough that the kept window starts inside one: neither is stored. The copy a session
+    has does not say where the folder is."""
     world, root = local_case(scratch, "failed-gate")
     lat, profile = root.identifier, root.path / "repos/lattice.json"
     require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
-    gate = 'o=$(git config remote.origin.url); for i in $(seq 99); do echo "$o/a $(pwd)/b $(pwd -P)/c"; done; echo "2 failed, see /etc/hosts"; exit 1'
+    gate = f'o={world.scratch}/local; for i in $(seq 99); do echo "$o/a $(pwd)/b $(pwd -P)/c"; done; echo "2 failed, see /etc/hosts and $(git config remote.origin.url)"; exit 1'
     data = json.loads(profile.read_text())
     data["members"]["lattice"]["gateCmd"] = gate
     profile.write_text(json.dumps(data))
     git(world.home, world.scratch / "local", "checkout", "-q", "-b", "elsewhere")
     require(root.ticks(1) == [f"advance {lat} merge"], f"the failed gate did not send the change back: {root.claims()}")
     said = json.loads(query(root, "SELECT result FROM claims ORDER BY claimed_at DESC, rowid DESC LIMIT 1")[0][0])["reasons"][0]
-    start, end, kept = "the owner's gate exited 1: ", " 2 failed, see /etc/hosts", ("local/a", "/repo/b", "/repo/c")
+    start, end, kept = "the owner's gate exited 1: ", " 2 failed, see /etc/hosts and ./local", ("local/a", "/repo/b", "/repo/c")
     require(said.startswith(start) and said.endswith(end), f"the gate's output is {said!r}")
     words = said.removeprefix(start).removesuffix(end).split()
     # The cut may shorten the first word, but leaves no part of a path.

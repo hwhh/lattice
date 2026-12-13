@@ -169,7 +169,7 @@ def _discovered(paths: list[str], overrides: dict[str, dict], label: str) -> tup
     return merged, skipped, None
 
 
-def _load(path: Path) -> Project:
+def read_project(path: Path) -> Project:
     name = path.stem
     if not NAME.fullmatch(name):
         raise ProfileError(f"project file {path} must be named {NAME_RULE}.json")
@@ -245,7 +245,7 @@ def _with_its_own(project: Project, holders: dict[str, tuple[Project, str]]) -> 
 
 def read_projects(repos_dir: str | Path) -> list[Project]:
     """Every project file in the directory, each valid on its own."""
-    return [_load(path) for path in sorted(Path(repos_dir).glob("*.json"))]
+    return [read_project(path) for path in sorted(Path(repos_dir).glob("*.json"))]
 
 
 def load_projects(repos_dir: str | Path) -> list[Project]:
