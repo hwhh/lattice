@@ -170,7 +170,7 @@ def prove_reworked(scratch):
     scripts.write_text(json.dumps({"sessions": scripted}))
     result = root.worker()
     require_exit(result, 0, "reworked")
-    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "park merge")
+    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "closed merge")
     require(result.stdout == printed(root, *ticks), f"the worker printed {result.stdout!r}")
     runs = completed(root)
     require([run[:2] for run in runs] == [("plan", "build"), ("build", "verify"), ("verify", "build"), ("build", "verify"),
@@ -203,8 +203,8 @@ def prove_reworked(scratch):
     require((SKILLS / "skills/verify/SKILL.md").read_text().strip() in verify, "the verify prompt lacks the verify skill")
     require("calc.double(2) is 6" in prompts[1] and "calc.double(2) is 6" not in prompts[0], "the rebuild prompt lacks the finding")
     require(prompts[1].count("#1") > prompts[0].count("#1"), "the rebuild prompt lacks the PR number")
-    require(root.show().splitlines()[:4] == ["status: backlog", "stage: merge", "pr: 1", f"head: {final}"], f"show printed {root.show()!r}")
-    require(root.claims()[-1][:3] == ("released", "owner", "not-ready"), f"the merge claim was {root.claims()[-1]}")
+    require(root.show().splitlines()[:4] == ["status: canceled", "stage: merge", "pr: 1", f"head: {final}"], f"show printed {root.show()!r}")
+    require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"the merge claim was {root.claims()[-1]}")
     root.require_clean("reworked")
     print("PASS a planted defect is reworked: verify sends the issue back to build with its finding (5,000 characters) at the "
           "build head, the rebuild keeps PR 1 and its prompt carries the finding and the PR, and verify of the fixed head "
@@ -253,7 +253,7 @@ def prove_evidenced(scratch):
     world, root = case(scratch, "evidenced", [built(3, note=NOTE), reworked_by(finding("a nicety", severity="P2"), quoted, BAD[2]), built(2), HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "evidenced")
-    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "park merge")
+    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "closed merge")
     require(result.stdout == printed(root, *ticks), f"evidenced: the worker printed {result.stdout!r}")
     sent = completed(root)[2][2]
     require([item["claim"] for item in sent["output"]["findings"]] == ["a nicety", "the doubling is tripled"], f"evidenced: the build was sent {sent}")
@@ -276,7 +276,7 @@ def prove_unevidenced(scratch):
     world, root = case(scratch, "unevidenced", [built(3), reworked_by(*BAD, p2), full], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "unevidenced")
-    ticks = ("advance plan", "advance build", "retry verify", "advance verify", "park merge")
+    ticks = ("advance plan", "advance build", "retry verify", "advance verify", "closed merge")
     require(result.stdout == printed(root, *ticks), f"unevidenced: the worker printed {result.stdout!r}")
     passed = completed(root)[-1]
     require(passed[:2] == ("verify", "merge") and "doneWhen" not in passed[2] and result_size(passed[2]) > MAX_RESULT_BYTES - 100,
@@ -308,7 +308,7 @@ def prove_unevidenced(scratch):
     world, root = case(scratch, "unevidenced-bool", [built(3), reworked_by(coerced), HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "unevidenced-bool")
-    require(result.stdout == printed(root, "advance plan", "advance build", "retry verify", "advance verify", "park merge"),
+    require(result.stdout == printed(root, "advance plan", "advance build", "retry verify", "advance verify", "closed merge"),
             f"unevidenced-bool: the worker printed {result.stdout!r}: a boolean line was admitted")
     require(query(root, "SELECT count(*) FROM claims WHERE stage = 'build'") == [(1,)], "unevidenced-bool: a build ran after the boolean line")
     root.require_clean("unevidenced-bool")
@@ -325,7 +325,7 @@ def prove_anchor_cap(scratch):
     world, root = case(scratch, "anchor-cap", [built(3, note=NOTE), reworked_by(six), built(2), HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "anchor-cap")
-    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "park merge")
+    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "closed merge")
     require(result.stdout == printed(root, *ticks), f"anchor-cap: the worker printed {result.stdout!r}")
     sent = completed(root)[2][2]
     (admitted,) = sent["output"]["findings"]
@@ -349,7 +349,7 @@ def prove_p2_only(scratch):
     world, root = case(scratch, "p2-only", [built(2), p2_only()], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "p2-only")
-    require(result.stdout == printed(root, "advance plan", "advance build", "advance verify", "park merge"), f"p2-only: the worker printed {result.stdout!r}")
+    require(result.stdout == printed(root, "advance plan", "advance build", "advance verify", "closed merge"), f"p2-only: the worker printed {result.stdout!r}")
     stage_, then, held = completed(root)[-1]
     require((stage_, then) == ("verify", "merge") and held["output"]["verdict"] == "verified" and [item["claim"] for item in held["output"]["findings"]] == ["a nicety"],
             f"p2-only: the verify settled as {stage_} {then} {held}")
@@ -557,7 +557,7 @@ def retried(scratch, name, cheat, ending):
     world, root = case(scratch, name, [built(2), cheat, HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, name)
-    ticks = ("advance plan", "advance build", "retry verify", "advance verify", "park merge")
+    ticks = ("advance plan", "advance build", "retry verify", "advance verify", "closed merge")
     require(result.stdout == printed(root, *ticks), f"{name}: the worker printed {result.stdout!r}")
     retries = [claim for claim in root.claims() if claim[:2] == ("released", "retry")]
     require(len(retries) == 1 and ending in retries[0][3], f"{name}: claims {root.claims()}")

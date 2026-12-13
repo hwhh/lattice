@@ -247,7 +247,7 @@ def review_published(world, root, head):
                     body={"description": "A later edited request."})
         result = root.worker()
         require_exit(result, 0, "planned")
-        require(result.stdout == "advance LAT-2 build\nadvance LAT-2 verify\npark LAT-2 merge\nidle\n", result.stdout)
+        require(result.stdout == "advance LAT-2 build\nadvance LAT-2 verify\nclosed LAT-2 merge\nidle\n", result.stdout)
         get(port, owner, path, 401, signed_in=False)
         runs = get(port, owner, path)["runs"]
         built, verified = runs[:2]
@@ -314,7 +314,7 @@ def prove_planned(scratch):
     require(evidence.read_text().splitlines() == ["Keep a local history.", "Keep a local history.", "Proposal from the PR."],
             "the original vision and the proposed edit were not separately available")
     require(taken(world) == 7, f"{taken(world)} sessions were taken, not scope, planner, critic, repair, critic, build, verify")
-    require(root.show().startswith("status: todo\nstage: close\n"), f"show printed {root.show()!r}")
+    require(root.show().startswith("status: canceled\nstage: close\n"), f"show printed {root.show()!r}")
     children = rows(root, "SELECT title, stage FROM issues WHERE parent_id = ? ORDER BY number", (accepted["issueId"],))
     require(children == [("Block contract", "merge"), ("Block api", "build"), ("Block page", "build")], f"the children are {children}")
     edges = rows(root, """SELECT i.title, d.title FROM dependencies e JOIN issues i ON i.id = e.issue_id
@@ -325,14 +325,13 @@ def prove_planned(scratch):
     require(claimed == [("Block contract",)], f"the claimed children are {claimed}")
     parent = root.show().splitlines()
     require([line for line in parent if line.startswith("leaf: ")] == [
-        'leaf: LAT-2 backlog merge "Block contract"', 'leaf: LAT-3 todo build "Block api" needs LAT-2',
-        'leaf: LAT-4 todo build "Block page" needs LAT-3'], f"show of the parent printed {parent}")
+        'leaf: LAT-2 canceled merge "Block contract"', 'leaf: LAT-3 canceled build "Block api" needs LAT-2',
+        'leaf: LAT-4 canceled build "Block page" needs LAT-3'], f"show of the parent printed {parent}")
     leaf = root.run("show", "LAT-3").stdout.splitlines()
     require(leaf[2:5] == ["title: Block api", "needs: LAT-2", "goal: Block api"] and any(line.startswith("done when: ") for line in leaf)
             and any(line.startswith("files: ") for line in leaf), f"show of a leaf printed {leaf}")
     listed = root.run("list").stdout.splitlines()
-    require('LAT-3 todo build "Block api" waiting on LAT-2' in listed and 'LAT-1 todo close "Insights page" waiting on its leaves' in listed,
-            f"list printed {listed}")
+    require(not any("LAT-" in line for line in listed), f"list printed {listed}")  # the merge closed the ask, so its leaves are cancelled
     stored = accepted["result"]
     require(stored["done_when"] == defect()["plan"]["done_when"], "the plan claim does not hold the plan's done_when")
     require("resumed" not in stored, "a first plan claims it resumed")

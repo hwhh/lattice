@@ -121,7 +121,7 @@ def for_stage(db: sqlite3.Connection, issue: str, projects: Sequence[str], stage
         prior = next((r for r in reversed(runs) if r["state"] == "completed" and r["stage"] == "plan"), None)
     else:
         prior = next((r for r in reversed(runs) if r["state"] == "completed" and r["nextStage"] == stage
-                      and r["stage"] in (("build", "merge") if stage == "verify" else ("verify",))), None)
+                      and r["stage"] in (("build", "merge", "verify") if stage == "verify" else ("verify",))), None)
         if prior is None:
             return None
     row = db.execute(

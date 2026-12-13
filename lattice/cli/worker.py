@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import sys
 from time import monotonic
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from lattice.cli.host import HostConfig, Refused, agent_user, hidden_paths, session_runner
 from lattice.cli.printable import ERROR_CHARS, printable_line
@@ -38,7 +38,8 @@ from lattice.stages.members import MemberRouter
 from lattice.stages.critic import critic_rules
 from lattice.stages.design import DesignCheckError
 from lattice.stages.fault import FaultStage
-from lattice.stages.outcome import INFRA_STREAK_GITHUB, Park, Stage
+from lattice.stages.moved import ELSEWHERE
+from lattice.stages.outcome import INFRA_STREAK_GITHUB, Closed, Stage
 from lattice.stages.plan import PlanStage, plan_schema
 from lattice.stages.readonly import ReadOnlySession, Target, member_targets, solo
 from lattice.stages.scope import ScopeStage
@@ -440,21 +441,23 @@ async def _loop(
         await asyncio.wait((ticks,))  # a cancelled one still ends its reply
 
 
-async def _cleared(queue: LocalQueue, merge: MemberRouter, issue: dict, runs: list[dict]) -> Park | bool:
-    """Whether the cause of the issue's park is gone on every member it is on, or the park that names a member the project no
-    longer delivers to. A parent is on the members its landed leaves touched, a leaf on its own."""
+async def _cleared(queue: LocalQueue, merge: MemberRouter, issue: dict, runs: list[dict]) -> bool | Literal["elsewhere"]:
+    """Whether the cause of the issue's park is gone on every member it is on, or `ELSEWHERE` when a member the project no longer
+    delivers to is named, or a PR has moved on (a fresh claim judges it). A parent is on the members its landed leaves touched, a leaf on its own."""
     leaf = (await asyncio.to_thread(queue.show, issue["identifier"]))["id"]
     landed = await queue.landed(leaf)
     members = merge.touched(landed) if landed else merge.member(await queue.assignment(leaf, issue["stage"], runs))
-    if isinstance(members, Park):
-        return members
+    if isinstance(members, Closed):
+        return ELSEWHERE
     for stage in members.values() if isinstance(members, dict) else [members]:
-        if not isinstance(stage, MergeStage) or not await stage.cleared(issue["park"]["code"], runs, issue["park"]["endReason"] or "", issue["stage"]):
+        if not isinstance(stage, MergeStage):
             return False
+        if (cleared := await stage.cleared(issue["park"]["code"], runs, issue["park"]["endReason"] or "", issue["stage"])) is not True:
+            return cleared
     return True
 
 
-async def _preverify_cleared(queue: LocalQueue, verify: MemberRouter, issue: dict, runs: list[dict]) -> Park | bool:
+async def _preverify_cleared(queue: LocalQueue, verify: MemberRouter, issue: dict, runs: list[dict]) -> bool | Literal["elsewhere"]:
     if issue["stage"] != "verify" or not runs or runs[-1]["id"] != issue["park"]["claimId"]:
         return False
     identifier = issue["identifier"]
@@ -471,8 +474,8 @@ async def _preverify_cleared(queue: LocalQueue, verify: MemberRouter, issue: dic
     if receipt is None or json.dumps(stored, sort_keys=True) != json.dumps(receipt, sort_keys=True):
         return False
     member = verify.member(assignment)
-    if isinstance(member, Park):
-        return member
+    if isinstance(member, Closed):
+        return ELSEWHERE
     return isinstance(member, VerifyStage) and await member.cleared(identifier, receipt, code)
 
 
@@ -496,7 +499,7 @@ async def _requeue_cleared(root: Path, worker: Worker, queue: LocalQueue, stages
         except GithubError as error:
             print(f"probe failed: {identifier}: {printable_line(str(error), ERROR_CHARS)}", flush=True)
             continue
-        # A changed identity requeues for stage disposition even though the original cause did not clear.
+        # A moved or changed PR requeues for a fresh claim to judge, even though the original cause did not clear.
         if cleared is False:
             continue
         observed = datetime.now(UTC).isoformat(timespec="milliseconds")
@@ -508,7 +511,7 @@ async def _requeue_cleared(root: Path, worker: Worker, queue: LocalQueue, stages
             continue
         requeued = True
         print(f"requeued {identifier} {issue['stage']}", flush=True)
-        if isinstance(cleared, Park):
+        if cleared == ELSEWHERE:
             continue
         time = datetime.now(UTC).strftime(TIME_FORMAT)
         observation = {"waitClaim": park["claimId"], "observedHead": park["result"]["head"]} if park["code"] == PREVERIFY_HEAD else {}

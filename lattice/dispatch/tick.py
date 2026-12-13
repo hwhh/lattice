@@ -2,7 +2,6 @@
 
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import NamedTuple
@@ -131,7 +130,6 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         attempt = Attempt(
             job, run["requestId"], state, run["claimId"], runs, context, pictures,
             assignment=assignment, landed=landed, scope_policy=policy,
-            convergence_admission=partial(queue.convergence_admission, run["token"]),
         )
         started = monotonic()
         outcome = await run_with_lease(

@@ -221,7 +221,7 @@ def clone_name(origin: str) -> str:
 def _holders(projects: list[Project]) -> dict[str, tuple[Project, str]]:
     """Which member each repo or folder is, where several are the same one: one a file names itself, else a found one that can deliver, else the
     first by file and key."""
-    held = [(bool(project.paths), member.profile is None, member.origin.casefold(), project, key) for project in projects for key, member in project.members.items()]
+    held = [(bool(project.paths), member.profile is None, member.origin.casefold(), project, key) for project in projects for key, member in sorted(project.members.items())]
     holders: dict[str, tuple[Project, str]] = {}
     for *_, origin, project, key in sorted(held, key=lambda entry: entry[:2]):
         holders.setdefault(origin, (project, key))
