@@ -3,8 +3,8 @@ import { childColumns, hasLiveCheck, isPlanning, liveCheck, partHref, partView, 
 import { firstSentence, outcome, parkWord, partPark } from "./story";
 import { working } from "./words";
 
-/** One row of the checklist; `why` is the reason a part was sent back, under its row; `todo` a part that waits for others, as a queued one does. */
-export type Item = { key: string; title: string; glyph: LeafState; word: string; href?: string; why?: string; todo?: boolean };
+/** One row of the checklist; `why` is the reason a part was sent back, under its row; `todo` a part that waits for others, as a queued one does; `open` a group under way, never folded as to come. */
+export type Item = { key: string; title: string; glyph: LeafState; word: string; href?: string; why?: string; todo?: boolean; open?: boolean };
 
 /** The card: what the plan said, then the rows. */
 export type Checklist = { intro: { text: string; href: string } | null; items: Item[] };
@@ -36,7 +36,7 @@ function partItem(trace: Trace, part: Leaf): Item {
   // A group whose parts are open ("Waiting on 2 sub-issues") with nothing else to wait for is work under way; the trace does not say which of its parts run.
   const group = waiting && part.blockedBy.length === 0;
   const href = partHref(trace.issue.identifier, part.identifier);
-  if (group) return { key: part.identifier, title: part.title, glyph: "running", word: "in progress", href, why };
+  if (group) return trace.liveness === "live" ? { key: part.identifier, title: part.title, glyph: "running", word: "in progress", href, why, open: true } : { key: part.identifier, title: part.title, glyph: "queued", word: "", href, why, open: true };
   return { key: part.identifier, title: part.title, glyph, word: wordOf(trace, part, glyph), href, why, todo: glyph === "queued" || waiting };
 }
 

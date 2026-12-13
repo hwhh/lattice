@@ -369,7 +369,8 @@ def unread(tab, world, proxy):
 
 
 def sent_late(tab, ask):
-    """k7: a message that shows before the other views have been read again (the mutation waits for all of them) is still brought into view."""
+    """k7: a message is brought into view as it shows, not when the slowest view has been read again (the owner may have scrolled away by then),
+    and one that shows while the thread is behind a pane is brought into view once the pane closes."""
     size(tab, 1440, 700)
     opened(tab, ask, "Replying…")
     tab.evaluate("scrollTo(0, 100)")
@@ -378,10 +379,27 @@ def sent_late(tab, ask):
     words = "Sent before the other reads came back"
     typed(tab, words)
     press(tab, "Enter")
-    until(tab, f"({TEXT}).includes({json.dumps(words)})", True, "the message sent while other reads were held never arrived")
-    sleep(0.5)
-    tab.evaluate("window.__go()")
     until(tab, shown(words), True, "a message that arrived before the other reads finished was not brought into view")
+    tab.evaluate("scrollTo(0, 0)")
+    settled(tab)
+    tab.evaluate("window.__go()")
+    sleep(1)
+    require(settled(tab) == 0, f"a read that came late took the reader from the top to {tab.evaluate('scrollY')}")
+    size(tab, 375, 480)  # short, so that the end of the page does not show the message by luck
+    opened(tab, ask, "Replying…")
+    hold(tab, "method === 'GET' && /\\/api\\/issues\\/[^/?]+$/.test(path)")
+    behind = "Sent while a part was open"
+    typed(tab, behind)
+    tab.evaluate("scrollTo(0, 0)")
+    settled(tab)
+    press(tab, "Enter")
+    tab.evaluate(f"[...{CARD}.querySelectorAll('a')].find((link) => link.innerText.startsWith('Make the export')).click()")
+    until(tab, f"!!document.querySelector('aside') && {THREAD}.clientWidth === 0", True, "a part did not open its pane over the page at 375 px")
+    tab.evaluate("window.__go()")
+    sleep(1)
+    tab.evaluate("document.querySelector('aside button[aria-label=Close]').click()")
+    until(tab, f"!document.querySelector('aside') && {THREAD}.clientWidth > 0", True, "the pane did not close")
+    until(tab, shown(behind), True, "a message that showed behind a pane was not brought into view as the pane closed", 2)
 
 
 def slow_send(tab):
@@ -649,6 +667,12 @@ def many(tab, world, shoot):
             seed.call("PATCH", f"/api/issues/{seed.call('GET', f'/api/issues/{ask['id']}')['children'][40]['id']}", body={"status": "done"})
             until(tab, f"{CARD}.querySelectorAll('li li').length", 32, "the open group did not take the part that finished")
         shoot(tab, f"sixty-{width}")
+        if width == 1440:  # a team that stopped reporting is not working on the group, which is still not to come
+            edit(world.seed, "UPDATE dispatcher_status SET seen_at = ?", ago(3600))
+            until(tab, f"{LISTED}.includes('Reconcile the totals · To do')", True, "a group under way still said so while the team was not reporting", 30)
+            require(lines(tab)[-1] == "27 to go", f"a group not worked on was counted as to come: {lines(tab)}")
+            world.team("running")
+            until(tab, f"{LISTED}.includes('Reconcile the totals · in progress')", True, "the group did not read in progress once the team reported")
         asked(tab, width, shoot)
 
 

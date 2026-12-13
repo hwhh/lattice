@@ -46,7 +46,7 @@ export function Checklist({ card }: { card: Card }) {
   const { intro, items } = card;
   const long = items.length > MOST;
   const done = items.filter((item) => item.glyph === "done");
-  const queued = items.filter((item) => item.glyph === "queued" || item.todo);
+  const queued = items.filter((item) => (item.glyph === "queued" || item.todo) && !item.open);
   return <section aria-label="Checklist" className="flex flex-col gap-2.5 rounded-[20px] border px-3 pt-4 pb-2.5">
     {intro && <p className="px-2.5 [overflow-wrap:anywhere]">
       {intro.text}{" "}

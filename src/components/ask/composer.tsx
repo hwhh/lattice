@@ -28,11 +28,12 @@ export function Composer({ issueRef, onSent }: { issueRef: string; onSent: (comm
       setSending(true);
       const free = () => { setSending(false); done(); };
       // Cleared and free again as the message is saved, also after the owner left the page; what they wrote since stays.
-      const onSaved = () => {
+      const onSaved = (comment: IssueComment) => {
         if (readStored(key) === draft) store(key, "");
         free();
+        onSent(comment);
       };
-      add.mutateAsync({ ref: issueRef, body: draft.trim(), onSaved }).then(onSent, free);
+      add.mutateAsync({ ref: issueRef, body: draft.trim(), onSaved }).catch(free);
     });
   };
 

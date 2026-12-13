@@ -493,9 +493,9 @@ export const useDeleteAttachment = () => useApiMutation((id: string) => request<
 /** `onSaved` runs as soon as the message is stored, before the views refetch. */
 export const useAddComment = () =>
   useApiMutation(
-    ({ ref, body, onSaved }: { ref: string; body: string; onSaved: () => void }) =>
+    ({ ref, body, onSaved }: { ref: string; body: string; onSaved: (comment: IssueComment) => void }) =>
       request<{ comment: IssueComment }>(`/issues/${encodeURIComponent(ref)}/comments`, { method: "POST", body: { body, notifyPm: true } }).then((r) => {
-        onSaved();
+        onSaved(r.comment);
         return r.comment;
       }),
     undefined,

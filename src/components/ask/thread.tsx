@@ -71,7 +71,7 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
   // The owner's message, once it is a row: it may show before or after the send resolves, which waits for every view to be read again.
   const reveal = () => {
     const thread = ref.current, row = thread && [...thread.querySelectorAll<HTMLElement>("[data-mine]")].find((message) => message.dataset.mine === sending.current);
-    if (!thread || !row) return;
+    if (!thread || !row || thread.clientWidth === 0) return; // a thread behind a pane is not placed; it is, once it shows and renders
     sending.current = null;
     row.closest("[data-row]")!.scrollIntoView({ block: "start" });
     place.current = placeOf(thread);
@@ -103,6 +103,12 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
       window.removeEventListener("scroll", moved);
     };
   }, [ref, ready]);
+  // A thread behind a pane shows again with no render of its own: its message, if one waits, is brought into view then.
+  useEffect(() => {
+    const shown = new ResizeObserver(() => { if (sending.current) reveal(); });
+    shown.observe(ref.current!);
+    return () => shown.disconnect();
+  });
   return {
     follow: () => {
       if (!ref.current) return;
