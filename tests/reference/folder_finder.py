@@ -1,7 +1,7 @@
 """Prove the folder finder, `POST /api/folders {path, after?}`, through the real API under a temporary HOME of made-up folders.
 
 The owner's browser session on the same origin walks from the home folder (path null) down one level at a time, and every reply holds the
-real path, its parent (null at home) and the sub-folders' names, sorted: no files, no dot names, no links, no private folder. Refused,
+real path and the sub-folders' names, sorted: no files, no dot names, no links, no private folder. Refused,
 each with 422 and one line, and no change to the disk: a link out of home, `..`, a path that is not spelled as it is on disk, a real folder
 outside home, a file, a missing folder, an unreadable one, and a private one (the controller's GitHub login folder). A member, a native
 session, another origin and no session get a refusal that names no folder. A folder with 5,000 children is listed 500 at a time, its last
@@ -47,9 +47,9 @@ def refused(api, path, expected=422, *, who=None, origin=None, extra=()):
 
 def walk(api, home):
     top = browse(api, {"path": None})
-    require(top == {"path": str(home), "parent": None, "folders": ["alpha", "beta", "locked", "zeta"], "after": None}, f"home was listed as {top}")
+    require(top == {"path": str(home), "folders": ["alpha", "beta", "locked", "zeta"], "after": None}, f"home was listed as {top}")
     inner = browse(api, {"path": str(home / "alpha")})
-    require(inner == {"path": str(home / "alpha"), "parent": str(home), "folders": ["deep"], "after": None}, f"alpha was listed as {inner}")
+    require(inner == {"path": str(home / "alpha"), "folders": ["deep"], "after": None}, f"alpha was listed as {inner}")
     require(browse(api, {"path": str(home / "alpha/deep")})["folders"] == [], "an empty folder listed something")
     require(browse(api, {"path": str(home / "beta"), "after": None})["folders"] == [], "after null was refused")
 

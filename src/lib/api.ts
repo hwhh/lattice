@@ -216,8 +216,8 @@ export const useOpenFolder = () => {
   );
 };
 
-/** One level of a folder, as `POST /api/folders` lists it: its real path, its parent (null at home), some sub-folders' names, and the name to continue after (null at the end). */
-export type FolderListing = { path: string; parent: string | null; folders: string[]; after: string | null };
+/** One level of a folder, as `POST /api/folders` lists it: its real path, some sub-folders' names, and the name to continue after (null at the end). */
+export type FolderListing = { path: string; folders: string[]; after: string | null };
 
 /** The folder at `path` (null is home), a page at a time. Each folder is its own query, so a slow reply for one never shows in another. */
 export const useFolderListing = (path: string | null, enabled: boolean) =>

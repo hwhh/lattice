@@ -18,7 +18,8 @@ type Props = {
 /** Opens a folder on the machine the API runs on: browse to it from the home folder. */
 export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: Props) {
   const openFolder = useOpenFolder();
-  const [at, setAt] = useState<string | null>(null); // the folder being listed, which is what Open opens; null is home
+  const [trail, setTrail] = useState<string[]>([]); // the folders entered below home; the last is listed, and is what Open opens
+  const at = trail.at(-1) ?? null; // null lists home
   const listing = useFolderListing(at, open);
   const pages = listing.data?.pages;
   const here = pages?.[0];
@@ -26,9 +27,8 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
   const moved = useRef(false);
   const before = useRef<number | null>(null); // how many rows there were when Show more was pressed
   const path = at ?? here?.path ?? "";
-  // Home is what the server says has no parent; until a reply comes, the folder asked for. Home itself cannot be opened.
-  const atHome = here ? here.parent === null : at === null;
-  const up = here?.parent ?? (at?.slice(0, at.lastIndexOf("/")) || "/");
+  const atHome = at === null; // home itself cannot be opened
+  const opening = openFolder.isPending;
   const name = path.slice(path.lastIndexOf("/") + 1);
 
   // A folder tapped into replaces the rows under the finger: focus goes to the list, whose label names the new folder.
@@ -38,11 +38,12 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
     list.current?.focus();
   }, [here]);
 
-  const go = (to: string | null) => {
+  const go = (to: string[]) => {
+    if (opening) return; // moving on would drop what Open is about to answer
     moved.current = true;
     before.current = null;
     openFolder.reset();
-    setAt(to);
+    setTrail(to);
   };
 
   // Show more keeps focus on its button, then moves it to the first row it added.
@@ -61,15 +62,16 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
   const close = (next: boolean) => {
     if (!next) {
       openFolder.reset();
-      setAt(null);
+      setTrail([]);
     }
     onOpenChange(next);
   };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (openFolder.isPending) return;
-    moved.current = false; // a listing still on its way leaves the focus on Open
+    if (opening) return;
+    moved.current = false; // a listing or page still on its way leaves the focus on Open
+    before.current = null;
     openFolder.mutate(path, { onSuccess: (project) => { close(false); onOpened?.(project); } });
   };
 
@@ -82,7 +84,7 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
             <DialogDescription className="sr-only">Choose a folder on the machine Lattice runs on.</DialogDescription>
           </DialogHeader>
           <div className="flex min-w-0 items-center gap-3">
-            <Button type="button" variant="outline" className="size-11 aria-disabled:opacity-50" aria-label="Up one folder" aria-disabled={atHome} onClick={() => { if (!atHome) go(up); }}>
+            <Button type="button" variant="outline" className="size-11 aria-disabled:opacity-50" aria-label="Up one folder" aria-disabled={atHome || opening} onClick={() => { if (!atHome) go(trail.slice(0, -1)); }}>
               <ArrowUp aria-hidden />
             </Button>
             <p id="folder-path" className="min-w-0 flex-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{path}</p>
@@ -101,8 +103,8 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
                 <ul>
                   {pages.flatMap((page) => page.folders).map((folder) => (
                     <li key={folder}>
-                      <button type="button" onClick={() => go(`${here!.path}/${folder}`)}
-                        className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left text-sm outline-none hover:bg-muted focus-visible:bg-muted">
+                      <button type="button" aria-disabled={opening} onClick={() => go([...trail, `${here!.path}/${folder}`])}
+                        className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left text-sm outline-none hover:bg-muted focus-visible:bg-muted aria-disabled:opacity-50">
                         <FolderClosed aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{folder}</span>
                         <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -122,7 +124,7 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
           </div>
           {openFolder.error && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{inlineError(openFolder.error)}</p>}
           <DialogFooter className="min-w-0">
-            <Button type="submit" className="h-11 min-w-0 max-w-full px-4 aria-disabled:opacity-50" disabled={atHome} aria-disabled={openFolder.isPending}>
+            <Button type="submit" className="h-11 min-w-0 max-w-full px-4 aria-disabled:opacity-50" disabled={atHome} aria-disabled={opening}>
               <span className="truncate">{atHome ? "Open folder" : `Open ${name}`}</span>
             </Button>
           </DialogFooter>
