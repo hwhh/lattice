@@ -188,8 +188,11 @@ def failure_window(runs: Sequence[Run], claim_id: str) -> list[Run]:
 
 
 def turn_limit_hit(runs: Sequence[Run], claim_id: str, stage: str) -> int | None:
-    """The limit of the latest turn-limit retry at `stage`, unless the stage completed or a human park intervened since."""
+    """The limit of the latest turn-limit retry at `stage`, unless the stage completed, a human park intervened or the owner redirected
+    the issue (at whatever stage the redirect is recorded) since."""
     for run in _newest(runs, claim_id):
+        if redirect_of(run) is not None:
+            return None
         if run.get("stage") != stage or run.get("code") in _NON_RESETTING_PARKS:
             continue
         if run.get("state") == "completed" or (run.get("kind") == "owner" and not _oracle_answered(run)):

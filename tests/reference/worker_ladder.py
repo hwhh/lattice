@@ -201,6 +201,8 @@ ROWS = [
      lambda: [item["stage"] for item in failure_window(history(rework("a"), CI_WAIT, rework("b")), CLAIM)], ["verify", "verify"]),
     ("an automated CI wait preserves verify turn-limit history",
      lambda: turn_limit_hit(history(retry("turn-limit:50", "verify"), CI_WAIT), CLAIM, "verify"), 50),
+    ("a redirect, recorded at stage plan, ends the turn-limit window of a build",
+     lambda: turn_limit_hit(history(retry("turn-limit:50"), {**OWNER, "stage": "plan", "code": "redirected", "result": {"redirect": "again"}}), CLAIM, "build"), None),
     ("decide() oracle answer never resets reworks",
      lambda: reworks(history(rework("a"), rework("b"), ORACLE_ANSWERED, rework("c"))), 3),
     ("decide() oracle answer never resets same-failure cap",
