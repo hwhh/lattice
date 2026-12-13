@@ -265,8 +265,7 @@ class MergeStage:
             found = await facts.read_async(self.controller, self.profile, names)
             if all(fact.state == "present" for fact in found):
                 return True
-            failed = [fact for fact in found if fact.state == "failed"]
-            if failed and park_priority(code, stage, reason) == "P3":
+            if any(fact.state == "failed" for fact in found) and park_priority(code, stage, reason) == "P3":
                 return ELSEWHERE
             return False
         if verified is None:
