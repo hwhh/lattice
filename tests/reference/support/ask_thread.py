@@ -166,8 +166,12 @@ def one_thread(tab, world, ask, shoot):
     tab.evaluate(f"""[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText.startsWith('7 days')).click()""")
     until(tab, shown("You chose 7 days", "button"), True, "the owner's answer, with messages after its question, was not brought into view as one line")
     require(QUESTION not in tab.evaluate(TEXT), "an answered question was not folded")
+    line = f"Math.round([...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'You chose 7 days').getBoundingClientRect().top)"
+    before = tab.evaluate(line)
     tab.evaluate(f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'You chose 7 days').click()")
     until(tab, f"/You answered\\s+{re.escape(QUESTION)}\\s+7 days/.test({TEXT})", True, "the answer did not open to its question")
+    settled(tab)
+    require(abs(tab.evaluate(line) - before) <= 1, f"opening an answered question took its line from {before} to {tab.evaluate(line)}")
 
 
 def readable_reply(tab, world, ask, shoot):
@@ -362,6 +366,22 @@ def unread(tab, world, proxy):
     require(tab.evaluate(f"[{own}?.value, ({TEXT}).includes('Couldn’t load the messages.')]") == ["Green, please", True],
             f"a poll of messages that never loaded took the thread away: {tab.evaluate(TEXT)!r}")
     proxy.options.failing = None
+
+
+def sent_late(tab, ask):
+    """k7: a message that shows before the other views have been read again (the mutation waits for all of them) is still brought into view."""
+    size(tab, 1440, 700)
+    opened(tab, ask, "Replying…")
+    tab.evaluate("scrollTo(0, 100)")
+    settled(tab)
+    hold(tab, "method === 'GET' && !/\\/api\\/issues\\/[^/?]+$/.test(path)")
+    words = "Sent before the other reads came back"
+    typed(tab, words)
+    press(tab, "Enter")
+    until(tab, f"({TEXT}).includes({json.dumps(words)})", True, "the message sent while other reads were held never arrived")
+    sleep(0.5)
+    tab.evaluate("window.__go()")
+    until(tab, shown(words), True, "a message that arrived before the other reads finished was not brought into view")
 
 
 def slow_send(tab):
@@ -740,6 +760,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 opened_up(tab, world)
                 following(tab, world, ask)
                 sending(tab, world, ask, proxy)
+                sent_late(tab, ask)
                 slow_send(tab)
                 owner = owed(tab, world, ask, proxy, shoot)
                 other_asks(tab, world, proxy, owner, shoot)

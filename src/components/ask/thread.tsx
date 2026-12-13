@@ -67,17 +67,17 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
  */
 function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
   const place = useRef<Place | null>(null);
-  const sending = useRef<{ messages: number; at: number } | null>(null);
-  useLayoutEffect(() => settle(ref.current!, place, ready));
-  // After the render that brings the new message: a send is saved, and read again, before the rows show it.
-  useLayoutEffect(() => {
-    const thread = ref.current!, waiting = sending.current;
-    const mine = thread.querySelectorAll("[data-mine]");
-    if (!waiting || Date.now() - waiting.at > 10_000 || mine.length <= waiting.messages) return;
+  const sending = useRef<string | null>(null);
+  // The owner's message, once it is a row: it may show before or after the send resolves, which waits for every view to be read again.
+  const reveal = () => {
+    const thread = ref.current, row = thread && [...thread.querySelectorAll<HTMLElement>("[data-mine]")].find((message) => message.dataset.mine === sending.current);
+    if (!thread || !row) return;
     sending.current = null;
-    mine[mine.length - 1].closest("[data-row]")!.scrollIntoView({ block: "start" });
+    row.closest("[data-row]")!.scrollIntoView({ block: "start" });
     place.current = placeOf(thread);
-  });
+  };
+  useLayoutEffect(() => settle(ref.current!, place, ready));
+  useLayoutEffect(() => { if (sending.current) reveal(); });
   useEffect(() => {
     const thread = ref.current!;
     const moved = () => {
@@ -106,8 +106,9 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
     hold: (line: Element) => {
       if (ref.current) place.current = { ...placeOf(ref.current), past: Infinity, rows: [{ row: line, at: line.getBoundingClientRect() }] };
     },
-    sent: () => {
-      if (ref.current) sending.current = { messages: ref.current.querySelectorAll("[data-mine]").length, at: Date.now() };
+    sent: ({ id }: IssueComment) => {
+      sending.current = id;
+      reveal();
     },
   };
 }
@@ -127,7 +128,7 @@ const Bubble = ({ children }: { children: ReactNode }) => <div className="ml-aut
 /** The owner's message, the reply to one, or a quiet note from anyone else. `owed` stands under a message still owed its reply. */
 function Message({ comment, owed }: { comment: IssueComment; owed: string | null }) {
   const when = new Date(comment.createdAt).toLocaleString();
-  if (comment.authorRole === "owner") return <div title={when} data-mine="">
+  if (comment.authorRole === "owner") return <div title={when} data-mine={comment.id}>
     <Bubble><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{comment.body}</p></Bubble>
     {comment.replyOwed && owed && <p role="status" className="mt-1.5 text-right text-[13px] text-muted-foreground">{owed}</p>}
   </div>;
@@ -155,10 +156,10 @@ const answeredLabel = (items: Given, by: "You" | "Lattice") => {
 };
 
 /** An answered question is one line until it is opened. */
-function Answered({ items, by }: { items: Given; by: "You" | "Lattice" }) {
+function Answered({ items, by, hold }: { items: Given; by: "You" | "Lattice"; hold: View["hold"] }) {
   const [open, setOpen] = useState(false);
   return <div className="flex flex-col gap-3">
-    <FoldLine label={answeredLabel(items, by)} open={open} onToggle={() => setOpen(!open)} />
+    <FoldLine label={answeredLabel(items, by)} open={open} onToggle={(line) => { hold(line); setOpen(!open); }} />
     {open && <AnsweredCard items={items} by={by === "You" ? "You answered" : "Lattice decided"} />}
   </div>;
 }
@@ -182,12 +183,12 @@ function parkCard(park: TracePark) {
   return { label: word === "Needs you" ? "Waiting for you" : word };
 }
 
-type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void; follow: () => void; owed: string | null; card: Card | null; fold: { open: boolean; toggle: (line: HTMLButtonElement) => void } };
+type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void; follow: () => void; hold: (line: Element) => void; owed: string | null; card: Card | null; fold: { open: boolean; toggle: (line: HTMLButtonElement) => void } };
 
 /** One open park, answered here against its own issue and claim. Once answered it shows the answer, until the trace carries it as a decision. */
-function Question({ park, trace, stale, owner, report, follow }: View & { park: TracePark }) {
+function Question({ park, trace, stale, owner, report, follow, hold }: View & { park: TracePark }) {
   const [given, setGiven] = useState<{ index: number; answer: string }[] | null>(null);
-  if (given) return <Answered by="You" items={park.questions.map(({ q }, index) => ({ q, answer: given.find((answer) => answer.index === index)?.answer ?? "" }))} />;
+  if (given) return <Answered hold={hold} by="You" items={park.questions.map(({ q }, index) => ({ q, answer: given.find((answer) => answer.index === index)?.answer ?? "" }))} />;
   const card = parkCard(park);
   const running = !stale && trace.liveness === "live" && trace.leaves.some((leaf) => leaf.state === "running");
   return <div className="scroll-mt-20" data-asks={park.questions.length > 0 && !card.passive ? "" : undefined}>
@@ -216,7 +217,7 @@ function Row({ row, ...view }: View & { row: ThreadRow }) {
   switch (row.kind) {
     case "message": return <Message comment={row.comment} owed={view.owed} />;
     case "question": return <Question park={row.park} {...view} />;
-    case "answered": return <Answered items={row.decision.items} by={row.decision.answeredBy === "owner" ? "You" : "Lattice"} />;
+    case "answered": return <Answered hold={view.hold} items={row.decision.items} by={row.decision.answeredBy === "owner" ? "You" : "Lattice"} />;
     case "answer": return <AskAnswer trace={trace} owner={view.owner} />;
     case "checklist": return view.card && <Checklist card={view.card} />;
     case "fold": return <FoldLine label={row.label} open={view.fold.open} onToggle={view.fold.toggle} />;
@@ -253,7 +254,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
       {trace.words && <Bubble><Words text={trace.words} /></Bubble>}
       {!rows && <Skeleton aria-label="Loading" className="mt-6 h-16" />}
       {rows?.filter((row) => !(folded && row.folded)).map((row, index, shown) => <div key={row.key} data-row={row.kind} className={cn("min-w-0 scroll-mt-20", row.kind === "event" && shown[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
-        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} owed={owed} card={card} fold={{ open: !folded, toggle: (line) => { hold(line); setFolded(!folded); } }} />
+        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} hold={hold} owed={owed} card={card} fold={{ open: !folded, toggle: (line) => { hold(line); setFolded(!folded); } }} />
       </div>)}
       {triage && <div className="mt-6"><BacklogTriage trace={trace} /></div>}
     </div>
