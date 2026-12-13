@@ -10,11 +10,12 @@ from tempfile import TemporaryDirectory
 from http_oracle import require
 from support.project_http import install_wheel
 from support.worker_world import require_exit
-from worker_build import stage
+from worker_build import deciding, stage
 from worker_verify import BLOCKER, DOUBLES, FOUND, HONEST, IMPORTS, PROOF, REWORK, SONNET, TWO, built, case, completed, finding, launched, printed, report, retried, row
 
 from lattice.cli import worker as cli_worker
 from lattice.cli.host import load_host
+from lattice.stages.consult import OWNER_ONLY
 from lattice.team.autopilot import Envelope
 from lattice.worker.ladder import criteria_signature
 
@@ -56,8 +57,8 @@ def prove_unproven(scratch):
     # A push while the session ran: its rework or its question is about the old head, so the new head is verified, nothing is rebuilt and nothing asked.
     asks = {"commands": [DOUBLES], "output": {**report("needs-input"), "questions": [
         {"q": "is this right?", "options": ["yes", "no"], "recommendation": "no", "blocking": True}]}}
-    for name, stale in (("moved-rework", REWORK), ("moved-question", asks)):
-        world, root = case(scratch, name, [built(2), stale, HONEST], scoped=TWO, moved_at_view=2)
+    for name, stale, view in (("moved-rework", [REWORK], 2), ("moved-question", [asks], 2), ("moved-deciding", [asks, deciding(OWNER_ONLY)], 3)):
+        world, root = case(scratch, name, [built(2), *stale, HONEST], scoped=TWO, moved_at_view=view)
         result = root.worker()
         require_exit(result, 0, name)
         ticks = ("advance plan", "advance build", "advance verify", "advance verify", "closed merge")

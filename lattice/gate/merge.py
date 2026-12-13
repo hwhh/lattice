@@ -239,6 +239,8 @@ class MergeStage:
         try:
             await asyncio.to_thread(update_branch, controller, github, number)
         except BranchConflict:
+            if (settled := await self._standing(number, head)) is not None:  # the conflict may be a rewritten head's
+                return settled
             reasons = [f"{base} has moved and cannot be merged into this branch without a conflict: merge {base} into it and resolve the conflict"]
             return Advance("build", f"rework@{head}:{reasons[0]}", {"reasons": reasons, "signature": criteria_signature(reasons), "threads": [], "pr": number, "head": head})
         if (settled := await self._updated(number, head)) is None:

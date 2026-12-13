@@ -118,10 +118,10 @@ def _merge(run: dict) -> bool:
 
 
 def _reworks(runs: list[dict]) -> int:
-    """Completed runs that sent the issue back to an earlier stage."""
+    """Completed runs that sent the issue back to an earlier stage; one to verify is a merge that landed or a head verified again, not a rework."""
     position = {stage: index for index, stage in enumerate(STAGES)}
     return sum(run["state"] == "completed" and run["nextStage"] in position
-               and position[run["nextStage"]] < position.get(run["stage"], -1) and not _merge(run) for run in runs)
+               and position[run["nextStage"]] < position.get(run["stage"], -1) and run["nextStage"] != "verify" for run in runs)
 
 
 def _delivery(db, issue: tuple, runs: list[dict], merged_at: str, merged: int, created: int) -> _Delivery:

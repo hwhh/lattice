@@ -382,15 +382,15 @@ def prove_strict_behind(scratch):
     require({old, final} == {status["sha"] for status in state["statuses"] if status["context"] == "evidence/verified"}, f"{name}: no evidence for the new head")
     root.require_clean(name)
 
-    name = "rewritten-update"
-    world, root = case(scratch, name, merge={"base_moves_at_view": 3, "merge_states": ["BEHIND", "CLEAN"], "rewrite_at_update": True})
-    result = root.worker()
-    require_exit(result, 0, name)
-    require(result.stdout.splitlines()[-2:] == [f"closed {root.identifier} merge", "idle"] and "was rewritten" in root.show() and len(gh(world)["updates"]) == 1
-            and "merges" not in gh(world) and Path(f"{world.claude}.taken").read_text() == "3", f"{name}: the worker printed {result.stdout!r}, claims {root.claims()}")
-    root.require_clean(name)
+    for name, refused in (("rewritten-update", False), ("rewritten-conflict", True)):
+        world, root = case(scratch, name, merge={"base_moves_at_view": 3, "merge_states": ["BEHIND", "CLEAN"], "rewrite_at_update": True, "conflict_at_update": refused})
+        result = root.worker()
+        require_exit(result, 0, name)
+        require(result.stdout.splitlines()[-2:] == [f"closed {root.identifier} merge", "idle"] and "was rewritten" in root.show() and len(gh(world).get("updates", [])) == (0 if refused else 1)
+                and "merges" not in gh(world) and Path(f"{world.claude}.taken").read_text() == "3", f"{name}: the worker printed {result.stdout!r}, claims {root.claims()}")
+        root.require_clean(name)
 
-    print("PASS an explicitly BEHIND strict PR is updated, then merged at its newly verified head without rework; one rewritten while the update ran closes the ask")
+    print("PASS an explicitly BEHIND strict PR is updated, then merged at its newly verified head without rework; one rewritten while the update ran, also when the update meets a conflict, closes the ask")
 
 
 def prove_refused_merge(scratch):

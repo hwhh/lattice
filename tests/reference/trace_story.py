@@ -286,6 +286,9 @@ def prove_merged(ctx):
             step(ctx, "plan", "build", {"scope": {"goal": "Do it"}})
         step(ctx, "build", "verify", {"pr": 9})
         step(ctx, "verify", "merge", {"pr": 9})
+        if result:  # the head moved once before it landed
+            step(ctx, "merge", "verify", {"pr": 9})
+            step(ctx, "verify", "merge", {"pr": 9})
         return step(ctx, "merge", then, {"pr": 9, **result})
 
     history = merged_part("merged at once", {"merge": MERGE}, "verify")
@@ -306,14 +309,14 @@ def prove_merged(ctx):
     delivered = {row["identifier"] for row in insights["deliveries"]}
     check(delivered == {history, landed}, f"the insights deliveries are not the issues whose merge run holds a merge commit: {delivered}")
     rework = next(vital["value"] for vital in insights["vitals"] if vital["key"] == "rework")
-    check(rework == 0, f"a merge that goes on to verify counts as a rework in the insights: {rework}")
+    check(rework == 0, f"a merge that goes on to verify, landed or with a moved head, counts as a rework in the insights: {rework}")
 
     story = {ref: [row for row in get_trace(ctx, ref)["story"] if row["kind"] == "attempt"] for ref in (landed, updated)}
     check([row["outcome"] for row in story[landed]] == ["merged"], f"a merge that goes on to verify is not a merge in the story: {story[landed]}")
     check([row["outcome"] for row in story[updated]] == ["open"] and story[updated][0]["verified"] is None, f"a branch update is not an open, unchecked attempt in the story: {story[updated]}")
-    check(get_trace(ctx, landed)["leaf"]["reworks"] == 0, "a merge that goes on to verify counts as a send-back")
+    check([get_trace(ctx, ref)["leaf"]["reworks"] for ref in (landed, updated)] == [0, 0], "a merge that goes on to verify, landed or updated, counts as a send-back")
     views = [run["view"]["label"] for run in get_trace(ctx, landed)["runs"] if run["stage"] == "merge"]
-    check(views == ["Merged"], f"a merge that goes on to verify is not labelled merged: {views}")
+    check("Merged" in views, f"a merge that goes on to verify is not labelled merged: {views}")
 
     def pushed(ref, stage):
         """The push for the newest run at `stage`, as the tick that held its claim would send it."""

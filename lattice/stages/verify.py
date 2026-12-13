@@ -316,7 +316,8 @@ class VerifyStage(GuardedStage):
         if (stopped := await self._overtaken(attempt.job.issue.identifier, published)) is not None:
             return stopped
         if claim.verdict not in ("verified", "rework"):
-            return await self._consulted(attempt, park(claim), scope)
+            outcome = await self._consulted(attempt, park(claim), scope)
+            return await self._overtaken(attempt.job.issue.identifier, published) or outcome  # deciding runs a session of its own
         changed = await asyncio.to_thread(self._changes, run, head, checks)
         if changed:
             return Retry(f"verify changed the tree: {', '.join(changed[:3])}")
