@@ -1,6 +1,6 @@
 "use client";
 
-import { useIsMutating, useMutation, useQuery, useQueryClient, type InvalidateQueryFilters, type MutationKey } from "@tanstack/react-query";
+import { useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InvalidateQueryFilters, type MutationKey } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import type { Attachment, AttachmentCreate } from "@/contract/attachments";
@@ -18,7 +18,6 @@ import type {
   ModelTier,
   ModelTierInput,
   Models,
-  ProjectInput,
   Retried,
   RetryRequest,
   StagePauseInput,
@@ -32,8 +31,8 @@ import { askTitle } from "@/lib/domain/work-view";
 import { pictureUpload } from "@/lib/picture";
 
 export type { Difficulty, ExecutionSettings, ExecutorConfig, ExecutorProvider, IssueComment, ModelTier, Trace, Work };
-/** A project as `GET /api/projects` lists it, labelled with the repo it is mapped to. */
-export type RepoProject = Project & { repo: string; executionSettings?: ExecutionSettings };
+/** A project as `GET /api/projects` lists it, labelled with the repo it is mapped to, and for the owner with the folder it is of, when it has one on that machine. */
+export type RepoProject = Project & { repo: string; folder?: string; executionSettings?: ExecutionSettings };
 
 /** Agents change state through the API, so views poll to stay current. */
 const LIVE_INTERVAL_MS = 4000;
@@ -197,9 +196,9 @@ export function useApiMutation<TInput, TResult>(
   });
 }
 
-/** Adds a local folder as a project; the server writes its profile file, which the worker picks up between runs. The new project joins the cached
+/** Opens a local folder as a project, or finds the one that has it; the server writes its profile file, which the worker picks up between runs. The project joins the cached
  * lists before they are refetched, so a failed refetch leaves a list that holds it. */
-export const useAddFolder = () => {
+export const useOpenFolder = () => {
   const queryClient = useQueryClient();
   const add = (project: RepoProject) => {
     for (const kind of ["projects", "layout-projects"]) {
@@ -207,8 +206,8 @@ export const useAddFolder = () => {
     }
   };
   return useApiMutation(
-    (input: { path: string; name: string; key: string }) =>
-      request<{ project: RepoProject }>("/projects/folders", { method: "POST", body: input }).then((r) => {
+    (path: string) =>
+      request<{ project: RepoProject }>("/projects/folders", { method: "POST", body: { path } }).then((r) => {
         add(r.project);
         return r.project;
       }),
@@ -216,6 +215,21 @@ export const useAddFolder = () => {
     true,
   );
 };
+
+/** One level of a folder, as `POST /api/folders` lists it: its real path, some sub-folders' names, and the name to continue after (null at the end). */
+export type FolderListing = { path: string; folders: string[]; after: string | null };
+
+/** The folder at `path` (null is home), a page at a time. Each folder is its own query, so a slow reply for one never shows in another. */
+export const useFolderListing = (path: string | null, enabled: boolean) =>
+  useInfiniteQuery({
+    queryKey: ["folders", path],
+    queryFn: ({ pageParam }) => request<FolderListing>("/folders", { method: "POST", body: { path, after: pageParam } }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.after,
+    enabled,
+    retry: false,
+    gcTime: 0, // a folder is listed afresh each time it is entered
+  });
 
 /** The project's fields the owner may change; its key never does. */
 type ProjectEdit = { key: string; name: string; description: string; color: string; executionSettings?: ExecutionSettings | null };

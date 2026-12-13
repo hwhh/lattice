@@ -1,8 +1,8 @@
 "use client";
 
-import { Plus } from "lucide-react";
-import { useState, type FormEvent } from "react";
-import { AddFolderDialog } from "@/components/ask/add-folder-dialog";
+import { FolderOpen } from "lucide-react";
+import { useRef, useState, type FormEvent } from "react";
+import { OpenFolderDialog } from "@/components/ask/add-folder-dialog";
 import { Fault, Section } from "@/components/settings/section";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -10,16 +10,18 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { inlineError, useDeleteProject, useProjects, useUpdateProject, type RepoProject } from "@/lib/api";
+import { folderHint } from "@/lib/folder-hint";
 
 export function ProjectsSection() {
   const projects = useProjects();
-  const [adding, setAdding] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const openButton = useRef<HTMLButtonElement>(null);
   return (
     <Section
       title="Folders"
-      action={<Button className="h-10 px-4" onClick={() => setAdding(true)}><Plus aria-hidden /> Add folder…</Button>}
+      action={<Button ref={openButton} className="h-10 px-4" onClick={() => setOpening(true)}><FolderOpen aria-hidden /> Open folder…</Button>}
     >
-      <AddFolderDialog open={adding} onOpenChange={setAdding} />
+      <OpenFolderDialog open={opening} onOpenChange={setOpening} returnFocus={openButton} />
       {projects.isError && !projects.data ? (
         <p role="alert" className="text-sm text-muted-foreground">
           Couldn’t load folders. <Button variant="outline" size="sm" onClick={() => projects.refetch()}>Retry</Button>
@@ -29,8 +31,11 @@ export function ProjectsSection() {
           {projects.data.map((project) => (
             <li key={project.id} className="flex items-center gap-3.5 border-b py-3.5">
               <span aria-hidden className="size-3 shrink-0 rounded-full" style={{ background: project.color }} />
-              <span className="min-w-0 flex-1 truncate text-sm">{project.name}</span>
-              <EditProject project={project} />
+              <span className="min-w-0 flex-1 text-sm">
+                <span className="block truncate">{project.name}</span>
+                <span className="block text-xs [overflow-wrap:anywhere] text-muted-foreground empty:hidden">{folderHint(project, projects.data)}</span>
+              </span>
+              <EditProject project={project} where={folderHint(project, projects.data)} />
             </li>
           ))}
         </ul>
@@ -41,7 +46,7 @@ export function ProjectsSection() {
 }
 
 /** Edit form and delete, each refused write shown inline. Its fields start from the project every time it opens. */
-function EditProject({ project }: { project: RepoProject }) {
+function EditProject({ project, where }: { project: RepoProject; where?: string }) {
   const update = useUpdateProject();
   const remove = useDeleteProject();
   const [open, setOpen] = useState(false);
@@ -80,7 +85,7 @@ function EditProject({ project }: { project: RepoProject }) {
   return (
     <Dialog open={open} onOpenChange={reset}>
       <DialogTrigger asChild>
-        <Button variant="ghost" className="h-10 px-3" aria-label={`Edit ${project.name}`}>Edit</Button>
+        <Button variant="ghost" className="h-10 px-3" aria-label={where ? `Edit ${project.name}, ${where}` : `Edit ${project.name}`}>Edit</Button>
       </DialogTrigger>
       <DialogContent>
         <form onSubmit={submit} noValidate className="grid gap-4">
@@ -132,7 +137,7 @@ function EditProject({ project }: { project: RepoProject }) {
           <Fault message={inlineError(remove.error)} />
           {confirming ? (
             <div className="grid gap-3 rounded-xl bg-destructive/10 p-3">
-              <p className="text-sm">Remove {project.name} from Lattice? Its asks go with it, and this can’t be undone. The files on disk stay.</p>
+              <p className="text-sm [overflow-wrap:anywhere]">Remove {project.name}{where && ` (${where})`} from Lattice? Its asks go with it, and this can’t be undone. The files on disk stay.</p>
               <div className="flex gap-2">
                 <Button type="button" variant="outline" className="h-10 px-4" onClick={() => setConfirming(false)}>Keep it</Button>
                 <Button type="button" variant="destructive" className="h-10 px-4" disabled={remove.isPending} onClick={() => remove.mutate(project.key, { onSuccess: () => setOpen(false) })}>

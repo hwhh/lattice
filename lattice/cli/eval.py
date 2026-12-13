@@ -177,7 +177,7 @@ class _Run:
         if queue.show(identifier)["status"] == "done":
             split = ask.kind != "multi" or len(beneath(queue.parents(), identifier)) > 1
             answer = "\n".join(outcome_lines(runs[-1])) if ask.kind == "question" else None
-            return Result(accept(self.root, self.controller, hidden_paths(self.root, self.host, self.controller), profile, self.host.sandboxExecBin, ask.acceptance, answer), identifier, counts, merged=merged(runs), split=split, fixture_commit=fixture_commit)  # ty: ignore[invalid-argument-type]
+            return Result(accept(self.root, self.controller, hidden_paths(self.root, self.host), profile, self.host.sandboxExecBin, ask.acceptance, answer), identifier, counts, merged=merged(runs), split=split, fixture_commit=fixture_commit)  # ty: ignore[invalid-argument-type]
         return _not_done(queue, identifier, counts)._replace(fixture_commit=fixture_commit)
 
 
@@ -250,7 +250,7 @@ def _run(args: argparse.Namespace, open_queue: OpenQueue, file_ask: FileAsk) -> 
         if not profile.eval_fixture:
             raise Refused(f"repo {profile.name}: profile is not marked evalFixture: refusing to move its branch")
     try:
-        check_confinement(root, Path(host.runsDir), hidden_paths(root, host, _controller(root, host)), host.sandboxExecBin)
+        check_confinement(root, Path(host.runsDir), hidden_paths(root, host), host.sandboxExecBin)
     except Unconfined as error:
         raise Refused(f"acceptance commands cannot be confined here: {printable_line(str(error), ERROR_CHARS)}") from None
     with locked_state(root, SLOT) as state:

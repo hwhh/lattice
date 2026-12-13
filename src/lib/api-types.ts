@@ -407,15 +407,6 @@ export interface UpdateIssueInput extends Partial<IssueFields> {
   parkClaimId?: string;
 }
 
-/** `POST /api/projects`. */
-export interface ProjectInput {
-  name: string;
-  key: string;
-  description?: string;
-  color?: string;
-  executionSettings?: ExecutionSettings | null;
-}
-
 /** `retried` sent it back; `changed`: it is no longer parked by the claim the owner saw. */
 type RetryOutcome = "retried" | "changed" | "not-eligible";
 

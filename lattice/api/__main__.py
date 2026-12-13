@@ -23,7 +23,7 @@ from ..state.migrations import MIGRATIONS
 from ..state.projects import PROJECT_LOOKUP
 from ..state.queue import DEFAULT_REPO
 from ..worker.profile import ProfileError
-from ..worker.project import load_projects
+from ..worker.project import Project, load_projects
 from .app import create_app
 from .private_file import PrivateFileError, read_private_file, require_private_file
 
@@ -66,17 +66,16 @@ def _canonical_origin(value: str) -> str:
     raise StartupError("--public-origin must be a canonical HTTPS origin")
 
 
-def _project_repos(repos_dir: Path | None) -> dict[str, str]:
-    """Map each project file's key to its name, the queue's repo name; a ProfileError carries the field."""
+def _projects(repos_dir: Path | None) -> list[Project]:
+    """The projects that have a file; a ProfileError carries the field."""
     if repos_dir is None:
-        return {}
+        return []
     if not repos_dir.is_absolute() or not repos_dir.is_dir() or not os.access(repos_dir, os.R_OK | os.X_OK):
         raise StartupError("--repos-dir must be an absolute readable directory")
     try:
-        projects = load_projects(repos_dir)
+        return load_projects(repos_dir)
     except ProfileError as error:
         raise StartupError(str(error)) from None
-    return {project.key.upper(): project.name for project in projects}
 
 
 def _raise(error: OSError) -> NoReturn:
@@ -223,7 +222,7 @@ def main() -> None:
             raise StartupError("--github-client-id must be a nonempty ASCII token")
         if not re.fullmatch(r"[0-9]{1,5}", args.port) or not 1 <= int(args.port) <= 65535:
             raise StartupError("--port must be an integer from 1 to 65535")
-        repos = _project_repos(args.repos_dir)
+        projects = _projects(args.repos_dir)
         ui_dir = _ui_dir(args.ui_dir)
         host_config = _host_config(args.host_config)
         secret = _read_secret(args.github_client_secret_file)
@@ -235,7 +234,7 @@ def main() -> None:
         github = GitHubOAuth(args.github_client_id, secret, args.public_origin + CALLBACK_PATH)
         app = create_app(
             store, github, open_issue_db=lambda: _open_issue_db(issue_path),
-            default_repo=DEFAULT_REPO, project_repos=repos, ui_dir=ui_dir, host_config=host_config,
+            default_repo=DEFAULT_REPO, projects=projects, ui_dir=ui_dir, host_config=host_config,
             app_return=_native_return(host_config), repos_dir=args.repos_dir,
         )
         try:

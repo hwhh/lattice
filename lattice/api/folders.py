@@ -1,74 +1,150 @@
-"""Add a local folder as a project: a profile file in the root's `repos/`, checked by the worker's own loader before a row is made."""
+"""Open a folder on this Mac as a project by its path alone, and take it out again. A project is a profile file in the root's `repos/`
+and a row: both or neither, and never a file whose row is gone."""
 
-from collections.abc import MutableMapping
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+import fcntl
 import json
 import os
 from pathlib import Path
 import re
+from threading import Lock
+import unicodedata
 from uuid import uuid4
 
-from ..cli.host import _within
+from ..cli.host import HostConfig, Refused, hidden_paths, load_host, within
+from ..runner.confined import Hidden
 from ..state.errors import DomainError, conflict, invalid_request
-from ..state.projects import insert_project
+from ..state.input_text import TRIM
+from ..state.projects import ProjectInput, create_project, delete_project, insert_project, list_projects
 from ..state.workflow import Context, reconcile_expiry, writer_transaction
-from ..worker.profile import NAME, ProfileError
 from ..worker.discovery import discover
-from ..worker.project import project_named
-from .project_inputs import project_create
+from ..worker.profile import FOLDER_PATH, ProfileError
+from ..worker.project import Project, catalogue, parse_project, read_project, read_projects
 
-_MAX_PATH = 4096
-
-
-def _encodable(path: str) -> bool:
-    try:
-        path.encode("utf-8")  # strictly: fsencode lets a lone low surrogate through, and the error reply that names it could not be sent
-    except UnicodeEncodeError:
-        return False
-    return True
+_NAME_CHARS, _KEY_CHARS, _STEM_CHARS = 100, 10, 32  # what project_inputs.py and the loader take
 
 
-def folder_input(value: object) -> dict[str, str]:
-    """`{path, name, key}`: an absolute path, and the project's name and key under the project rules."""
-    if not isinstance(value, dict) or value.keys() != {"path", "name", "key"}:
-        raise invalid_request("Expected exactly path, name and key")
+def folder_input(value: object) -> str:
+    """`{path}`: an absolute path, as text. The disk is not asked here, which runs on the event loop."""
+    if not isinstance(value, dict) or value.keys() != {"path"}:
+        raise invalid_request("Expected exactly path")
     path = value["path"]
-    if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path or len(path) > _MAX_PATH or not _encodable(path):
-        raise invalid_request("Folder path must be an absolute path")
+    if not isinstance(path, str) or not FOLDER_PATH.fullmatch(path):
+        raise invalid_request("Folder path must be an absolute path with no control character")
+    return path
+
+
+def refused(reason: str) -> DomainError:
+    return DomainError(422, "invalid_folder", reason)
+
+
+def _on_disk(path: str) -> str:
+    """The folder itself, links followed, spelled as the disk does: its name becomes the project's. `..` after a link means the link's
+    target's parent, and `missing/..` names nothing, so it does not open the folder around it."""
+    real = os.path.realpath(path, strict=True)
+    fd = os.open(real, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        path = os.path.realpath(path, strict=True)  # the folder itself: `..` after a link means the link's target's parent, and a link may lead into the root
-    except OSError as error:  # strictly: `missing/..` names no folder, and must not add the one around it
-        raise DomainError(422, "invalid_folder", f"No folder at {path}: {error.strerror}") from None
-    if not _encodable(path):
-        raise invalid_request("Folder path must lead to a folder whose name is valid text")
-    project = project_create({"name": value["name"], "key": value["key"]})
-    return {"path": path, "name": project["name"], "key": project["key"]}
+        if not os.access(real, os.R_OK | os.X_OK):
+            raise PermissionError
+        if hasattr(fcntl, "F_GETPATH"):  # macOS, where a volume may ignore case
+            return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0"))
+        return real
+    finally:
+        os.close(fd)
 
 
-def _stem(name: str) -> str:
-    stem = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:32].rstrip("-")
-    if not NAME.fullmatch(stem):
-        raise invalid_request("Name must start with a letter, to name the project's file")
-    return stem
-
-
-def _outside(root: Path, path: str) -> None:
+def located(path: str) -> str:
     try:
-        folder, root = Path(path), root.resolve()
-        inside = _within(folder, root) or _within(root, folder)
-    except OSError:
-        return  # no such folder: `_members` refuses it
-    if inside:
-        raise invalid_request("Folder must not be inside the Lattice root or hold it")
+        folder = _on_disk(path)
+    except FileNotFoundError:
+        raise refused(f"There is no folder at {path}") from None
+    except NotADirectoryError:
+        raise refused(f"{path} is not a folder") from None
+    except PermissionError:
+        raise refused(f"Lattice has no permission to read {path}") from None
+    except OSError as error:
+        raise refused(f"{path} cannot be opened: {error.strerror}") from None
+    if not FOLDER_PATH.fullmatch(folder):
+        raise refused("The folder's path holds a control character or is not valid text")
+    return folder
 
 
-def _members(path: str) -> None:
-    """Refuse a folder discovery finds no GitHub clone in, with its own reason for each folder left out."""
+def host_of(root: Path) -> HostConfig:
     try:
-        found, skipped = discover([path])
-    except ProfileError as error:
-        raise DomainError(422, "invalid_folder", str(error)) from None
-    if not found:
-        raise DomainError(422, "invalid_folder", "; ".join(skipped))
+        return load_host(root)
+    except Refused as error:
+        raise refused("; ".join(error.args)) from None
+
+
+def private_to(hiding: Hidden, folder: Path) -> bool:
+    """Whether `folder` is, or is inside, a path no session may read."""
+    return any(within(folder, path) for path in (*hiding.dirs, *hiding.files) if path.exists())
+
+
+def _allow(root: Path, folder: Path) -> None:
+    """Refuse the home folder, the Lattice root and the runs folder and whatever holds one of them, and anything in a path no session may read."""
+    host = host_of(root)
+    if any(within(kept, folder) for kept in (Path.home(), root, Path(host.runsDir))):
+        raise refused(f"{folder} holds your home folder or Lattice's own files: open a folder inside it")
+    if private_to(hidden_paths(root, host), folder):
+        raise refused(f"{folder} is private to Lattice or holds credentials, so it cannot be opened")
+
+
+def _holds_clones(folder: Path) -> bool:
+    try:
+        found, _ = discover([str(folder)])
+    except ProfileError:
+        return False
+    return bool(found)
+
+
+def _contents(folder: Path, stem: str) -> dict:
+    """What a profile says of the folder: one local member for a git folder, whatever its remote; `paths` for a plain one holding GitHub clones."""
+    if (folder / ".git").exists():
+        return {"members": {stem: {"local": str(folder)}}}
+    if _holds_clones(folder):
+        return {"paths": [str(folder)]}
+    if repo := next((parent for parent in folder.parents if (parent / ".git").exists()), None):
+        raise refused(f"{folder} is inside the git repository {repo}: open that folder instead")
+    raise refused(f"{folder} is not a git repository and holds no GitHub clone")
+
+
+def _title(folder: Path) -> str:
+    return folder.name.strip(TRIM)[:_NAME_CHARS].strip(TRIM) or "Folder"
+
+
+def _free(base: str, limit: int, joint: str, taken: set[str]) -> str:
+    """`base` cut to `limit`, or the first of base2, base3… that is not taken, cut before the number."""
+    name, number = base[:limit].rstrip("-"), 1
+    while name in taken:
+        number += 1
+        suffix = f"{joint}{number}"
+        name = base[:limit - len(suffix)].rstrip("-") + suffix
+    return name
+
+
+def _slug(title: str) -> str:
+    """The title in lowercase ASCII words joined by `-`, starting with a letter."""
+    ascii_text = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text).strip("-") or "folder"
+    return slug if slug[0].isalpha() else f"f-{slug}"
+
+
+def _new(repos_dir: Path, folder: Path, keys: set[str], stems: set[str]) -> tuple[Project, dict]:
+    title = _title(folder)
+    slug = _slug(title)
+    key = _free(slug.replace("-", "").upper().ljust(2, "X"), _KEY_CHARS, "", keys)
+    stem = _free(slug, _STEM_CHARS, "-", stems)
+    data = {"project": key, "name": title, "branchPrefix": "lattice", **_contents(folder, stem)}
+    return parse_project(repos_dir / f"{stem}.json", data), data
+
+
+def _same(folder: Path, place: str) -> bool:
+    try:
+        return folder.samefile(place)
+    except OSError:  # that one is gone
+        return False
 
 
 def _write(target: Path, profile: dict) -> None:
@@ -84,35 +160,152 @@ def _write(target: Path, profile: dict) -> None:
         raise
 
 
-def add_folder(
-    ctx: Context, repos_dir: Path | None, repos: MutableMapping[str, str], fields: dict[str, str],
-) -> dict:
-    """The profile, the project row and the API's repo map, all or none. The worker serving every profile sees the new file between runs and restarts."""
-    if repos_dir is None or repos_dir.name != "repos":
-        raise conflict("no_repos_dir", "Adding a folder needs the API started with --repos-dir <root>/repos")
-    root, key = repos_dir.parent, fields["key"].upper()
-    stem = _stem(fields["name"])
-    _outside(root, fields["path"])
-    _members(fields["path"])
-    if key in repos:
-        raise conflict("key_taken", f"Project key {key} is already in use")
-    target = repos_dir / f"{stem}.json"
-    profile = {"project": fields["key"], "branchPrefix": "lattice", "paths": [fields["path"]], "name": fields["name"]}
-    written = False
-    try:
-        with writer_transaction(ctx) as tx:  # held first, so adds take turns and a busy database fails before any file shows; committed last
-            if os.path.lexists(target):  # a link that leads nowhere is someone's file too
-                raise conflict("profile_exists", f"A project file named {stem} already exists")
-            project = insert_project(tx, {"name": fields["name"], "key": fields["key"]})
-            _write(target, profile)
-            written = True
-            project_named(stem, repos_dir)
-            reconcile_expiry(tx)
-    except BaseException as error:
-        if written:
-            target.unlink()
-        if isinstance(error, ProfileError):
-            raise DomainError(422, "invalid_folder", str(error)) from None
-        raise
-    repos[key] = stem
-    return {"project": {**project, "repo": stem}}
+def _profile_of(repos_dir: Path, key: str) -> Path | None:
+    """The file of the project `key`, though another file beside it does not load: one that loads, else the first that says it is."""
+    broken = None
+    for path in sorted(repos_dir.glob("*.json")):
+        try:
+            data = json.loads(path.read_bytes())
+        except (OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(data, dict) or str(data.get("project")).upper() != key:
+            continue
+        try:
+            return read_project(path).path
+        except ProfileError:
+            broken = broken or path
+    return broken
+
+
+def _retired(repos_dir: Path, folder: Path | None) -> tuple[set[str], set[str]]:
+    """The keys and file names of the projects removed, but those of `folder` alone. A worker serves what it loaded until it restarts, so a
+    project of another folder that took one of them would have its asks answered from the removed folder."""
+    keys, stems = set(), set()
+    for path in repos_dir.glob("*.removed"):
+        stem = path.name.split(".")[0]
+        try:
+            project = parse_project(repos_dir / f"{stem}.json", json.loads(path.read_bytes()))
+        except (ProfileError, OSError, ValueError, RecursionError):  # edited by hand since, so its key is not known
+            continue
+        if (list(project.paths) or [member.folder for member in project.members.values()]) != [str(folder)]:
+            keys.add(project.key.upper())
+            stems.add(stem.casefold())
+    return keys, stems
+
+
+def _beside(files: list[Project], opened: Project) -> Project:
+    """The project to open as it will stand beside the others, read in the order the next start reads them. Refused when it has no member of its
+    own, or when it would take one another project has."""
+    before = catalogue(files)
+    stand = {project.path: project for project in catalogue(sorted([*files, opened], key=lambda project: project.path))}
+    fault = stand[opened.path].fault
+    theirs = {member.origin.casefold() for member in opened.members.values()}
+    for project in before:
+        lost = project.members.keys() - stand[project.path].members.keys()
+        if shared := sorted(member.origin for key, member in project.members.items() if key in lost or (fault is not None and member.origin.casefold() in theirs)):
+            raise ProfileError(f"{', '.join(shared)} is already in {project.title or project.name}, which is open")
+    if fault is not None:
+        raise ProfileError(fault)
+    return stand[opened.path]
+
+
+@dataclass(frozen=True)
+class Folders:
+    """The projects that have a file: each key's file stem, and its folder when it is of one on this Mac."""
+
+    repos_dir: Path | None
+    host_config: Path | None
+    repos: dict[str, str]
+    paths: dict[str, str]
+    # Held through the commit, the undoing of a failed one and the two maps: SQLite's lock ends at the commit or the rollback.
+    _turn: Lock = field(default_factory=Lock)
+
+    def root(self) -> Path:
+        if self.repos_dir is None or self.host_config is None or self.host_config.resolve() != self.repos_dir.resolve().with_name("host.json"):
+            raise refused("Opening a folder needs the API started with --repos-dir <root>/repos and --host-config <root>/host.json")
+        return self.repos_dir.parent
+
+    def create(self, ctx: Context, fields: ProjectInput) -> dict:
+        """A project with no folder, under a key no removed project had."""
+        with self._turn:
+            if self.repos_dir is not None and fields["key"].upper() in _retired(self.repos_dir, None)[0]:
+                raise conflict("key_taken", f"Project key {fields['key'].upper()} was a removed project's")
+            return create_project(ctx, fields)
+
+    def open(self, ctx: Context, path: str) -> dict:
+        """The project of the folder at `path`: the one that has it already, else a new one. A worker serving every profile sees the
+        new file between runs and restarts."""
+        root = self.root()
+        folder = Path(located(path))
+        _allow(root, folder)
+        with self._turn:
+            return self._open(ctx, root, folder)
+
+    def _open(self, ctx: Context, root: Path, folder: Path) -> dict:
+        written = None
+        try:
+            with writer_transaction(ctx) as tx:  # held first, so opens take turns and a busy database fails before any file shows; committed last
+                files = read_projects(root / "repos")
+                rows = {row["key"]: row for row in list_projects(tx.db)}
+                project = next((project for project in catalogue(files) if any(_same(folder, place) for place in project.folders)), None)
+                data = None
+                if project is None:
+                    keys, stems = _retired(root / "repos", folder)
+                    project, data = _new(root / "repos", folder, {*rows, *keys, *(other.key.upper() for other in files)},
+                                         {*stems, *(path.stem.casefold() for path in (root / "repos").iterdir())})
+                    project = _beside(files, project)
+                # A file with no row is what a kill before the commit leaves: opening the folder again finishes it.
+                row = rows.get(project.key.upper()) or insert_project(tx, {"name": project.title or project.name, "key": project.key})
+                if data is not None:
+                    _write(project.path, data)
+                    written = project.path
+                reconcile_expiry(tx)
+        except BaseException as error:
+            if written is not None:
+                written.unlink()
+            if isinstance(error, ProfileError):
+                raise refused(f"{folder} cannot be opened: {error}") from None
+            raise
+        self.remember([project])
+        return {"project": self.shown(row, owner=True)}
+
+    def remove(self, ctx: Context, ref: str) -> None:
+        """Delete the project and set its file aside, where no loader looks: it may hold settings written by hand. The file goes
+        first, so a kill in between leaves a project nobody serves, which can be removed again, and never a file without its project."""
+        with self._turn:
+            self._remove(ctx, ref)
+
+    def _remove(self, ctx: Context, ref: str) -> None:
+        keys: list[str] = []
+        moved: list[tuple[Path, Path]] = []
+
+        def set_aside(project: dict) -> None:
+            key = project["key"].upper()
+            file = _profile_of(self.repos_dir, key) if self.repos_dir is not None else None
+            if file is not None:
+                aside = file.with_name(f"{file.stem}.{project['id']}.removed")
+                file.rename(aside)
+                moved.append((file, aside))
+            keys.append(key)
+
+        try:
+            delete_project(ctx, ref, set_aside)
+        except BaseException:
+            for file, aside in moved:
+                aside.rename(file)
+            raise
+        for key in keys:
+            self.repos.pop(key, None)
+            self.paths.pop(key, None)
+
+    def remember(self, projects: Iterable[Project]) -> None:
+        for project in projects:
+            self.repos[project.key.upper()] = project.name
+            if project.folders:
+                self.paths[project.key.upper()] = project.folders[0]
+
+    def shown(self, project: dict, *, owner: bool, default_repo: str | None = None) -> dict:
+        """A project as a list shows it. Only the owner's browser is told where the folder is."""
+        key = project["key"].upper()
+        place = {"folder": self.paths[key]} if owner and key in self.paths else {}
+        return {**project, "repo": self.repos.get(key, default_repo), **place}
