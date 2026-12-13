@@ -163,6 +163,18 @@ def _profile_of(repos_dir: Path, key: str) -> Path | None:
     return None
 
 
+def _beside(files: list[Project], opened: Project) -> Project:
+    """The project to open as it will stand beside the others, read in the order the next start reads them. Refused when it has no member of its
+    own, or when it would take one another project has."""
+    stand = {project.path: project for project in catalogue(sorted([*files, opened], key=lambda project: project.path))}
+    if (fault := stand[opened.path].fault) is not None:
+        raise ProfileError(fault)
+    for project in catalogue(files):
+        if lost := project.members.keys() - stand[project.path].members.keys():
+            raise ProfileError(f"{', '.join(sorted(project.members[key].origin for key in lost))} is already in {project.title or project.name}, which is open")
+    return stand[opened.path]
+
+
 @dataclass(frozen=True)
 class Folders:
     """The projects that have a file: each key's file stem, and its folder when it is of one on this Mac."""
@@ -198,9 +210,7 @@ class Folders:
                 data = None
                 if project is None:
                     project, data = _new(root / "repos", folder, {*rows, *(other.key.upper() for other in files)}, {path.stem.casefold() for path in (root / "repos").iterdir()})
-                    (project,) = (found for found in catalogue([*files, project]) if found.path == project.path)
-                    if project.fault is not None:
-                        raise ProfileError(project.fault)
+                    project = _beside(files, project)
                 # A file with no row is what a kill before the commit leaves: opening the folder again finishes it.
                 row = rows.get(project.key.upper()) or insert_project(tx, {"name": project.title or project.name, "key": project.key})
                 if data is not None:
