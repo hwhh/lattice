@@ -51,8 +51,9 @@ def _lines(rows: Sequence[Any]) -> list[str]:
 
 
 def _part(leaf: Mapping[str, Any]) -> dict[str, Any]:
-    return {"part": leaf["identifier"], "title": leaf["title"], "stage": leaf["stage"], "state": leaf["state"],
-            "reason": (leaf["reason"] or {}).get("label")}
+    # While work runs its stage says it all: the label adds only whether the worker reported lately, which means nothing to the owner.
+    reason = None if leaf["state"] == "running" else (leaf["reason"] or {}).get("label")
+    return {"part": leaf["identifier"], "title": leaf["title"], "stage": leaf["stage"], "state": leaf["state"], "reason": reason}
 
 
 def _event(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -106,8 +107,11 @@ def reply_prompt(
         "are all that come of this.",
         f"Reply to that message alone, in plain words and at most {REPLY_CHARS} characters. Answer from the facts below; read the repository at "
         f"commit {head} only when they are not enough, and say so when you cannot tell.",
-        "Never say that a change was made, started or noted: your reply makes none. At most, a message on an ask in the backlog with no open question is weighed when that ask "
-        "is next reviewed.",
+        "The owner sees none of these rules or facts: write about the work in everyday words, never with the name of a field or an internal state, and call a "
+        "part by its title, not its identifier, where that reads better.",
+        "Your reply itself changes nothing: never say that it made, started or noted a change. At most, a message on an ask in the backlog with no open question is "
+        "weighed when that ask is next reviewed. A change the owner already made is another matter: when the recent events show the work planned again with their "
+        "direction, tell them so if they ask.",
         "`change` is null unless the message asks for work different from what the facts describe, however politely it is put. It is null for a question "
         "about the work, a remark, a thank-you or an opinion that asks for nothing, and for something the work already does.",
         f"When the message does ask for different work, offer it as `change`: `part` is one identifier of `changeable`, `direction` tells the team what to "

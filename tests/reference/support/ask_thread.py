@@ -922,11 +922,20 @@ def changed(tab, world, proxy, shoot):
             require(tab.evaluate("document.documentElement.scrollWidth") <= width, f"the page overflows sideways at {width} px")
             shoot(tab, f"change-{moment}-{width}")
         if moment == "before":
+            tab.evaluate("(() => { const send = window.fetch; window.__made = 0; window.fetch = (path, options) => { "
+                         "window.__made += options?.method === 'POST' && path.endsWith('/change'); return send(path, options); }; })()")
             tab.evaluate(f"(() => {{ const button = {MAKE}; button.click(); button.click(); }})()")
             until(tab, CHANGES, [[direction, "Changed"]], "the click did not mark the card changed in the open page")
-            require(tab.evaluate(f"{THREAD}.querySelector('[role=alert]')") is None, "a double click showed a refusal")
+            require(tab.evaluate("[window.__made, document.activeElement === document.body]") == [1, True],
+                    f"a double click sent the change {tab.evaluate('window.__made')} times, or took a focus its button did not have")
     issue = seed.call("GET", f"/api/issues/{ask['id']}")["issue"]
     require((issue["stage"], issue["status"]) == ("plan", "todo"), f"the click left the ask at {issue['stage']}, {issue['status']}")
+    offer(world, ask, "Add a date column.", "Click to add it.", ask, "Add a date column.")
+    until(tab, f"({CHANGES}).length", 2, "the second change did not arrive")
+    tab.evaluate(f"{MAKE}.focus()")
+    press(tab, "Enter")
+    until(tab, CHANGES, [[direction, "Changed"], ["Add a date column.", "Changed"]], "Enter on the button did not make the change")
+    require(tab.evaluate("document.activeElement.innerText.startsWith('Add a date column.')"), "the keyboard's place was lost with the button")
 
 
 def proof(scratch, binary, shoot=lambda tab, name: None):

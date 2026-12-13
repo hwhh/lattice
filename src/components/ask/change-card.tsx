@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { ApiError, useMakeChange } from "@/lib/api";
 import type { OfferedChange } from "@/lib/api-types";
@@ -19,8 +20,13 @@ export function ChangeCard({ issueRef, commentId, change, title, open, stale }: 
 }) {
   const make = useMakeChange();
   const once = useSingleFlight();
-  const click = () => once((done) => make.mutateAsync({ ref: issueRef, commentId }).catch(() => undefined).finally(done));
-  return <section aria-label="Suggested change" className="mt-3 flex max-w-[60ch] flex-col items-start gap-3 rounded-[20px] border px-5 py-4">
+  const card = useRef<HTMLElement>(null);
+  const click = (event: MouseEvent<HTMLButtonElement>) => {
+    if (document.activeElement === event.currentTarget) card.current?.focus(); // the button is about to go, which would drop its focus
+    once((done) => make.mutateAsync({ ref: issueRef, commentId }).catch(() => undefined).finally(done));
+  };
+  return <section ref={card} tabIndex={-1} aria-label="Suggested change"
+    className="mt-3 flex max-w-[60ch] flex-col items-start gap-3 rounded-[20px] border px-5 py-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
     <div className="flex min-w-0 flex-col gap-0.5 [overflow-wrap:anywhere]">
       {title && <p className="text-sm text-muted-foreground">{title}</p>}
       <p className="whitespace-pre-wrap">{change.direction}</p>
