@@ -5,6 +5,7 @@ import secrets
 import sqlite3
 from uuid import uuid4
 
+from ..domain.graph import RESOLVED_STATUSES
 from ..domain.planning import is_plannable
 from .errors import conflict
 from .events import iso_timestamp, sqlite_text
@@ -14,7 +15,7 @@ from .park import (
 )
 from .result_json import MAX_RESULT_BYTES
 from .rows import get_issue, load_graph
-from .workflow import Context, emit_issue_updated, has_pending_publication, revoke_claim, write
+from .workflow import Context, claim_stamp, emit_issue_updated, has_pending_publication, revoke_claim, write
 
 _OPEN = ("todo", "in_progress")
 
@@ -55,9 +56,10 @@ def _merged(db: sqlite3.Connection, issue_id: str) -> bool:
 
 def _may_have_merged(db: sqlite3.Connection, issue_id: str) -> bool:
     """Whether the latest run is a merge that is under way or ended without saying the pull request was still open: it may
-    have landed. A merge that was sent back, or that closed the ask, did not."""
+    have landed. A merge that was sent back, or that closed the ask, did not; an ask closed because its pull request landed elsewhere
+    and then reopened by hand is new work, so it may be redirected."""
     return db.execute(
-        """SELECT 1 FROM (SELECT stage, state, kind FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC, rowid DESC LIMIT 1)
+        """SELECT 1 FROM (SELECT stage, state, kind FROM claims WHERE issue_id = ? ORDER BY rowid DESC LIMIT 1)
            WHERE stage = 'merge' AND (state IN ('active', 'expired', 'revoked') OR (state = 'released' AND kind = 'retry'))""",
         (issue_id,),
     ).fetchone() is not None
@@ -84,16 +86,15 @@ def _redirect_running(tx: Context, issue: dict, text: str) -> dict:
     issue_id = issue["id"]
     if issue["status"] not in _OPEN or not _plannable(tx, issue_id):
         raise conflict("not_sendable", f'{issue["identifier"]} cannot be sent to the planner')
-    if _may_have_merged(tx.db, issue_id):
-        raise conflict("merging", f'{issue["identifier"]} is merging or may have merged; redirect it once that is settled')
     reason = "Redirected by the owner"
     revoke_claim(tx, issue_id, reason)
     now = iso_timestamp(tx.now())
+    stamp = claim_stamp(tx, issue_id)  # after the revoked claim, whatever the clock says
     tx.db.execute(
         """INSERT INTO claims (id, issue_id, agent, token, state, end_reason, claimed_at, lease_seconds, lease_expires_at, ended_at,
                                stage, kind, code, result)
            VALUES (?, ?, 'owner', ?, 'released', ?, ?, 0, ?, ?, 'plan', 'owner', ?, ?)""",
-        (str(uuid4()), issue_id, secrets.token_urlsafe(24), reason, now, now, now, REDIRECTED, json.dumps({"redirect": text})),
+        (str(uuid4()), issue_id, secrets.token_urlsafe(24), reason, stamp, now, stamp, REDIRECTED, json.dumps({"redirect": text})),
     )
     tx.db.execute("UPDATE issues SET stage = 'plan', status = 'todo', updated_at = ? WHERE id = ?", (now, issue_id))
     emit_issue_updated(tx, issue_id, ["stage", "status"])
@@ -106,10 +107,13 @@ def redirect(tx: Context, ref: str, park_claim_id: str | None, direction: str) -
     binds a fresh assignment, so nothing verified or approved before is reused. `park_claim_id` is the park the caller saw
     (None: the current one). With no park and none named, an open leaf (todo or in progress) is redirected where it stands:
     its session is stopped by revoking its claim (see `_redirect_running`)."""
+    text = redirect_text(sqlite_text(direction))  # API and CLI both end here; a lone surrogate would not encode into the prompt
     issue = get_issue(tx.db, ref)
+    if issue["status"] not in RESOLVED_STATUSES and _may_have_merged(tx.db, issue["id"]):
+        raise conflict("merging", f'{issue["identifier"]} is merging or may have merged; redirect it once that is settled')
     park = current_park(tx, issue)
     if not park and park_claim_id is None:
-        return _redirect_running(tx, issue, redirect_text(sqlite_text(direction)))
+        return _redirect_running(tx, issue, text)
     if not park:
         raise conflict("not_parked", f"Issue {ref} is not parked")
     if park_claim_id is not None and park["parkClaimId"] != park_claim_id:
@@ -118,7 +122,6 @@ def redirect(tx: Context, ref: str, park_claim_id: str | None, direction: str) -
     stored = tx.db.execute("SELECT result FROM claims WHERE id = ?", (claim_id,)).fetchone()[0]
     if not _plannable(tx, issue_id):
         raise conflict("not_sendable", f'{issue["identifier"]} cannot be sent to the planner')
-    text = sqlite_text(direction)  # API and CLI both end here; a lone surrogate would not encode into the prompt
     if parse_park_record(stored) is not None:
         answer_with_text(tx, ref, claim_id, text)
     store_redirect(tx, claim_id, text)

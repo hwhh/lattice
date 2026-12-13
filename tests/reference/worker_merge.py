@@ -201,6 +201,10 @@ def prove_redirect_merging(scratch):
             update_issue(Context(db, lambda: datetime.now(UTC), "owner"), root.identifier, {"status": status})
     require(root.claims()[-1][0] == "revoked", f"the merge claim is {root.claims()[-1]}, not revoked")
     merging_refused(root, "redirect after the merging ask went to the backlog and back")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        update_issue(Context(db, lambda: datetime.now(UTC), "owner"), root.identifier, {"status": "canceled"})
+    result = root.run("redirect", root.identifier, "change course")
+    require(result.returncode == 2 and "merging" not in result.stderr, f"a cancelled ask is told to wait for its merge: {result.stderr!r}")
     world, root = case(scratch, "redirect-merging", merge={"hold": True})
     worker = subprocess.Popen(root.command("worker", "--repo", "lattice", "--until-idle"), cwd=scratch, env=root.env(),
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
