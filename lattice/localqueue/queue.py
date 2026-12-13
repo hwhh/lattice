@@ -29,7 +29,7 @@ from lattice.state.issue_runs import list_runs
 from lattice.state.planner import send_to_planner
 from lattice.state.issues import CreateIssueInput, create_issue
 from lattice.state.decisions import decision_summary
-from lattice.state.park import PreverifyReceipt, answer_current_park, convergence_admission, dismiss_current_park, park_kind, requeue_cleared
+from lattice.state.park import PreverifyReceipt, answer_current_park, dismiss_current_park, park_kind, requeue_cleared
 from lattice.state.projects import ProjectInput, create_project, get_project, update_project
 from lattice.state.queue import DispatchConfig, QueueScope, claim_next, heartbeat
 from lattice.state.queue_inputs import claim_input, heartbeat_input
@@ -160,9 +160,6 @@ class LocalQueue:
         return SettlementResponse.model_validate(settlement_receipt(await self._call(lambda ctx: release_stage_job(
             ctx, issue_id, request, machine=(self._config, self._scope), preverify=preverify,
         ), refusable=True)))
-
-    async def convergence_admission(self, token: str, wait: str, receipt: PreverifyReceipt, gate: str, record: bool) -> bool | None:
-        return await self._call(lambda ctx: convergence_admission(ctx, self._config, self._scope, token, wait, receipt, gate, record))
 
     async def telemetry(self, issue_id: str, token: str, batch: Mapping[str, Any]) -> None:
         """Store spans on the live claim. Every span name here is the worker's own."""

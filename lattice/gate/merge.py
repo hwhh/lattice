@@ -20,7 +20,8 @@ from lattice.runner.review_handoff import review_target
 from lattice.runner.session import Controller
 from lattice.stages import facts, prerequisites
 from lattice.stages.handoff import fix_round_done, latest, to_verify
-from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Park, Retry
+from lattice.stages.moved import ELSEWHERE, closed, once, standing
+from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Retry
 from lattice.stages.results import github_failed, owner_park, question
 from lattice.state.park import prerequisite_names
 from lattice.state.worker_history import owner_pairs
@@ -50,20 +51,14 @@ def _comment(head: str, rows: Sequence[Mapping], mode: str) -> str:
     return "\n".join([lead, "", "| criterion | check | result |", "|---|---|---|", *table, "", f"verdict: verified @ {head}"])
 
 
-def _settled(pr: PullRequest, number: int, head: str, base: str) -> Outcome | None:
-    """Where the PR already stands: one that does not target the base branch parks first (its target can be changed after
-    build checked it, with the head unmoved), so it is neither merged nor adopted as done; merged at the verified head is done
-    (a crash after the merge call lands here); merged elsewhere, closed or moved parks; open at the head is None."""
-    if pr.baseRefName != base:
-        return owner_park("pr-identity", f"{ASK} PR {number} targets {pr.baseRefName}, not {base}, the base branch it was built for.")
-    if pr.state == "MERGED" and pr.headRefOid == head and pr.mergeCommit is not None:
+def _settled(controller: Controller, github: str, pr: PullRequest, number: int, head: str, base: str) -> Outcome | None:
+    """Where the PR already stands, by the one rule for a PR not at the verified head (`standing`): a PR that does not target the
+    base branch it was built for closes the ask first (its target can be changed after build checked it, with the head unmoved), so it is neither
+    merged nor adopted as done; merged at the verified head is done (a crash after the merge call lands here); open at the head is None."""
+    identity = pr.baseRefName == base
+    if identity and pr.state == "MERGED" and pr.headRefOid == head and pr.mergeCommit is not None:
         return Done(f"merged@{pr.mergeCommit.oid}", {"pr": number, "head": head, "merge": pr.mergeCommit.oid})
-    stops = (
-        ("merged-unverified", pr.state == "MERGED", f"PR {number} was merged at {pr.headRefOid}, but verify ended at {head}. {ASK}"),
-        ("pr-closed", pr.state != "OPEN", f"PR {number} is {pr.state}, not open, so it cannot be merged. {ASK}"),
-        ("head-moved", pr.headRefOid != head, f"PR {number} is at {pr.headRefOid}, but verify ended at {head}. {ASK}"),
-    )
-    return next((owner_park(code, ask) for code, stop, ask in stops if stop), None)
+    return standing(controller, github, pr, number=number, head=head, base=base, identity=identity)
 
 
 def notes_verdict(codes: Sequence[str], threads: Sequence[Mapping], fixed: bool, pending: bool, has_reviewer: bool) -> Literal["close", "wait", "back"]:
@@ -136,8 +131,10 @@ class MergeStage:
 
     async def _standing(self, number: int, head: str) -> Outcome | None:
         """Read the PR and say where it stands (see `_settled`)."""
-        pr = await asyncio.to_thread(pull_request, self.controller, self.profile.github, number)
-        return _settled(pr, number, head, self.profile.base_branch)
+        def read() -> Outcome | None:
+            pr = pull_request(self.controller, self.profile.github, number)
+            return _settled(self.controller, self.profile.github, pr, number, head, self.profile.base_branch)
+        return await asyncio.to_thread(read)
 
     async def _changes(self, number: int) -> tuple[list[str], list[str]]:
         """The owner paths the PR changes now, and the gate files among its changes that no owner path covers; a read that fails
@@ -179,7 +176,7 @@ class MergeStage:
                 result = {"reasons": reasons, "signature": criteria_signature(answer.reasons), "threads": threads, "pr": number, "head": head}
                 return Advance("build", f"rework@{head}:{answer.reasons[0]}", result)
             case "park":
-                return owner_park("not-ready", f"pr-ready cannot clear PR {number} at {head}. {ASK} Reasons: {'; '.join(answer.reasons)}")
+                return closed(number, "is not eligible", f"at {head} is not eligible to merge: {'; '.join(answer.reasons)}")
             case _:
                 return Retry(f"pr-ready failed: {'; '.join(answer.reasons)}", INFRA_STREAK)
 
@@ -252,10 +249,14 @@ class MergeStage:
             return Retry(f"PR {number} was asked to update from {base}, but its head did not move")
         return Advance("verify", f"updated@{moved}", {"pr": number, "head": moved, "base": compared.base})
 
-    async def cleared(self, code: str, runs: Sequence[Mapping], reason: str, stage: str) -> bool:
-        """Whether the cause of a self-clearing park is gone. `prerequisites` re-reads only the facts its reason names (a merge park does not need the ruleset once the base declares no CI; main-green is present then by its own reading) and clears when every one is present (a reason naming none, or one unknown, never clears); otherwise both the verified head and the base are
+    async def cleared(self, code: str, runs: Sequence[Mapping], reason: str, stage: str) -> bool | Literal["elsewhere"]:
+        """Whether the cause of a self-clearing park is gone, or the PR it waits on is no longer open at the verified head and base (a stage `merge` park only). `prerequisites` re-reads only the facts its reason names (a merge park does not need the ruleset once the base declares no CI; main-green is present then by its own reading) and clears when every one is present (a reason naming none, or one unknown, never clears); otherwise both the verified head and the base are
         green. A failed read leaves the park in place."""
         verified = latest(runs, "verify", "merge")
+        if stage == "merge" and verified is not None:  # a PR that is no longer open at the verified head and base is for a fresh claim to judge, not to wait on
+            pr = await asyncio.to_thread(pull_request, self.controller, self.profile.github, verified["pr"])
+            if (pr.state, pr.headRefOid, pr.baseRefName) != ("OPEN", verified["head"], self.profile.base_branch):
+                return ELSEWHERE
         if code == "prerequisites":
             names = prerequisite_names(reason)
             if names is None:
@@ -282,7 +283,7 @@ class MergeStage:
             return settled
         mode = await self._mode(number, head)
         if mode == "removed":
-            return owner_park("not-ready", f"PR {number} at {head} deletes {self.profile.main_workflow}, the CI the base branch holds, and no approval merges that. {ASK}")
+            return closed(number, "deletes the main workflow", f"at {head} deletes {self.profile.main_workflow}, the CI the base branch holds, and no approval merges that")
         owned, uncovered = await self._changes(number)
         if not approved and owned:
             line = f"approve {head}"
@@ -320,31 +321,34 @@ class MergeStage:
         await asyncio.to_thread(merge, controller, github, number, head)
         return await self._standing(number, head) or Retry("the merge call did not merge the PR")
 
-    def _expected(self, attempt: Attempt, verified: Mapping) -> HostedCheck | Park | Advance | None:
+    def _expected(self, attempt: Attempt, verified: Mapping) -> HostedCheck | Closed | Advance | None:
         number, head = verified["pr"], verified["head"]
         if self.profile.hosted_review_repo_id is not None:
             if attempt.assignment is None:
-                return owner_park("not-ready", f"PR {number} has no controller-bound assignment for hosted review. {ASK}")
+                return closed(number, "has no assignment", "has no controller-bound assignment for hosted review")
             if "hostedReview" not in verified:
                 build = to_verify(attempt.runs)
                 if build is None or (build.get("pr"), build.get("head")) != (number, head) or not build.get("base"):
-                    return owner_park("not-ready", f"PR {number} has no matching build from which to verify a hosted assignment. {ASK}")
+                    return closed(number, "has no matching build", "has no matching build from which to verify a hosted assignment")
                 return Advance("verify", f"hosted-review@{head}", {"pr": number, "head": head, "base": build["base"]})
             try:
                 return HostedCheck.model_validate(verified["hostedReview"])
             except ValidationError:
-                return owner_park("not-ready", f"PR {number} has an invalid hosted review receipt. {ASK}")
+                return closed(number, "has an invalid hosted review receipt", "has an invalid hosted review receipt")
         elif "hostedReview" in verified:
-            return owner_park("not-ready", f"PR {number} was verified for a hosted review enrollment that has changed. {ASK}")
+            return closed(number, "was verified for a changed hosted review enrollment", "was verified for a hosted review enrollment that has changed")
         return None
 
     async def run(self, attempt: Attempt) -> Outcome:
+        return once(await self._run(attempt), attempt.runs)
+
+    async def _run(self, attempt: Attempt) -> Outcome:
         verified = latest(attempt.runs, "verify", "merge")
         if verified is None:
             return Retry("the issue has no verified run")
         number, head = verified["pr"], verified["head"]
         hosted = self._expected(attempt, verified)
-        if isinstance(hosted, (Park, Advance)):
+        if isinstance(hosted, (Closed, Advance)):
             return hosted
         try:
             assignment = verified.get("assignment")
@@ -359,6 +363,6 @@ class MergeStage:
                 outcome = Done(outcome.reason, {**outcome.result, "files": list(files)[:200]}, outcome.publication)
             return attempt.after_merge(outcome)
         except ReviewMismatch as error:
-            return owner_park("not-ready", f"Hosted review of PR {number} at {head} cannot clear the merge: {error}. {ASK}")
+            return closed(number, "cannot clear the hosted review", f"at {head} cannot clear the merge: the hosted review failed ({error})")
         except GithubError as error:
             return github_failed(error)

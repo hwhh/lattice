@@ -6,7 +6,7 @@ What a repo must have before Lattice can merge its pull requests. It lists only 
 
 Lattice uses CI when a repo has it and never requires it. What the merge stage demands depends on the base branch's own tree, read live (never the pull request's), for the profile's `mainWorkflow` file:
 
-- **The base holds `mainWorkflow`.** Everything below applies: the ruleset, the gate check, the reviewer check and a green main. The pull request's head must still hold `mainWorkflow`: one that deletes it parks `not-ready`, with or without the owner's approval.
+- **The base holds `mainWorkflow`.** Everything below applies: the ruleset, the gate check, the reviewer check and a green main. The pull request's head must still hold `mainWorkflow`: one that deletes it closes the ask as failed, with or without the owner's approval.
 - **The base lacks it and the head adds it (the first CI).** The pull request needs the owner's `approve <head>` and its own `gateCheck`, one completed green run at the head, which is also the check `pr-ready` waits for in place of `reviewerCheck`. The ruleset and a green main are not read: neither can exist yet.
 - **Neither has it.** The pull request merges on the verifier's evidence alone: `pr-ready` runs with `--reviewer none`, no ruleset, gate check or main run is read, and the evidence comment says no CI gate ran.
 
@@ -29,7 +29,7 @@ So the repo needs one CI job that runs the whole gate on every pull request and 
 - **Merge state.** GitHub must report the pull request as clean (all branch rules met, no conflict, not behind the base branch, not a draft, no changes requested), and no review thread may stay unresolved.
 - **Evidence.** Lattice itself adds the `evidence/verified` status and a verdict comment before it asks if the pull request is ready. The repo does not provide them.
 - **No asynchronous merge.** Lattice calls a squash merge and then expects to read the pull request as merged. A repo that merges later (a merge queue, say) is not handled: the issue retries and then closes as failed. Not yet checked.
-- **Changes that need the owner.** A pull request that changes an `ownerPaths` entry parks `approve-merge` until the owner answers that park with the line `approve <head>`, naming the head Lattice would merge. Lattice then merges that head, passing `pr-ready` the head-bound `--owner-approved-gate-change` flag. A change to `.github/workflows/`, `.github/actions/` or a CODEOWNERS file is merged this way (in every mode of section 0) only when `ownerPaths` covers it; for one it does not cover, the approval does not carry the flag and the PR parks `not-ready`.
+- **Changes that need the owner.** A pull request that changes an `ownerPaths` entry parks `approve-merge` until the owner answers that park with the line `approve <head>`, naming the head Lattice would merge. Lattice then merges that head, passing `pr-ready` the head-bound `--owner-approved-gate-change` flag. A change to `.github/workflows/`, `.github/actions/` or a CODEOWNERS file is merged this way (in every mode of section 0) only when `ownerPaths` covers it; for one it does not cover, the approval does not carry the flag and the ask closes as failed.
 
 ## 3. The main workflow
 

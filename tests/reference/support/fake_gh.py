@@ -187,16 +187,21 @@ def close(state: dict, argv: list[str]) -> int:
 
 
 def compare(state: dict, argv: list[str]) -> int:
-    """Only the form the controller uses: `api repos/<repo>/compare/<base>...<head> --jq` of the status and the base commit."""
+    """Only the form the controller uses: `api repos/<repo>/compare/<base>...<head> --jq` of the status, the base commit and the merge base."""
     base, head = argv[1].rsplit("/", 1)[1].split("...")
-    if argv[2:] != ["--jq", '.status + " " + .base_commit.sha']:
+    if argv[2:] != ["--jq", '.status + " " + .base_commit.sha + " " + .merge_base_commit.sha']:
         return fail(f"unsupported arguments {argv}")
     tip = git(state, "rev-parse", "--verify", f"{base}^{{commit}}")
-    descends = git(state, "merge-base", "--is-ancestor", tip.stdout.strip(), head)
-    if tip.returncode or descends.returncode > 1:
+    reached = git(state, "rev-parse", "--verify", f"{head}^{{commit}}")
+    if tip.returncode or reached.returncode:
         return fail("Not Found (HTTP 404)")
-    status = ("identical" if tip.stdout.strip() == head else "ahead") if descends.returncode == 0 else "diverged"
-    print(status, tip.stdout.strip())
+    tip, head = tip.stdout.strip(), reached.stdout.strip()
+    common = git(state, "merge-base", tip, head)
+    if common.returncode > 1:
+        return fail("Not Found (HTTP 404)")
+    shared = common.stdout.strip()
+    status = "identical" if tip == head else "ahead" if shared == tip else "behind" if shared == head else "diverged"
+    print(status, tip, shared)
     return 0
 
 

@@ -329,6 +329,27 @@ def prove_merged(ctx):
     require(not failures, "\n".join(failures))
 
 
+def prove_moved_head(ctx):
+    """A verify that sends to verify (the PR head moved forward) is a moved head: not a proof, a verified attempt or a send-back."""
+    failures = []
+
+    def check(condition, label):
+        if not condition:
+            failures.append(label)
+
+    create_project(ctx, {"name": "Trace", "key": "LAT"})
+    again = file(ctx, "head moved at verify")
+    step(ctx, "plan", "build", {"scope": {"goal": "Do it"}})
+    step(ctx, "build", "verify", {"pr": 9})
+    step(ctx, "verify", "verify", {"pr": 9, "head": "b" * 40})  # verify -> verify: the PR head moved forward
+    trace = get_trace(ctx, again)
+    views = [run["view"]["label"] for run in trace["runs"] if run["stage"] == "verify"]
+    check(views == ["Head moved, verifying again"], f"a verify that sent to verify is not labelled as a moved head: {views}")
+    check(trace["proof"] is None and trace["leaf"]["reworks"] == 0, f"a moved head's verify is a proof or a send-back: {trace['proof']} {trace['leaf']['reworks']}")
+    check(all(row["outcome"] != "verified" for row in trace["story"] if row["kind"] == "attempt"), "a moved head's verify reads as a verified attempt")
+    require(not failures, "\n".join(failures))
+
+
 def prove_prerequisites_push():
     """Only a `prerequisites` park that names a fact the owner must fix is pushed; the wait on main's CI is not."""
     failures = []
@@ -1196,6 +1217,8 @@ if __name__ == "__main__":
         prove_chunk_id(Context(db, lambda: next(clock), "owner"))
     with TemporaryDirectory(prefix="lattice-merged-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
         prove_merged(Context(db, lambda: next(clock), "owner"))
+    with TemporaryDirectory(prefix="lattice-moved-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
+        prove_moved_head(Context(db, lambda: next(clock), "owner"))
     with TemporaryDirectory(prefix="lattice-live-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
         prove_live_check(Context(db, lambda: next(clock), "owner"))
     with TemporaryDirectory(prefix="lattice-order-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:

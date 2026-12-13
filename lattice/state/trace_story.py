@@ -134,6 +134,8 @@ def classify_run(run: dict) -> dict:
             cls, label = "rework", "Sent back to build"
         elif is_merge(stage, state, _object(run["result"])):
             label = "Merged"
+        elif (stage, next_stage) == ("verify", "verify"):
+            label = "Head moved, verifying again"
         elif (stage, next_stage) == ("verify", None):  # a verify that settles done is the live check: no other verify ends there
             label = "Live check passed"
         elif stage == "build" and pull_number(run) is None:
@@ -235,6 +237,8 @@ def source_story(issue, part, children, runs, cut, now) -> list[dict]:
             events.append(attempt)
         elif state == "completed" and stage == "verify" and attempt is not None:
             join(attempt, run, at)
+            if destination == "verify":  # the head moved: the same attempt is verified again at the new head
+                continue
             attempt["verified"] = {"verdict": "rework" if destination == "build" else "verified", "runId": run["id"]}
             if destination == "build":
                 finding = _object(_first(_object(result.get("output")).get("findings")))
@@ -484,8 +488,8 @@ def proof_of(runs: list[dict], changed_at: list[int], tree: set[str]) -> dict | 
             proof = None
         if stage != "verify":
             continue
-        if state == "completed":
-            proof, verified_at = _met(run, tree), milliseconds(run["claimedAt"]) or 0
+        if state == "completed":  # a verify that moved to verify judged nothing: the proof before it was for another head
+            proof, verified_at = (None if run["nextStage"] == "verify" else _met(run, tree)), milliseconds(run["claimedAt"]) or 0
         elif run["kind"] == "owner" and run["endReason"] == LIVE_CHECK_FAILED:
             asked = _object(_first(_object(_record(run)).get("questions"))).get("q")
             proof = {"state": "failed", "runId": run["id"], "reason": asked if isinstance(asked, str) else None, "criteria": []}

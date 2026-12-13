@@ -1,4 +1,4 @@
-"""Prove unproven verify results are retried and PR-closed issues park, run-capped ones close, cleanly, from an installed wheel."""
+"""Prove unproven verify results are retried, a PR merged or closed before verify closes the ask, and run-capped ones close, cleanly, from an installed wheel."""
 
 import os
 from pathlib import Path
@@ -43,16 +43,16 @@ def prove_unproven(scratch):
         unproven[name] = ([DOUBLES, IMPORTS], {**honest, **change}, ending)
     for name, (commands, output, ending) in unproven.items():
         retried(scratch, name, {"commands": commands, "output": output}, ending)
-    # The PR is merged between the controller's read before the session and its read after: a retry, then a park.
+    # The PR is merged between the controller's read before the session and its read after: a retry, then the ask closes.
     world, root = case(scratch, "merged-after", [built(2), HONEST], scoped=TWO, merged_at_view=2)
     result = root.worker()
     require_exit(result, 0, "merged-after")
-    ticks = ("advance plan", "advance build", "retry verify", "park verify")
+    ticks = ("advance plan", "advance build", "retry verify", "closed verify")
     require(result.stdout == printed(root, *ticks), f"merged-after: the worker printed {result.stdout!r}")
     claims = root.claims()
     require(claims[-2][:2] == ("released", "retry") and claims[-2][3].endswith("pull request"), f"merged-after: claims {claims}")
-    require(claims[-1][:3] == ("released", "owner", "merged-unverified") and Path(f"{world.claude}.taken").read_text() == "3",
-            f"merged-after: claims {claims}")
+    require(claims[-1][:3] == ("released", "owner", "closed") and "merged" in root.show() and "without Lattice's check" in root.show()
+            and Path(f"{world.claude}.taken").read_text() == "3", f"merged-after: claims {claims}")
     root.require_clean("merged-after")
     # A rework that reports a blocker is retried too: the blocker is not dropped on the way back to build.
     again = built(2)
@@ -60,23 +60,23 @@ def prove_unproven(scratch):
                        scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "rework-blocker")
-    ticks = ("advance plan", "advance build", "retry verify", "advance verify", "advance build", "advance verify", "park merge")
+    ticks = ("advance plan", "advance build", "retry verify", "advance verify", "advance build", "advance verify", "closed merge")
     require(result.stdout == printed(root, *ticks), f"rework-blocker: the worker printed {result.stdout!r}")
     retries = [claim for claim in root.claims() if claim[:2] == ("released", "retry")]
     require(len(retries) == 1 and "discoveries" in retries[0][3], f"rework-blocker: claims {root.claims()}")
     root.require_clean("rework-blocker")
     print("PASS a verified result that leaves a criterion without a row, whose head is not the build head, whose gate, cross-review, findings, "
           "tests or questions do not bear it out, or that reports a blocker, is retried and never reaches merge; a rework that reports a "
-          "blocker is retried too; one whose PR was merged while the session ran is retried, then parks at its next claim with no session")
+          "blocker is retried too; one whose PR was merged while the session ran is retried, then closes the ask at its next claim with no session")
 
 
 def prove_parks(scratch):
     world, root = case(scratch, "merged", [built(2)], scoped=TWO, merged_at_view=1)
     result = root.worker()
     require_exit(result, 0, "merged")
-    require(result.stdout == printed(root, "advance plan", "advance build", "park verify"), f"merged: the worker printed {result.stdout!r}")
-    require(root.claims()[-1][:3] == ("released", "owner", "merged-unverified"), f"merged: claims {root.claims()}")
-    require(stage(root) == "stage: verify" and "MERGED" in root.show(), f"merged: show printed {root.show()!r}")
+    require(result.stdout == printed(root, "advance plan", "advance build", "closed verify"), f"merged: the worker printed {result.stdout!r}")
+    require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"merged: claims {root.claims()}")
+    require(stage(root) == "stage: verify" and "was merged" in root.show() and "PR 1" in root.show() and "follow up" in root.show(), f"merged: show printed {root.show()!r}")
     require(Path(f"{world.claude}.taken").read_text() == "2", "a verify session started for a merged PR")
     root.require_clean("merged")
     again = built(2)
@@ -103,12 +103,12 @@ def prove_parks(scratch):
     world, root = case(scratch, "progress", [built(3), REWORK, again, other, again, HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "progress")
-    ticks = ("advance plan", *("advance build", "advance verify") * 3, "park merge")
+    ticks = ("advance plan", *("advance build", "advance verify") * 3, "closed merge")
     require(result.stdout == printed(root, *ticks), f"progress: the worker printed {result.stdout!r}")
     sent = [run[2]["signature"] for run in completed(root) if run[:2] == ("verify", "build")]
     require(sent == [criteria_signature([TWO["done_when"][0]]), criteria_signature([TWO["done_when"][1]])], f"progress: recorded {sent}")
     root.require_clean("progress")
-    print("PASS a PR merged before verify parks merged-unverified naming its state with no verify session; a verify that returns rework for the same "
+    print("PASS a PR merged before verify closes the ask naming its state and the way out with no verify session; a verify that returns rework for the same "
           "criterion text twice closes the ask as failed at its next build claim, before any build session, with a reply quoting the "
           "finding, and nothing waits for an answer; a rework of another criterion text builds again; each rework records its "
           "criteria-text signature")
@@ -147,7 +147,7 @@ def prove_unnamed(scratch):
     world, root = case(scratch, "unnamed", [built(3), sent[0], built(2, "  # 1"), sent[1], built(2, "  # 2"), HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "unnamed")
-    ticks = ("advance plan", *("advance build", "advance verify") * 3, "park merge")
+    ticks = ("advance plan", *("advance build", "advance verify") * 3, "closed merge")
     require(result.stdout == printed(root, *ticks), f"unnamed: the worker printed {result.stdout!r}")
     texts = [[claim] for claim in ("the cut-over leaves the old route", "the parser drops a trailing newline")]
     recorded = [run[2].get("signature") for run in completed(root) if run[:2] == ("verify", "build")]
@@ -160,7 +160,7 @@ def prove_unnamed(scratch):
     world, root = case(scratch, "unnamed-set", [built(3), both, built(2, "  # 1"), one, built(2, "  # 2"), HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "unnamed-set")
-    require(result.stdout == printed(root, "advance plan", *("advance build", "advance verify") * 3, "park merge"),
+    require(result.stdout == printed(root, "advance plan", *("advance build", "advance verify") * 3, "closed merge"),
             f"unnamed-set: the worker printed {result.stdout!r}")
     root.require_clean("unnamed-set")
     # The same wording twice is the same failure, whitespace aside (a double space in the second).

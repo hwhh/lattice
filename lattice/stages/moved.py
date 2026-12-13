@@ -1,0 +1,51 @@
+"""One rule for a pull request that is not at the head Lattice judged, used by verify and by merge alike: where the PR stands now
+decides whether the head is verified again, the call is tried again, or the ask closes. Nothing is ever merged at a head verify
+did not judge."""
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from lattice.runner.github import PullRequest, compare
+from lattice.runner.session import Controller
+from lattice.stages.handoff import to_verify_claim
+from lattice.stages.outcome import Advance, Closed, Outcome, Retry
+
+MOVED = "moved@"
+ELSEWHERE = "elsewhere"  # what a wait's probe answers when its cause did not clear but the PR is no longer the one waited on: a fresh claim judges it, and no cause is recorded as cleared
+OLDER_HEAD = "the PR reports an older head than the one being judged"  # fixed, so the ladder counts a repeat
+
+
+def closed(number: int, why: str, state: str) -> Closed:
+    """The ask closes: the PR number and its state, why Lattice stopped, and the way out."""
+    return Closed(f"PR {number} {why}", f"Closed as failed: PR {number} {state}, so Lattice stopped. "
+                                        "Fix or replace the PR yourself, then follow up to try again.")
+
+
+def standing(
+    controller: Controller, github: str, pr: PullRequest, *, number: int, head: str, base: str, identity: bool,
+) -> Outcome | None:
+    """None while the open PR is at `head`. Otherwise what its state decides: a PR that cannot be merged closes the ask, one whose
+    head moved forward verifies that head (`once` stops a second move), one that reports an older head is retried. `identity` is the caller's check that it is still the PR it built: its base branch, head branch and repository."""
+    if not identity:
+        return closed(number, "no longer matches", f"targets {pr.baseRefName}, not {base}, and is from {pr.headRefName}: it is not the PR Lattice built")
+    if pr.state == "MERGED":
+        return closed(number, "was merged unverified", f"was merged at {pr.headRefOid}, but Lattice judged {head}: the change is on {base} without Lattice's check, so review it there")
+    if pr.state != "OPEN":
+        return closed(number, "is not open", f"is {pr.state}, not open, so it cannot be merged")
+    if pr.headRefOid == head:
+        return None
+    compared = compare(controller, github, head, pr.headRefOid)
+    if compared.status == "behind":
+        return Retry(OLDER_HEAD)
+    if compared.status == "diverged":
+        return closed(number, "was rewritten", f"was rewritten: its head {pr.headRefOid} does not contain {head}, the head Lattice judged")
+    return Advance("verify", f"{MOVED}{pr.headRefOid}", {"pr": number, "head": pr.headRefOid, "base": compare(controller, github, base, pr.headRefOid).merge_base})
+
+
+def once(outcome: Outcome, runs: Sequence[Mapping[str, Any]]) -> Outcome:
+    """A moved head goes back to verify once: when the handoff now being worked is itself a moved one, a second move closes the ask."""
+    claim = to_verify_claim(runs)
+    if not (isinstance(outcome, Advance) and outcome.reason.startswith(MOVED) and claim is not None
+            and str(claim.get("endReason") or "").startswith(MOVED)):
+        return outcome
+    return closed(outcome.result["pr"], "moved twice", f"moved a second time, to {outcome.result['head']}, after Lattice had already verified a moved head")

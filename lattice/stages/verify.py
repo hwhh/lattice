@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 from time import time
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -33,11 +33,12 @@ from . import facts
 from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
 from .guarded import GuardedStage
 from .handoff import landed, latest, to_verify, to_verify_claim
+from .moved import ELSEWHERE, closed, once, standing
 from .outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Park, Retry
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .prerequisites import Fact, park as park_prerequisites
 from .publication import parent_scope
-from .results import Finding, VerifyResult, admitted, github_failed, owner_park, park, summarized
+from .results import Finding, VerifyResult, admitted, github_failed, park, summarized
 
 
 def _discoveries_ok(claim: VerifyResult) -> bool:
@@ -220,10 +221,6 @@ def published_receipt(issue: str, assignment: LeafAssignment | None, runs: Seque
     return receipt
 
 
-def _expired_convergence() -> Park:
-    return owner_park("head-moved", "Could not confirm the published head before the deadline. Review the PR.")
-
-
 @dataclass(frozen=True)
 class VerifyStage(GuardedStage):
     stage = "verify"
@@ -266,6 +263,9 @@ class VerifyStage(GuardedStage):
                 for path in tree_changes(self.controller, clone_path(self.root, check.origin), run, check.head, check.key)]
 
     async def run(self, attempt: Attempt) -> Outcome:
+        return once(await self._run(attempt), attempt.runs)
+
+    async def _run(self, attempt: Attempt) -> Outcome:
         if (plan := latest(attempt.runs, "plan", "close")) is not None:
             return await self._parent(attempt, plan)
         if (merge := landed(attempt.runs)) is not None:
@@ -281,7 +281,7 @@ class VerifyStage(GuardedStage):
         if not self.profile.local:
             receipt = published_receipt(attempt.job.issue.id, attempt.assignment, attempt.runs)
             if receipt is None or receipt["origin"] != self.profile.origin:
-                return owner_park("pr-identity", "The PR has no complete published build handoff for this issue and member. Review its build.")
+                return closed(number, "has no published build", "has no complete published build handoff for this issue and member")  # ty: ignore[invalid-argument-type]
         try:
             return await self._verify(attempt, scope, build["head"], build["base"], receipt)
         except GithubError as error:
@@ -420,32 +420,23 @@ class VerifyStage(GuardedStage):
                 and pr.baseRefName == self.profile.base_branch and receipt["origin"] == self.profile.origin
                 and (push is None or same_login(pr.author.login, push["login"])))
 
-    async def _observe(
-        self, identifier: str, receipt: PreverifyReceipt, *, check_ci: bool = True, converging: bool = False,
-    ) -> tuple[list[CheckRun], Park | None]:
-        """Every check run at the head, read before the PR so the check alone cannot start a verifier at a moved head, or the park that stops the verify."""
+    async def _observe(self, identifier: str, receipt: PreverifyReceipt, *, check_ci: bool = True) -> tuple[list[CheckRun], Outcome | None]:
+        """Every check run at the head, read before the PR so the check alone cannot start a verifier at a moved head, or the outcome
+        that stops the verify: GitHub still reporting the push's predecessor is waited out only inside the push's window; past it, and for
+        any other head, the one rule for a moved PR decides (see `standing`)."""
         number, head = receipt["pr"], receipt["head"]
         push = receipt.get("push")
-        if converging and (push is None or time() >= push["deadline"]):
-            return [], _expired_convergence()
         runs = await asyncio.to_thread(check_runs_paginated, self.controller, self.profile.github, head) if check_ci else []
         runs = [run for run in runs if run.head_sha == head]
         pr = await asyncio.to_thread(pull_request, self.controller, self.profile.github, number)
-        if pr.state != "OPEN":  # a merged PR parks as the merge stage parks one: the owner's redirect refuses that code
-            return [], owner_park("merged-unverified" if pr.state == "MERGED" else "pr-closed", f"PR {number} is {pr.state}, so it cannot be verified. How should it proceed?")
-        if not self._matches_pr(identifier, receipt, pr):
-            return [], owner_park("pr-identity", f"PR {number} no longer matches the published PR for {identifier}. Review the PR.")
-        observed = time()
-        if push is not None and not push["pushedAt"] <= observed < push["deadline"]:
-            push = None
-        if converging and push is None:
-            return [], _expired_convergence()
-        if pr.headRefOid != head:
-            if push is not None and pr.headRefOid == push["predecessor"]:
-                return [], Park(PREVERIFY_HEAD, f"Waiting for PR {number} to report {head} after {pr.headRefOid}", (),
-                                  preverify={**receipt, "observedHead": pr.headRefOid})
-            return [], owner_park("head-moved", f"PR {number} is at {pr.headRefOid}, but the build ended at {head}. How should it proceed?")
-        return runs, None
+        identity = self._matches_pr(identifier, receipt, pr)
+        if (identity and pr.state == "OPEN" and push is not None and pr.headRefOid == push["predecessor"]
+                and push["pushedAt"] <= time() < push["deadline"]):
+            return [], Park(PREVERIFY_HEAD, f"Waiting for PR {number} to report {head} after {pr.headRefOid}", (),
+                              preverify={**receipt, "observedHead": pr.headRefOid})
+        stopped = await asyncio.to_thread(standing, self.controller, self.profile.github, pr, number=number, head=head,
+                                          base=self.profile.base_branch, identity=identity)
+        return runs, stopped
 
     def _gate(self, runs: Sequence[CheckRun]) -> CheckRun | None:
         """The gate check's one completed run, when it finished green or red."""
@@ -457,21 +448,15 @@ class VerifyStage(GuardedStage):
         profile = self.profile
         return await asyncio.to_thread(declared_mode, self.controller, profile.github, profile.base_branch, profile.main_workflow, receipt["pr"], receipt["head"])
 
-    async def cleared(self, identifier: str, receipt: PreverifyReceipt, code: str) -> Park | bool:
+    async def cleared(self, identifier: str, receipt: PreverifyReceipt, code: str) -> bool | Literal["elsewhere"]:
         """Wake a timed wait for fresh preflight when its cause clears or the PR needs disposition: a head that converged, a gate
-        check run, or a base that declares no CI (there is none to wait for)."""
-        converging = code == PREVERIFY_HEAD
-        try:
-            ungated = not converging and await self._mode(receipt) == "none"
-            runs, stopped = await self._observe(identifier, receipt, check_ci=not (converging or ungated), converging=converging)
-        except GithubError:
-            push = receipt.get("push")
-            if converging and push is not None and time() >= push["deadline"]:
-                return _expired_convergence()
-            raise
+        check run, a base that declares no CI (there is none to wait for), or a PR that is no longer the one waited on."""
+        waiting_on_head = code == PREVERIFY_HEAD
+        ungated = not waiting_on_head and await self._mode(receipt) == "none"
+        runs, stopped = await self._observe(identifier, receipt, check_ci=not (waiting_on_head or ungated))
         if stopped is not None:
-            return False if stopped.code == code else stopped
-        return code == PREVERIFY_HEAD or ungated or self._gate(runs) is not None
+            return False if isinstance(stopped, Park) and stopped.code == code else ELSEWHERE
+        return waiting_on_head or ungated or self._gate(runs) is not None
 
     def _design(self, head: str) -> Design:
         """The design check of `head` against the base branch's fresh tip."""
@@ -484,24 +469,13 @@ class VerifyStage(GuardedStage):
         if receipt is None:
             return []
         number, head = receipt["pr"], receipt["head"]
-        # Retries leave the wait in force. A later disposition or completed stage supersedes it.
-        previous = next((run for run in reversed(attempt.runs) if run.get("state") == "completed"
-                         or (run.get("state"), run.get("kind")) == ("released", "owner")), {})
-        admission = attempt.convergence_admission
-        wait = previous["id"] if previous.get("code") == PREVERIFY_HEAD else None
-        previously_admitted = False
-        if wait is not None:
-            if admission is None or (previously_admitted := await admission(wait, receipt, self.profile.gate_check, False)) is None:
-                return _expired_convergence()
-        runs, stopped = await self._observe(attempt.job.issue.identifier, receipt, check_ci=mode != "none", converging=wait is not None and not previously_admitted)
+        runs, stopped = await self._observe(attempt.job.issue.identifier, receipt, check_ci=mode != "none")
         if stopped is not None:
             return stopped
         gate = self._gate(runs)
         if gate is None and mode != "none":
             return Park(PREVERIFY_CI, f"Waiting for {self.profile.gate_check} on PR {number} at {head}", (), preverify=receipt)
         if gate is None or gate.conclusion == "success":  # green, or no gate declared
-            if wait is not None and not previously_admitted and (admission is None or not await admission(wait, receipt, self.profile.gate_check, True)):
-                return _expired_convergence()
             return runs
         finding = {"severity": "P1", "claim": check_detail(gate), "evidence": gate.details_url or gate.html_url or gate.name, "criterion": "none"}
         return Advance("build", f"rework@{head}:check-run {gate.name} {gate.conclusion}",
@@ -561,7 +535,7 @@ class VerifyStage(GuardedStage):
             return await self._rework(claim, ids, {row["id"]: row["text"] for row in criteria(scope)}, base, head, result)
         now = await self._pull(number)
         if published is not None and now is not None and not self._matches_pr(attempt.job.issue.identifier, published, now):
-            return owner_park("pr-identity", f"PR {number} no longer matches the published PR for {attempt.job.issue.identifier}. Review the PR.")
+            return closed(number, "no longer matches", f"no longer matches the published PR for {attempt.job.issue.identifier}")  # ty: ignore[invalid-argument-type]
         if (reason := _unproven(proof, head, now, ids)) is not None:
             return Retry(f"verify result not proven: {reason}")
         if receipt is not None:

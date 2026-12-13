@@ -465,25 +465,6 @@ def prove_redirect_wait(scratch):
     print("PASS a pre-verify CI wait, which stores no question, is redirected: the direction is kept beside its receipt and given to the planner")
 
 
-def prove_redirect_merged(scratch):
-    """A park that says its PR merged, at a head that was not verified, is not redirected, and nothing changes."""
-    world, root = merge_case(scratch, "redirect-merged", moved_at_view=3, merged_at_view=3)
-    require(root.worker().stdout == ended(root, "park") and root.claims()[-1][2] == "merged-unverified", f"claims {root.claims()}")
-    before = query(root, "SELECT id, state, result FROM claims ORDER BY rowid")
-    refused(root, "redirect a PR merged at another head", root.identifier, "plan it again", command="redirect")
-    require(query(root, "SELECT id, state, result FROM claims ORDER BY rowid") == before, "the refused redirect changed a claim")
-    for name, closes in (("merged", False), ("closed", True)):  # the verify stage's own read of its PR
-        world, root = verify_case(scratch, f"redirect-verify-{name}", [built(2)], scoped=TWO, **({"merge": {"closed_at_view": 1}} if closes else {"merged_at_view": 1}))
-        require(root.worker().stdout.endswith(f"park {root.identifier} verify\nidle\n"), f"{name}: claims {root.claims()}")
-        if closes:
-            require_exit(root.run("redirect", root.identifier, "plan it again"), 0, "redirect a PR closed before verify")
-        else:
-            before = query(root, "SELECT id, state, result FROM claims ORDER BY rowid")
-            refused(root, "redirect a PR merged before verify", root.identifier, "plan it again", command="redirect")
-            require(query(root, "SELECT id, state, result FROM claims ORDER BY rowid") == before, "the refused redirect changed a claim")
-    print("PASS a merged-unverified park, from the merge or the verify stage, is not redirected and nothing changes; a PR closed unmerged before verify is")
-
-
 FINDINGS = [finding(f"defect {number}: calc.double(2) is 6, not 4. " + "y" * 400, lines=[("calc.py", 1)]) for number in range(1, 16)]
 
 
@@ -612,7 +593,7 @@ def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_question_park, prove_build_park, prove_dropped, prove_dropped_split,
                  prove_dropped_subtree, prove_groom_refused, prove_redirect, prove_redirect_split, prove_redirect_split_child,
-                 prove_redirect_wait, prove_redirect_merged, prove_fix_forward, prove_many_findings,
+                 prove_redirect_wait, prove_fix_forward, prove_many_findings,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
 
 
