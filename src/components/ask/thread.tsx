@@ -27,10 +27,11 @@ const toEnd = (thread: HTMLElement) => thread.scrollIntoView({ block: "end" });
 const rowsOf = (thread: HTMLElement) => [...thread.querySelectorAll("[data-row]")];
 /** The width the document's scrollbar takes, 0 while the page fits the window or where scrollbars float over it. */
 const scrollbar = () => window.innerWidth - document.documentElement.clientWidth;
-/** Where the reader is: at this width and scrollbar, how far the end is past the window's, and the rows they see. */
+/** Where the reader is: at this width, scrollbar and scroll position, how far the end is past the window's, and the rows they see. */
 const placeOf = (thread: HTMLElement) => ({
   width: thread.clientWidth,
   bar: scrollbar(),
+  y: window.scrollY,
   past: pastEnd(thread),
   rows: rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight),
 });
@@ -80,9 +81,10 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
   useEffect(() => {
     const thread = ref.current!;
     const moved = () => {
-      // A text they open can bring the scrollbar, and with it a new width: still their own doing.
-      const own = thread.clientWidth === place.current?.width || scrollbar() !== place.current?.bar;
-      if (place.current && thread.clientWidth > 0 && own) place.current = placeOf(thread);
+      const was = place.current;
+      // Their own doing, even when a new width comes in the same frame: they scrolled, or the text they opened brought the scrollbar.
+      const own = was && (thread.clientWidth === was.width || window.scrollY !== was.y || scrollbar() !== was.bar);
+      if (own && was.width > 0 && thread.clientWidth > 0) place.current = placeOf(thread);
       else settle(thread, place, ready);
     };
     // The log is as tall as its rows, where the thread is stretched to the page and may keep its size.
@@ -253,10 +255,10 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
       {rows?.filter((row) => !(folded && row.folded)).map((row, index, shown) => <div key={row.key} data-row={row.kind} className={cn("min-w-0 scroll-mt-20", row.kind === "event" && shown[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
         <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} owed={owed} card={card} fold={{ open: !folded, toggle: (line) => { hold(line); setFolded(!folded); } }} />
       </div>)}
-      {failed && <p role="alert" className="mt-6 text-sm text-destructive">Couldn’t load the messages.</p>}
       {triage && <div className="mt-6"><BacklogTriage trace={trace} /></div>}
     </div>
     <div className="sticky bottom-0 mt-auto flex flex-col gap-2 bg-background pt-3 pb-4">
+      {failed && <p role="alert" className="px-2 text-sm text-destructive">Couldn’t load the messages.</p>}
       {notice && <p role="alert" className="px-2 text-sm text-destructive [overflow-wrap:anywhere]">{notice}</p>}
       <LiveLine trace={trace} owner={owner} />
       {owner && <Composer issueRef={trace.issue.identifier} onSent={sent} />}

@@ -198,6 +198,11 @@ def following(tab, world, ask):
     world.say(ask, "Second new row")
     until(tab, f"({TEXT}).includes('Second new row')", True, "the second row never arrived")
     require(settled(tab) == before == end - 80, f"a new row moved a reader who had scrolled up from {before} to {tab.evaluate('scrollY')}")
+    tab.evaluate("scrollTo(0, document.body.scrollHeight)")
+    end = settled(tab)
+    tab.evaluate(f"{THREAD}.parentElement.style.width = '500px'; scrollBy(0, -400)")
+    require(settled(tab) == end - 400, f"a reader who scrolled up as the width changed was taken from {end - 400} to {tab.evaluate('scrollY')}")
+    tab.evaluate(f"{THREAD}.parentElement.style.width = ''")
 
 
 def held(tab, world):

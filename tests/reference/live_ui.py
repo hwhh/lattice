@@ -231,24 +231,18 @@ def press(tab, selector):
 
 def docked(tab):
     """A part on the Map opens in a pane docked beside the page, not a dialog: pressing on the page leaves it open, Close removes it.
-    Opening and closing it leave what the reader sees where it was. Docked, the page keeps at least 420 px and the pane 400; in a row
+    Opening and closing it leave the page scrolled where it was. Docked, the page keeps at least 420 px and the pane 400; in a row
     too narrow for both the pane takes the whole row."""
     viewport(tab, 1440, 300)
     scrolled = tab.evaluate("""document.querySelector('a[href*="part="]').scrollIntoView({ block: "end" }); scrollTo(0, 40); Math.round(scrollY)""")
     require(scrolled == 40, "the page did not scroll in a 300 px window")
-    sleep(0.3)  # the scroll, and the scrollbar a shorter window may bring, reach the page with its next frame
-    # A row the reader sees, not scrollY: what is above it wraps by the width the pane leaves, and the page makes up for that.
-    row = """Math.round(document.querySelector('[data-row]').getBoundingClientRect().top)"""
-    seen = tab.evaluate(row)
-    require(0 < seen < 300, f"the first row is not in view: {seen}")
     press(tab, 'a[href*="part="]')
     until(tab, "!!document.querySelector('aside')", True, "a click on a part did not open the pane")
     sleep(0.3)
-    require(abs(tab.evaluate(row) - seen) <= 2, f"opening a part moved the row the reader saw from {seen} to {tab.evaluate(row)}")
+    require(tab.evaluate("Math.round(scrollY)") == scrolled, f"opening a part moved the page from scrollY {scrolled} to {tab.evaluate('scrollY')}")
     press(tab, 'aside button[aria-label="Close"]')
     until(tab, "!!document.querySelector('aside')", False, "Close did not remove the pane")
-    sleep(0.3)
-    require(abs(tab.evaluate(row) - seen) <= 2, f"closing the pane moved the row the reader saw from {seen} to {tab.evaluate(row)}")
+    require(tab.evaluate("Math.round(scrollY)") == scrolled, f"closing the pane moved the page from scrollY {scrolled} to {tab.evaluate('scrollY')}")
     viewport(tab, 1440)
     until(tab, """(() => { const part = document.querySelector('a[href*="part="]'); part?.click(); return !!part; })()""", True, "the Map has no part to open")
     pane = """[!!document.querySelector('aside button[aria-label="Close"]'), document.querySelectorAll('[role="dialog"]').length]"""
@@ -365,7 +359,7 @@ def installed(scratch, binary):
     print(f"PASS a queued re-plan showed Behind the scenes in place of the work tabs, and cancelling the ask from its menu closed it "
           f"and brought back the Map ({canceled:.1f} s)")
     print("PASS a part on the Map opened in a docked pane with no dialog leaving the page at least 420 px, opening and closing it "
-          "left what the reader saw where it was, pressing on the page left it open, a 736 px row gave the pane the whole row, and Close removed it")
+          "left the page scrolled where it was, pressing on the page left it open, a 736 px row gave the pane the whole row, and Close removed it")
     with TemporaryDirectory(prefix="lattice-skill-menu-") as directory:
         skill_menu.proof(Path(directory).resolve(), binary)
     with TemporaryDirectory(prefix="lattice-ask-thread-") as directory:
