@@ -377,10 +377,11 @@ def prove_prerequisites_push():
 
     waits = [parked_push(stage, "main-green") for stage in ("merge", "verify")]
     check(waits == [None, None], f"a park waiting only on main's CI sent a push: {waits}")
-    needs = {reason: parked_push("merge", reason) is not None for reason in ("ruleset", "workflow-push", "main-green,ruleset", "ruleset,main-green,workflow-push", "main-green?")}
+    needs = {reason: parked_push(stage, reason) is not None for stage in ("merge", "verify")
+             for reason in ("ruleset", "workflow-push", "main-green,ruleset", "ruleset,main-green,workflow-push", "main-green?", "main-green!", "bogus!", "main-green,bogus!")}
     check(all(needs.values()), f"a park naming a fact only the owner can fix sent no push: {needs}")
     require(not failures, "\n".join(failures))
-    print("PASS a prerequisites park naming only main-green sends no push at merge or verify, and one naming ruleset or workflow-push, or main-green it could not read, does")
+    print("PASS a prerequisites park naming only main-green sends no push at merge or verify, and one naming ruleset or workflow-push, or main-green it could not read or whose run failed (or an unknown fact), does")
 
 
 def merged_leaf(ctx, title):

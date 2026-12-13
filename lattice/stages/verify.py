@@ -12,7 +12,7 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from lattice.domain.scrub import cut, scrub
-from lattice.runner.github import CheckRun, GithubError, Mode, PullRequest, check_detail, check_runs_paginated, declared_mode, main_run, pull_request, same_login
+from lattice.runner.github import CheckRun, GithubError, Mode, PullRequest, RunFailed, check_detail, check_runs_paginated, declared_mode, main_run, pull_request, same_login
 from lattice.runner.review_handoff import publish_handoff
 from lattice.runner.rundir import (
     Run, blob_lines, clone_path, composite_head, diff_text, prepare, prepare_members, refresh_clone, refreshed_base, regular_file, tree_changes,
@@ -340,6 +340,8 @@ class VerifyStage(GuardedStage):
                                               profile.main_workflow, profile.main_job, head)
         except GithubError as error:  # the same rule as the merge's read of the fact: a run that cannot be read is not green
             return park_prerequisites([Fact("main-green", "unknown")], self.controller, f"The live check could not read {profile.base_branch} of {profile.github}'s main-gate run at {head}: {error}")
+        if isinstance(run_url, RunFailed):
+            return park_prerequisites([Fact("main-green", "failed", run_url.url)], self.controller, f"The live check judges {profile.base_branch} of {profile.github} at {head} from its main-gate run of {profile.main_job} in {profile.main_workflow}.")
         if run_url is None:
             return park_prerequisites([Fact("main-green", "missing")], self.controller, f"The live check judges {profile.base_branch} of {profile.github} at {head} from its main-gate run of {profile.main_job} in {profile.main_workflow}; it has none that is finished and green there.")
         return head, run_url

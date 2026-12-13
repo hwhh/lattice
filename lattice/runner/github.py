@@ -386,23 +386,32 @@ class JobPages(RootModel[list[JobPage]]):
     pass
 
 
-def main_green(controller: Controller, github: str, base_branch: str, workflow: str, job: str) -> bool:
-    """Whether the base branch's head, as GitHub has it, has a finished green run of `workflow` and `job` (see `main_run`)."""
+class RunFailed(NamedTuple):
+    """A finished run that is not green, at this address."""
+    url: str
+
+
+def main_green(controller: Controller, github: str, base_branch: str, workflow: str, job: str) -> str | RunFailed | None:
+    """`main_run` for the base branch's head, as GitHub has it."""
     head = _gh(controller, "api", f"repos/{github}/commits/{quote(base_branch, safe='')}", "--jq", ".sha").strip()
-    return main_run(controller, github, base_branch, workflow, job, head) is not None
+    return main_run(controller, github, base_branch, workflow, job, head)
 
 
-def main_run(controller: Controller, github: str, base_branch: str, workflow: str, job: str, head: str) -> str | None:
-    """The address of `head`'s finished green push run of `workflow` on the base branch whose one job named `job` is green, else
-    None: the newest such run only, so a rerun that is still going is not green, and a run of another branch, event or sha is not read."""
+def main_run(controller: Controller, github: str, base_branch: str, workflow: str, job: str, head: str) -> str | RunFailed | None:
+    """The address of `head`'s finished green push run of `workflow` on the base branch whose one job named `job` is green; `RunFailed`
+    when that run finished and is not green (a failed or cancelled run, or a green one without exactly one green `job`); else None
+    (no run yet, or still going). The newest such run only, so a rerun that is still going is not yet, and a run of another branch,
+    event or sha is not read."""
     query = f"head_sha={_sha(head)}&event=push&branch={quote(base_branch, safe='')}&per_page=1"
     reply = _gh(controller, "api", f"repos/{github}/actions/workflows/{PurePosixPath(workflow).name}/runs?{query}")
     runs = _parse(WorkflowRuns, reply, "api workflow runs").workflow_runs
-    if not runs or (runs[0].status, runs[0].conclusion) != ("completed", "success"):
+    if not runs or runs[0].status != "completed":
         return None
+    if runs[0].conclusion != "success":
+        return RunFailed(runs[0].html_url)
     pages = _gh(controller, "api", f"repos/{github}/actions/runs/{runs[0].id}/jobs?per_page=100", "--paginate", "--slurp")
     named = [found for page in _parse(JobPages, pages, "api workflow jobs").root for found in page.jobs if found.name == job]
-    return runs[0].html_url if len(named) == 1 and named[0].conclusion == "success" else None
+    return runs[0].html_url if len(named) == 1 and named[0].conclusion == "success" else RunFailed(runs[0].html_url)
 
 
 def has_file(controller: Controller, github: str, ref: str, path: str) -> bool:

@@ -67,16 +67,18 @@ class ParkKind(NamedTuple):
 
 # The facts a `prerequisites` park names (`lattice.stages.prerequisites` reads and words them), each whether clearing it needs the owner:
 # a fact that waits on CI by itself does not. A fact the read could not decide is stored with `UNKNOWN` after its name: a refused read does
-# not clear by itself, so it is the owner's whatever the fact is. The probe re-reads either kind.
+# not clear by itself, so it is the owner's whatever the fact is. A fact whose run finished and is not green is stored with `FAILED`: the
+# owner re-runs it or lands the fix, so it is told. The probe re-reads every kind, and clears each only on present.
 PREREQUISITES = "parked:prerequisites:"
 UNKNOWN = "?"
+FAILED = "!"
 NEEDS_OWNER = {"ruleset": True, "main-green": False, "workflow-push": True}
 
 
-def prerequisite_facts(reason: str) -> list[tuple[str, bool]] | None:
-    """The (name, could-not-read) pairs a `prerequisites` park's reason lists, or None when it lists none or any that is not a fact."""
+def prerequisite_facts(reason: str) -> list[tuple[str, str]] | None:
+    """The (name, mark) pairs a `prerequisites` park's reason lists (the mark is `UNKNOWN`, `FAILED` or empty), or None when it lists none or any that is not a fact."""
     items = reason.removeprefix(PREREQUISITES).split(",") if reason.startswith(PREREQUISITES) else []
-    facts = [(item.removesuffix(UNKNOWN), item.endswith(UNKNOWN)) for item in items]
+    facts = [(item.removesuffix(UNKNOWN).removesuffix(FAILED), item[-1] if item.endswith((UNKNOWN, FAILED)) else "") for item in items]
     return facts if facts and all(name in NEEDS_OWNER for name, _ in facts) else None
 
 
@@ -112,12 +114,12 @@ def park_kind(code: str | None) -> ParkKind:
 
 def park_priority(code: str | None, stage: str | None, reason: str | None = None) -> str:
     """P0, P1 or P3: a park with no row is P0, a blocked merge is a merge-gate park, and `prerequisites` is P3 only when every fact its
-    `reason` names is missing, not unknown, and clears without the owner."""
+    `reason` names is missing, not unknown or failed, and clears without the owner."""
     if code == "blocked" and stage == "merge":
         return "P0"
     if code == "prerequisites":
         facts = prerequisite_facts(reason or "")
-        return "P3" if facts and not any(unknown or NEEDS_OWNER[name] for name, unknown in facts) else "P0"
+        return "P3" if facts and not any(mark or NEEDS_OWNER[name] for name, mark in facts) else "P0"
     return park_kind(code).priority
 
 

@@ -550,7 +550,7 @@ def workflow_runs(state: dict, query: str) -> dict:
     asked = dict(pair.split("=", 1) for pair in query.split("&"))
     fields = {"head_sha": "head_sha", "event": "event", "branch": "head_branch"}  # a filter the query lacks does not filter, as on GitHub
     kept = [run for run in main_runs(state) if all(run[field] == asked[key] for key, field in fields.items() if key in asked)]
-    shown = [{**{key: run[key] for key in ("id", "status", "conclusion")}, "html_url": f"https://github.com/{served(state)}/actions/runs/{run['id']}"}
+    shown = [{**{key: run[key] for key in ("id", "status", "conclusion")}, "html_url": f"https://github.com/{served(state).upper()}/actions/runs/{run['id']}"}  # GitHub's spelling, not the profile's
              for run in kept[: int(asked.get("per_page", 30))]]
     return {"total_count": len(kept), "workflow_runs": shown}
 
