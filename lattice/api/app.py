@@ -43,9 +43,10 @@ from .issue_path import (
     ANSWERS_SUFFIX, CHANGE_SUFFIX, COMMENTS_SUFFIX, DEPENDENCIES_SUFFIX, DUPLICATE_SUFFIX, ISSUE_PATH, ISSUE_RETRY_PATH,
     is_comment_change_path, is_issue_action_path, is_issue_dependency_path, is_issue_reference, is_native_issue_write_path,
 )
+from .finder import browse, finder_input
 from .issue_runs import create_issue_runs_router
 from .paths import (
-    ISSUE_LIST_PATH, PROJECT_FOLDER_PATH, PROJECT_LIST_PATH, PROJECT_PATH, _raw_path, is_issue_list_path, is_project_list_path,
+    FOLDER_LIST_PATH, ISSUE_LIST_PATH, PROJECT_FOLDER_PATH, PROJECT_LIST_PATH, PROJECT_PATH, _raw_path, is_issue_list_path, is_project_list_path,
     is_project_reference,
 )
 from .folders import Folders, folder_input
@@ -245,6 +246,20 @@ def create_app(
         await run_in_threadpool(owner, request)
         path = folder_input(await read_json(request))
         return await run_in_threadpool(mutate, request, lambda ctx: folders.open(ctx, path))
+
+    @app.post(FOLDER_LIST_PATH)
+    async def folder_list_post(request: Request) -> JSONResponse:
+        if _raw_path(request, required=True) != FOLDER_LIST_PATH.encode():
+            return _route_not_found()
+        require_origin(request)
+        await run_in_threadpool(owner, request)
+        path, after = finder_input(await read_json(request))
+
+        def listing() -> dict:
+            owner(request)  # again: the session can end while the client streams the body
+            return browse(folders.root(), path, after)
+
+        return JSONResponse(await run_in_threadpool(listing), headers=_HEADERS)
 
     @app.patch(PROJECT_PATH + "{ref:path}")
     async def project_patch(request: Request, ref: str) -> Response:

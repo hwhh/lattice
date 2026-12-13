@@ -12,7 +12,8 @@ from threading import Lock
 import unicodedata
 from uuid import uuid4
 
-from ..cli.host import Refused, hidden_paths, load_host, within
+from ..cli.host import HostConfig, Refused, hidden_paths, load_host, within
+from ..runner.confined import Hidden
 from ..state.errors import DomainError, conflict, invalid_request
 from ..state.input_text import TRIM
 from ..state.projects import ProjectInput, create_project, delete_project, insert_project, list_projects
@@ -34,7 +35,7 @@ def folder_input(value: object) -> str:
     return path
 
 
-def _refused(reason: str) -> DomainError:
+def refused(reason: str) -> DomainError:
     return DomainError(422, "invalid_folder", reason)
 
 
@@ -53,33 +54,41 @@ def _on_disk(path: str) -> str:
         os.close(fd)
 
 
-def _located(path: str) -> str:
+def located(path: str) -> str:
     try:
         folder = _on_disk(path)
     except FileNotFoundError:
-        raise _refused(f"There is no folder at {path}") from None
+        raise refused(f"There is no folder at {path}") from None
     except NotADirectoryError:
-        raise _refused(f"{path} is not a folder") from None
+        raise refused(f"{path} is not a folder") from None
     except PermissionError:
-        raise _refused(f"Lattice has no permission to read {path}") from None
+        raise refused(f"Lattice has no permission to read {path}") from None
     except OSError as error:
-        raise _refused(f"{path} cannot be opened: {error.strerror}") from None
+        raise refused(f"{path} cannot be opened: {error.strerror}") from None
     if not FOLDER_PATH.fullmatch(folder):
-        raise _refused("The folder's path holds a control character or is not valid text")
+        raise refused("The folder's path holds a control character or is not valid text")
     return folder
+
+
+def host_of(root: Path) -> HostConfig:
+    try:
+        return load_host(root)
+    except Refused as error:
+        raise refused("; ".join(error.args)) from None
+
+
+def private_to(hiding: Hidden, folder: Path) -> bool:
+    """Whether `folder` is, or is inside, a path no session may read."""
+    return any(within(folder, path) for path in (*hiding.dirs, *hiding.files) if path.exists())
 
 
 def _allow(root: Path, folder: Path) -> None:
     """Refuse the home folder, the Lattice root and the runs folder and whatever holds one of them, and anything in a path no session may read."""
-    try:
-        host = load_host(root)
-    except Refused as error:
-        raise _refused("; ".join(error.args)) from None
-    hidden = hidden_paths(root, host)
+    host = host_of(root)
     if any(within(kept, folder) for kept in (Path.home(), root, Path(host.runsDir))):
-        raise _refused(f"{folder} holds your home folder or Lattice's own files: open a folder inside it")
-    if any(within(folder, path) for path in (*hidden.dirs, *hidden.files) if path.exists()):
-        raise _refused(f"{folder} is private to Lattice or holds credentials, so it cannot be opened")
+        raise refused(f"{folder} holds your home folder or Lattice's own files: open a folder inside it")
+    if private_to(hidden_paths(root, host), folder):
+        raise refused(f"{folder} is private to Lattice or holds credentials, so it cannot be opened")
 
 
 def _holds_clones(folder: Path) -> bool:
@@ -97,8 +106,8 @@ def _contents(folder: Path, stem: str) -> dict:
     if _holds_clones(folder):
         return {"paths": [str(folder)]}
     if repo := next((parent for parent in folder.parents if (parent / ".git").exists()), None):
-        raise _refused(f"{folder} is inside the git repository {repo}: open that folder instead")
-    raise _refused(f"{folder} is not a git repository and holds no GitHub clone")
+        raise refused(f"{folder} is inside the git repository {repo}: open that folder instead")
+    raise refused(f"{folder} is not a git repository and holds no GitHub clone")
 
 
 def _title(folder: Path) -> str:
@@ -211,9 +220,9 @@ class Folders:
     # Held through the commit, the undoing of a failed one and the two maps: SQLite's lock ends at the commit or the rollback.
     _turn: Lock = field(default_factory=Lock)
 
-    def _root(self) -> Path:
+    def root(self) -> Path:
         if self.repos_dir is None or self.host_config is None or self.host_config.resolve() != self.repos_dir.resolve().with_name("host.json"):
-            raise _refused("Opening a folder needs the API started with --repos-dir <root>/repos and --host-config <root>/host.json")
+            raise refused("Opening a folder needs the API started with --repos-dir <root>/repos and --host-config <root>/host.json")
         return self.repos_dir.parent
 
     def create(self, ctx: Context, fields: ProjectInput) -> dict:
@@ -226,8 +235,8 @@ class Folders:
     def open(self, ctx: Context, path: str) -> dict:
         """The project of the folder at `path`: the one that has it already, else a new one. A worker serving every profile sees the
         new file between runs and restarts."""
-        root = self._root()
-        folder = Path(_located(path))
+        root = self.root()
+        folder = Path(located(path))
         _allow(root, folder)
         with self._turn:
             return self._open(ctx, root, folder)
@@ -255,7 +264,7 @@ class Folders:
             if written is not None:
                 written.unlink()
             if isinstance(error, ProfileError):
-                raise _refused(f"{folder} cannot be opened: {error}") from None
+                raise refused(f"{folder} cannot be opened: {error}") from None
             raise
         self.remember([project])
         return {"project": self.shown(row, owner=True)}
