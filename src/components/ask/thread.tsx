@@ -78,6 +78,13 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
   };
   useLayoutEffect(() => settle(ref.current!, place, ready));
   useLayoutEffect(() => { if (sending.current) reveal(); });
+  // The thread's own opt-out only keeps its rows from being the browser's anchor; the page that scrolls it must opt out too, or a line that grows
+  // below the reader's (an opened answer) is followed to the end by the browser itself.
+  useEffect(() => {
+    const page = document.documentElement;
+    page.style.overflowAnchor = "none";
+    return () => { page.style.overflowAnchor = ""; };
+  }, []);
   useEffect(() => {
     const thread = ref.current!;
     const moved = () => {
