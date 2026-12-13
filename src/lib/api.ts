@@ -515,3 +515,12 @@ export const useAddComment = () =>
     undefined,
     true,
   );
+
+/** Makes the change a reply offers. A refused one is shown on its card. */
+export const useMakeChange = () =>
+  useApiMutation(
+    ({ ref, commentId }: { ref: string; commentId: string }) =>
+      request<{ issue: IssueDetail["issue"] }>(`/issues/${encodeURIComponent(ref)}/comments/${encodeURIComponent(commentId)}/change`, { method: "POST" }),
+    undefined,
+    true,
+  );

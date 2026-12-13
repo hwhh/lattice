@@ -1,6 +1,6 @@
 """Issue comments and the replies owed to them, PM notification queue, and SWE-team backlog triage mutations."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 import json
 import sqlite3
@@ -11,9 +11,11 @@ from lattice.domain.graph import RESOLVED_STATUSES
 from lattice.domain.scrub import scrub
 
 from .board import history_by_issue, parked_at
-from .errors import invalid_request
+from .errors import conflict, invalid_request
 from .events import ISSUES_TOPIC, emit, iso_timestamp, sqlite_text
+from .input_text import TRIM
 from .issues import update_issue_in_transaction
+from .planner import redirect, redirectable
 from .rows import get_issue, load_graph
 from .workflow import Context, write
 
@@ -22,6 +24,9 @@ COMMENT_KINDS = ("comment", "triage", "closure", "rebuttal")
 TRIAGE_ACTIONS = ("promote", "comment", "defer", "close")
 RESOLUTIONS = ("completed", "duplicate", "superseded", "stale", "wontfix")
 MAX_COMMENT_CHARS = 16_000
+MAX_CHANGE_CHARS = 1000
+# Ends a reply whose change was dropped: its text may speak of a button. A reply is at most 400 characters, far under MAX_COMMENT_CHARS.
+NO_BUTTON = "I can't offer that change right now, so there is no button for it."
 # The comment `c` is an owner message that has no reply yet.
 _OWED = "c.reply_tries IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = c.id)"
 
@@ -30,7 +35,7 @@ def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
     """Return all comments on `issue_id_or_ref`, oldest first."""
     issue = get_issue(db, issue_id_or_ref)
     rows = db.execute(
-        f"""SELECT id, issue_id, author_role, author, kind, body, notify_pm, pm_reviewed_at, created_at, reply_to, {_OWED}
+        f"""SELECT id, issue_id, author_role, author, kind, body, notify_pm, pm_reviewed_at, created_at, reply_to, {_OWED}, change
             FROM issue_comments c WHERE issue_id = ? ORDER BY created_at ASC, rowid ASC""",
         (issue["id"],),
     ).fetchall()
@@ -38,15 +43,15 @@ def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
         {
             "id": cid, "issueId": iid, "authorRole": role, "author": author, "kind": kind, "body": body,
             "notifyPm": bool(notify), "pmReviewedAt": reviewed, "createdAt": created,
-            "replyTo": reply_to, "replyOwed": bool(owed),
+            "replyTo": reply_to, "replyOwed": bool(owed), "change": json.loads(change) if change else None,
         }
-        for cid, iid, role, author, kind, body, notify, reviewed, created, reply_to, owed in rows
+        for cid, iid, role, author, kind, body, notify, reviewed, created, reply_to, owed, change in rows
     ]
 
 
 def insert_comment(
     tx: Context, ref: str, *, author_role: str, author: str, body: str, kind: str = "comment", notify_pm: bool = True,
-    reply_to: str | None = None,
+    reply_to: str | None = None, change: dict | None = None,
 ) -> dict:
     """Store and emit one comment, its body scrubbed. The owner's plain comment is a message: it is owed one reply."""
     if author_role not in AUTHOR_ROLES:
@@ -64,14 +69,15 @@ def insert_comment(
     now = iso_timestamp(tx.now())
     owed = (author_role, kind) == ("owner", "comment")
     tx.db.execute(
-        """INSERT INTO issue_comments (id, issue_id, author_role, author, kind, body, notify_pm, created_at, reply_tries, reply_to)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (comment_id, issue["id"], author_role, clean_author, kind, clean_body, 1 if notify_pm else 0, now, 0 if owed else None, reply_to),
+        """INSERT INTO issue_comments (id, issue_id, author_role, author, kind, body, notify_pm, created_at, reply_tries, reply_to, change)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (comment_id, issue["id"], author_role, clean_author, kind, clean_body, 1 if notify_pm else 0, now, 0 if owed else None, reply_to,
+         json.dumps(change) if change else None),
     )
     record = {
         "id": comment_id, "issueId": issue["id"], "identifier": issue["identifier"], "authorRole": author_role,
         "author": clean_author, "kind": kind, "body": clean_body, "notifyPm": notify_pm, "pmReviewedAt": None,
-        "createdAt": now, "replyTo": reply_to, "replyOwed": owed,
+        "createdAt": now, "replyTo": reply_to, "replyOwed": owed, "change": change,
     }
     emit(tx, ISSUES_TOPIC, issue["id"], "issue.commented", {"comment": record})
     return record
@@ -104,13 +110,64 @@ def count_reply_try(ctx: Context, message_id: str, by: Literal[1, -1]) -> None:
         f"UPDATE issue_comments AS c SET reply_tries = MAX(0, reply_tries + ?) WHERE id = ? AND {_OWED}", (by, message_id)))
 
 
-def reply_to_message(ctx: Context, message_id: str, body: str, *, author_role: str) -> dict | None:
-    """Write the message's one reply; None when it is already answered or gone."""
+def _ask_and_parts(db: sqlite3.Connection, issue_id: str) -> dict[str, str]:
+    """The ids of the ask itself and of everything under it, by identifier."""
+    graph, _ = load_graph(db)
+    return {graph.label(id_): id_ for id_ in (issue_id, *graph.descendants(issue_id))}
+
+
+def changeable(tx: Context, ref: str) -> dict[str, list[str]]:
+    """What a change on this ask may name, the ask itself while it is not split, else its unmerged parts: each by identifier, with
+    every ask that contains it, the outermost first."""
+    graph, _ = load_graph(tx.db)
+    found = _ask_and_parts(tx.db, get_issue(tx.db, ref)["id"])
+    return {name: [graph.label(ask) for ask in reversed(graph.ancestors(id_))]
+            for name, id_ in found.items() if redirectable(tx, get_issue(tx.db, id_))}
+
+
+def _offered(tx: Context, issue_id: str, change: Mapping[str, str]) -> dict | None:
+    """The change as it is stored, its direction scrubbed; None, which drops it, unless it names work that can be changed and
+    says in 1 to 1000 characters how."""
+    direction = scrub(sqlite_text(change["direction"])).strip(TRIM)
+    part = _ask_and_parts(tx.db, issue_id).get(change["part"])
+    if not 1 <= len(direction) <= MAX_CHANGE_CHARS or "\0" in direction or part is None or not redirectable(tx, get_issue(tx.db, part)):
+        return None
+    return {"part": change["part"], "direction": direction, "appliedAt": None}
+
+
+def make_change(ctx: Context, ref: str, comment_id: str) -> dict:
+    """The owner's click on a reply's change: redirect the part it names with its direction and mark it applied, or refuse and
+    write nothing."""
+    def mutate(tx: Context) -> dict:
+        issue = get_issue(tx.db, ref)
+        row = tx.db.execute("SELECT change FROM issue_comments WHERE id = ? AND issue_id = ?", (comment_id, issue["id"])).fetchone()
+        if row is None or row[0] is None:
+            raise conflict("no_change", "That message offers no change")
+        change = json.loads(row[0])
+        if change["appliedAt"] is not None:
+            raise conflict("already_changed", "This change was already made")
+        part = _ask_and_parts(tx.db, issue["id"]).get(change["part"])
+        if part is None:
+            raise conflict("not_a_part", f'{change["part"]} is no longer part of {issue["identifier"]}')
+        redirected = redirect(tx, part, None, change["direction"])
+        tx.db.execute("UPDATE issue_comments SET change = ? WHERE id = ?",
+                      (json.dumps({**change, "appliedAt": iso_timestamp(tx.now())}), comment_id))
+        return redirected
+
+    return write(ctx, mutate)
+
+
+def reply_to_message(
+    ctx: Context, message_id: str, body: str, *, author_role: str, change: Mapping[str, str] | None = None,
+) -> dict | None:
+    """Write the message's one reply, with the change it offers, or words that there is none when it cannot be made; None when it is already answered or gone."""
     def mutate(tx: Context) -> dict | None:
         row = tx.db.execute(f"SELECT issue_id FROM issue_comments c WHERE id = ? AND {_OWED}", (message_id,)).fetchone()
         if row is None:
             return None
-        return insert_comment(tx, row[0], author_role=author_role, author="lattice", body=body, notify_pm=False, reply_to=message_id)
+        offered = _offered(tx, row[0], change) if change else None
+        text = f"{body} {NO_BUTTON}" if change and offered is None else body
+        return insert_comment(tx, row[0], author_role=author_role, author="lattice", body=text, notify_pm=False, reply_to=message_id, change=offered)
 
     return write(ctx, mutate)
 
