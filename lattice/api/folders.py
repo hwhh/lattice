@@ -166,12 +166,16 @@ def _profile_of(repos_dir: Path, key: str) -> Path | None:
 def _beside(files: list[Project], opened: Project) -> Project:
     """The project to open as it will stand beside the others, read in the order the next start reads them. Refused when it has no member of its
     own, or when it would take one another project has."""
+    before = catalogue(files)
     stand = {project.path: project for project in catalogue(sorted([*files, opened], key=lambda project: project.path))}
-    if (fault := stand[opened.path].fault) is not None:
+    fault = stand[opened.path].fault
+    theirs = {member.origin.casefold() for member in opened.members.values()}
+    for project in before:
+        lost = project.members.keys() - stand[project.path].members.keys()
+        if shared := sorted(member.origin for key, member in project.members.items() if key in lost or (fault is not None and member.origin.casefold() in theirs)):
+            raise ProfileError(f"{', '.join(shared)} is already in {project.title or project.name}, which is open")
+    if fault is not None:
         raise ProfileError(fault)
-    for project in catalogue(files):
-        if lost := project.members.keys() - stand[project.path].members.keys():
-            raise ProfileError(f"{', '.join(sorted(project.members[key].origin for key in lost))} is already in {project.title or project.name}, which is open")
     return stand[opened.path]
 
 

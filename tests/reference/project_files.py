@@ -745,7 +745,7 @@ def prove_open_refusals(world):
     # A path through a missing folder or a file names no folder, though the folder around it is a good one.
     refused += [(f"{place}/to-ssh/../good", "no folder")]  # `..` after a link is the parent of where the link leads
     refused += [(place / "missing", "no folder"), (good / "missing/..", "no folder"), (good / "notes.txt", "not a folder"), (good / ".git/config/../..", "not a folder"),
-                (place / "owned", "is already members."), (locked, "permission"), (good / "src/deep", f"repository {good}:")]
+                (place / "owned", "is already in lattice, which is open"), (locked, "permission"), (good / "src/deep", f"repository {good}:")]
     shouted = Path(str(root.path).upper())
     if shouted.exists():  # a volume that ignores case spells the root another way
         refused += [(shouted, ""), (shouted / "REPOS", "")]
