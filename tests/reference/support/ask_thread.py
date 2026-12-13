@@ -73,8 +73,8 @@ class World:
     def say(self, ask, text):
         return self.seed.call("POST", f"/api/issues/{ask['id']}/comments", 201, {"body": text, "notifyPm": True})["comment"]
 
-    def reply(self, message, text):
-        require(self.queue.reply(message["id"], text, author_role="pm") is not None, "the reply was refused")
+    def reply(self, message, text, change=None):
+        require(self.queue.reply(message["id"], text, author_role="pm", change=change) is not None, "the reply was refused")
 
     def sent(self, ask):
         return [comment["body"] for comment in self.seed.call("GET", f"/api/issues/{ask['id']}")["comments"] if comment["authorRole"] == "owner"]
@@ -412,7 +412,9 @@ def unread(tab, world, proxy):
     world.seed.park(ask, "build", "needs-input", "One question", [{"q": "Blue or red?", "options": ["Blue", "Red"], "recommendation": "Blue", "blocking": True}])
     proxy.options.failing = ("GET", re.compile(r"/api/issues/[^/]+$"))
     opened(tab, ask, "Blue or red?")
-    tab.evaluate(f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Something else').click()")
+    other = f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Something else')"
+    until(tab, f"!!{other}", True, "the question's buttons never came")  # they wait for the read that says who is looking
+    tab.evaluate(f"{other}.click()")
     own = "document.querySelector('textarea[aria-label=\"Your own answer\"]')"
     tab.evaluate(f"{own}.focus()")
     tab.call("Input.insertText", text="Green, please")
@@ -870,6 +872,92 @@ def counted(tab, world, shoot, fold):
 
 
 
+CHANGES = f"[...{THREAD}.querySelectorAll('section[aria-label=\"Suggested change\"]')].map((card) => card.innerText.split('\\n').filter(Boolean))"
+MAKE = f"[...{THREAD}.querySelectorAll('button')].findLast((button) => button.innerText === 'Make the change')"
+
+
+def offer(world, ask, message, text, part, direction):
+    world.reply(world.say(ask, message), text, {"part": part["identifier"], "direction": direction})
+
+
+def refused_changes(tab, world, folder):
+    """A click on a change whose work is merging, or is a part that merged, says why in the thread and leaves the card; a done ask's has no button."""
+    seed = world.seed
+
+    def refused(why, card):
+        tab.evaluate(f"{MAKE}.click()")
+        until(tab, f"{THREAD}.querySelector('[role=alert]')?.innerText ?? null", why, "a refused click did not say why in the thread")
+        require(tab.evaluate(CHANGES) == [[*card, "Make the change", why]], f"after a refused click the card reads {tab.evaluate(CHANGES)}")
+
+    size(tab, 1440)
+    merging = seed.ask(folder, "Round the totals", "build")
+    offer(world, merging, "Round to ten cents.", "Click to change it.", merging, "Round every total to ten cents.")
+    opened(tab, merging, "Round every total to ten cents.")
+    seed.advance(merging, "build", "verify", {"pr": 71})
+    seed.advance(merging, "verify", "merge", {"pr": 71, "output": PROOF})
+    queue, claim = seed.claim(merging, "merge")
+    refused("This work is being merged, so it can’t be changed right now.", ["Round every total to ten cents."])
+    asyncio.run(queue.complete(merging["id"], claim.token, "advanced", "advanced", {"pr": 71, "merge": "m71"}, next_stage="verify"))
+    seed.finish(merging, "verify", {"pr": 71, "merge": "m71", "live": "default-branch@m71", "output": PROOF})
+    opened(tab, merging, "of work")
+    tab.evaluate(f"{THREAD}.querySelector('button[aria-expanded=false]').click()")
+    until(tab, CHANGES, [["Round every total to ten cents."]], "a done ask's card still has a button, or is gone")
+
+    split = seed.ask(folder, "Report tax per region", "plan")
+    part, rest = seed.publish(split, {"a": ("Compute the totals", "build"), "b": ("Send the email", "build")}, [("b", "a")]).values()
+    offer(world, split, "Compute them weekly.", "Click to change that part.", part, "Compute the totals once a week.")
+    opened(tab, split, "Compute the totals once a week.")
+    seed.ship(part, 72)
+    refused("This work is already finished or was split up, so it can’t be changed. File a new ask instead.",
+            ["Compute the totals", "Compute the totals once a week."])
+    seed.ship(rest, 73)  # so the folder's next build is the next ask's
+
+
+def changed(tab, world, proxy, shoot):
+    """A change a reply offers: one card under it with one button, which makes it; a plain reply has no card, and a member's card has no button."""
+    seed = world.seed
+    folder = seed.project("LANTERN", "Lantern")
+    refused_changes(tab, world, folder)
+    ask = seed.ask(folder, "Export invoices", "plan", description="Let customers export their invoices from the billing page, as JSON.")
+    seed.advance(ask, "plan", "build", {"scope": {"goal": "Invoices export as JSON", "done_when": ["Export downloads every invoice as JSON"], "out_of_scope": []}})
+    seed.claim(ask, "build")
+    world.reply(world.say(ask, "How is it going?"), "The export is being built now.")
+    opened(tab, ask, "The export is being built now.")
+    require(tab.evaluate(CHANGES) == [], f"a plain reply has a card: {tab.evaluate(CHANGES)}")
+    direction = "Export the invoices as CSV instead of JSON, with a header row. An account with no invoices downloads the header row only."
+    offer(world, ask, "Can it be CSV instead? Our customers open these in Excel.",
+          "The team is building a JSON export. Click the button below to plan it again as CSV. Nothing changes until you do.", ask, direction)
+    until(tab, CHANGES, [[direction, "Make the change"]], "the reply's change did not arrive as one card with one button")
+    require(world.seed.call("GET", f"/api/issues/{ask['id']}")["issue"]["stage"] == "build", "the change was made before the click")
+    proxy.session, owner = proxy.member, proxy.session
+    opened(tab, ask, direction)
+    until(tab, CHANGES, [[direction]], "a member's card has a button")
+    proxy.session = owner
+    for moment in ("before", "after"):
+        for width, height in ((1440, 900), (390, 844)):
+            size(tab, width, height)
+            opened(tab, ask, direction)
+            until(tab, CHANGES, [[direction, "Make the change" if moment == "before" else "Changed"]], f"the card {moment} the click, at {width} px")
+            settled(tab)
+            require(tab.evaluate("document.documentElement.scrollWidth") <= width, f"the page overflows sideways at {width} px")
+            shoot(tab, f"change-{moment}-{width}")
+        if moment == "before":
+            tab.evaluate("(() => { const send = window.fetch; window.__made = 0; window.fetch = (path, options) => { "
+                         "window.__made += options?.method === 'POST' && path.endsWith('/change'); return send(path, options); }; })()")
+            tab.evaluate(f"(() => {{ const button = {MAKE}; button.click(); button.click(); }})()")
+            until(tab, CHANGES, [[direction, "Changed"]], "the click did not mark the card changed in the open page")
+            require(tab.evaluate("[window.__made, document.activeElement === document.body]") == [1, True],
+                    f"a double click sent the change {tab.evaluate('window.__made')} times, or took a focus its button did not have")
+    issue = seed.call("GET", f"/api/issues/{ask['id']}")["issue"]
+    require((issue["stage"], issue["status"]) == ("plan", "todo"), f"the click left the ask at {issue['stage']}, {issue['status']}")
+    offer(world, ask, "Add a date column.", "Click to add it.", ask, "Add a date column.")
+    until(tab, f"({CHANGES}).length", 2, "the second change did not arrive")
+    tab.evaluate(f"{MAKE}.focus()")
+    press(tab, "Enter")
+    until(tab, CHANGES, [[direction, "Changed"], ["Add a date column.", "Changed"]], "Enter on the button did not make the change")
+    require(tab.evaluate("document.activeElement.innerText.startsWith('Add a date column.')"), "the keyboard's place was lost with the button")
+
+
 def proof(scratch, binary, shoot=lambda tab, name: None):
     with api(scratch, ROOT / "out") as (port, session, member, db):
         world = World(Seeder(port, session, db))
@@ -900,6 +988,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 dropped(tab, world, shoot)
                 many(tab, world, shoot)
                 folding(tab, world, proxy, shoot)
+                changed(tab, world, proxy, shoot)
         finally:
             proxy.shutdown()
             proxy.server_close()
@@ -915,4 +1004,6 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
           "one click away; an ask that finished under a reader kept every row in place; a done question had no fold")
     print("PASS k7 the draft survived a reload and a 503, a double Enter sent once, a new row moved only the reader who was at the end, rows that went or changed above a "
           "reader did not move them, and the owner's own message and answer came into view")
+    print("PASS a reply's change was one card with one button, named its part on a split ask, and read Changed after one click, which planned the ask again; a plain "
+          "reply had no card, a click on work that was merging or merged said why in the thread, and a member's card and a done ask's had no button")
     print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came; a member saw no message box or action buttons and its POST was a 403")

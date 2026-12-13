@@ -29,7 +29,7 @@ def finder_input(value: object) -> tuple[str | None, str | None]:
 
 
 def browse(root: Path, path: str | None, after: str | None) -> dict:
-    """The folder at `path` (home when null), its parent, and up to PAGE of its sub-folders' names sorted after `after`. Only a real path
+    """The folder at `path` (home when null), and up to PAGE of its sub-folders' names sorted after `after`. Only a real path
     inside home is browsed: a link, `..` or another spelling would name a folder the dialog did not list. Private folders are not listed."""
     home = Path(located(str(Path.home())))
     folder = home if path is None else Path(located(path))
@@ -55,4 +55,4 @@ def browse(root: Path, path: str | None, after: str | None) -> dict:
     except OSError as error:
         raise refused(f"{folder} cannot be read: {error.strerror}") from None
     rest = [name for name in names if after is None or order(name) > order(after)]
-    return {"path": str(folder), "parent": None if folder == home else str(folder.parent), "folders": rest[:PAGE], "after": rest[PAGE - 1] if len(rest) > PAGE else None}
+    return {"path": str(folder), "folders": rest[:PAGE], "after": rest[PAGE - 1] if len(rest) > PAGE else None}

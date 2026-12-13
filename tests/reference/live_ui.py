@@ -391,6 +391,7 @@ def browsed_on(tab, home):
     until(tab, f"!!document.querySelector('{DIALOG}')", False, "Open did not close the dialog for the name ending in a space")
     listed = tab.call("Runtime.evaluate", expression="fetch('/api/projects').then((r) => r.json())", awaitPromise=True, returnByValue=True)["result"]["value"]
     require(f"{home}/work/spaced " in [p.get("folder") for p in listed["projects"]], f"the folder with the trailing space was not opened: {listed}")
+    hurried(tab, home)
 
 
 def landscape(tab, shoot):
@@ -398,6 +399,29 @@ def landscape(tab, shoot):
     until(tab, SUBMIT_REACHED, True, "in a landscape phone window the Open button cannot be reached")
     shoot(tab, "landscape")
     viewport(tab, 375, 812)
+
+
+def hurried(tab, home):
+    # With slow replies, Up pressed faster than the listings come stops at home; and while Open waits for its answer, no row or Up moves on.
+    tab.evaluate("window.quick = window.fetch, window.fetch = async (...asked) => { if (String(asked[0]).includes('/folders')) await new Promise((r) => setTimeout(r, 400)); return window.quick(...asked); }")
+    opened_dialog(tab)
+    for shown in ("work", "zebra", "inner"):
+        until(tab, clicked(f"{DIALOG} ul button", shown), True, f"{shown} was not listed")
+    until(tab, f"document.querySelector('{DIALOG}').innerText.includes('No folders here')", True, "inner was not listed")
+    for _ in range(5):
+        tab.evaluate(f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').click()")
+        sleep(0.05)
+    until(tab, ROW_NAMES, [LONG_NAME, "work"], "Up pressed quickly did not stop at home")
+    require(tab.evaluate(f"[{SHOWN}, {UP_OFF}, {OPENABLE}]") == [str(home), True, False], "Up pressed quickly left Up or Open on at home")
+    for shown in ("work", "m1"):
+        until(tab, clicked(f"{DIALOG} ul button", shown), True, f"{shown} was not listed")
+    until(tab, FOCUSED, f"Folders in {home}/work/m1", "m1 was not listed")
+    tab.evaluate(f"document.querySelector('{DIALOG} button[type=submit]').click()")
+    until(tab, UP_OFF, True, "Up stayed on while Open waited")
+    tab.evaluate(f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').click()")
+    until(tab, f"!!document.querySelector('{DIALOG}')", False, "moving on while Open waited kept the dialog open")
+    until(tab, "document.querySelector('button[aria-label^=\"Folder: \"]').getAttribute('aria-label')", "Folder: m1", "the picker did not choose the folder opened slowly")
+    tab.evaluate("window.fetch = window.quick")
 
 
 def folder_walk(scratch, binary, shoot=lambda tab, name: None):
@@ -411,7 +435,7 @@ def folder_walk(scratch, binary, shoot=lambda tab, name: None):
     for name in ("gone", f"{LONG_NAME}/inner", *(f"work/{name}" for name in WORK)):
         (world.home / name).mkdir(parents=True)
     (world.home / "work/zebra/inner").mkdir()
-    for name in ("notes-app", "spaced ", "zebra"):  # opening runs no git
+    for name in ("notes-app", "spaced ", "zebra", "m1"):  # opening runs no git
         (world.home / "work" / name / ".git").mkdir()
     (world.home / "notes.txt").touch()
     with served(world, root, host=True) as proxy, browser.launched(binary) as chrome:

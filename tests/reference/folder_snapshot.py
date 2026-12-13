@@ -60,11 +60,12 @@ def captures(root):
 def answered(root, name, line, **more):
     """Ask about the folder; its answer cites `line` of note.txt in the checkout the session got. What the session's clone holds."""
     world = root.world
-    held = world.scratch / "held"
+    held, told = world.scratch / "held", world.scratch / "told"
     question, issue = ask(root, name)
-    script(world, (question, f"note.txt:{line}@@HEAD", {"observe": f"({OBJECTS}; git ls-files) > '{held}'", **more}))
+    script(world, (question, f"note.txt:{line}@@HEAD", {"observe": f"({OBJECTS}; git ls-files) > '{held}'; grep -rl '{root.path}' .git > '{told}' || true", **more}))
     result = root.run("worker", "--repo", name, "--until-idle")
     require(result.stdout == f"done {issue} answer\nidle\n", f"{result.stdout!r} {result.stderr!r} {root.claims()}")
+    require(not told.read_text(), f"the session's copy says where Lattice keeps its own: {told.read_text()}")
     return held.read_bytes()
 
 
@@ -77,7 +78,7 @@ def with_secrets(world, root, folder):
     put(folder, "gone.txt", "EARLIER\n")
     put(folder, "later.txt", "EARLIER\n")
     put(folder, ".gitignore", "!.env\n!*.pem\nignored.txt\n")
-    for name in ("two\nlines.env", ".env", "sub/.ENV", "sub/server.PEM", "sub/server.key.bak", ".credentials.json", ".config/x/token", "secret.txt", ".netrc.old", ".ssh/config", "node_modules/x.js", "ignored.txt", "login/hosts.yml"):
+    for name in ("two\nlines.env", ".env", "sub/.ENV", "sub/server.PEM", "sub/server.key.bak", ".credentials.json", ".config/x/token", "secret.txt", "token.json", ".netrc.old", ".ssh/config", "node_modules/x.js", "ignored.txt", "login/hosts.yml"):
         put(folder, name, "SECRET\n")
     put(world.home, ".netrc", "SECRET\n")
     git(world.home, folder, "init", "-q", "--bare", "kept.git")
@@ -89,6 +90,15 @@ def with_secrets(world, root, folder):
     os.mkfifo(folder / "pipe")
     host = root.path / "host.json"  # a credential folder with an ordinary name, inside the folder that is opened
     host.write_text(json.dumps({**json.loads(host.read_text()), "controllerGithubConfigDir": str(folder / "login")}))
+
+
+def twins_aged(root):
+    """Every capture is two days old, and so is one of the same name, of another folder that held the same files."""
+    for capture in captures(root):
+        twin = root.path / "clones/captured/twin" / capture.name
+        shutil.copytree(capture, twin)
+        for old in (capture, twin):
+            os.utime(old, (time() - 2 * DAY,) * 2)
 
 
 def prove_plain_folder(scratch):
@@ -141,6 +151,9 @@ def prove_plain_folder(scratch):
     held = answered(root, "app", 3)
     require(git(world.home, folder, "rev-parse", "HEAD").encode() in held, f"after a commit the session did not read it: {held!r}")
     require(b"EARLIER" not in held and b"sub/page.md" not in held and len(captures(root)) == 2, f"the first git session held {held!r}")
+    twins_aged(root)
+    answered(root, "app", 3)
+    require(not captures(root), "the copies of a folder that has a commit by now were kept for good")
     require(profiles(root) == files, "the folder was opened again")
     root.require_clean("a plain folder")
     print("PASS a folder with no git is opened and answered from its files, after an edit from the edited ones, after git init still, and after a commit from that "
