@@ -185,10 +185,12 @@ def _git(
     except ProcessError as error:
         raise RunDirError(f"git {verb} could not run: {error}") from error
     if result.timed_out or result.status != 0:
-        full = os.strerror(errno.ENOSPC)  # git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
-        if full in result.stderr:
+        full = os.strerror(errno.ENOSPC)  # or in git's own words; git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
+        told = result.stderr.strip().splitlines()
+        if any(line.rstrip(" .").endswith((full, "Out of diskspace")) for line in told):  # the reason ends a line; a folder's own name is quoted in one
             raise ControllerGitError(f"git {verb} failed: {full}")
-        why = f"it was not done in {_GIT_DEADLINE_MS // 1000} seconds" if result.timed_out else cut(result.stderr.strip(), 300)
+        reason = "\n".join(line for line in told if not line.removeprefix("remote: ").startswith("warning: "))  # a partial clone's failure starts with one
+        why = f"it was not done in {_GIT_DEADLINE_MS // 1000} seconds" if result.timed_out else cut(reason, 300)
         raise RunDirError(f"git {verb} failed: {why}")
     return result.stdout.strip() if strip else result.stdout
 
@@ -281,28 +283,14 @@ def _require_commit(controller: Controller, cwd: Path, folder: str) -> None:
 
 def _fetch(controller: Controller, url: str, clone: Path) -> None:
     if not clone.exists():
-        copy = ("clone", "--quiet", "--bare", url, clone.name)  # quiet, so the first line of a failure is its reason
-        try:
-            _git(controller, clone.parent, *copy)
-        except ControllerGitError:
-            raise
-        except RunDirError as error:
-            if not is_folder(url):
-                raise
-            # Git links a folder's loose objects one by one, and fails on one the folder's own maintenance packs away meanwhile, as it does
-            # after a large commit. Read as a remote is, they are found wherever they are. Not so at first: a folder cloned without its old
-            # files can only be linked.
-            try:
-                _git(controller, clone.parent, *copy, "--no-local")
-            except ControllerGitError:
-                raise
-            except RunDirError:  # the first failure says what is wrong with the folder; this one may only say what is left of the first
-                raise error from None
+        # Quiet, so the first line of a failure is its reason. A folder is read as a remote is: linking its objects takes what was never committed
+        # too, and fails on one the folder's own maintenance packs away meanwhile, as it does after a large commit.
+        _git(controller, clone.parent, "clone", "--quiet", "--bare", "--no-local", url, clone.name)
         return
     remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
     if remote != url:
         raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
-    _git(controller, clone, "fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone)
+    _git(controller, clone, "fetch", "--update-shallow", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone)  # else git keeps the old commit of a shallow folder, and says nothing
 
 
 def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_out: bool = False) -> Path:
@@ -316,7 +304,7 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
             _require_commit(controller, clone.parent, origin)
         _fetch(controller, url, clone)
         if checked_out:
-            _git(controller, clone, "fetch", "origin", f"+HEAD:{_CHECKED_OUT}", git_dir=clone)
+            _git(controller, clone, "fetch", "--update-shallow", "origin", f"+HEAD:{_CHECKED_OUT}", git_dir=clone)
     return clone
 
 
@@ -325,11 +313,13 @@ def require_git(root: Path, controller: Controller) -> None:
     _git(controller, root, "version")
 
 
-def base_head(clone: Path, controller: Controller, branch: str) -> str:
+def base_head(clone: Path, controller: Controller, branch: str, *, cwd: Path | None = None) -> str:
+    """The head of `branch` in a repository. `cwd` is where git starts: not in a folder of the owner's, so that one it may not enter is the
+    folder's failure, not git's."""
     ref = f"refs/heads/{branch}"
-    if not _git(controller, clone, "for-each-ref", f"--format=%(if:equals={ref})%(refname)%(then)x%(end)", ref, git_dir=clone):
+    if not _git(controller, cwd or clone, "for-each-ref", f"--format=%(if:equals={ref})%(refname)%(then)x%(end)", ref, git_dir=clone):
         raise RunDirError(f"base branch {branch} not found")
-    head = _git(controller, clone, "rev-parse", "--verify", f"{ref}^{{commit}}", git_dir=clone)
+    head = _git(controller, cwd or clone, "rev-parse", "--verify", f"{ref}^{{commit}}", git_dir=clone)
     if not _COMMIT.fullmatch(head):
         raise RunDirError("base branch head is not a commit")
     return head
@@ -487,24 +477,28 @@ def _run_dir(root: Path, controller: Controller, request_id: str) -> Run:
     return run
 
 
-def _clone_to(root: Path, controller: Controller, origin: str, where: Path) -> None:
-    """The session's own clone of the controller clone, origin set to GitHub, nothing checked out."""
+def _clone_to(root: Path, controller: Controller, origin: str, where: Path, commit: str) -> None:
+    """The session's own clone of the controller clone, holding `commit`, origin set to GitHub, nothing checked out. One of a folder takes
+    only what is committed: the controller's, made by an earlier build, may also hold what its owner staged and never committed."""
     url, source = _location(root, origin)
-    with _clones_locked(source.parent):
-        _git(controller, where.parent, "clone", "--no-hardlinks", "--no-checkout", str(source), where.name)
+    copied = "--no-local" if is_folder(origin) else "--no-hardlinks"
+    with _clones_locked(source.parent), folder_failures(origin, where.parent):
+        _git(controller, where.parent, "clone", "--quiet", copied, "--no-checkout", str(source), where.name)
+        if is_folder(origin):  # which no branch need hold
+            _git(controller, where, "fetch", "--quiet", "--no-tags", "origin", commit, git_dir=where / ".git")
     _git(controller, where, "remote", "set-url", "origin", url, git_dir=where / ".git")
 
 
-def _clone(root: Path, controller: Controller, origin: str, request_id: str) -> Run:
-    """A fresh run: its own clone of the controller clone, origin set to GitHub, nothing checked out."""
+def _clone(root: Path, controller: Controller, origin: str, request_id: str, commit: str) -> Run:
+    """A fresh run: its own clone of the controller clone, holding `commit`, origin set to GitHub, nothing checked out."""
     _location(root, origin)  # a refused repository makes no path
     run = _run_dir(root, controller, request_id)
-    _clone_to(root, controller, origin, run.repo)
+    _clone_to(root, controller, origin, run.repo, commit)
     return run
 
 
 def _checkout(controller: Controller, origin: str, where: Path, *what: str) -> None:
-    """Check `what` out in a run's clone. A damaged object of a folder passes every fetch and shows only here."""
+    """Check `what` out in a run's clone. A damaged object that an earlier build's clone of a folder took shows only here."""
     with folder_failures(origin, where):
         _git(controller, where, "checkout", *what, git_dir=where / ".git")
 
@@ -513,7 +507,7 @@ def prepare(root: Path, controller: Controller, origin: str, request_id: str, co
     """A fresh run detached at the commit."""
     if not _COMMIT.fullmatch(commit):
         raise RunDirError("commit is not valid")
-    run = _clone(root, controller, origin, request_id)
+    run = _clone(root, controller, origin, request_id, commit)
     _checkout(controller, origin, run.repo, "--detach", commit)
     return run
 
@@ -538,7 +532,7 @@ def prepare_members(
         make_dir(run.path, run.repo)
     for key, origin, commit in checkouts:
         where = run.repo if key is None else run.repo / key
-        _clone_to(root, controller, origin, where)
+        _clone_to(root, controller, origin, where, commit)
         _checkout(controller, origin, where, "--detach", commit)
     return run
 
@@ -554,7 +548,7 @@ def prepare_branch(
     clone = clone_path(root, origin)
     ref = f"refs/lattice/{branch}" if is_folder(origin) else f"refs/heads/{branch}"
     pushed = _tip(controller, clone, ref) if resume_pushed else ""
-    run = _clone(root, controller, origin, request_id)
+    run = _clone(root, controller, origin, request_id, pushed or base)
     _checkout(controller, origin, run.repo, "-B", branch, pushed or base)
     return run
 
