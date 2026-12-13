@@ -245,11 +245,11 @@ def misplaced(world, broken):
     commit(world, vault, "vault")
     git(world.home, vault, "worktree", "add", "-q", "-b", "side", str(world.scratch / "vaulted/app"))
     bad["vaulted"] = world.scratch / "vaulted/app", "it is private to Lattice or holds credentials"
-    workdir = repository(world, "workdir")  # as git-new-workdir makes one
-    for name in ("objects", "refs"):
-        shutil.rmtree(workdir / ".git" / name)
-        (workdir / ".git" / name).symlink_to(vault / ".git" / name)
-    bad["workdir"] = workdir, bad["vaulted"][1]
+    for name in ("objects", "refs"):  # git-new-workdir links both: either alone is enough
+        linked = repository(world, f"by{name}")
+        shutil.rmtree(linked / ".git" / name)
+        (linked / ".git" / name).symlink_to(vault / ".git" / name)
+        bad[f"by{name}"] = linked, bad["vaulted"][1]
     return bad
 
 
