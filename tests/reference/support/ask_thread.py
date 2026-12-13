@@ -241,6 +241,8 @@ def held(tab, world):
     settled(tab)
     after = tab.evaluate(f"{line}.getBoundingClientRect().top")
     require(abs(after - before) <= 2, f"opening and closing a line's pane at 375 px took the reader from {before} to {after}")
+    tab.evaluate("document.querySelector('button[aria-label=\"Show the work\"]').click()")  # the panel starts closed
+    until(tab, "!!document.querySelector('[role=tablist]')", True, "the icon button did not open the work panel at 375 px")
     tab.evaluate("scrollTo(0, document.body.scrollHeight)")  # on to the panel under the thread
     settled(tab)
     panel = "Math.round(document.querySelector('[role=tablist]').getBoundingClientRect().top)"
