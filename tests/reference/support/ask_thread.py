@@ -625,7 +625,7 @@ def ticking(tab, world, ask, parts, queue, claim, shoot):
 
 
 def stages(tab, world, shoot):
-    """k1 on a change that was not split, in its live check, and k2's group: a live check with no part running."""
+    """k1 on a change that was not split: in its live check, planned again, and after a merge that only updated its branch."""
     seed = world.seed
     atlas = seed.project("BACKSTAGE", "Backstage")
     ask = seed.ask(atlas, "Name the export file", "build")
@@ -657,6 +657,13 @@ def stages(tab, world, shoot):
     opened(tab, updated, "Check")
     until(tab, LISTED, ["Build · Done", "Check · checking", "Merge · To do", "Live check · To do"], "a merge that only updated the branch ticked Merge, or hid the check that runs")
     shoot(tab, "updated-1440")
+    grouped(tab, world)
+
+
+def grouped(tab, world):
+    """k1's order of parks, one of which clears by itself, and a part with a part of its own: under way only while that one runs, then
+    k2's live check with no part running."""
+    seed = world.seed
     waits = seed.ask(seed.project("SEXTANT", "Sextant"), "Chart the coast", "plan")
     parts = seed.publish(waits, {"a": ("Draw the coast", "build"), "b": ("Name the bays", "build")})
     for key, code, questions in (("a", "needs-input", [{"q": QUESTION, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True}]), ("b", "full-ci-not-green", None)):
