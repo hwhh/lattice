@@ -174,7 +174,7 @@ def growing(root, path, stop):
 
 def uncopied(world):
     """Each folder that is not read, by name, with what its park says."""
-    names = ("files", "bytes", "entries", "grows", "shut", "damaged", "branches", "pointed", "shared", "bare", "endless", "nul", "sha256")
+    names = ("files", "bytes", "entries", "grows", "shut", "damaged", "branches", "pointed", "shared", "bare", "endless", "nul", "long", "device", "lost", "sha256")
     found = {name: plain(world, name) for name in names}
     many(found["files"], 20_001, touch)
     many(found["entries"], 100_001, os.mkdir)
@@ -203,11 +203,16 @@ def uncopied(world):
     (found["bare"] / "refs").rmdir()  # as a copy that keeps no empty folder leaves it
     sparse(found["endless"] / ".git", 1 << 40)
     (found["nul"] / ".git").write_bytes(f"gitdir: {secret / 'app/.git'}".encode() + b"\0x\n")
+    put(found["long"], ".git/HEAD", "ref: refs/heads/main\n")
+    put(found["long"], ".git/commondir", f"{secret / 'app/.git'}{'/objects/..' * 200}\n")  # longer than a path may be opened whole, and git follows it
+    put(found["device"], ".git/HEAD", "ref: refs/heads/main\n")
+    (found["device"] / ".git/commondir").symlink_to("/dev/zero")
+    put(found["lost"], ".git", "gitdir: /nowhere/.git\n")
     found["swapped"] = world.scratch / "swapped/app"
     found["swapped"].parent.mkdir()
     found["swapped"].symlink_to(secret / "app")
     return found, {"files": "20,000 files", "bytes": "200 MB", "entries": "100,000 files and folders", "grows": "200 MB", "shut": "'inner' cannot be copied: Permission denied",
-                   "damaged": "not a git repository", "branches": "HEAD", "bare": "a bare git repository", "endless": "its .git is too long", "nul": "its .git holds a NUL", "sha256": "names objects by SHA-256", **dict.fromkeys(("private", "pointed", "shared", "swapped"), "private to Lattice")}
+                   "damaged": "not a git repository", "branches": "HEAD", "bare": "a bare git repository", "endless": "its .git is too long", "nul": "its .git holds a NUL", "device": "its commondir is not a regular file", "lost": "its .git names a place that cannot be read", "sha256": "names objects by SHA-256", **dict.fromkeys(("private", "pointed", "shared", "long", "swapped"), "private to Lattice")}
 
 
 def prove_refused_folders(scratch):
@@ -242,7 +247,7 @@ def prove_refused_folders(scratch):
         require_parked(root, parked[name], reason)
     require(len(captures(root)) == 1, f"a refused folder left {captures(root)}")
     print("PASS 20,001 files, 201 MB, 100,001 empty folders, a file that grows while it is copied, an unreadable folder inside, a damaged .git, one whose branches "
-          "cannot be read, a bare repository, a .git file of a terabyte or with a NUL, one that names objects by SHA-256, and a folder in a credential folder or whose link, .git file or shared git directory leads into one each park their own ask with the reason and publish nothing")
+          "cannot be read, a bare repository, a .git file of a terabyte, with a NUL or naming no place, a commondir that is a device, one that names objects by SHA-256, and a folder in a credential folder or whose link, .git file or shared git directory leads into one each park their own ask with the reason and publish nothing")
 
 
 def prove_deep_folder(scratch):
