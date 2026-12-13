@@ -37,7 +37,8 @@ def _rows(evidence: object) -> list[dict[str, str | None]]:
 
 def outcome(runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """The evidence rows and the summary of the last completed verify run, empty and null when there is none."""
-    verify = next((run for run in reversed(runs) if run["stage"] == "verify" and run["state"] == "completed"), None)
+    verify = next((run for run in reversed(runs) if run["stage"] == "verify" and run["state"] == "completed"
+                   and run.get("nextStage") != "verify"), None)
     result = verify["result"] if verify is not None else None
     if not isinstance(result, dict):
         return {"evidence": [], "summary": None}

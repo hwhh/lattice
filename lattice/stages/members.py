@@ -17,9 +17,12 @@ from lattice.worker.agent_user import AgentUser
 from lattice.worker.queue_models import Stage as StageName
 
 from .handoff import latest
-from .outcome import Attempt, Outcome, Park, Stage
-from .results import owner_park
+from .outcome import Attempt, Closed, Outcome, Stage
 from .verify import VerifyStage
+
+
+def _undeliverable(why: str) -> Closed:
+    return Closed("no member can deliver it", f"Closed as failed: {why}, so Lattice stopped. Follow up with the ask for a repository this project delivers to.")
 
 
 @dataclass(frozen=True)
@@ -34,25 +37,25 @@ class MemberRouter:
     agent: AgentUser  # whose process groups a cleanup also kills
 
     @staticmethod
-    def _gone(origin: str) -> Park:
-        return owner_park("not-ready", f"This leaf is bound to {origin}, which is no longer a member this project delivers to. How should it proceed?")
+    def _gone(origin: str) -> Closed:
+        return _undeliverable(f"This leaf is bound to {origin}, which is no longer a member this project delivers to")
 
-    def member(self, assignment: LeafAssignment | None) -> Stage | Park:
-        """The stage of the leaf's member, or the park that says why it has none."""
+    def member(self, assignment: LeafAssignment | None) -> Stage | Closed:
+        """The stage of the leaf's member, or the close that says why it has none."""
         if assignment is None:
             if self.many or not self.members:
-                return owner_park("not-ready", "This leaf has no member repo bound, so no member's build, verify or merge can take it. How should it proceed?")
+                return _undeliverable("This leaf has no member repo bound, so no member's build, verify or merge can take it")
             return next(iter(self.members.values()))
         return self.members.get(assignment.github) or self._gone(assignment.github)
 
-    def touched(self, landed: Sequence[Landed]) -> dict[str, Stage] | Park:
-        """The stage of each member a parent's landed leaves touched, by origin, or the park that names the leaf or origin that has
-        none. A project of several never guesses a member: a landed leaf with none recorded parks, and so does a parent with no
+    def touched(self, landed: Sequence[Landed]) -> dict[str, Stage] | Closed:
+        """The stage of each member a parent's landed leaves touched, by origin, or the close that names the leaf or origin that has
+        none. A project of several never guesses a member: a landed leaf with none recorded closes, and so does a parent with no
         landed leaf. A project of one member verifies its parent on that member, with or without a record."""
         found = {}
         for leaf in landed:
             if leaf.origin is None and (self.many or not self.members):
-                return owner_park("not-ready", f"{leaf.leaf} landed, but no member repo can be recovered for it, so its parent cannot be verified. How should it proceed?")
+                return _undeliverable(f"{leaf.leaf} landed, but no member repo can be recovered for it, so its parent cannot be verified")
             origin = leaf.origin or next(iter(self.members))
             if (member := self.members.get(origin)) is None:
                 return self._gone(origin)
@@ -60,7 +63,7 @@ class MemberRouter:
         if found:
             return found
         if self.many or not self.members:
-            return owner_park("not-ready", "No member has landed work for this parent, so no member can verify it. How should it proceed?")
+            return _undeliverable("No member has landed work for this parent, so no member can verify it")
         return dict(self.members)
 
     def check(self) -> None:
@@ -70,7 +73,7 @@ class MemberRouter:
     async def _parent(self, attempt: Attempt, plan: Mapping[str, Any]) -> Outcome:
         """A parent's verify on the members its landed leaves touched: one member's own stage, else one check over all of them."""
         found = self.touched(attempt.landed)
-        if isinstance(found, Park):
+        if isinstance(found, Closed):
             return found
         if len(found) == 1:
             return await next(iter(found.values())).run(attempt)
@@ -81,7 +84,7 @@ class MemberRouter:
         if self.stage == "verify" and (plan := latest(attempt.runs, "plan", "close")) is not None:
             return await self._parent(attempt, plan)
         member = self.member(attempt.assignment)
-        return member if isinstance(member, Park) else await member.run(attempt)
+        return member if isinstance(member, Closed) else await member.run(attempt)
 
     async def cleanup(self, state, request_id: str) -> None:
         """Prove the journaled run's process group gone and remove its directory, as every member's stage does: by root, not by
