@@ -34,7 +34,7 @@ _GIT_CONFIG = (
 class Controller:
     """The controller's own GitHub access: the `gh` binary and the config directory of its identity, by path; and `runs`,
     the folder every run directory is made in; and `agent`, the user every agent CLI runs as. `protected` is what no session may
-    read: no local folder in it is read. A controller not told it reads no local folder."""
+    read: no local folder in it is read, and a copy of a folder leaves it out. A controller not told it reads no local folder."""
 
     home: Path
     gh_bin: Path

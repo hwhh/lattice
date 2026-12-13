@@ -85,7 +85,7 @@ def private_to(hiding: Hidden, folder: Path) -> bool:
 def _allow(root: Path, folder: Path) -> None:
     """Refuse the home folder, the Lattice root and the runs folder and whatever holds one of them, and anything in a path no session may read."""
     host = host_of(root)
-    if any(within(kept, folder) for kept in (Path.home(), root, Path(host.runsDir))):
+    if any(within(kept.resolve(), folder) for kept in (Path.home(), root, Path(host.runsDir))):
         raise refused(f"{folder} holds your home folder or Lattice's own files: open a folder inside it")
     if private_to(hidden_paths(root, host), folder):
         raise refused(f"{folder} is private to Lattice or holds credentials, so it cannot be opened")
@@ -100,14 +100,15 @@ def _holds_clones(folder: Path) -> bool:
 
 
 def _contents(folder: Path, stem: str) -> dict:
-    """What a profile says of the folder: one local member for a git folder, whatever its remote; `paths` for a plain one holding GitHub clones."""
+    """What a profile says of the folder: `paths` for one with no git that holds GitHub clones, else one local member."""
+    local = {"members": {stem: {"local": str(folder)}}}
     if (folder / ".git").exists():
-        return {"members": {stem: {"local": str(folder)}}}
+        return local
     if _holds_clones(folder):
         return {"paths": [str(folder)]}
     if repo := next((parent for parent in folder.parents if (parent / ".git").exists()), None):
         raise refused(f"{folder} is inside the git repository {repo}: open that folder instead")
-    raise refused(f"{folder} is not a git repository and holds no GitHub clone")
+    return local
 
 
 def _title(folder: Path) -> str:

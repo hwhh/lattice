@@ -19,7 +19,7 @@ and verify. An entry, all data:
   reject    substrings: a Bash command that holds one is rejected by the permission rule, as a call the settings deny is (the call never runs)
   commands  Bash commands (a string, or the call's whole input, e.g. with "run_in_background"), run in order in the working directory, run bare
             A command may hold `@PROMPT(<regex>)@`, replaced by the regex's first group on the prompt (a path the prompt names)
-  output    the StructuredOutput's `output`; each `@HEAD` in it becomes the working directory's HEAD after the commands, and each `@COMPOSITE` the composite head of the member clones in it
+  output    the StructuredOutput's `output`; each `@HEAD` in it becomes the working directory's HEAD after the commands, each `@HEAD(<folder>)` that folder's, and each `@COMPOSITE` the composite head of the member clones in it
   observe   a shell command run once at launch in the working directory, outside the session (no tool call, no hooks): lets a proof record what the controller left around the session
   usage     counts laid over the result's usage (input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens)
   turn_limit  true: the session stops at its turn limit, with the result the CLI reports then and no output (exit 1)
@@ -133,10 +133,11 @@ def resolved(output: dict) -> dict:
     text = json.dumps(output)
     if "@COMPOSITE" in text:
         text = text.replace("@COMPOSITE", composite())
-    if "@HEAD" not in text:
-        return json.loads(text)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    return json.loads(text.replace("@HEAD", head))
+    return json.loads(re.sub(r"@HEAD(?:\(([^)]+)\))?", lambda found: head_of(found[1] or "."), text))
+
+
+def head_of(folder: str) -> str:
+    return subprocess.run(["git", "-C", folder, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
 
 def pick(sessions: list[dict], prompt: str) -> int | None:
