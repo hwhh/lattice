@@ -14,7 +14,6 @@ MAX_FILES, MAX_BYTES, MAX_ENTRIES = 20_000, 200_000_000, 100_000
 MAX_DEPTH = 100  # each level holds a file open while it is read, of the 256 a macOS service may have
 _FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _CHUNK = 1 << 20
-_REPOSITORY = {"head", "objects", "refs"}  # together, git's own storage, as a bare repository is: its config may hold a login, its objects what was deleted
 # Names in lower case, matched whatever the case on disk: of a file or a folder, and of a folder alone.
 _PRIVATE = re.compile("|".join(map(fnmatch.translate, (
     ".git", ".hg", ".svn",
@@ -30,6 +29,13 @@ _BUILT = {"node_modules", "bower_components", "venv", ".venv", "__pycache__", ".
 
 class SnapshotError(RuntimeError):
     """The folder cannot be copied, or not within the limits."""
+
+
+def _is_repository(entries: Iterable[os.DirEntry[str]]) -> bool:
+    """Whether a folder is git's own storage, as a bare repository is, also one that lost its empty `refs`: its config may hold a login, its
+    objects what was deleted."""
+    folders = {entry.name.casefold(): entry.is_dir(follow_symlinks=False) for entry in entries}
+    return folders.get("head") is False and "objects" in folders and not folders.keys().isdisjoint(("refs", "packed-refs", "config"))
 
 
 def _identity(info: os.stat_result) -> tuple[int, int]:
@@ -92,7 +98,7 @@ class _Copy:
         if len(place.parts) > MAX_DEPTH:
             raise SnapshotError("its folders are nested too deep to copy")
         entries = self._listed(source)
-        if _REPOSITORY <= {entry.name.casefold() for entry in entries}:
+        if _is_repository(entries):
             if not place.parts:
                 raise SnapshotError("it is a bare git repository, with no files of its own: open a clone of it instead")
             self.left_out.append(str(place))
