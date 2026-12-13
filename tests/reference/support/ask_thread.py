@@ -30,7 +30,7 @@ from types import SimpleNamespace
 from http_oracle import ROOT, require
 from support import browser
 from support.skill_menu import press, typed, until
-from support.ui_preview import BEAT, PROOF, Seeder, api, builds, forwarder
+from support.ui_preview import BEAT, PROOF, Seeder, api, builds, forwarder, plan_fence
 from worker_verify import finding, report
 
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
@@ -481,14 +481,18 @@ def at_work(tab, world, proxy, shoot):
     size(tab, 1440, 900)
     opened(tab, ask, "Editing src/pdf.ts")
     require(lines(tab) == ["Make the export · Done", f"CSV and PDF files · building · Sent back: {SENT_BACK}", "Email big exports · needs you",
-                           "Try it all together · Not started", "Live check · Not started"], f"the card reads {lines(tab)}")
+                           "Try it all together · To do", "Live check · To do"], f"the card reads {lines(tab)}")
     require(tab.evaluate(KINDS) == ["event", "checklist", "question"], f"an event line stayed for what a row shows, or the question is not last: {tab.evaluate(KINDS)}")
     require("Old logs" in tab.evaluate(TEXT) and "Old logs" not in "".join(lines(tab)), "the canceled part has a row, or lost its line")
     require("I split this into four parts" in tab.evaluate(CARD_TEXT), "the card does not say what the plan said")
     first = tab.evaluate(SECONDS)
     require(4 * 60 <= first < 4 * 60 + 40, f"the line does not count from the claim, four minutes ago: {first}")
-    sleep(2.2)
-    require(tab.evaluate(SECONDS) - first >= 2, "the stage's time did not tick")
+    # The page reads again every 4 s, which alone moves the time once in this window; only the clock moves it three times.
+    seen = {first}
+    for _ in range(12):
+        sleep(0.25)
+        seen.add(tab.evaluate(SECONDS))
+    require(len(seen) >= 3, f"the stage's time did not tick: {sorted(seen)}")
     until(tab, f"{LINE}.innerText.startsWith('Editing src/pdf.ts') && {LINE}.innerText.includes('Building for')", True, "the line does not name the newest step and the stage")
     require(tab.evaluate(f"[!!{LINE}.closest('[aria-live], [role=status]'), {LINE}.getAttribute('aria-expanded')]") == [False, "false"], "the ticking line is in a live region")
     shoot(tab, "split-line-1440")
@@ -513,6 +517,8 @@ def unreadable(tab, world, proxy, ask):
     """k2's bad input: a transcript that will not load, a member, and a team that stopped reporting."""
     require(transcripts(tab) > 0, "the owner's page never asked for the transcript")
     proxy.options.failing = ("GET", re.compile(r"/transcript$"))
+    until(tab, f"{LINE}.innerText.includes('Editing')", False, "a read that failed after a good one left the old step on the line", 30)
+    require(tab.evaluate(f"{LINE}.innerText.includes('Building for')"), "the line lost its stage with the step")
     opened(tab, ask, "Building for")
     require(not tab.evaluate(f"{LINE}.innerText.includes('Editing')"), "a step showed although its transcript failed")
     proxy.options.failing = None
@@ -540,7 +546,7 @@ def ticking(tab, world, ask, parts, queue, claim, shoot):
     until(tab, f"location.search === '?part=' + {json.dumps(parts['b']['identifier'])}", True, "a row did not open its part")
     tab.evaluate("document.querySelector('aside button[aria-label=Close]').click()")
     asyncio.run(queue.complete(parts["b"]["id"], claim.token, "advanced", "advanced", {"pr": 42}, next_stage="verify"))
-    until(tab, f"{LISTED}[1].startsWith('CSV and PDF files · Not started')", True, "the finished build did not leave the row's state")
+    until(tab, f"{LISTED}[1].startsWith('CSV and PDF files · To do')", True, "the finished build did not leave the row's state")
     seed = world.seed
     seed.advance(parts["b"], "verify", "merge", {"pr": 42, "output": PROOF})
     seed.finish(parts["b"], "merge", {"pr": 42, "merge": "m42"})
@@ -552,7 +558,7 @@ def ticking(tab, world, ask, parts, queue, claim, shoot):
 def stages(tab, world, shoot):
     """k1 on a change that was not split, in its live check, and k2's group: a live check with no part running."""
     seed = world.seed
-    atlas = seed.project("NORTH", "North")
+    atlas = seed.project("BACKSTAGE", "Backstage")
     ask = seed.ask(atlas, "Name the export file", "build")
     seed.advance(ask, "build", "verify", {"pr": 71})
     seed.advance(ask, "verify", "merge", {"pr": 71, "output": PROOF})
@@ -565,6 +571,23 @@ def stages(tab, world, shoot):
             "Check does not open the check before the merge")
     until(tab, f"{LINE}.innerText.startsWith('Checking for')", True, "an unrecorded step did not leave the stage and its time alone")
     shoot(tab, "unsplit-1440")
+    again = seed.ask(atlas, "Name the log file", "plan")
+    seed.advance(again, "plan", "build", {"plan": plan_fence(again["title"], ["The log is named"], [{"id": "p1", "title": "Name it"}])})
+    seed.advance(again, "build", "verify", {"pr": 73})
+    seed.advance(again, "verify", "build", {"pr": 73, "output": report("rework", findings=[finding(SENT_BACK, lines=[("src/log.ts", 1)])])})
+    seed.advance(again, "build", "plan", {"reason": "The ask needs a new plan"})
+    seed.claim(again, "plan")
+    opened(tab, again, "Planning again")
+    until(tab, f"[({TEXT}).includes('Planned'), ({TEXT}).includes('Sent back'), {LISTED}]", [True, True, ["Plan · planning"]],
+          "an ask planned again lost the events its card does not show")
+    updated = seed.ask(atlas, "Name the import file", "build")
+    seed.advance(updated, "build", "verify", {"pr": 72})
+    seed.advance(updated, "verify", "merge", {"pr": 72, "output": PROOF})
+    seed.advance(updated, "merge", "verify", {"pr": 72})  # only brought the branch up to date: nothing merged
+    seed.claim(updated, "verify")
+    opened(tab, updated, "Check")
+    until(tab, LISTED, ["Build · Done", "Check · checking", "Merge · To do", "Live check · To do"], "a merge that only updated the branch ticked Merge, or hid the check that runs")
+    shoot(tab, "updated-1440")
     ledger = seed.project("LEDGER", "Ledger")
     parent = seed.ask(ledger, "Move the invoices to the new ledger", "plan")
     group = seed.publish(parent, {"g": ("Switch the ledger", "plan")})["g"]
@@ -587,10 +610,13 @@ def many(tab, world, shoot):
         {"q": QUESTION, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True}])
     for index in (33, 34):
         seed.claim(seed.call("GET", f"/api/issues/{ask['id']}")["children"][index], "build")
+    group = seed.ask(quiet, "Reconcile the totals", "plan", parentId=ask["id"])  # a part with parts of its own, not yet built: work under way, whatever the count
+    seed.ask(quiet, "Check the totals", "build", parentId=group["id"])
     for width, height in ((1440, 900), (375, 812)):
         size(tab, width, height)
         opened(tab, ask, "31 done")
-        require(lines(tab) == ["31 done", "Screen 32 · needs you", "Screen 33 · building", "Screen 34 · building", "27 to go"], f"60 parts read {lines(tab)}")
+        require(lines(tab) == ["31 done", "Screen 32 · needs you", "Screen 33 · building", "Screen 34 · building", "Reconcile the totals · in progress", "27 to go"],
+                f"60 parts read {lines(tab)}")
         require(tab.evaluate("document.documentElement.scrollWidth") <= width, f"60 parts overflow sideways at {width} px")
         tab.evaluate(f"[...{CARD}.querySelectorAll('button')].find((button) => button.innerText === '31 done').click()")
         until(tab, f"{CARD}.querySelectorAll('li li').length", 31, "the finished parts did not open in place")
@@ -598,6 +624,23 @@ def many(tab, world, shoot):
             seed.call("PATCH", f"/api/issues/{seed.call('GET', f'/api/issues/{ask['id']}')['children'][40]['id']}", body={"status": "done"})
             until(tab, f"{CARD}.querySelectorAll('li li').length", 32, "the open group did not take the part that finished")
         shoot(tab, f"sixty-{width}")
+        asked(tab, width, shoot)
+
+
+def asked(tab, width, shoot):
+    """k7: a message sent under a card and an open question comes into view, with its Replying… line, below the header."""
+    words = f"Which screen is first at {width}?"
+    tab.evaluate("scrollTo(0, 0)")
+    settled(tab)
+    typed(tab, words)
+    press(tab, "Enter")
+    until(tab, f"({TEXT}).includes({json.dumps(words)})", True, "the message sent under the card never arrived")
+    sleep(1)  # its Replying… line comes with the next read of the team's work
+    top, line, header, box = tab.evaluate(f"""(() => {{ const mine = [...{THREAD}.querySelectorAll('p')].findLast((p) => p.innerText === {json.dumps(words)});
+  return [mine.getBoundingClientRect().top, mine.parentElement.parentElement.querySelector('[role=status]').getBoundingClientRect().bottom,
+    document.querySelector('header.workspace-topbar').closest('.sticky').getBoundingClientRect().bottom, {BOX}.getBoundingClientRect().top]; }})()""")
+    require(top >= header and line <= box, f"the owner's message and its Replying… line were at {top} to {line}, with the header to {header} and the box from {box} at {width} px")
+    shoot(tab, f"sent-{width}")
 
 
 def folding(tab, world, proxy, shoot):
@@ -629,10 +672,18 @@ def folding(tab, world, proxy, shoot):
     require("Question 4" not in tab.evaluate(TEXT) and tab.evaluate(CARD) is None, "a done ask was not folded at the next visit")
     fold = f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText.includes('of work'))"
     shoot(tab, "done-1440")
+    line = f"Math.round({fold}.getBoundingClientRect().top)"
+    before = tab.evaluate(line)
     tab.evaluate(f"{fold}.click()")
     until(tab, f"({TEXT}).includes('Question 4') && {CARD_TEXT}.includes('Merge')", True, "the fold did not open to the thread and its card")
     require(tab.evaluate(f"{fold}.ariaExpanded") == "true", "the fold does not say that it is open")
+    settled(tab)
+    require(abs(tab.evaluate(line) - before) <= 1, f"opening the fold took its line from {before} to {tab.evaluate(line)}")
     shoot(tab, "done-open-1440")
+    tab.evaluate(f"{fold}.click()")
+    until(tab, f"({TEXT}).includes('Question 4')", False, "the fold did not close")
+    settled(tab)
+    require(abs(tab.evaluate(line) - before) <= 1, f"closing the fold took its line from {before} to {tab.evaluate(line)}")
     counted(tab, world, shoot, fold)
 
 

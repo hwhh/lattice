@@ -1,4 +1,5 @@
 import type { IssueComment, Trace, TracePark } from "@/lib/api-types";
+import { isPlanning } from "./route";
 import { formatDuration } from "./runs";
 import type { StoryEvent } from "./story";
 
@@ -48,17 +49,18 @@ function foldLabel({ effort, children, decisions }: Pick<Trace, "effort" | "chil
 /**
  * Everything that happened on an ask in one time order; rows of the same moment keep the order event, answered question, open question, comment.
  * Each question has one row: an answered park's story event gives way to its decision, an open park's to the card that answers it.
- * With a checklist (`card`), it comes last before the result and the events it shows go; open questions come after it, so the last row is what waits for the owner.
+ * With a checklist (`card`), it comes last before the result and the events it shows go (while the ask is planned again it shows only "Plan", so they stay); open questions come after it, so the last row is what waits for the owner.
  * A done ask folds everything before its result under one line.
  */
-export function threadRows(trace: Pick<Trace, "story" | "decisions" | "parks" | "now" | "issue" | "effort" | "children">, comments: readonly IssueComment[], card: boolean): ThreadRow[] {
+export function threadRows(trace: Pick<Trace, "story" | "decisions" | "parks" | "now" | "issue" | "effort" | "children" | "leaf">, comments: readonly IssueComment[], card: boolean): ThreadRow[] {
   const { story, decisions, parks, now } = trace;
+  const hides = card && !isPlanning(trace);
   const open = new Set(parks.map((park) => park.claimId));
   const asked = (claimId: string) => story.find((event) => runOf(event) === claimId)?.at;
   const answer = story.findLast((event) => event.kind === "answered-question" && !event.part);
   const plan = story.findLast((event) => event.kind === "planned" && !event.part);
   // A question ask ends with its answer, so being done as well says nothing new.
-  const events = story.filter((event) => !answered(event) && !open.has(runOf(event) ?? "") && !(answer && event.kind === "done" && !event.part) && !(card && shown(event, plan)));
+  const events = story.filter((event) => !answered(event) && !open.has(runOf(event) ?? "") && !(answer && event.kind === "done" && !event.part) && !(hides && shown(event, plan)));
   const rows: ThreadRow[] = [
     ...events.map((event) => eventRow(event, answer)),
     ...decisions.map((decision): ThreadRow => ({ key: `answered:${decision.identifier}:${decision.stage}:${decision.answeredAt}`, at: decision.answeredAt, kind: "answered", decision })),

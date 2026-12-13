@@ -32,8 +32,12 @@ function sentBack({ story }: Trace, part: string | null): string | undefined {
 function partItem(trace: Trace, part: Leaf): Item {
   const { glyph } = partView(trace, part, trace.liveness === "live", (id) => id);
   const why = glyph === "done" ? undefined : sentBack(trace, part.identifier);
-  const todo = glyph === "queued" || (glyph === "blocked" && part.reason.class === "status");
-  return { key: part.identifier, title: part.title, glyph, word: wordOf(trace, part, glyph), href: partHref(trace.issue.identifier, part.identifier), why, todo };
+  const waiting = glyph === "blocked" && part.reason.class === "status";
+  // A group whose parts are open ("Waiting on 2 sub-issues") with nothing else to wait for is work under way; the trace does not say which of its parts run.
+  const group = waiting && part.blockedBy.length === 0;
+  const href = partHref(trace.issue.identifier, part.identifier);
+  if (group) return { key: part.identifier, title: part.title, glyph: "running", word: "in progress", href, why };
+  return { key: part.identifier, title: part.title, glyph, word: wordOf(trace, part, glyph), href, why, todo: glyph === "queued" || waiting };
 }
 
 const runLink = (trace: Trace, run: Run | undefined) => run && runHref(trace.issue.identifier, trace.issue.identifier, run.id);
@@ -52,9 +56,10 @@ const ORDER = ["plan", "build", "verify", "merge", "close"];
 
 /** Plan (when one ran), Build, Check and Merge of a change that was not split: stages before the leaf's are done, its own has the leaf's state, later ones wait. */
 function stageItems(trace: Trace): Item[] {
-  const { leaf, runs, issue } = trace;
+  const { leaf, runs, issue, story } = trace;
   // After the merge the ask is back at verify for its live check; the stages before it are over.
-  const merged = runs.some((run) => run.stage === "merge" && run.state === "completed" && run.view.class !== "rework" && run.view.class !== "replan");
+  // A merge run that only brought the branch up to date completes too and goes back to verify: the story says which ones landed.
+  const merged = story.some((event) => !event.part && (event.kind === "merged" || (event.kind === "attempt" && event.outcome === "merged")));
   const at = issue.status === "done" || merged ? ORDER.length : ORDER.indexOf(leaf.stage ?? "");
   const { glyph } = partView(trace, leaf, trace.liveness === "live", (id) => id);
   const sentBackWhy = glyph === "done" ? undefined : sentBack(trace, null);

@@ -19,7 +19,7 @@ function Row({ item }: { item: Item }) {
     <span className={cn("min-w-0 flex-1 [overflow-wrap:anywhere]", quiet && "text-muted-foreground", (item.glyph === "running" || item.glyph === "needs-you") && "font-medium")}>{item.title}</span>
     {item.word
       ? <span className={cn("shrink-0 text-[13px]", item.glyph === "needs-you" ? "text-waiting-foreground" : "text-muted-foreground")}>{item.word}</span>
-      : <span className="sr-only">{item.glyph === "done" ? "Done" : "Not started"}</span>}
+      : <span className="sr-only">{item.glyph === "done" ? "Done" : "To do"}</span>}
   </>;
   return <li>
     {item.href ? <Link href={item.href} scroll={false} className={cn(ROW, "transition-colors hover:bg-muted/60")}>{body}</Link> : <p className={ROW}>{body}</p>}

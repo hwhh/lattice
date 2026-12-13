@@ -30,7 +30,9 @@ function Elapsed({ since, now }: { since: string; now: string }) {
 
 /** The newest tool calls of one claim, only for the owner: nobody else may read a transcript, and a session may keep none. */
 function useSteps({ issue, claim }: Working, owner: boolean) {
-  const rows = useTranscript(issue, owner ? claim : null).data?.sessions.flatMap((session) => session.rows) ?? [];
+  const read = useTranscript(issue, owner ? claim : null);
+  // A failed read keeps the data of the one before it, which is no longer what the team is doing.
+  const rows = read.isError ? [] : read.data?.sessions.flatMap((session) => session.rows) ?? [];
   return rows.filter((row) => row.kind === "tool");
 }
 

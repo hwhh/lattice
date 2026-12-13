@@ -61,11 +61,22 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
 /**
  * Keeps the reader's place: where the end of the conversation is while it is in view, else the rows they see. It is noted when they scroll or open a text
  * ("Show more"), and restored after every render and every change of width. The browser's own scroll anchoring cannot do that (Safari has none, Chrome
- * anchors to the sidebar, which never moves), so the thread opts out of it. The returned function takes the reader to the end, as sending does.
+ * anchors to the sidebar, which never moves), so the thread opts out of it. `follow` takes the reader to the end, as answering does; `hold` keeps a line they
+ * click where it is while rows come or go around it; `sent` brings their message into view once it has arrived, with what is under it, clear of the header.
  */
 function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
   const place = useRef<Place | null>(null);
+  const sending = useRef<{ messages: number; at: number } | null>(null);
   useLayoutEffect(() => settle(ref.current!, place, ready));
+  // After the render that brings the new message: a send is saved, and read again, before the rows show it.
+  useLayoutEffect(() => {
+    const thread = ref.current!, waiting = sending.current;
+    const mine = thread.querySelectorAll("[data-mine]");
+    if (!waiting || Date.now() - waiting.at > 10_000 || mine.length <= waiting.messages) return;
+    sending.current = null;
+    mine[mine.length - 1].closest("[data-row]")!.scrollIntoView({ block: "start" });
+    place.current = placeOf(thread);
+  });
   useEffect(() => {
     const thread = ref.current!;
     const moved = () => {
@@ -83,10 +94,19 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
       window.removeEventListener("scroll", moved);
     };
   }, [ref, ready]);
-  return () => {
-    if (!ref.current) return;
-    toEnd(ref.current);
-    place.current = placeOf(ref.current); // a render before the scroll event would otherwise put them back
+  return {
+    follow: () => {
+      if (!ref.current) return;
+      toEnd(ref.current);
+      place.current = placeOf(ref.current); // a render before the scroll event would otherwise put them back
+    },
+    // Only this line is kept: with the end in view, the end would be, and an opened fold would carry the line away from it.
+    hold: (line: Element) => {
+      if (ref.current) place.current = { ...placeOf(ref.current), past: Infinity, rows: [{ row: line, at: line.getBoundingClientRect() }] };
+    },
+    sent: () => {
+      if (ref.current) sending.current = { messages: ref.current.querySelectorAll("[data-mine]").length, at: Date.now() };
+    },
   };
 }
 
@@ -105,7 +125,7 @@ const Bubble = ({ children }: { children: ReactNode }) => <div className="ml-aut
 /** The owner's message, the reply to one, or a quiet note from anyone else. `owed` stands under a message still owed its reply. */
 function Message({ comment, owed }: { comment: IssueComment; owed: string | null }) {
   const when = new Date(comment.createdAt).toLocaleString();
-  if (comment.authorRole === "owner") return <div title={when}>
+  if (comment.authorRole === "owner") return <div title={when} data-mine="">
     <Bubble><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{comment.body}</p></Bubble>
     {comment.replyOwed && owed && <p role="status" className="mt-1.5 text-right text-[13px] text-muted-foreground">{owed}</p>}
   </div>;
@@ -119,8 +139,8 @@ function Message({ comment, owed }: { comment: IssueComment; owed: string | null
 type Given = { q: string; answer: string }[];
 
 /** One line that opens to what is under it: a button, so it is reached by keyboard and says whether it is open. */
-function FoldLine({ label, open, onToggle }: { label: string; open: boolean; onToggle: () => void }) {
-  return <button type="button" aria-expanded={open} onClick={onToggle} className="group flex min-h-8 max-w-full items-center gap-2 text-[15px] text-muted-foreground hover:text-foreground">
+function FoldLine({ label, open, onToggle }: { label: string; open: boolean; onToggle: (line: HTMLButtonElement) => void }) {
+  return <button type="button" aria-expanded={open} onClick={(event) => onToggle(event.currentTarget)} className="group flex min-h-8 max-w-full items-center gap-2 text-[15px] text-muted-foreground hover:text-foreground">
     <span className="min-w-0 truncate">{label}</span>
     <ChevronRight aria-hidden className="size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-90" />
   </button>;
@@ -160,7 +180,7 @@ function parkCard(park: TracePark) {
   return { label: word === "Needs you" ? "Waiting for you" : word };
 }
 
-type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void; follow: () => void; owed: string | null; card: Card | null; fold: { open: boolean; toggle: () => void } };
+type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void; follow: () => void; owed: string | null; card: Card | null; fold: { open: boolean; toggle: (line: HTMLButtonElement) => void } };
 
 /** One open park, answered here against its own issue and claim. Once answered it shows the answer, until the trace carries it as a decision. */
 function Question({ park, trace, stale, owner, report, follow }: View & { park: TracePark }) {
@@ -224,14 +244,14 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   // A finished question's answer is a request of its own: the page takes its place once the answer has its full length.
   const runs = useRuns(answerRun(trace) ? trace.issue.identifier : null);
   const loading = !!answerRun(trace) && !runs.data && !runs.isError && runs.failureCount === 0;
-  const follow = useFollow(thread, !!rows && !loading);
+  const { follow, hold, sent } = useFollow(thread, !!rows && !loading);
 
   return <section ref={thread} aria-label="Conversation" className="flex flex-1 flex-col [overflow-anchor:none]">
     <div role="log" className="flex flex-col pb-8">
       {trace.words && <Bubble><Words text={trace.words} /></Bubble>}
       {!rows && <Skeleton aria-label="Loading" className="mt-6 h-16" />}
       {rows?.filter((row) => !(folded && row.folded)).map((row, index, shown) => <div key={row.key} data-row={row.kind} className={cn("min-w-0 scroll-mt-20", row.kind === "event" && shown[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
-        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} owed={owed} card={card} fold={{ open: !folded, toggle: () => setFolded(!folded) }} />
+        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} owed={owed} card={card} fold={{ open: !folded, toggle: (line) => { hold(line); setFolded(!folded); } }} />
       </div>)}
       {failed && <p role="alert" className="mt-6 text-sm text-destructive">Couldn’t load the messages.</p>}
       {triage && <div className="mt-6"><BacklogTriage trace={trace} /></div>}
@@ -239,7 +259,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
     <div className="sticky bottom-0 mt-auto flex flex-col gap-2 bg-background pt-3 pb-4">
       {notice && <p role="alert" className="px-2 text-sm text-destructive [overflow-wrap:anywhere]">{notice}</p>}
       <LiveLine trace={trace} owner={owner} />
-      {owner && <Composer issueRef={trace.issue.identifier} onSent={follow} />}
+      {owner && <Composer issueRef={trace.issue.identifier} onSent={sent} />}
     </div>
   </section>;
 }
