@@ -531,10 +531,10 @@ def prove_full_disk(scratch):
     script(world, (question, cited, {}))
     config = root.state / "controller-home/.gitconfig"
     as_it_was = config.read_text()
-    hook = world.scratch / "full.sh"  # git finds the disk full part way, and by the time it has failed there is space again
+    hook = world.scratch / "full.sh"  # run by the git that writes: it finds the disk full part way, and by the time it has failed there is space again
     hook.write_text("#!/bin/sh\necho 'error: cannot write' >&2\necho 'fatal: write error: No space left on device' >&2\nexit 1\n")
     hook.chmod(0o755)
-    config.write_text(f'{as_it_was}[uploadpack]\n\tpackObjectsHook = {hook}\n')
+    config.write_text(f'{as_it_was}[hook "full"]\n\tevent = reference-transaction\n\tcommand = {hook}\n')
     result = root.run("worker", "--repo", "full", "--until-idle")
     require(f"retry {issue} answer" in result.stdout and "park " not in result.stdout, f"{result.returncode} {result.stdout!r} {result.stderr!r}")
     require("failed: No space left on device" in json.dumps(query(root, "SELECT result FROM claims")), "the ask that closed does not say why")
