@@ -47,7 +47,7 @@ from lattice.auth.store import AuthStore
 from lattice.stages.handoff import with_owner_answers
 from lattice.stages.publication import parent_scope
 from lattice.state.database import open_db
-from lattice.state.comments import notify_backlog_overlap
+from lattice.state.comments import NO_BUTTON, notify_backlog_overlap
 from lattice.state.dependencies import add_dependency
 from lattice.state.issues import create_issue, delete_issue, update_issue
 from lattice.state.dropped import NOTE
@@ -396,6 +396,8 @@ def prove_redirect(scratch):
     scripted_after(world, {**scope, "output": fresh}, {**build, "commands": BUNDLE}, verify)  # a build that commits nothing new
     result = root.run("redirect", lat, ANSWER)
     require_exit(result, 0, "redirect")
+    records = sorted(path.name for path in root.path.glob("eval/evidence/parks/*"))
+    require(records and all(name.startswith("answer-") for name in records), f"a redirect left a record the parks gate refuses: {records}")
     require(result.stdout == f"redirected {lat} -> todo at plan\n", f"redirect printed {result.stdout!r}")
     require(owner(root, get_trace, lat)["proof"] is None, "the trace still shows the proof from before the redirect of a parked leaf")
     set_gh(world, checks=GREEN)
@@ -556,7 +558,9 @@ def replied(world, root, ask, *sessions):
         require_exit(root.run("comment", ask, "Do it another way."), 0, "comment")
     require_exit(root.worker(), 0, "the replies")
     found = [comment for comment in local_queue(root).comments(ask) if comment["replyTo"]][-len(sessions):]
-    require([comment["body"] for comment in found] == [session["output"]["reply"] for session in sessions], f"the messages got {found}")
+    said = [session["output"]["reply"] + (f" {NO_BUTTON}" if session["output"].get("change") and comment["change"] is None else "")
+            for session, comment in zip(sessions, found, strict=True)]
+    require([comment["body"] for comment in found] == said, f"the messages got {found}")
     return found
 
 
@@ -625,8 +629,8 @@ def prove_change_clicked(scratch):
         (dropped,) = offered(world, root, "LAT-1", ("LAT-1", "Export XML."))
         prompt = Path(f"{world.claude}.prompt-0").read_text()
         require(dropped["change"] is None and '"changeable": []' in prompt, f"a reply written while the ask merges offers {dropped}")
-        for direction, made in (("Export CSV.", True), ("Export PDF.", False)):
-            require(json.dumps({"direction": direction, "made": made}) in prompt, f"the prompt does not say whether the change {direction!r} was made")
+        for direction, state in (("Export CSV.", "made"), ("Export PDF.", "no longer possible")):
+            require(json.dumps({"part": "LAT-1", "direction": direction, "state": state}) in prompt, f"the prompt does not say the change {direction!r} is {state}")
     print("PASS two clicks at once on a change give one 200, one 409 and one redirect; a member, another origin, another ask's comment, a reply "
           "with no change, an unknown one and an ask that is merging are refused with the reason and nothing written, and a reply written while it merges offers none")
 
@@ -660,6 +664,8 @@ def prove_change_part(scratch):
     require([card["change"] and card["change"]["part"] for card in (first, api, whole)] == ["LAT-3", "LAT-2", None], f"the replies offer {first}, {api}, {whole}")
     prompt = Path(f"{world.claude}.prompt-0").read_text()
     require(all(json.dumps(line) in prompt for line in lines), "the prompt lacks a done-when line of the split ask")
+    require(json.dumps({"part": "LAT-2", "direction": "Return CSV.", "state": "offered"}) in Path(f"{world.claude}.prompt-2").read_text(),
+            "the prompt does not say an earlier change can still be made")
     (own,) = offered(world, root, "LAT-2", ("LAT-2", "Return JSON."))
     require(own["change"] and own["change"]["part"] == "LAT-2", f"on the part's own page the reply offers {own}")
     prompt = Path(f"{world.claude}.prompt-0").read_text()

@@ -53,7 +53,7 @@ from lattice.runner.rundir import remove, run_at
 from lattice.runner.service import FAILURE_THRESHOLD, AgentCall, AgentService, NoConfiguredExecutor
 from lattice.runner.session import Controller, Host
 from lattice.team.decide import LATE, Decider
-from lattice.state.comments import notify_backlog_overlap
+from lattice.state.comments import NO_BUTTON, notify_backlog_overlap
 from lattice.stages.consult import OWNER_ONLY
 from lattice.state.database import open_db
 from lattice.state.executors import write_quota_cache
@@ -708,7 +708,8 @@ def prove_reply_offers_a_change(scratch: Path) -> None:
     asyncio.run(post_messages(root, ask, *offers))
     out = ended_with(quick_worker(root, "--until-idle"), 0, "replies that offer changes")
     require(out.count("InvalidOracleOutput") == 2, f"a change of the wrong shape was not a failed try: {out}")
-    require(replies(root) == [(body, "pm", f"About {body}") for body in offers], f"a text reply was lost with its change: {replies(root)}")
+    said = [(body, "pm", f"About {body}" + (f" {NO_BUTTON}" if 2 <= at < 7 else "")) for at, body in enumerate(offers)]  # the five that are dropped
+    require(replies(root) == said, f"a text reply was lost with its change, or still speaks of a button: {replies(root)}")
     offered = [row["change"] for row in queue.comments(ask) if row["replyTo"]]
     kept = [{"part": ask, "direction": direction, "appliedAt": None} for direction in ("Export CSV, not JSON. [hidden]", "x" * 1000)]
     require(offered == [*kept, *[None] * 6], f"the replies offer {offered}")

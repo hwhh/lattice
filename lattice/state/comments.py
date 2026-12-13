@@ -25,6 +25,8 @@ TRIAGE_ACTIONS = ("promote", "comment", "defer", "close")
 RESOLUTIONS = ("completed", "duplicate", "superseded", "stale", "wontfix")
 MAX_COMMENT_CHARS = 16_000
 MAX_CHANGE_CHARS = 1000
+# Ends a reply whose change was dropped: its text may speak of a button. A reply is at most 400 characters, far under MAX_COMMENT_CHARS.
+NO_BUTTON = "I can't offer that change right now, so there is no button for it."
 # The comment `c` is an owner message that has no reply yet.
 _OWED = "c.reply_tries IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = c.id)"
 
@@ -158,13 +160,14 @@ def make_change(ctx: Context, ref: str, comment_id: str) -> dict:
 def reply_to_message(
     ctx: Context, message_id: str, body: str, *, author_role: str, change: Mapping[str, str] | None = None,
 ) -> dict | None:
-    """Write the message's one reply, with the change it offers when that can be made; None when it is already answered or gone."""
+    """Write the message's one reply, with the change it offers, or words that there is none when it cannot be made; None when it is already answered or gone."""
     def mutate(tx: Context) -> dict | None:
         row = tx.db.execute(f"SELECT issue_id FROM issue_comments c WHERE id = ? AND {_OWED}", (message_id,)).fetchone()
         if row is None:
             return None
-        return insert_comment(tx, row[0], author_role=author_role, author="lattice", body=body, notify_pm=False, reply_to=message_id,
-                              change=_offered(tx, row[0], change) if change else None)
+        offered = _offered(tx, row[0], change) if change else None
+        text = f"{body} {NO_BUTTON}" if change and offered is None else body
+        return insert_comment(tx, row[0], author_role=author_role, author="lattice", body=text, notify_pm=False, reply_to=message_id, change=offered)
 
     return write(ctx, mutate)
 
