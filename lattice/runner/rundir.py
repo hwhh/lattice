@@ -280,7 +280,18 @@ def _require_commit(controller: Controller, cwd: Path, folder: str) -> None:
 
 def _fetch(controller: Controller, url: str, clone: Path) -> None:
     if not clone.exists():
-        _git(controller, clone.parent, "clone", "--bare", url, clone.name)
+        copy = ("clone", "--quiet", "--bare", url, clone.name)  # quiet, so the first line of a failure is its reason
+        try:
+            _git(controller, clone.parent, *copy)
+        except ControllerGitError:
+            raise
+        except RunDirError:
+            if not is_folder(url):
+                raise
+            # Git links a folder's loose objects one by one, and fails on one the folder's own maintenance packs away meanwhile, as it does
+            # after a large commit. Read as a remote is, they are found wherever they are. Not so at first: a folder cloned without its old
+            # files can only be linked.
+            _git(controller, clone.parent, *copy, "--no-local")
         return
     remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
     if remote != url:
