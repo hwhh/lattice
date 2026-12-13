@@ -31,7 +31,7 @@ from lattice.state.executors import write_quota_cache
 from lattice.state.projects import create_project
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.workflow import Context
-from lattice.team import pm
+from lattice.team import pm, reply
 from lattice.team.audit import audit_schema
 from lattice.team.decide import Decider, decision_schema
 from lattice.worker.oracle import ORACLE_OUTPUT_SCHEMA, InvalidOracleOutput, OracleProtocolError, OracleSessionFailed, OracleUsageLimit
@@ -41,7 +41,7 @@ SCHEMAS = {
     "scope": scope_transport_schema(), "plan": plan_schema(), "critic": critic_schema(),
     "build": transport_schema(GUARDED_SCHEMAS["build"]),
     "verify": transport_schema(GUARDED_SCHEMAS["verify"]), "audit": audit_schema(), "decide": decision_schema(["a", "b"]),
-    "pm": pm.SCHEMA, "pm-triage": pm.TRIAGE_SCHEMA, "probe": PROBE, "oracle": ORACLE_OUTPUT_SCHEMA,
+    "pm": pm.SCHEMA, "pm-triage": pm.TRIAGE_SCHEMA, "reply": reply.SCHEMA, "probe": PROBE, "oracle": ORACLE_OUTPUT_SCHEMA,
 }
 UNSTRICT = {"scope", "plan", "build", "verify", "audit", "pm-triage", "oracle"}
 
@@ -138,7 +138,7 @@ HONEST = {
     "decide": {"option": "a", "confidence": 0.9, "reason": "r"},
     "pm": {"proposals": [{"kind": "k", "title": "t", "why": "w", "evidence": ["e"]}]},
     "pm-triage": {"decisions": [{"identifier": "LAT-1", "action": "close", "why": "w", "priority": None, "resolution": "stale"}]},
-    "probe": {"ok": True},
+    "reply": {"reply": "r"}, "probe": {"ok": True},
     "oracle": {"verdict": "answered", "answers": [{"index": 0, "answer": "a", "evidence": ["e"]}], "findings": [], "summary": None},
 }
 

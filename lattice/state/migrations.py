@@ -406,4 +406,11 @@ MIGRATIONS: tuple[str | Callable[[sqlite3.Connection], None], ...] = (
     ('ollama', 'max', 'qwen3-coder-next', 'max', 0)
     ON CONFLICT (provider, difficulty) DO NOTHING;
   """,
+    # Version 30: the reply each owner message gets. reply_tries counts the sessions started for it; NULL owes no reply, so
+    # every earlier comment stays unanswered.
+    """
+  ALTER TABLE issue_comments ADD COLUMN reply_tries INTEGER;
+  ALTER TABLE issue_comments ADD COLUMN reply_to TEXT;
+  CREATE UNIQUE INDEX issue_comments_reply ON issue_comments(reply_to) WHERE reply_to IS NOT NULL;
+  """,
 )

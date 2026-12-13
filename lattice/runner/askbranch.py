@@ -81,7 +81,7 @@ def deliver(root: Path, controller: Controller, folder: str, branch: str, head: 
     def record(kind: str, commit: str) -> None:
         _git(controller, clone, "update-ref", kind + branch, commit, git_dir=clone)
 
-    with _clones_locked(clone.parent), folder_failures(folder):
+    with _clones_locked(clone.parent), folder_failures(folder, clone.parent):
         _protected(controller, folder)
         _fetch(controller, url, clone)
         tip, intended = branch_tip(controller, clone, branch), _tip(controller, clone, _INTENDED + branch)

@@ -3,6 +3,8 @@ green gate and a fresh read of the folder, moves the folder's base branch to tha
 in the folder is written, and a base branch checked out there is not moved: the folder is asked before the push."""
 
 import asyncio
+from codecs import getincrementaldecoder
+from collections.abc import Mapping
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +14,7 @@ from lattice.domain.scrub import from_cut, tail
 from lattice.eval.accept import ACCEPT_MS
 from lattice.runner.confined import Hidden, confined_argv, confined_env
 from lattice.runner.phase import cleanup_phase
-from lattice.runner.rundir import GitLoginError, RunDirError, base_head, checked_out, in_history, prepare, push_fast_forward, refreshed_base, run_at, without_paths
+from lattice.runner.rundir import GitLoginError, RunDirError, base_head, checked_out, in_history, prepare, push_fast_forward, refreshed_base, rename_paths, run_at, without_paths
 from lattice.runner.session import Controller
 from lattice.stages.handoff import latest
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Retry
@@ -28,21 +30,28 @@ class LocalRefused(Exception):
     """The folder cannot be delivered into; the argument is why."""
 
 
-async def _tail(session: OracleProcessSession) -> str:
+def _printable(text: str) -> str:
+    return "".join(char if char.isprintable() else " " for char in text)
+
+
+async def _tail(session: OracleProcessSession, names: Mapping[str, str] = {}) -> str:
     """The last 2,000 printable characters the gate wrote, scrubbed. The raw text is kept twice as long, so scrubbing it shrinks it
     to 2,000 only when it holds a great many tokens. When the window was cut, its leading run of word characters goes with the edge, so a
-    token the edge cut leaves nothing of itself."""
-    text, cut = "", False
+    token the edge cut leaves nothing of itself. Each path of `names` is replaced by its name before any cut could leave part of it."""
+    text, cut, decoder = "", False, getincrementaldecoder("utf-8")("replace")
     while chunk := await session.read_chunk():
-        text += "".join(char if char.isprintable() else " " for char in chunk.decode("utf-8", "replace"))
+        text = rename_paths(text + _printable(decoder.decode(chunk)), names)
         cut, text = cut or len(text) > _WINDOW, text[-_WINDOW:]
     return tail(from_cut(text) if cut else text, _TAIL)
 
 
 def _is_or_holds(outer: Path, inner: Path) -> bool:
     """Whether `outer` is `inner` or one of its parents, by file identity: on a case-insensitive volume a path spelled in another
-    letter case reaches the same folder, and a string comparison misses it."""
-    return outer.exists() and inner.exists() and any(os.path.samefile(outer, path) for path in (inner, *inner.parents))
+    letter case reaches the same folder, and a string comparison misses it. Not when either is gone, or goes meanwhile."""
+    try:
+        return any(os.path.samefile(outer, path) for path in (inner, *inner.parents))
+    except OSError:
+        return False
 
 
 def rework(profile: RepoProfile, head: str, target: str) -> Advance:
@@ -89,12 +98,14 @@ class LocalMergeStage:
         """None when the gate exits 0 on a fresh checkout of the head."""
         profile = self.profile
         run = await asyncio.to_thread(prepare, self.root, self.controller, profile.origin, attempt.request_id, head)
+        # What is kept is shown to members: the folder by its name, and nothing of where the run was.
+        names = {_printable(profile.origin): Path(profile.origin).name, str(run.path): ""}
         argv = confined_argv(run, self.hidden, self.sandbox_exec, profile.gate_cmd or "")
         try:
             async with supervised_process(attempt.state, attempt.request_id, argv=argv, cwd=run.repo,
                                           env=confined_env(run, profile.path_prepend), deadline_ms=ACCEPT_MS) as session:
                 session.close_stdin()
-                tail = await _tail(session)
+                tail = await _tail(session, names)
                 status = await session.exit_code()
         except OracleProcessError as error:
             return Retry(f"the gate could not run: {error}", INFRA_STREAK)

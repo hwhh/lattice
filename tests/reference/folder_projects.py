@@ -1,12 +1,15 @@
 """Prove that a local folder is opened and served by its path alone and that a lost folder harms only its own asks, through the real
 worker and API with the stand-in model CLI. Every folder here is named `app`, so their clones are also told apart by path."""
 
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 from time import monotonic, sleep
 
 from http_oracle import require
@@ -18,7 +21,7 @@ from worker_scope import query
 from worker_verify import completed
 from worker_verify_ci_wait import local_case
 
-from lattice.worker.journal import update
+from lattice.worker.journal import new_request_id, update
 from lattice.worker.oracle import ORACLE_TOOLS
 from lattice.worker.project import load_projects
 
@@ -130,8 +133,13 @@ def unreadable(world):
                         ("remote.origin.url", f"ext::{script}"), ("protocol.ext.allow", "always")):
         git(world.home, lazy, "config", name, value)
     (lazy / ".git/refs/heads/gone").write_text(f"{'1' * 40}\n")
-    return (("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("lazy", lazy, "bad object"), ("hollow", hollow, "git checkout failed"),
-            ("aged", aged, "error: object file"))
+    partial = repository(world, "partial")  # as a large clone that left its files behind: git names each at the checkout, past what is read of its output
+    listing = "".join(f"100644 blob {number:040x}\t{number:0200}\n" for number in range(1, 9001))
+    subprocess.run(["git", "update-index", "--index-info"], cwd=partial, input=listing, text=True, check=True)
+    tree = git(world.home, partial, "write-tree", "--missing-ok")
+    git(world.home, partial, "update-ref", "refs/heads/main", git(world.home, partial, "commit-tree", "-m", "partial", tree))
+    return (("partial", partial, "git checkout could not run"), ("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"),
+            ("lazy", lazy, "bad object"), ("hollow", hollow, "git checkout failed"), ("aged", aged, "error: object file"))
 
 
 def interrupted_paths_project(world, root):
@@ -370,13 +378,75 @@ def prove_moved_base(scratch):
     print("PASS a folder whose base moved sends the change back to build with a reason that names the folder and gives no path")
 
 
+def prove_failed_gate(scratch):
+    """The gate fails and prints where the folder and the run are, often enough that the kept window starts inside one: neither is stored."""
+    world, root = local_case(scratch, "failed-gate")
+    lat, profile = root.identifier, root.path / "repos/lattice.json"
+    require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
+    gate = 'o=$(git config remote.origin.url); for i in $(seq 99); do echo "$o/a $(pwd)/b $(pwd -P)/c"; done; echo "2 failed, see /etc/hosts"; exit 1'
+    data = json.loads(profile.read_text())
+    data["members"]["lattice"]["gateCmd"] = gate
+    profile.write_text(json.dumps(data))
+    git(world.home, world.scratch / "local", "checkout", "-q", "-b", "elsewhere")
+    require(root.ticks(1) == [f"advance {lat} merge"], f"the failed gate did not send the change back: {root.claims()}")
+    said = json.loads(query(root, "SELECT result FROM claims ORDER BY claimed_at DESC, rowid DESC LIMIT 1")[0][0])["reasons"][0]
+    start, end, kept = "the owner's gate exited 1: ", " 2 failed, see /etc/hosts", ("local/a", "/repo/b", "/repo/c")
+    require(said.startswith(start) and said.endswith(end), f"the gate's output is {said!r}")
+    words = said.removeprefix(start).removesuffix(end).split()
+    # The cut may shorten the first word, but leaves no part of a path.
+    require(len(words) > 9 and all(word in kept for word in words[1:]) and any(word.endswith(words[0]) for word in kept), f"the gate's output is {said!r}")
+    require_no_paths(root, [lat])
+    print("PASS a failed gate's output names the folder, says nothing of where the run was, and is otherwise kept")
+
+
+@contextmanager
+def receiver():
+    """The URL of a push receiver and the bodies it got."""
+    got = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        yield f"http://127.0.0.1:{server.server_port}/", got
+        server.shutdown()
+
+
 def prove_removed_mid_run(scratch):
-    """Two folders are removed after a worker of two slots was killed in a run of each: the next worker cleans both runs up and serves the
-    rest, and the one after it has nothing to recover."""
+    """Two folders are removed after a worker of two slots was killed in a run of each: the next worker, which sends pushes, cleans both
+    runs up and serves the rest, and the one after it has nothing to recover. So too for a worker killed before its claims were answered."""
+    with receiver() as (url, pushed):
+        root, journals = removed_mid_run(scratch, url, pushed)
+        # A kill before the claim is answered leaves the request alone. Its replay would claim the ask that waits, in a queue it never asked.
+        question, issue = ask(root, "lattice")
+        script(root.world, (question, f"{ALIVE}@{root.world.head}", {}))
+        for slot, journal in enumerate(journals):
+            update(journal, run={"requestId": new_request_id(slot), "stage": "answer", "repo": "app"})
+        result = root.run("worker", "--until-idle")
+        require(result.returncode == 0 and set(result.stdout.splitlines()) == {f"done {issue} answer", "idle"}, f"{result.stdout!r} {result.stderr!r}")
+        # Still refused: a request of another slot, and one for a repo that is there but not served.
+        write(root, "other", {"project": "OTHER", "branchPrefix": "lattice", "members": {"other": {"local": str(root.world.scratch / "one/app")}}})
+        for request_id, repo in ((new_request_id(0), "app"), (new_request_id(1), "other")):
+            update(journals[1], run={"requestId": request_id, "stage": "answer", "repo": repo})
+            result = root.run("worker", "--repo", "lattice", "--until-idle")
+            require_exit(result, 2, f"slot 1 holding a request for {repo}")
+            require(str(journals[1]) in result.stderr and "run" in json.loads(journals[1].read_text()), f"the request was forgotten: {result.stderr!r}")
+    print("PASS folders removed while the killed worker's two slots had runs of them, claimed or not: the next worker, with pushes on, "
+          "recovers and serves the rest, and the next start is clean")
+
+
+def removed_mid_run(scratch, url, pushed):
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
     host = root.path / "host.json"
-    host.write_text(json.dumps({**json.loads(host.read_text()), "slots": 2}))
+    host.write_text(json.dumps({**json.loads(host.read_text()), "slots": 2, "pushUrl": url}))
     api = FolderApi(root)
     with api.running():
         for name in ("one", "two"):
@@ -400,10 +470,11 @@ def prove_removed_mid_run(scratch):
     require_exit(result, 0, "the worker after two folders were removed")
     lines = result.stdout.splitlines()
     require(sum(line.startswith("recovered ") for line in lines) == 2 and f"done {issue} answer" in lines, f"{result.stdout!r} {result.stderr!r}")
+    require([body.splitlines()[0] for body in pushed] == [f"{issue} done answer"], f"the pushes were {pushed}")
     root.require_clean("removed mid-run")
     result = root.run("worker", "--until-idle")
     require(result.returncode == 0 and set(result.stdout.splitlines()) == {"idle"} and not result.stderr, f"the next start: {result.stdout!r} {result.stderr!r}")
-    print("PASS folders removed while the killed worker's two slots had runs of them: the next worker recovers both and serves the rest, and the next start is clean")
+    return root, journals
 
 
 def prove_login_outage(scratch):
@@ -431,6 +502,48 @@ def prove_login_outage(scratch):
     finally:
         app.close()
     print("PASS an App login that cannot be renewed while a folder is read strikes and pauses the worker, and is not said to be the folder's")
+
+
+def prove_full_disk(scratch):
+    """Where the controller's own place takes no files, a readable folder is not blamed: its ask is tried again, and answered once it does."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder = repository(world, "full")
+    folder = folder.rename(folder.with_name("f" * 239 + " "))  # its clone's name, which adds to it, must still fit the disk, and the space is its own
+    cited = commit(world, folder, "full")
+    opened(root, "full", folder)
+    question, issue = ask(root, "full")
+    script(world, (question, cited, {}))
+    clones = root.path / "clones"
+    clones.mkdir(mode=0o700, exist_ok=True)
+    clones.chmod(0o500)
+    try:
+        result = root.run("worker", "--repo", "full", "--until-idle")
+    finally:
+        clones.chmod(0o700)
+    require(result.returncode == 3 and f"retry {issue} answer" in result.stdout and "takes no files" in result.stdout
+            and not any(word in result.stdout for word in ("park ", "closed ", "resumed")) and root.journal().get("pauseReason") == "infra-streak",
+            f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    result = root.run("worker", "--repo", "full", "--until-idle")
+    require("resumed\n" in result.stdout and f"done {issue} answer" in result.stdout, f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    question, issue = ask(root, "full")  # read through the clone there is now
+    cited = commit(world, folder, "more")
+    script(world, (question, cited, {}))
+    config = root.state / "controller-home/.gitconfig"
+    as_it_was = config.read_text()
+    hook = world.scratch / "full.sh"  # run by the git that writes: it finds the disk full part way, and by the time it has failed there is space again
+    hook.write_text("#!/bin/sh\necho 'error: cannot write' >&2\necho 'fatal: write error: No space left on device' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    config.write_text(f'{as_it_was}[hook "full"]\n\tevent = reference-transaction\n\tcommand = {hook}\n')
+    result = root.run("worker", "--repo", "full", "--until-idle")
+    require(f"retry {issue} answer" in result.stdout and "park " not in result.stdout, f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    require("failed: No space left on device" in json.dumps(query(root, "SELECT result FROM claims")), "the ask that closed does not say why")
+    config.write_text(as_it_was)
+    question, issue = ask(root, "full")
+    script(world, (question, cited, {}))
+    result = root.run("worker", "--repo", "full", "--until-idle")
+    require(result.stdout == f"done {issue} answer\nidle\n", f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    print("PASS a place of the controller's that takes no files pauses the worker until it does, and parks no ask of a folder; nor does one that filled up while git wrote, which the ask is told")
 
 
 def prove_rollback(scratch):
@@ -474,8 +587,10 @@ def main():
         prove_opened_folders(scratch / "opened")
         prove_gated_folder(scratch)
         prove_moved_base(scratch)
+        prove_failed_gate(scratch)
         prove_removed_mid_run(scratch / "removed")
         prove_login_outage(scratch / "outage")
+        prove_full_disk(scratch / "full")
         prove_rollback(scratch / "rollback")
 
 
