@@ -132,13 +132,16 @@ def unreadable(world):
                         ("remote.origin.url", f"ext::{script}"), ("protocol.ext.allow", "always")):
         git(world.home, lazy, "config", name, value)
     (lazy / ".git/refs/heads/gone").write_text(f"{'1' * 40}\n")
+    garbled = repository(world, "garbled")
+    commit(world, garbled, "garbled")
+    (garbled / ".git/refs/heads/other").write_text("junk\n")
     partial = repository(world, "partial")  # as a large clone that left its files behind: git names each at the checkout, past what is read of its output
     listing = "".join(f"100644 blob {number:040x}\t{number:0200}\n" for number in range(1, 9001))
     subprocess.run(["git", "update-index", "--index-info"], cwd=partial, input=listing, text=True, check=True)
     tree = git(world.home, partial, "write-tree", "--missing-ok")
     git(world.home, partial, "update-ref", "refs/heads/main", git(world.home, partial, "commit-tree", "-m", "partial", tree))
     return (("partial", partial, "git checkout could not run"), ("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"),
-            ("lazy", lazy, "bad object"), ("hollow", hollow, "git checkout failed"), ("aged", aged, "error: object file"))
+            ("lazy", lazy, "bad object"), ("garbled", garbled, "refs/heads/other"), ("hollow", hollow, "git checkout failed"), ("aged", aged, "error: object file"))
 
 
 def interrupted_paths_project(world, root):
@@ -198,7 +201,7 @@ def prove_lost_folders(scratch):
     vanished = repository(world, "vanished")
     commit(world, vanished, "vanished")
     for name, folder in [*((name, folder) for name, (folder, _) in bad.items()), ("vanished", vanished)]:
-        opened(root, name, folder)
+        opened(root, name, folder, **({"baseBranch": "main"} if name == "garbled" else {}))  # with one, the clone is the first to read the folder
     # An earlier build's clone of another folder named app.
     foreign = repository(world, "elsewhere")
     commit(world, foreign, "elsewhere")
