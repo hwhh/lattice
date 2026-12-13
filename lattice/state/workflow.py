@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 import sqlite3
 from typing import Literal
 
@@ -155,6 +155,17 @@ def sweep_expired_claims(caller: Context) -> None:
         emit(tx, QUEUE_TOPIC, issue_id, "job.lease_expired", {
             "issueId": issue_id, "identifier": issue["identifier"], "agent": agent,
         })
+
+
+def claim_stamp(tx: Context, issue_id: str) -> str:
+    """The time to stamp a new claim of the issue with: now, or a millisecond after its latest claim when the clock has stepped back,
+    so that history ordered by `claimed_at` is in insertion order. A run that begins and ends while the clock is behind shows no
+    duration: accepted, since order decides what merges and duration is display."""
+    now = iso_timestamp(tx.now())
+    latest, = tx.db.execute("SELECT max(claimed_at) FROM claims WHERE issue_id = ?", (issue_id,)).fetchone()
+    if latest is None or now >= latest:
+        return now
+    return iso_timestamp(datetime.fromisoformat(latest) + timedelta(milliseconds=1))
 
 
 def end_claim(tx: Context, claim_id: str, state: ClaimEnd, reason: str) -> None:

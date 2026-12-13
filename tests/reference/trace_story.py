@@ -2,6 +2,7 @@
 and the stage of the step it describes, a plan event says where it routed, and the story stays oldest-first."""
 
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ from tempfile import TemporaryDirectory
 from http_oracle import require
 
 from lattice.cli.push import message
+from lattice.eval.usage import _owner_park
 from lattice.dispatch.telemetry import _session_span
 from lattice.domain.trace_spans import sessions_of
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH
@@ -19,14 +21,19 @@ from lattice.runner.guarded import TOOLS
 from lattice.stages.publication import published
 from lattice.stages.bounds import QUESTION_CHARS
 from lattice.stages.results import Finding, VerifyResult, displayed, park
-from lattice.stages.verify import FIX_FORWARD, REVERT, _live_failed
+from lattice.stages.verify import FIX_FORWARD, REVERT, _already_verified, _live_failed
 from lattice.state.completion_inputs import completion_input
 from lattice.state.database import open_db
 from lattice.state.dependencies import add_dependency
 from lattice.state.errors import DomainError
 from lattice.state.insights import get_insights
 from lattice.state.issues import create_issue, delete_issue, update_issue
-from lattice.state.park import answer_current_park
+from lattice.state.park import answer_current_park, requeue_cleared
+from lattice.state.trace_story import proof_of
+from lattice.state.events import iso_timestamp
+from lattice.domain.waits import milliseconds
+from lattice.state.issue_runs import list_runs
+from lattice.state.planner import send_to_planner
 from lattice.state.projects import create_project
 from lattice.state.release_inputs import release_input
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
@@ -35,6 +42,7 @@ from lattice.state.settlement import complete_stage_job, release_stage_job
 from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.trace import get_trace
 from lattice.state.work import get_work
+from lattice.state.board import get_board
 from lattice.state.workflow import Context
 from lattice.worker.oracle import Session
 
@@ -399,7 +407,7 @@ def prove_live_check_order(ctx):
     stepped = merged_leaf(ctx, "clock steps back")
     earlier = Context(ctx.db, lambda: datetime(2000, 1, 1, tzinfo=UTC), ctx.actor)
     step(earlier, "verify", None, {"pr": 9, "merge": MERGE, "live": LIVE})
-    check(lives(stepped)[0] == ("verify", True), f"a live check whose clock stepped back before its merge is not marked live: {lives(stepped)}")
+    check(lives(stepped)[-1] == ("verify", True), f"a live check whose clock stepped back before its merge is not marked live: {lives(stepped)}")
     resolved = merged_leaf(ctx, "build after the park")
     asked = claim(ctx, "verify")
     release_stage_job(ctx, asked[0], release_input({"token": asked[1], "reason": "live check failed", "kind": "owner", "code": "needs-input",
@@ -1166,6 +1174,151 @@ def prove_requeued_proof(ctx):
         require(proof is not None and proof["state"] == "met", f"a live check released as {kind['kind']} turned a met proof into {proof}")
 
 
+def prove_redirected_running(ctx):
+    """An owner's redirect of work that was not parked: the story shows planning again with the direction, the attempt it stopped
+    (approved and waiting to merge, or still building) is sent back, not open or running, the proof is cleared at once, and the
+    run is never a question: not on the desk, in the owner count or on the board, also once the issue is moved to the backlog by hand."""
+    create_project(ctx, {"name": "Trace", "key": "LAT"})
+    approved = file(ctx, "redirected after its approval")
+    step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+    step(ctx, "build", "verify", {"pr": 9})
+    step(ctx, "verify", "merge", {"pr": 9, **verified("d1", "d2")})
+    building = file(ctx, "redirected while building")
+    step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+    running = claim(ctx, "build")
+    require(running[0] == building, f"claimed {running}")
+    require(get_trace(ctx, approved)["proof"] is not None, "the approved leaf had no proof to clear")
+    for ref in (approved, building):
+        send_to_planner(ctx, ref, None, f"Use the other approach for {ref}.")
+        trace = get_trace(ctx, ref)
+        story = trace["story"]
+        require([row["why"] for row in story if row["kind"] == "replanned"] == [f"Use the other approach for {ref}."],
+                f"the story does not show the direction: {story}")
+        attempts = [row for row in story if row["kind"] == "attempt"]
+        require([row["outcome"] for row in attempts] == (["sent-back"] if ref == approved else []) and not any("working" in row for row in attempts),
+                f"the stopped attempt is still open or running: {attempts}")
+        require(trace["proof"] is None, f"the redirect left a proof: {trace['proof']}")
+        last = trace["runs"][-1]
+        require((last["state"], last["stage"], last["view"]["label"]) == ("released", "plan", "Redirected by you"),
+                f"the redirect is not its own run: {trace['runs'][-1]}")
+        require(trace["neededOwner"] == 0 and trace["leaf"]["state"] != "needs-you", f"the redirect reads as a question: {trace['leaf']['state']}")
+        record = ctx.db.execute("SELECT state, kind, code, result FROM claims WHERE id = ?", (last["id"],)).fetchone()
+        require(record[1:3] == ("owner", "redirected") and not _owner_park({"state": record[0], "kind": record[1], "code": record[2], "result": json.loads(record[3])}),
+                "the eval's owner-park count includes the redirect")
+    require(get_trace(ctx, building)["runs"][-2]["state"] == "revoked", "the running claim was not revoked")
+    # Moved to the backlog by hand, it asks nothing of the owner anywhere.
+    for ref in (approved, building):
+        update_issue(ctx, ref, {"status": "backlog"})
+    board = {row["identifier"]: row for row in get_board(ctx, "LAT")["issues"]}
+    work = get_work(ctx, None, default_repo="lattice", repos={}, capacities=dict.fromkeys(("plan", "build", "verify", "merge", "answer"), 1))
+    desk = {item["identifier"] for group in work["desk"] for item in group["items"]}
+    for ref in (approved, building):
+        trace = get_trace(ctx, ref)
+        require(not board[ref]["parked"] and board[ref]["leaf"]["state"] != "needs-you" and ref not in desk and trace["neededOwner"] == 0
+                and trace["leaf"]["state"] != "needs-you" and not any(row["kind"] in ("asked", "answered") for row in trace["story"]),
+                f"{ref}, moved to the backlog after a redirect, shows a question: {board[ref]['leaf']}, {trace['story']}")
+
+
+def prove_redirect_after_clock_steps_back(ctx):
+    """The clock steps back, as a host's can; a claim is still stamped after the issue's latest, so history stays in insertion order:
+    (a) a redirect of a queued approved leaf clears the trace's proof at once; (b) a merge parked, requeued, claimed with the clock
+    behind and moved to the backlog by hand is a revoked merge, not the old park: the redirect is refused and writes nothing, as it is
+    during an active merge; (c) the plan after a redirect is after the old verify, so its approval is not reused at the same head."""
+    now = [datetime(2026, 11, 16, 10, tzinfo=UTC)]
+    ctx = replace(ctx, now=lambda: now[0])
+    create_project(ctx, {"name": "Trace", "key": "LAT"})
+
+    def approved(title):
+        file(ctx, title)
+        step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+        step(ctx, "build", "verify", {"pr": 9})
+        now[0] += timedelta(seconds=10)
+        return step(ctx, "verify", "merge", {"pr": 9, "head": "h1", **verified("d1", "d2")})
+
+    def refused(ref, why):
+        before = ctx.db.execute("SELECT count(*), group_concat(state) FROM claims").fetchone()
+        try:
+            send_to_planner(ctx, ref, None, "Plan it again.")
+        except DomainError as refusal:
+            require(why in str(refusal), f"the refusal was {refusal}")
+        else:
+            raise AssertionError(f"{ref}: a redirect was accepted after the clock stepped back")
+        require(ctx.db.execute("SELECT count(*), group_concat(state) FROM claims").fetchone() == before, f"{ref}: the refused redirect wrote")
+
+    queued = approved("queued")
+    require(get_trace(ctx, queued)["proof"] is not None, "the approved leaf had no proof")
+    now[0] -= timedelta(seconds=60)
+    send_to_planner(ctx, queued, None, "Plan it again.")
+    require(get_trace(ctx, queued)["proof"] is None, "a redirect after the clock stepped back left the old proof")
+    # (c) its replan is after the old verify in its history, so the approval is not reused at its head.
+    require(claim(ctx, "plan")[0] == queued, "the redirected leaf was not planned")
+    step_done = [row for row in ctx.db.execute("SELECT token FROM claims WHERE state = 'active'")]
+    complete_stage_job(ctx, queued, completion_input({"token": step_done[0][0], "outcome": "advanced", "nextStage": "build", "reason": "proof",
+                                                      "result": {"scope": LEAF_SCOPE}}), machine=MACHINE)
+    require(_already_verified(list_runs(ctx, queued, refresh_leases=False), 9, "h1", False) is None, "the old approval is reused after the replan")
+
+    merging = approved("merging")
+    now[0] -= timedelta(seconds=60)
+    require(claim(ctx, "merge")[0] == merging, "the merge was not claimed")
+    refused(merging, "merging")
+    update_issue(ctx, merging, {"status": "canceled"})  # frees the merge slot
+
+    parked = approved("parked")
+    identifier, token = claim(ctx, "merge")
+    require(identifier == parked, f"claimed {identifier}")
+    question = [{"q": "CI is not green.", "options": [], "recommendation": "", "blocking": True}]
+    release_stage_job(ctx, identifier, release_input({"token": token, "reason": "parked:full-ci-not-green", "kind": "owner", "code": "full-ci-not-green",
+                                                      "questions": question}), machine=MACHINE)
+    ((park,),) = ctx.db.execute("SELECT id FROM claims WHERE issue_id = (SELECT id FROM issues WHERE number = ?) AND state = 'released'",
+                                (int(parked.rsplit("-", 1)[1]),)).fetchall()
+    require(requeue_cleared(ctx, parked, park), "the park was not requeued")
+    now[0] -= timedelta(seconds=60)
+    require(claim(ctx, "merge")[0] == parked, "the requeued merge was not claimed")
+    update_issue(ctx, parked, {"status": "backlog"})  # revokes the claim: the latest run is a revoked merge, not the old park
+    refused(parked, "merging")  # a revoked merge, not the old park
+    # Rows written before `claim_stamp` existed: the revoked merge claim sorts before the old park by time, as no clock can make it now.
+    # The old park is then the current one, and the redirect must still be refused as merging, before anything is written.
+    ctx.db.execute("UPDATE claims SET claimed_at = '2000-01-01T00:00:00.000Z' WHERE state = 'revoked' AND issue_id = (SELECT id FROM issues WHERE number = ?)",
+                   (int(parked.rsplit("-", 1)[1]),))
+    refused(parked, "merging")
+
+
+def prove_redirect_scrubbed(ctx):
+    """A GitHub token typed into a redirect, of a parked leaf (it also answers the park's question) or of a running one, is stored,
+    traced and listed as `[hidden]`: never in the trace, the human run list or the claims table."""
+    create_project(ctx, {"name": "Trace", "key": "LAT"})
+    token = "ghp_" + "a" * 36
+    parked = file(ctx, "parked")
+    step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+    identifier, held = claim(ctx, "build")
+    release_stage_job(ctx, identifier, release_input({"token": held, "reason": "asked", "kind": "owner", "code": "needs-input",
+                                                      "questions": [{"q": "Which one?", "options": [], "recommendation": "", "blocking": True}]}), machine=MACHINE)
+    running = file(ctx, "running")
+    step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+    require(claim(ctx, "build")[0] == running, "the second leaf was not claimed")
+    for ref in (parked, running):
+        send_to_planner(ctx, ref, None, f"Use the other one, with {token}.")
+        seen = json.dumps(get_trace(ctx, ref)) + json.dumps(list_runs(ctx, ref, human=True)) + json.dumps(ctx.db.execute("SELECT * FROM claims").fetchall(), default=str)
+        require(token not in seen and "Use the other one, with [hidden]." in seen, f"{ref}: the token is shown, or the direction is not kept scrubbed")
+
+
+def prove_proof_after_clock_steps_back(ctx):
+    """A verify claimed with the clock behind is stamped after its issue's latest claim, so it may begin (by `claimedAt`) after it ended:
+    the proof is dated by the earlier of the two, so a child reopened just after the verify still voids it. Pure decision logic over
+    the runs of a verified leaf, one given that stamp."""
+    create_project(ctx, {"name": "Trace", "key": "LAT"})
+    file(ctx, "verified with the clock behind")
+    step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+    step(ctx, "build", "verify", {"pr": 9})
+    step(ctx, "verify", "merge", {"pr": 9, **verified("d1", "d2")})
+    runs = list_runs(ctx, "LAT-1", refresh_leases=False)
+    verify = next(run for run in runs if run["stage"] == "verify")
+    ended = milliseconds(verify["endedAt"])
+    verify["claimedAt"] = iso_timestamp(datetime.fromisoformat(verify["endedAt"]) + timedelta(seconds=60))  # stamped ahead of the clock
+    require(proof_of(runs, [ended - 1000], set()) is not None, "a change before the verify ended voided its proof")
+    require(proof_of(runs, [ended + 1000], set()) is None, "a child reopened just after the verify left the proof standing")
+
+
 def prove_edges(ctx):
     """Dependencies among descendants read as edges among the trace's direct children: merged when several grandchildren give the same
     one, satisfied ones kept, and a cycle between children folded into linked members so what is left is acyclic."""
@@ -1241,7 +1394,7 @@ if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-skill-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
         prove_skill(Context(db, lambda: next(clock), "owner"))
     for name, proof in (("plan", prove_plan_display), ("cost", prove_cost), ("proof", prove_proof), ("proof-changes", prove_proof_changes), ("proof-tree", prove_proof_tree), ("removed-mid-verify", prove_removed_mid_verify), ("trace-scrub", prove_trace_scrub), ("live-proof", prove_live_proof),
-                        ("requeued-proof", prove_requeued_proof), ("edges", prove_edges)):
+                        ("requeued-proof", prove_requeued_proof), ("redirected-running", prove_redirected_running), ("redirect-clock", prove_redirect_after_clock_steps_back), ("redirect-scrubbed", prove_redirect_scrubbed), ("proof-clock", prove_proof_after_clock_steps_back), ("edges", prove_edges)):
         with TemporaryDirectory(prefix=f"lattice-{name}-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
             proof(Context(db, lambda: next(clock), "owner"))
     print("PASS the trace reads a published plan, times and marks each story row by its step, stays oldest-first, and says what each agent said")

@@ -18,7 +18,9 @@ from pathlib import Path
 import shutil
 import sqlite3
 import sys
+import subprocess
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 
 from http_oracle import require
 from support.park import set_gh
@@ -48,6 +50,7 @@ from lattice.state.planner import send_to_planner
 from lattice.localqueue.queue import LOCAL_AGENT
 from lattice.worker.scope import SCOPE_TOOLS
 from lattice.state.park import answer_park, LIVE_CHECK_FAILED, PREVERIFY_CI
+from lattice.state.trace import get_trace
 from lattice.state.workflow import Context
 
 SCRIPT = Path(__file__).resolve()
@@ -389,7 +392,7 @@ def prove_redirect(scratch):
     result = root.run("redirect", lat, ANSWER)
     require_exit(result, 0, "redirect")
     require(result.stdout == f"redirected {lat} -> todo at plan\n", f"redirect printed {result.stdout!r}")
-    refused(root, "redirect an unparked issue", lat, "again", command="redirect")
+    require(owner(root, get_trace, lat)["proof"] is None, "the trace still shows the proof from before the redirect of a parked leaf")
     set_gh(world, checks=GREEN)
     require(root.ticks(1) == [f"advance {lat} plan"], f"the redirected leaf was not planned: {root.claims()}")
     direction_in(Path(f"{world.claude}.prompt-3").read_text(), ANSWER)
@@ -415,8 +418,89 @@ def prove_redirect(scratch):
     root.require_clean("redirect")
     print("PASS a parked leaf whose build completed is redirected with one command: the planner is given the owner's direction "
           "in a fenced block its own fences cannot close, the rebuild binds the fresh assignment, and at the same head the verify, "
-          "the approval and the published evidence from before the redirect are not reused; empty or over-long text, a parent "
-          "and an unparked issue are refused with nothing changed")
+          "the approval and the published evidence from before the redirect are not reused; empty or over-long text and a parent "
+          "are refused with nothing changed")
+
+
+def prove_redirect_running(scratch):
+    """The owner redirects a leaf whose build session is running (held open): its claim is revoked, so nothing the session
+    returns is settled, and the next claim is a plan whose prompt holds the direction; it then builds, verifies and merges on
+    the new plan. Empty and over-long text are refused while the session lives. The session's end is released by the proof
+    because the worker notices a revoked claim at its next heartbeat, 60 seconds on, or when the session returns: the
+    heartbeat before settlement is refused."""
+    world, root = merge_case(scratch, "redirect-running")
+    lat = root.identifier
+    sidecar = Path(f"{world.claude}.json")
+    scope, build, verify, live = json.loads(sidecar.read_text())["sessions"]
+    fresh = {**TWO, "goal": "Double numbers, as the owner redirected"}
+    sidecar.write_text(json.dumps({"sessions": [scope, {**build, "commands": [], "hold": True}, {**scope, "output": fresh}, build, verify, live]}))
+    worker = subprocess.Popen(root.command("worker", "--repo", "lattice", "--until-idle"), cwd=scratch, env=root.env(),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        held = Path(f"{world.claude}.held-1-0")
+        until = monotonic() + 90
+        while not held.exists():
+            require(worker.poll() is None and monotonic() < until, "the build session never held")
+            sleep(0.05)
+        require(root.claims()[-1][0] == "active", f"claims {root.claims()}")
+        refused(root, "redirect with empty text while running", lat, " \n", command="redirect")
+        refused(root, "redirect with text over 2000 characters while running", lat, "x" * 2001, command="redirect")
+        require(worker.poll() is None and root.claims()[-1][0] == "active", f"a refused redirect stopped the session: {root.claims()}")
+        result = root.run("redirect", lat, ANSWER)
+        require_exit(result, 0, "redirect while running")
+        require(result.stdout == f"redirected {lat} -> todo at plan\n", f"redirect printed {result.stdout!r}")
+        require(root.claims()[-2:] == [("revoked", None, None, "Redirected by the owner"), ("released", "owner", "redirected", "Redirected by the owner")],
+                f"claims {root.claims()}")
+        Path(f"{world.claude}.release-1-0").touch()
+        out, err = worker.communicate(timeout=120)
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait()
+    require("Traceback" not in err, f"the worker failed: {err}")
+    words = ("advance {0} plan", "fenced {0} build", "advance {0} plan", "advance {0} build", "advance {0} verify", "advance {0} merge", "done {0} verify", "idle")
+    require(out.splitlines() == [word.format(lat) for word in words], f"the redirected leaf did not run again: {out!r} {root.claims()}")
+    stages = query(root, "SELECT stage, state FROM claims ORDER BY claimed_at, rowid")
+    require(stages[:4] == [("plan", "completed"), ("build", "revoked"), ("plan", "released"), ("plan", "completed")], f"the held build was settled: {stages}")
+    direction_in(Path(f"{world.claude}.prompt-2").read_text(), ANSWER)
+    require(fresh["goal"] in Path(f"{world.claude}.prompt-3").read_text(), "the rebuild was not given the fresh plan")
+    require(len(gh(world)["merges"]) == 1, "the pull request did not merge once")
+    root.require_clean("redirect running")
+    print("PASS a leaf whose build session is running is redirected with one command: the claim is revoked, the session's result is "
+          "never settled, the next claim plans with the owner's direction, and the leaf then builds, verifies and merges on the new "
+          "plan; empty or over-long text is refused with the session alive")
+
+
+def prove_redirect_approved(scratch):
+    """A redirect between a verify that approved and its merge: the trace's proof is gone at once, the old approval never merges
+    the leaf, and it merges only after a new plan, build and verify. A done, canceled, backlog (unparked) or split ask is refused
+    with nothing written."""
+    world, root = merge_case(scratch, "redirect-approved")
+    lat = root.identifier
+    require(root.ticks(3) == [f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify"], f"claims {root.claims()}")
+    require(owner(root, get_trace, lat)["proof"]["state"] == "met", "the approving verify left no proof")
+    ((project,),) = query(root, "SELECT project_id FROM issues")
+    backlog = owner(root, create_issue, {"projectId": project, "title": "waits in the backlog", "status": "backlog"})["identifier"]
+    canceled = owner(root, create_issue, {"projectId": project, "title": "cancelled", "status": "backlog"})["identifier"]
+    owner(root, update_issue, canceled, {"status": "canceled"})
+    split = owner(root, create_issue, {"projectId": project, "title": "split", "status": "backlog"})["identifier"]
+    owner(root, create_issue, {"title": "its part", "parentId": split, "status": "backlog"})
+    owner(root, update_issue, split, {"status": "todo", "stage": "plan"})
+    for name, ref in (("backlog", backlog), ("canceled", canceled), ("split", split)):
+        refused(root, f"redirect a {name} ask", ref, "plan it again", command="redirect")
+    scope, build, verify, _ = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
+    scripted_after(world, scope, {**build, "commands": BUNDLE}, verify)
+    require_exit(root.run("redirect", lat, "Double them, again."), 0, "redirect between approval and merge")
+    require(owner(root, get_trace, lat)["proof"] is None, "the trace still shows the old approval as proof")
+    require("merges" not in gh(world), "the leaf merged on the old approval")
+    require(root.ticks(1) == [f"advance {lat} plan"] and "merges" not in gh(world), f"claims {root.claims()}")
+    require(root.worker().stdout == f"advance {lat} build\nadvance {lat} verify\nadvance {lat} merge\ndone {lat} verify\nidle\n",
+            f"claims {root.claims()}")
+    require(len(gh(world)["merges"]) == 1 and Path(f"{world.claude}.taken").read_text() == "7", "the leaf did not merge once, after a new verify")
+    refused(root, "redirect a done ask", lat, "again", command="redirect")
+    root.require_clean("redirect approved")
+    print("PASS a redirect between an approving verify and its merge clears the trace's proof at once, never merges on the old approval "
+          "and merges after a new plan, build and verify; a done, canceled, backlog or split ask is refused with nothing written")
 
 
 def prove_redirect_split(scratch):
@@ -637,7 +721,8 @@ def prove_stale_decisions():
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_question_park, prove_build_park, prove_dropped, prove_dropped_split,
-                 prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_redirect, prove_redirect_split, prove_redirect_split_child,
+                 prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_redirect, prove_redirect_running, prove_redirect_approved,
+                 prove_redirect_split, prove_redirect_split_child,
                  prove_redirect_wait, prove_fix_forward, prove_many_findings,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
 

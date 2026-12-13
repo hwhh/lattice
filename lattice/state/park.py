@@ -5,7 +5,7 @@ from datetime import datetime
 import re
 from typing import NamedTuple, NotRequired, TypedDict
 
-from lattice.domain.scrub import scrub_all
+from lattice.domain.scrub import scrub, scrub_all
 
 from .errors import DomainError, conflict, invalid_field, invalid_request
 from .events import QUEUE_TOPIC, emit, iso_timestamp
@@ -31,6 +31,7 @@ PARK_RECURRING_HINTS = {
 }
 FIX_FORWARD, REVERT = "fix forward", "revert"  # its options
 CLOSED = "closed"  # the release that closes an ask as failed: it never waits for an owner
+REDIRECTED = "redirected"  # the owner's redirect of work that was not parked: a record of direction, never a question
 PREVERIFY_CI = "preverify-ci"
 PREVERIFY_HEAD = "preverify-head"
 PREVERIFY_WAITS = frozenset((PREVERIFY_CI, PREVERIFY_HEAD))
@@ -98,6 +99,11 @@ PARKS = {
 }
 # A code stored before this table (`stale-base`, `planning-blocked:critic`): no label, so the board shows the stored reason.
 _STORED = ParkKind("owner", "", ANSWER, "P0")
+
+
+def is_park(kind: str | None, code: str | None) -> bool:
+    """Whether an owner run is a wait for the owner: a closure and a redirect are outcomes, never a question."""
+    return kind == "owner" and code not in (CLOSED, REDIRECTED)
 
 
 def park_kind(code: str | None) -> ParkKind:
@@ -271,7 +277,7 @@ def current_park(ctx: Context, issue: dict) -> dict:
         """SELECT id, stage, kind, end_reason, state, code FROM claims WHERE issue_id = ?
            ORDER BY claimed_at DESC, rowid DESC LIMIT 1""", (issue["id"],),
     ).fetchone()
-    if row is None or (row[2], row[4]) != ("owner", "released") or row[5] == CLOSED:  # a closure is an outcome, never a park
+    if row is None or row[4] != "released" or not is_park(row[2], row[5]):
         return {}
     return {"parkStage": row[1], "parkReason": row[3], "parkClaimId": row[0]}
 
@@ -382,12 +388,17 @@ def answer_with_text(tx: Context, ref: str, park_claim_id: str, text: str) -> di
     return {key: response["issue"][key] for key in ("identifier", "status", "stage")} | {key: response[key] for key in ("filed",) if key in response}
 
 
+def redirect_text(direction: str) -> str:
+    """The owner's direction, trimmed and scrubbed of secrets; a refusal when it is not 1 to 2000 characters."""
+    return scrub(_text(direction, ANSWER_CHARS, path="direction"))
+
+
 def store_redirect(tx: Context, claim_id: str, direction: str) -> None:
     """Store the owner's direction on the park `claim_id`, beside whatever it holds (questions, a receipt or nothing), and drop
     the candidate a plan park kept: a redirect plans afresh, with a full review."""
     record = json.loads(tx.db.execute("SELECT result FROM claims WHERE id = ?", (claim_id,)).fetchone()[0] or "{}")
     record.pop("resume", None)
-    record["redirect"] = _text(direction, ANSWER_CHARS, path="direction")
+    record["redirect"] = redirect_text(direction)
     tx.db.execute("UPDATE claims SET result = ? WHERE id = ?", (_result_text(record, "The redirect is too large to store beside the park"), claim_id))
 
 

@@ -144,6 +144,7 @@ async def prove_queue(queue, issues):
             (release(reason=1), "reason"),
             (release(reason="r" * 1001), "reason"),
             (release(**OWNER | {"code": SECRET.upper()}), "code"),
+            (release(**OWNER | {"code": "redirected"}), "code"),  # only the owner's redirect writes it
             (release(**OWNER | {"questions": [QUESTION | {"blocking": SECRET}]}), "questions.0.blocking"),
             (release(**OWNER | {"questions": [QUESTION | {"options": ["a", 1]}]}), "questions.0.options.1"),
             (release(**OWNER | {"questions": [QUESTION | {"recommendation": "r" * 301}]}), "questions.0.recommendation"),
