@@ -882,6 +882,14 @@ def prove_turns(world):
     print("PASS a folder opened while a failed removal is undone waits for it, and neither project loses its file")
 
 
+def require_key_kept(world, root, api, namesake):
+    """A worker that has not restarted would answer a project of the key NOTES from the folder that was removed, so nothing else takes it."""
+    (root.path / "repos/old.1.removed").write_text('{"project": "OLD", "members": []}')  # edited by hand since: no reason to open nothing
+    api.send("POST", "/api/projects", 409, {"key": "notes", "name": "Notes"})
+    found = api.open(repository(world, namesake))
+    require((found["key"], found["repo"]) == ("NOTES2", "notes-2"), f"another folder took a removed project's key or name: {found}")
+
+
 def prove_open_again(world):
     """A folder a project has already gives that project; a file whose row a kill lost is finished; a removed folder opens again."""
     root = Root(world, "again", kind=None)
@@ -925,19 +933,16 @@ def prove_open_again(world):
         api.send("DELETE", "/api/projects/NOTES", 409)
         require("notes.json" in profiles(root) and "NOTES" in api.listed(), "a refused removal took the file")
         api.send("DELETE", "/api/projects/OTHER", 204)
-        for name, text in (("bad", "{not json"), ("deep", "[" * 1_000_000)):  # other files that do not load are no reason to keep this one
+        for name, text in (("bad", "{not json"), ("deep", "[" * 1_000_000), ("early", '{"project": "NOTES"}')):  # other files that do not load are no reason to keep this one
             write(root, name, text)
         api.send("DELETE", "/api/projects/NOTES", 204)
-        for name in ("bad", "deep"):
+        for name in ("bad", "deep", "early"):
             (root.path / "repos" / f"{name}.json").unlink()
         require("NOTES" not in api.listed() and not (root.path / "repos/notes.json").exists(), "the removed project is still there")
         (aside,) = (root.path / "repos").glob("notes.*.removed")
         require(json.loads(aside.read_text())["members"] == {"notes": {"local": str(notes)}}, "the settings of a removed project are lost")
         require_exit(root.run("worker", "--until-idle"), 0, "a cold worker after a removal")
-        # A worker that has not restarted would answer a project of this key from the folder that was removed.
-        (root.path / "repos/old.1.removed").write_text('{"project": "OLD", "members": []}')  # edited by hand since: no reason to open nothing
-        namesake = api.open(repository(world, place / "another/notes"))
-        require((namesake["key"], namesake["repo"]) == ("NOTES2", "notes-2"), f"another folder took a removed project's key or name: {namesake}")
+        require_key_kept(world, root, api, place / "another/notes")
         reopened = api.open(notes)
         require((reopened["key"], reopened["repo"]) == ("NOTES", "notes") and reopened["id"] != finished["id"], f"a removed folder reopened as {reopened}")
         require(sorted(notes.rglob("*")) == tree_before, "the folder was touched")

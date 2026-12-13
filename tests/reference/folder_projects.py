@@ -245,6 +245,11 @@ def misplaced(world, broken):
     commit(world, vault, "vault")
     git(world.home, vault, "worktree", "add", "-q", "-b", "side", str(world.scratch / "vaulted/app"))
     bad["vaulted"] = world.scratch / "vaulted/app", "it is private to Lattice or holds credentials"
+    workdir = repository(world, "workdir")  # as git-new-workdir makes one
+    for name in ("objects", "refs"):
+        shutil.rmtree(workdir / ".git" / name)
+        (workdir / ".git" / name).symlink_to(vault / ".git" / name)
+    bad["workdir"] = workdir, bad["vaulted"][1]
     return bad
 
 
@@ -433,18 +438,19 @@ def prove_moved_base(scratch):
 
 
 def prove_failed_gate(scratch):
-    """The gate fails and prints where the folder and the run are, often enough that the kept window starts inside one: neither is stored."""
+    """The gate fails and prints where the folder and the run are, often enough that the kept window starts inside one: neither is stored. The copy a session
+    has does not say where the folder is."""
     world, root = local_case(scratch, "failed-gate")
     lat, profile = root.identifier, root.path / "repos/lattice.json"
     require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
-    gate = 'o=$(git config remote.origin.url); for i in $(seq 99); do echo "$o/a $(pwd)/b $(pwd -P)/c"; done; echo "2 failed, see /etc/hosts"; exit 1'
+    gate = f'o={world.scratch}/local; for i in $(seq 99); do echo "$o/a $(pwd)/b $(pwd -P)/c"; done; echo "2 failed, see /etc/hosts and $(git config remote.origin.url)"; exit 1'
     data = json.loads(profile.read_text())
     data["members"]["lattice"]["gateCmd"] = gate
     profile.write_text(json.dumps(data))
     git(world.home, world.scratch / "local", "checkout", "-q", "-b", "elsewhere")
     require(root.ticks(1) == [f"advance {lat} merge"], f"the failed gate did not send the change back: {root.claims()}")
     said = json.loads(query(root, "SELECT result FROM claims ORDER BY claimed_at DESC, rowid DESC LIMIT 1")[0][0])["reasons"][0]
-    start, end, kept = "the owner's gate exited 1: ", " 2 failed, see /etc/hosts", ("local/a", "/repo/b", "/repo/c")
+    start, end, kept = "the owner's gate exited 1: ", " 2 failed, see /etc/hosts and ./local", ("local/a", "/repo/b", "/repo/c")
     require(said.startswith(start) and said.endswith(end), f"the gate's output is {said!r}")
     words = said.removeprefix(start).removesuffix(end).split()
     # The cut may shorten the first word, but leaves no part of a path.
