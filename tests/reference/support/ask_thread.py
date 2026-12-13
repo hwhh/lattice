@@ -400,6 +400,7 @@ def sent_late(tab, ask):
     tab.evaluate("document.querySelector('aside button[aria-label=Close]').click()")
     until(tab, f"!document.querySelector('aside') && {THREAD}.clientWidth > 0", True, "the pane did not close")
     until(tab, shown(behind), True, "a message that showed behind a pane was not brought into view as the pane closed", 2)
+    size(tab, 1440, 700)
 
 
 def slow_send(tab):
