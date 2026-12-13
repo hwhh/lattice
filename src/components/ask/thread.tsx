@@ -34,7 +34,7 @@ const placeOf = (thread: HTMLElement) => ({
   past: pastEnd(thread),
   rows: rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight),
 });
-/** A place, and the one the reader last put themselves at (`chose`): a new width is settled from that one, so that turning a phone and back returns to it. */
+/** A place, and the last one at the width the reader put themselves at (`chose`): another width is settled from that one, so that turning a phone and back returns to it. */
 type Place = ReturnType<typeof placeOf> & { chose: ReturnType<typeof placeOf> };
 const chosen = (place: ReturnType<typeof placeOf>): Place => ({ ...place, chose: place });
 
@@ -57,7 +57,8 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     // A row that fits would leave a gap, or on a stacked page the panel, under the message box.
     if (!target || pastEnd(thread) < 0) toEnd(thread);
   } else return;
-  place.current = place.current ? { ...placeOf(thread), chose: place.current.chose } : chosen(placeOf(thread));
+  const now = placeOf(thread), chose = place.current?.chose;
+  place.current = chose && chose.width !== now.width ? { ...now, chose } : chosen(now); // rows that came at this width moved what `chose` saw
 }
 
 /**

@@ -49,7 +49,7 @@ function foldLabel({ effort, children, decisions }: Pick<Trace, "effort" | "chil
 /**
  * Everything that happened on an ask in one time order; rows of the same moment keep the order event, answered question, open question, comment.
  * Each question has one row: an answered park's story event gives way to its decision, an open park's to the card that answers it.
- * With a checklist (`card`), it comes last before the result and the events it shows go (while the ask is planned again it shows only "Plan", so they stay); the parks that need the owner come after it, so the last row is what waits for them.
+ * With a checklist (`card`), it comes last before the result and the events it shows go (while the ask is planned again it shows only "Plan", so they stay); the parks the owner can act on come after it, so the last row is what waits for them; one that clears by itself keeps its time.
  * A done ask folds everything before its result under one line.
  */
 export function threadRows(trace: Pick<Trace, "story" | "decisions" | "parks" | "now" | "issue" | "effort" | "children" | "leaf">, comments: readonly IssueComment[], card: boolean): ThreadRow[] {
@@ -61,14 +61,14 @@ export function threadRows(trace: Pick<Trace, "story" | "decisions" | "parks" | 
   const plan = story.findLast((event) => event.kind === "planned" && !event.part);
   // A question ask ends with its answer, so being done as well says nothing new.
   const events = story.filter((event) => !answered(event) && !open.has(runOf(event) ?? "") && !(answer && event.kind === "done" && !event.part) && !(hides && shown(event, plan)));
-  const parked = parks.map((park) => ({ needs: parkWord(park) === "Needs you", row: { key: `question:${park.claimId}`, at: asked(park.claimId) ?? now, kind: "question", park } satisfies ThreadRow }));
+  const parked = parks.map((park) => ({ acts: parkWord(park) !== "Waiting", row: { key: `question:${park.claimId}`, at: asked(park.claimId) ?? now, kind: "question", park } satisfies ThreadRow }));
   const rows: ThreadRow[] = [
     ...events.map((event) => eventRow(event, answer)),
     ...decisions.map((decision): ThreadRow => ({ key: `answered:${decision.identifier}:${decision.stage}:${decision.answeredAt}`, at: decision.answeredAt, kind: "answered", decision })),
-    ...parked.filter(({ needs }) => !needs).map(({ row }) => row),
+    ...parked.filter(({ acts }) => !acts).map(({ row }) => row),
     ...comments.map((comment): ThreadRow => ({ key: `message:${comment.id}`, at: comment.createdAt, kind: "message", comment })),
   ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const questions = parked.filter(({ needs }) => needs).map(({ row }) => row).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const questions = parked.filter(({ acts }) => acts).map(({ row }) => row).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const result = rows.findIndex((row) => row.kind === "end" || row.kind === "answer");
   const before = result < 0 ? rows : rows.slice(0, result);
   const inside: ThreadRow[] = card ? [...before, { key: "checklist", at: now, kind: "checklist" }] : before;
