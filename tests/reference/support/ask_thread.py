@@ -318,7 +318,7 @@ def sending(tab, world, ask, proxy):
 
 def unread(tab, world, proxy):
     """Bad input for k6: the messages never load. The rest of the thread stays through the polls, with what the owner is typing in it."""
-    ask = world.seed.ask(world.folder, "Pick a colour", "build")
+    ask = world.seed.ask(world.seed.project("ATLAS", "Paint shop"), "Pick a colour", "build")
     world.seed.park(ask, "build", "needs-input", "One question", [{"q": "Blue or red?", "options": ["Blue", "Red"], "recommendation": "Blue", "blocking": True}])
     proxy.options.failing = ("GET", re.compile(r"/api/issues/[^/]+$"))
     opened(tab, ask, "Blue or red?")
