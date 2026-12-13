@@ -55,7 +55,7 @@ def _may_have_merged(db: sqlite3.Connection, issue_id: str) -> bool:
     """Whether the latest run is a merge that is under way or ended without saying the pull request was still open: it may
     have landed. A merge that was sent back, or that closed the ask, did not."""
     return db.execute(
-        """SELECT 1 FROM (SELECT stage, state, kind FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC, rowid DESC LIMIT 1)
+        """SELECT 1 FROM (SELECT stage, state, kind FROM claims WHERE issue_id = ? ORDER BY rowid DESC LIMIT 1)
            WHERE stage = 'merge' AND (state IN ('active', 'expired', 'revoked') OR (state = 'released' AND kind = 'retry'))""",
         (issue_id,),
     ).fetchone() is not None

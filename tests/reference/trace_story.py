@@ -2,6 +2,7 @@
 and the stage of the step it describes, a plan event says where it routed, and the story stays oldest-first."""
 
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
@@ -1214,6 +1215,34 @@ def prove_redirected_running(ctx):
                 f"{ref}, moved to the backlog after a redirect, shows a question: {board[ref]['leaf']}, {trace['story']}")
 
 
+def prove_redirect_after_clock_steps_back(ctx):
+    """The clock steps back, as a host's can: a redirect during an active merge is still refused with nothing written (its claim is the
+    latest run by insertion, not by time)."""
+    now = [datetime(2026, 11, 16, 10, tzinfo=UTC)]
+    ctx = replace(ctx, now=lambda: now[0])
+    create_project(ctx, {"name": "Trace", "key": "LAT"})
+
+    def approved(title):
+        file(ctx, title)
+        step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+        step(ctx, "build", "verify", {"pr": 9})
+        now[0] += timedelta(seconds=10)
+        return step(ctx, "verify", "merge", {"pr": 9, **verified("d1", "d2")})
+
+    merging = approved("merging")
+    now[0] -= timedelta(seconds=60)
+    held = claim(ctx, "merge")
+    require(held[0] == merging, f"claimed {held}")
+    before = ctx.db.execute("SELECT count(*), group_concat(state) FROM claims").fetchone()
+    try:
+        send_to_planner(ctx, merging, None, "Plan it again.")
+    except DomainError as refusal:
+        require("merging" in str(refusal), f"the refusal was {refusal}")
+    else:
+        raise AssertionError("a redirect during an active merge was accepted after the clock stepped back")
+    require(ctx.db.execute("SELECT count(*), group_concat(state) FROM claims").fetchone() == before, "the refused redirect wrote")
+
+
 def prove_edges(ctx):
     """Dependencies among descendants read as edges among the trace's direct children: merged when several grandchildren give the same
     one, satisfied ones kept, and a cycle between children folded into linked members so what is left is acyclic."""
@@ -1289,7 +1318,7 @@ if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-skill-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
         prove_skill(Context(db, lambda: next(clock), "owner"))
     for name, proof in (("plan", prove_plan_display), ("cost", prove_cost), ("proof", prove_proof), ("proof-changes", prove_proof_changes), ("proof-tree", prove_proof_tree), ("removed-mid-verify", prove_removed_mid_verify), ("trace-scrub", prove_trace_scrub), ("live-proof", prove_live_proof),
-                        ("requeued-proof", prove_requeued_proof), ("redirected-running", prove_redirected_running), ("edges", prove_edges)):
+                        ("requeued-proof", prove_requeued_proof), ("redirected-running", prove_redirected_running), ("redirect-clock", prove_redirect_after_clock_steps_back), ("edges", prove_edges)):
         with TemporaryDirectory(prefix=f"lattice-{name}-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
             proof(Context(db, lambda: next(clock), "owner"))
     print("PASS the trace reads a published plan, times and marks each story row by its step, stays oldest-first, and says what each agent said")
