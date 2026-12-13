@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from lattice.runner.github import (
     BranchConflict, GithubError, PullRequest, Mode, changed_files, check_detail, check_runs, close_threads, contains,
-    declared_mode, evidenced, main_green, merge, open_threads, post_comment, post_status, pull_request, update_branch,
+    declared_mode, evidenced, merge, open_threads, post_comment, post_status, pull_request, update_branch,
 )
 from lattice.runner.hosted_check import HostedCheck, ReviewMismatch
 from lattice.runner.review_handoff import review_target
@@ -23,7 +23,7 @@ from lattice.stages.handoff import fix_round_done, latest, to_verify
 from lattice.stages.moved import ELSEWHERE, closed, merged_unverified, once, standing
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Retry
 from lattice.stages.results import github_failed, owner_park, question
-from lattice.state.park import park_priority, prerequisite_names
+from lattice.state.park import prerequisite_names
 from lattice.state.worker_history import owner_pairs
 from lattice.worker.ladder import criteria_signature
 from lattice.worker.profile import RepoProfile
@@ -217,10 +217,6 @@ class MergeStage:
         profile = self.profile
         return await asyncio.to_thread(declared_mode, self.controller, profile.github, profile.base_branch, profile.main_workflow, number, head)
 
-    def _main_green(self) -> bool:
-        profile = self.profile
-        return isinstance(main_green(self.controller, profile.github, profile.base_branch, profile.main_workflow, profile.main_job), str)
-
     async def _updated(self, number: int, head: str) -> Outcome | None:
         """Where the PR stands once it is no longer open at `head`, read up to UPDATE_READS times; None when it never moved."""
         for read in range(UPDATE_READS):
@@ -247,10 +243,10 @@ class MergeStage:
             return Retry(f"PR {number} was asked to update from {base}, but its head did not move")
         return replace(settled, reason=f"updated@{settled.result['head']}") if isinstance(settled, Advance) else settled
 
-    async def cleared(self, code: str, runs: Sequence[Mapping], reason: str, stage: str) -> bool | Literal["elsewhere"]:
+    async def cleared(self, code: str, runs: Sequence[Mapping], reason: str, stage: str, asked: str = "") -> bool | Literal["elsewhere"]:
         """Whether the cause of a self-clearing park is gone, or the PR it waits on is no longer open at the verified head and base (a stage `merge` park only). `prerequisites` re-reads only the facts its reason names (a merge park does not need the ruleset once the base declares no CI; main-green is present then by its own reading) and clears when every one is present (a reason naming none, or one unknown, never clears); otherwise both the verified head and the base are
-        green. A failed read leaves the park in place. A park waiting on a run that has since finished red returns `ELSEWHERE` once: the probe
-        requeues it with no probe record, and the next claim stores it as failed, which only green clears."""
+        green. A failed read leaves the park in place. A failed run that the park's stored question (`asked`) does not name, among this repository's runs, returns `ELSEWHERE`:
+        the probe requeues it with no probe record, and the next claim's park names that run, so it is once per run's repository."""
         verified = latest(runs, "verify", "merge")
         if stage == "merge" and verified is not None:  # a PR that is no longer open at the verified head and base is for a fresh claim to judge, not to wait on
             pr = await asyncio.to_thread(pull_request, self.controller, self.profile.github, verified["pr"])
@@ -265,7 +261,7 @@ class MergeStage:
             found = await facts.read_async(self.controller, self.profile, names)
             if all(fact.state == "present" for fact in found):
                 return True
-            if any(fact.state == "failed" for fact in found) and park_priority(code, stage, reason) == "P3":
+            if any(fact.state == "failed" for fact in found) and f"/{self.profile.github}/actions/runs/" not in asked:
                 return ELSEWHERE
             return False
         if verified is None:
@@ -273,7 +269,7 @@ class MergeStage:
         mode = await self._mode(verified["pr"], verified["head"])
         if mode not in ("ci", "first"):
             return True  # no gate is read now: the next claim parks or merges by its own mode
-        return await asyncio.to_thread(self._gate_green, verified["head"]) and (mode == "first" or await asyncio.to_thread(self._main_green))
+        return await asyncio.to_thread(self._gate_green, verified["head"])  # main is the next claim's to judge, which parks it if red
 
     async def _prerequisites(self, *names: str) -> Outcome | None:
         """Read the facts once and park naming every one that is not present."""
