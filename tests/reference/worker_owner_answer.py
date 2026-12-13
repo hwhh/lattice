@@ -623,8 +623,10 @@ def prove_change_clicked(scratch):
         require(error["code"] == "merging" and stored(root) == before, f"a click while the ask merges answered {error}, or wrote")
         pause_stages(root)
         (dropped,) = offered(world, root, "LAT-1", ("LAT-1", "Export XML."))
-        require(dropped["change"] is None and '"changeable": []' in Path(f"{world.claude}.prompt-0").read_text(),
-                f"a reply written while the ask merges offers {dropped}")
+        prompt = Path(f"{world.claude}.prompt-0").read_text()
+        require(dropped["change"] is None and '"changeable": []' in prompt, f"a reply written while the ask merges offers {dropped}")
+        for direction, made in (("Export CSV.", True), ("Export PDF.", False)):
+            require(json.dumps({"direction": direction, "made": made}) in prompt, f"the prompt does not say whether the change {direction!r} was made")
     print("PASS two clicks at once on a change give one 200, one 409 and one redirect; a member, another origin, another ask's comment, a reply "
           "with no change, an unknown one and an ask that is merging are refused with the reason and nothing written, and a reply written while it merges offers none")
 
