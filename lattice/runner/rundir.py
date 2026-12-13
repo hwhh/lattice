@@ -195,7 +195,8 @@ def _git(
         full = os.strerror(errno.ENOSPC)  # or in git's own words; git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
         if full in result.stderr or "Out of diskspace" in result.stderr:
             raise ControllerGitError(f"git {verb} failed: {full}")
-        raise RunDirError(f"git {verb} failed: {cut(result.stderr.strip(), 300)}")
+        why = f"it was not done in {_GIT_DEADLINE_MS // 1000} seconds" if result.timed_out else cut(result.stderr.strip(), 300)
+        raise RunDirError(f"git {verb} failed: {why}")
     return result.stdout.strip() if strip else result.stdout
 
 
@@ -397,13 +398,18 @@ def _fetch(controller: Controller, url: str, clone: Path) -> None:
             _git(controller, clone.parent, *copy)
         except ControllerGitError:
             raise
-        except RunDirError:
+        except RunDirError as error:
             if not is_folder(url):
                 raise
             # Git links a folder's loose objects one by one, and fails on one the folder's own maintenance packs away meanwhile, as it does
             # after a large commit. Read as a remote is, they are found wherever they are. Not so at first: a folder cloned without its old
             # files can only be linked.
-            _git(controller, clone.parent, *copy, "--no-local")
+            try:
+                _git(controller, clone.parent, *copy, "--no-local")
+            except ControllerGitError:
+                raise
+            except RunDirError:  # the first failure says what is wrong with the folder; this one may only say what is left of the first
+                raise error from None
         return
     remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
     if remote != url:
@@ -419,7 +425,9 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
     with _clones_locked(clone.parent), folder_failures(origin, clone.parent):
         if is_folder(origin):
             protected = _protected(controller, origin)
-            if checked_out and not _has_git(controller, clone.parent, origin):
+            if not _has_git(controller, clone.parent, origin):
+                if not checked_out:
+                    raise RunDirError("it has no git repository with a commit")  # git would read one beside it, of its name and `.git`
                 try:
                     return _capture(root, controller, origin, protected)
                 except OSError as error:
