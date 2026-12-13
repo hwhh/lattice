@@ -8,6 +8,7 @@ from typing import Any
 
 from lattice.domain.summary import SUMMARY_RULE
 from lattice.runner.github import SHIPYARD_BOT, SHIPYARD_FINDING, CheckRun, check_detail, check_head
+from lattice.runner.rundir import shown_origin
 from lattice.worker.scope import Scope, scope_header
 from lattice.worker.skills import SKILLS, playbook
 
@@ -214,7 +215,7 @@ _NO_CI_CHECKS = ("Checks: this repository declares no CI, so no gate runs on thi
 
 
 def _members_subject(members: Sequence[MemberCheck], head: str) -> tuple[str, ...]:
-    held = "; ".join(f"{member.key} ({member.origin}, {member.base} at {member.head})" for member in members)
+    held = "; ".join(f"{member.key} ({shown_origin(member.origin)}, {member.base} at {member.head})" for member in members)
     runs = ", ".join(f"{member.key} {member.main_run}" for member in members if member.main_run)
     ungated = ", ".join(member.key for member in members if not member.main_run)
     return (

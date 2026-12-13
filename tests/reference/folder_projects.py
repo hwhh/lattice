@@ -239,11 +239,12 @@ def misplaced(world):
     commit(world, vault, "vault")
     git(world.home, vault, "worktree", "add", "-q", "-b", "side", str(world.scratch / "vaulted/app"))
     bad["vaulted"] = world.scratch / "vaulted/app", "it is private to Lattice or holds credentials"
-    workdir = repository(world, "workdir")  # as git-new-workdir makes one
-    for name in ("objects", "refs"):
-        shutil.rmtree(workdir / ".git" / name)
-        (workdir / ".git" / name).symlink_to(vault / ".git" / name)
-    bad["workdir"] = workdir, bad["vaulted"][1]
+    git(world.home, vault, "pack-refs", "--all")
+    for name in ("objects", "refs", "packed-refs"):  # git-new-workdir links all three: any one is enough
+        linked = repository(world, f"by{name[:6]}")
+        shutil.rmtree(linked / ".git" / name, ignore_errors=True)
+        (linked / ".git" / name).symlink_to(vault / ".git" / name)
+        bad[f"by{name[:6]}"] = linked, bad["vaulted"][1]
     return bad
 
 
@@ -339,6 +340,9 @@ def prove_opened_folders(scratch):
     require_parked(root, parked, "app: ", "not a git repository")
     require(str(shut) in result.stderr, f"the worker's log does not say where the folder is: {result.stderr!r}")
     require_no_paths(root, [parked])
+    briefs = [file.read_text() for file in world.claude.parent.glob(f"{world.claude.name}.prompt-*")]
+    told = [str(folder) for _, folder, _ in shapes if any(str(folder) in brief for brief in briefs)]
+    require(len(briefs) == len(shapes) and not told, f"{len(briefs)} sessions were told where {told} are")
     # The next ask fetches into the clone the first one made, of a folder whose name git's output must keep whole.
     blank = next(folder for name, folder, _ in shapes if name == "blank")
     cited = commit(world, blank, "later").replace("app/", "folder/", 1)

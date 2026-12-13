@@ -202,6 +202,11 @@ def is_folder(origin: str) -> bool:
     return origin.startswith("/")
 
 
+def shown_origin(origin: str) -> str:
+    """An origin as a session is told it: a folder's name alone, as what a session says is read by members."""
+    return os.path.basename(origin) if is_folder(origin) else origin
+
+
 def rename_paths(text: str, names: Mapping[str, str]) -> str:
     """`text` with each path of `names`, as spelled or with its links followed, replaced by its name."""
     spelled = {path: name for folder, name in names.items() for path in (folder, os.path.realpath(folder))}
@@ -302,7 +307,7 @@ def _git_dirs(folder: Path) -> list[Path]:
     git_dir = _pointed(git_dir, "gitdir: ") if git_dir.is_file() else git_dir.resolve(strict=True)
     shared = git_dir / "commondir"
     common = _pointed(shared) if os.path.lexists(shared) else git_dir
-    return [git_dir, common, *(place for name in ("objects", "refs") if (place := common / name).exists())]
+    return [git_dir, common, *(place for name in ("objects", "refs", "packed-refs") if (place := common / name).exists())]
 
 
 def _require_open(controller: Controller, folder: str) -> None:
@@ -526,15 +531,14 @@ def _run_dir(root: Path, controller: Controller, request_id: str) -> Run:
 
 def _clone_to(root: Path, controller: Controller, origin: str, where: Path, commit: str) -> None:
     """The session's own clone of the controller clone, holding `commit`, origin set to GitHub, nothing checked out. One of a folder takes
-    only what is committed: the controller's, made by an earlier build, may also hold what its owner staged and never committed. Its origin is the
-    folder's name alone, as what a session says is read by members."""
+    only what is committed: the controller's, made by an earlier build, may also hold what its owner staged and never committed."""
     url, source = _location(root, origin)
     copied = "--no-local" if is_folder(origin) else "--no-hardlinks"
     with _clones_locked(source.parent), folder_failures(origin, where.parent):
         _git(controller, where.parent, "clone", "--quiet", copied, "--no-checkout", str(source), where.name)
         if is_folder(origin):  # which no branch need hold
             _git(controller, where, "fetch", "--quiet", "--no-tags", "origin", commit, git_dir=where / ".git")
-            url = f"./{os.path.basename(origin)}"
+            url = f"./{shown_origin(origin)}"
     _git(controller, where, "remote", "set-url", "origin", url, git_dir=where / ".git")
 
 
