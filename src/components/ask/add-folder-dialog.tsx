@@ -23,7 +23,7 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    openFolder.mutate(path.trim(), {
+    openFolder.mutate(path, {
       onSuccess: (project) => {
         onOpenChange(false);
         setPath("");
