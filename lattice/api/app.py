@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from ..auth.github import GitHubOAuth
 from ..auth.routes import SESSION_COOKIE, create_auth_router, lookup_native_session, same_origin
 from ..auth.store import Account, AuthStore
-from ..state.comments import add_comment, list_comments
+from ..state.comments import add_comment, list_comments, make_change
 from ..state.dependencies import add_dependency, mark_duplicate, remove_dependency
 from ..state.errors import DomainError, invalid_request
 from ..state.issue_detail import get_issue_detail
@@ -39,8 +39,8 @@ from ..state.queue_inputs import STAGES
 from .insights import create_insights_router
 from .issue_inputs import issue_create, issue_link, issue_retry, issue_update
 from .issue_path import (
-    ANSWERS_SUFFIX, COMMENTS_SUFFIX, DEPENDENCIES_SUFFIX, DUPLICATE_SUFFIX, ISSUE_PATH, ISSUE_RETRY_PATH,
-    is_issue_action_path, is_issue_dependency_path, is_issue_reference, is_native_issue_write_path,
+    ANSWERS_SUFFIX, CHANGE_SUFFIX, COMMENTS_SUFFIX, DEPENDENCIES_SUFFIX, DUPLICATE_SUFFIX, ISSUE_PATH, ISSUE_RETRY_PATH,
+    is_comment_change_path, is_issue_action_path, is_issue_dependency_path, is_issue_reference, is_native_issue_write_path,
 )
 from .issue_runs import create_issue_runs_router
 from .paths import (
@@ -323,6 +323,13 @@ def create_app(
             lambda ctx: {"comment": add_comment(ctx, ref, author_role="owner", author="owner", body=payload["body"], notify_pm=notify_pm)},
             status=201, allow_native=True,
         )
+
+    @app.post(ISSUE_PATH + "{ref:path}" + COMMENTS_SUFFIX + "/{comment_id}" + CHANGE_SUFFIX)
+    def issue_comment_change(request: Request, ref: str, comment_id: str) -> Response:
+        if not is_comment_change_path(request.scope.get("raw_path") or b"", ref, comment_id):
+            return _route_not_found()
+        require_origin(request)
+        return mutate(request, lambda ctx: {"issue": make_change(ctx, ref, comment_id)}, allow_native=True)
 
     @app.post(ISSUE_PATH + "{ref:path}" + DEPENDENCIES_SUFFIX)
     async def issue_dependency_post(request: Request, ref: str) -> Response:

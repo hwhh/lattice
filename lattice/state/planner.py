@@ -16,6 +16,8 @@ from .result_json import MAX_RESULT_BYTES
 from .rows import get_issue, load_graph
 from .workflow import Context, emit_issue_updated, has_pending_publication, revoke_claim, write
 
+_OPEN = ("todo", "in_progress")
+
 
 def _park_details(tx: Context, claim_id: str) -> tuple[str | None, bool]:
     code, has_result, stored = tx.db.execute(
@@ -61,15 +63,25 @@ def _may_have_merged(db: sqlite3.Connection, issue_id: str) -> bool:
     ).fetchone() is not None
 
 
+def _plannable(tx: Context, issue_id: str) -> bool:
+    """Whether the issue is an unmerged leaf that may be planned again."""
+    graph, issues = load_graph(tx.db)
+    return not _merged(tx.db, issue_id) and not has_pending_publication(tx.db, issue_id) and is_plannable(
+        has_children=bool(graph.children(issue_id)),
+        nearest_first=(issues[ancestor]["stage"] for ancestor in graph.ancestors(issue_id)),
+    )
+
+
+def redirectable(tx: Context, issue: dict) -> bool:
+    """Whether `redirect` takes the issue, a merge under way aside: that one may still come back."""
+    return (issue["status"] in _OPEN or bool(current_park(tx, issue))) and _plannable(tx, issue["id"])
+
+
 def _redirect_running(tx: Context, issue: dict, text: str) -> dict:
     """Send open work that is not parked back to planning: stop the session that holds it by revoking its claim, and record the
     direction as one released owner run, which the history reads as it reads a redirected park."""
     issue_id = issue["id"]
-    graph, issues = load_graph(tx.db)
-    if issue["status"] not in ("todo", "in_progress") or _merged(tx.db, issue_id) or has_pending_publication(tx.db, issue_id) or not is_plannable(
-        has_children=bool(graph.children(issue_id)),
-        nearest_first=(issues[ancestor]["stage"] for ancestor in graph.ancestors(issue_id)),
-    ):
+    if issue["status"] not in _OPEN or not _plannable(tx, issue_id):
         raise conflict("not_sendable", f'{issue["identifier"]} cannot be sent to the planner')
     if _may_have_merged(tx.db, issue_id):
         raise conflict("merging", f'{issue["identifier"]} is merging or may have merged; redirect it once that is settled')
@@ -87,41 +99,39 @@ def _redirect_running(tx: Context, issue: dict, text: str) -> dict:
     return get_issue(tx.db, issue_id)
 
 
-def send_to_planner(ctx: Context, ref: str, park_claim_id: str | None, direction: str) -> dict:
+def redirect(tx: Context, ref: str, park_claim_id: str | None, direction: str) -> dict:
     """The owner's redirect: store `direction` on the issue's park, answering its questions with it when it asked any, and send
     the unmerged leaf back to planning, after a completed build too. A leaf that has merged is not redirected. The plan
     binds a fresh assignment, so nothing verified or approved before is reused. `park_claim_id` is the park the caller saw
     (None: the current one). With no park and none named, an open leaf (todo or in progress) is redirected where it stands:
     its session is stopped by revoking its claim (see `_redirect_running`)."""
-    def send(tx: Context) -> dict:
-        issue = get_issue(tx.db, ref)
-        park = current_park(tx, issue)
-        if not park and park_claim_id is None:
-            return _redirect_running(tx, issue, redirect_text(sqlite_text(direction)))
-        if not park:
-            raise conflict("not_parked", f"Issue {ref} is not parked")
-        if park_claim_id is not None and park["parkClaimId"] != park_claim_id:
-            raise conflict("stale_park", "Changed since you looked; nothing was done")
-        issue_id, claim_id = issue["id"], park["parkClaimId"]
-        stored = tx.db.execute("SELECT result FROM claims WHERE id = ?", (claim_id,)).fetchone()[0]
-        graph, issues = load_graph(tx.db)
-        if _merged(tx.db, issue_id) or has_pending_publication(tx.db, issue_id) or not is_plannable(
-            has_children=bool(graph.children(issue_id)),
-            nearest_first=(issues[ancestor]["stage"] for ancestor in graph.ancestors(issue_id)),
-        ):
-            raise conflict("not_sendable", f'{issue["identifier"]} cannot be sent to the planner')
-        text = sqlite_text(direction)  # API and CLI both end here; a lone surrogate would not encode into the prompt
-        if parse_park_record(stored) is not None:
-            answer_with_text(tx, ref, claim_id, text)
-        store_redirect(tx, claim_id, text)
-        tx.db.execute(
-            "UPDATE issues SET stage = 'plan', status = 'todo', updated_at = ? WHERE id = ?",
-            (iso_timestamp(tx.now()), issue_id),
-        )
-        emit_issue_updated(tx, issue_id, ["stage", "status"])
-        return get_issue(tx.db, issue_id)
+    issue = get_issue(tx.db, ref)
+    park = current_park(tx, issue)
+    if not park and park_claim_id is None:
+        return _redirect_running(tx, issue, redirect_text(sqlite_text(direction)))
+    if not park:
+        raise conflict("not_parked", f"Issue {ref} is not parked")
+    if park_claim_id is not None and park["parkClaimId"] != park_claim_id:
+        raise conflict("stale_park", "Changed since you looked; nothing was done")
+    issue_id, claim_id = issue["id"], park["parkClaimId"]
+    stored = tx.db.execute("SELECT result FROM claims WHERE id = ?", (claim_id,)).fetchone()[0]
+    if not _plannable(tx, issue_id):
+        raise conflict("not_sendable", f'{issue["identifier"]} cannot be sent to the planner')
+    text = sqlite_text(direction)  # API and CLI both end here; a lone surrogate would not encode into the prompt
+    if parse_park_record(stored) is not None:
+        answer_with_text(tx, ref, claim_id, text)
+    store_redirect(tx, claim_id, text)
+    tx.db.execute(
+        "UPDATE issues SET stage = 'plan', status = 'todo', updated_at = ? WHERE id = ?",
+        (iso_timestamp(tx.now()), issue_id),
+    )
+    emit_issue_updated(tx, issue_id, ["stage", "status"])
+    return get_issue(tx.db, issue_id)
 
-    return write(ctx, send)
+
+def send_to_planner(ctx: Context, ref: str, park_claim_id: str | None, direction: str) -> dict:
+    """`redirect` in a transaction of its own."""
+    return write(ctx, lambda tx: redirect(tx, ref, park_claim_id, direction))
 
 
 def reply_to_park(ctx: Context, ref: str, park_claim_id: str, description: str | None) -> dict:

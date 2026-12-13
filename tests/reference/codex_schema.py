@@ -43,7 +43,7 @@ SCHEMAS = {
     "verify": transport_schema(GUARDED_SCHEMAS["verify"]), "audit": audit_schema(), "decide": decision_schema(["a", "b"]),
     "pm": pm.SCHEMA, "pm-triage": pm.TRIAGE_SCHEMA, "reply": reply.SCHEMA, "probe": PROBE, "oracle": ORACLE_OUTPUT_SCHEMA,
 }
-UNSTRICT = {"scope", "plan", "build", "verify", "audit", "pm-triage", "oracle"}
+UNSTRICT = {"scope", "plan", "build", "verify", "audit", "pm-triage", "reply", "oracle"}
 
 
 def prove_strict():
@@ -138,7 +138,7 @@ HONEST = {
     "decide": {"option": "a", "confidence": 0.9, "reason": "r"},
     "pm": {"proposals": [{"kind": "k", "title": "t", "why": "w", "evidence": ["e"]}]},
     "pm-triage": {"decisions": [{"identifier": "LAT-1", "action": "close", "why": "w", "priority": None, "resolution": "stale"}]},
-    "reply": {"reply": "r"}, "probe": {"ok": True},
+    "reply": {"reply": "r", "change": None}, "probe": {"ok": True},
     "oracle": {"verdict": "answered", "answers": [{"index": 0, "answer": "a", "evidence": ["e"]}], "findings": [], "summary": None},
 }
 
@@ -157,6 +157,9 @@ def prove_checked():
     refused("build", {**BUILD, "status": "needs-input", "head": None, "questions": [{**QUESTION, "options": ["a"]}]},
             "asks a question with one option")
     require(finished("plan", PLAN)["status"] == "candidate", "a valid plan with a prose was refused")
+    offer = {"reply": "r", "change": {"part": "LAT-1", "direction": "d"}}
+    require(finished("reply", offer) == offer, "a reply that offers a change was refused or lost it")
+    refused("reply", {"reply": "r", "change": {"part": "LAT-1", "direction": None}}, "offers a change with no direction")
     refused("plan", {**PLAN, "prose": "  "}, "has a blank prose")
     refused("scope", {**HONEST["scope"], "skill": "deploy"}, "names a skill outside the six")
     refused("scope", {key: value for key, value in HONEST["scope"].items() if key != "skill"}, "names no skill")

@@ -413,4 +413,6 @@ MIGRATIONS: tuple[str | Callable[[sqlite3.Connection], None], ...] = (
   ALTER TABLE issue_comments ADD COLUMN reply_to TEXT;
   CREATE UNIQUE INDEX issue_comments_reply ON issue_comments(reply_to) WHERE reply_to IS NOT NULL;
   """,
+    # Version 31: the change a reply offers the owner, as {"part", "direction", "appliedAt"}; NULL offers none.
+    "ALTER TABLE issue_comments ADD COLUMN change TEXT;",
 )

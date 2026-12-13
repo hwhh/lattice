@@ -16,8 +16,8 @@ from lattice.state.assignments import Landed, LeafAssignment, NativeCompletion, 
 from lattice.state.attachments import pictures_for
 from lattice.state.board import history_by_issue, parked_at, result_object
 from lattice.state.comments import (
-    add_comment, apply_triage, backlog_due_for_pm, claim_backlog_for_pm, count_reply_try, list_comments, notify_backlog_overlap, owed_message,
-    reply_to_message,
+    add_comment, apply_triage, backlog_due_for_pm, changeable, claim_backlog_for_pm, count_reply_try, list_comments, notify_backlog_overlap,
+    owed_message, reply_to_message,
 )
 from lattice.state.database import open_db
 from lattice.state.dispatcher import dispatcher_status, record_dispatcher_status
@@ -392,8 +392,12 @@ class LocalQueue:
     def count_reply_try(self, message_id: str, by: Literal[1, -1]) -> None:
         self._run(lambda ctx: count_reply_try(ctx, message_id, by))
 
-    def reply(self, message_id: str, body: str, *, author_role: str) -> dict | None:
-        return self._run(lambda ctx: reply_to_message(ctx, message_id, body, author_role=author_role))
+    def changeable(self, identifier: str) -> list[str]:
+        """The work a reply on this ask may offer to change."""
+        return self._run(lambda ctx: changeable(ctx, identifier))
+
+    def reply(self, message_id: str, body: str, *, author_role: str, change: Mapping[str, str] | None = None) -> dict | None:
+        return self._run(lambda ctx: reply_to_message(ctx, message_id, body, author_role=author_role, change=change))
 
     def backlog_due(self, project: str | None = None, limit: int = 8) -> list[dict]:
         return self._run(lambda ctx: backlog_due_for_pm(ctx.db, ctx.now(), project_key=project, limit=limit))

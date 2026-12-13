@@ -397,9 +397,9 @@ worker.sweep_pm = slow
 TOKEN = "gh" + "p_" + "A1b2" * 9
 
 
-def replying(text: str, **entry) -> dict:
+def replying(text: str, change: object = None, **entry) -> dict:
     return {"match": "You answer one message from the owner", "model": "claude-sonnet-5-5", "tools": list(SCOPE_TOOLS),
-            "output": {"reply": text}, **entry}
+            "output": {"reply": text, "change": change}, **entry}
 
 
 def reply_script(world: World, *entries: dict) -> None:
@@ -591,7 +591,7 @@ def prove_old_comments_stay_silent(scratch: Path) -> None:
     world, root, ask = quiet_root(scratch, "reply-old")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.executescript("DROP INDEX issue_comments_reply; ALTER TABLE issue_comments DROP COLUMN reply_to; "
-                         "ALTER TABLE issue_comments DROP COLUMN reply_tries; PRAGMA user_version = 29")
+                         "ALTER TABLE issue_comments DROP COLUMN reply_tries; ALTER TABLE issue_comments DROP COLUMN change; PRAGMA user_version = 29")
         db.execute("INSERT INTO issue_comments (id, issue_id, author_role, author, body, created_at) "
                    "SELECT 'old', id, 'owner', 'owner', ?, '2026-01-01T00:00:00.000Z' FROM issues", ("x" * 980 + TOKEN,))
     reply_script(world, replying("The new one."))
@@ -686,6 +686,49 @@ def prove_reply_about_an_answer(scratch: Path) -> None:
     prompt = launched(world, 0).read_text()
     require("In the claim loop." in prompt and "Read the queue." in prompt, "the reply prompt lacks the answer or the summary")
     print("PASS replies: the prompt of a message on an answered question holds the recorded answer and summary")
+
+
+def prove_reply_offers_a_change(scratch: Path) -> None:
+    """A reply on an ask under way keeps the one change it offers, scrubbed, when the change names this ask's work and fits; any other
+    is dropped and the text kept, and a change of the wrong shape is a failed try. A plain question gets no change."""
+    world, root, other = quiet_root(scratch, "reply-change")
+    queue = local_queue(root)
+    ask = queue.file("LAT", stage="build", title="Export the invoices", description="As JSON.")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE stages SET paused = 1")  # the ask is open and no stage takes it
+    offers = {
+        "make it CSV": {"part": ask, "direction": f" Export CSV, not JSON. {TOKEN} "},
+        "at the limit": {"part": ask, "direction": "x" * 1000},
+        "an unknown part": {"part": "LAT-99", "direction": "Export CSV."}, "another ask": {"part": other, "direction": "Export CSV."},
+        "no direction": {"part": ask, "direction": " \ufeff\n "}, "too long": {"part": ask, "direction": "x" * 1001},
+        "a NUL": {"part": ask, "direction": "Export\0CSV."}, "how is it going?": None,
+    }
+    shapeless = [replying("lost", change) for change in ("CSV", {"part": ask}, {"part": ask, "direction": 1})]
+    reply_script(world, *shapeless[:2], *(replying(f"About {body}", change) for body, change in offers.items()))
+    asyncio.run(post_messages(root, ask, *offers))
+    out = ended_with(quick_worker(root, "--until-idle"), 0, "replies that offer changes")
+    require(out.count("InvalidOracleOutput") == 2, f"a change of the wrong shape was not a failed try: {out}")
+    require(replies(root) == [(body, "pm", f"About {body}") for body in offers], f"a text reply was lost with its change: {replies(root)}")
+    offered = [row["change"] for row in queue.comments(ask) if row["replyTo"]]
+    kept = [{"part": ask, "direction": direction, "appliedAt": None} for direction in ("Export CSV, not JSON. [hidden]", "x" * 1000)]
+    require(offered == [*kept, *[None] * 6], f"the replies offer {offered}")
+    require(TOKEN not in str([*query(root, "SELECT change FROM issue_comments"), *query(root, "SELECT payload FROM outbox")]), "a token was stored or emitted with a change")
+    require(root.claims() == [] and queue.show(ask)["stage"] == "build", "an offered change was made without a click")
+    prompts = [launched(world, 2).read_text()]
+    reply_script(world, *shapeless)
+    asyncio.run(post_messages(root, ask, "never in shape"))
+    ended_with(quick_worker(root, "--until-idle"), 0, "a message whose changes never have the shape")
+    require(replies(root)[-1] == ("never in shape", "system", GAVE_UP), f"the last reply is {replies(root)[-1]}")
+    reply_script(world, replying("It waits.", {"part": other, "direction": "Export CSV."}))
+    asyncio.run(post_messages(root, other, "make it CSV"))
+    ended_with(quick_worker(root, "--until-idle"), 0, "a message on an ask that waits in the backlog")
+    require([row["change"] for row in queue.comments(other) if row["replyTo"]] == [None], "work that has not started was offered a change")
+    prompts.append(launched(world, 0).read_text())
+    require([f'"changeable": {named}' in prompt for named, prompt in zip((json.dumps([ask]), "[]"), prompts)] == [True, True],
+            "the prompt does not say what can be changed")
+    root.require_clean("reply-change")
+    print("PASS replies: a change that names this ask's open work in 1 to 1000 characters is kept, scrubbed; an unknown part, another ask, an empty, "
+          "long or NUL direction and unstarted work are dropped with the text kept; a question offers none; a misshapen one is a failed try")
 
 
 def _five_chunk_plan() -> dict:
@@ -1797,7 +1840,7 @@ def _installed(scratch: Path) -> None:
     asyncio.run(_run_pillar2(scratch))
     prove_worker_merge_groom_and_wake(scratch)
     for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_cooldown, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
-                  prove_reply_about_an_answer):
+                  prove_reply_about_an_answer, prove_reply_offers_a_change):
         prove(scratch)
     prove_pillar3_scope_and_timeline(scratch)
     asyncio.run(_run_pillar4(scratch))

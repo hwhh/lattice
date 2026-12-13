@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 
+from lattice.state.comments import list_comments
 from lattice.state.database import open_db
 from lattice.state.migrations import MIGRATIONS, apply_migrations
 
@@ -136,6 +137,26 @@ def verify_old_messages_owe_nothing(root):
         else:
             raise AssertionError("stored a second reply to one message")
     print("PASS a version-29 database's comments are owed no reply after the upgrade or a reopen, and a message takes one reply")
+
+
+def verify_old_replies_offer_nothing(root):
+    """Version 31 leaves a version-30 database's message and its reply as they were, offering no change, and reopening it changes nothing."""
+    file = root / "version-30.db"
+    historical(file, 30)
+    stored = "SELECT id, author_role, body, reply_tries, reply_to, created_at FROM issue_comments ORDER BY rowid"
+    with closing(sqlite3.connect(file)) as db:
+        db.executescript(VERSION_NINE_ROWS.split("INSERT INTO claims")[0])
+        db.executescript("""
+            INSERT INTO issue_comments (id, issue_id, author_role, author, body, created_at, reply_tries) VALUES ('m', 'i', 'owner', 'owner', 'CSV?', 'now', 1);
+            INSERT INTO issue_comments (id, issue_id, author_role, author, body, created_at, reply_to) VALUES ('r', 'i', 'pm', 'lattice', 'JSON.', 'now', 'm');
+        """)
+        before = rows(db, stored)
+    for _ in range(2):
+        with closing(open_db(file)) as db:
+            assert rows(db, "PRAGMA user_version") == [[CURRENT]]
+            assert rows(db, stored) == before
+            assert [(row["id"], row["change"]) for row in list_comments(db, "i")] == [("m", None), ("r", None)]
+    print("PASS a version-30 database's message and reply are unchanged after the upgrade and a reopen, and the reply offers no change")
 
 
 def verify_negative_version_refused(root):
@@ -267,6 +288,7 @@ def main():
         verify_upgrade_keeps_data(root, fresh)
         verify_provenance_backfill(root)
         verify_old_messages_owe_nothing(root)
+        verify_old_replies_offer_nothing(root)
         verify_negative_version_refused(root)
         verify_failed_migration_rolls_back(root)
         verify_v25_rollback(root)
