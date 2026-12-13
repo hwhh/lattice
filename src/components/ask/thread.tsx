@@ -25,10 +25,13 @@ const TOP = 80;
 const pastEnd = (thread: HTMLElement) => thread.getBoundingClientRect().bottom - window.innerHeight;
 const toEnd = (thread: HTMLElement) => thread.scrollIntoView({ block: "end" });
 const rowsOf = (thread: HTMLElement) => [...thread.querySelectorAll("[data-row]")];
-/** Where the reader is: at this width, whether the end is in view (not exactly 0: scroll positions are rounded), and the rows they see. */
+/** The width the document's scrollbar takes, 0 while the page fits the window or where scrollbars float over it. */
+const scrollbar = () => window.innerWidth - document.documentElement.clientWidth;
+/** Where the reader is: at this width and scrollbar, how far the end is past the window's, and the rows they see. */
 const placeOf = (thread: HTMLElement) => ({
   width: thread.clientWidth,
-  end: pastEnd(thread) < 8,
+  bar: scrollbar(),
+  past: pastEnd(thread),
   rows: rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight),
 });
 type Place = ReturnType<typeof placeOf>;
@@ -40,11 +43,10 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     return;
   }
   if (place.current) {
-    const { rows, end } = place.current;
-    // The smallest move, because a row in view may itself have moved to the end.
-    const [moved] = rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
+    const { rows, past } = place.current;
+    // With the end in view (8: scroll positions are rounded) it is what holds still. Else the rows do, by the smallest move: one may itself have moved to the end.
+    const [moved] = past < 8 ? [pastEnd(thread) - past] : rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
     if (moved) window.scrollBy(0, moved);
-    if (end && pastEnd(thread) > 0) toEnd(thread);
   } else if (ready) {
     // On a question waiting for the owner, else on the latest row: all of it, or its start when it is too long to fit.
     const target = thread.querySelector("[data-asks]") ?? rowsOf(thread).at(-1);
@@ -56,7 +58,7 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
 }
 
 /**
- * Keeps the reader's place: the end of the conversation while it is in view, else the rows they see. It is noted when they scroll or open a text
+ * Keeps the reader's place: where the end of the conversation is while it is in view, else the rows they see. It is noted when they scroll or open a text
  * ("Show more"), and restored after every render and every change of width. The browser's own scroll anchoring cannot do that (Safari has none, Chrome
  * anchors to the sidebar, which never moves), so the thread opts out of it. The returned function takes the reader to the end, as sending does.
  */
@@ -66,7 +68,9 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
   useEffect(() => {
     const thread = ref.current!;
     const moved = () => {
-      if (thread.clientWidth > 0 && thread.clientWidth === place.current?.width) place.current = placeOf(thread);
+      // A text they open can bring the scrollbar, and with it a new width: still their own doing.
+      const own = thread.clientWidth === place.current?.width || scrollbar() !== place.current?.bar;
+      if (place.current && thread.clientWidth > 0 && own) place.current = placeOf(thread);
       else settle(thread, place, ready);
     };
     // The log is as tall as its rows, where the thread is stretched to the page and may keep its size.
@@ -206,7 +210,8 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   const [notice, setNotice] = useState<string | null>(null);
   const thread = useRef<HTMLElement>(null);
   // Comments come from a second request; the rows wait for its first answer, so they do not jump as it lands.
-  const failed = detail.isError || (!detail.data && detail.failureCount > 0);
+  // With no data yet every poll resets the query to pending, so an earlier failure is known from its count.
+  const failed = detail.isError || (!detail.data && (detail.failureCount > 0 || detail.errorUpdateCount > 0));
   // Read here, not under each message: a line that came without a render of the thread would push the end out of view.
   const work = useLayoutWork();
   const owed = work.data ? teamHalted(work.data, work.dataUpdatedAt) ?? "Replying…" : null;
