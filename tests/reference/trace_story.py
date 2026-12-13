@@ -1272,7 +1272,12 @@ def prove_redirect_after_clock_steps_back(ctx):
     now[0] -= timedelta(seconds=60)
     require(claim(ctx, "merge")[0] == parked, "the requeued merge was not claimed")
     update_issue(ctx, parked, {"status": "backlog"})  # revokes the claim: the latest run is a revoked merge, not the old park
-    refused(parked, "cannot be sent")  # not a park: an ask in the backlog with no park
+    refused(parked, "merging")  # a revoked merge, not the old park
+    # Rows written before `claim_stamp` existed: the revoked merge claim sorts before the old park by time, as no clock can make it now.
+    # The old park is then the current one, and the redirect must still be refused as merging, before anything is written.
+    ctx.db.execute("UPDATE claims SET claimed_at = '2000-01-01T00:00:00.000Z' WHERE state = 'revoked' AND issue_id = (SELECT id FROM issues WHERE number = ?)",
+                   (int(parked.rsplit("-", 1)[1]),))
+    refused(parked, "merging")
 
 
 def prove_edges(ctx):

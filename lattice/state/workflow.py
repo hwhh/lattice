@@ -159,7 +159,8 @@ def sweep_expired_claims(caller: Context) -> None:
 
 def claim_stamp(tx: Context, issue_id: str) -> str:
     """The time to stamp a new claim of the issue with: now, or a millisecond after its latest claim when the clock has stepped back,
-    so that history ordered by `claimed_at` is in insertion order."""
+    so that history ordered by `claimed_at` is in insertion order. A run that begins and ends while the clock is behind shows no
+    duration: accepted, since order decides what merges and duration is display."""
     now = iso_timestamp(tx.now())
     latest, = tx.db.execute("SELECT max(claimed_at) FROM claims WHERE issue_id = ?", (issue_id,)).fetchone()
     if latest is None or now >= latest:

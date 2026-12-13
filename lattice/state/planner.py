@@ -71,8 +71,6 @@ def _redirect_running(tx: Context, issue: dict, text: str) -> dict:
         nearest_first=(issues[ancestor]["stage"] for ancestor in graph.ancestors(issue_id)),
     ):
         raise conflict("not_sendable", f'{issue["identifier"]} cannot be sent to the planner')
-    if _may_have_merged(tx.db, issue_id):
-        raise conflict("merging", f'{issue["identifier"]} is merging or may have merged; redirect it once that is settled')
     reason = "Redirected by the owner"
     revoke_claim(tx, issue_id, reason)
     now = iso_timestamp(tx.now())
@@ -96,6 +94,8 @@ def send_to_planner(ctx: Context, ref: str, park_claim_id: str | None, direction
     its session is stopped by revoking its claim (see `_redirect_running`)."""
     def send(tx: Context) -> dict:
         issue = get_issue(tx.db, ref)
+        if _may_have_merged(tx.db, issue["id"]):
+            raise conflict("merging", f'{issue["identifier"]} is merging or may have merged; redirect it once that is settled')
         park = current_park(tx, issue)
         if not park and park_claim_id is None:
             return _redirect_running(tx, issue, redirect_text(sqlite_text(direction)))
