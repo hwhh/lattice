@@ -2,17 +2,14 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Tabs as TabsPrimitive } from "radix-ui";
 import { PageHeader } from "@/components/layout/page-header";
 import { AskMenu } from "@/components/ask/menu";
-import { Conversation } from "@/components/ask/conversation";
 import { DetailPane } from "@/components/ask/detail-pane";
-import { NowCard } from "@/components/ask/now-card";
-import { Progress } from "@/components/ask/progress";
+import { Thread } from "@/components/ask/thread";
 import { WorkPanel } from "@/components/ask/work-panel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ApiError, useIssue, useTrace, type Trace } from "@/lib/api";
+import { ApiError, useTrace, type Trace } from "@/lib/api";
 import { SKILLS, STATUS_LABELS } from "@/lib/domain/model";
 import { cn } from "@/lib/utils";
 import { projectHref } from "@/components/workspace/sidebar-asks";
@@ -56,29 +53,18 @@ export function AskPage({ issueRef }: { issueRef: string }) {
   </>;
 }
 
-const TAB = "pb-2 text-sm font-medium text-muted-foreground hover:text-foreground data-[state=active]:text-foreground";
-
-/** Progress first; the conversation, with its reply box, behind its own tab. It stays mounted so a half-written reply survives a switch. */
-function Tabs({ trace }: { trace: Trace }) {
-  const comments = useIssue(trace.issue.identifier).data?.comments?.length ?? 0;
-  return <TabsPrimitive.Root defaultValue="progress" className="flex flex-col gap-4">
-    <TabsPrimitive.List className="flex items-center gap-5 border-b">
-      <TabsPrimitive.Trigger value="progress" className={TAB}>Progress</TabsPrimitive.Trigger>
-      <TabsPrimitive.Trigger value="conversation" className={TAB}>{comments > 0 ? `Conversation · ${comments}` : "Conversation"}</TabsPrimitive.Trigger>
-    </TabsPrimitive.List>
-    <TabsPrimitive.Content value="progress"><Progress trace={trace} page={trace.issue.identifier} /></TabsPrimitive.Content>
-    <TabsPrimitive.Content value="conversation" forceMount className="data-[state=inactive]:hidden"><Conversation trace={trace} /></TabsPrimitive.Content>
-  </TabsPrimitive.Root>;
-}
-
-/** The progress and conversation on the left, the work panel on the right. Below 56rem of page width they stack. */
+/** The conversation on the left, the work panel on the right. Below 56rem of page width they stack. */
 function Page({ trace, stale }: { trace: Trace; stale: boolean }) {
   const { issue, project } = trace;
   const [panel, setPanel] = useState(true);
   const trail = trace.ancestors.map((above) => ({ label: above.title, href: issueHref(above.identifier) }));
 
   return <DetailPane page={issue.identifier}>
-    <PageHeader actions={<div className="flex shrink-0 items-center"><AskMenu trace={trace} /></div>}>
+    <div className="sticky top-0 z-10 bg-background">
+    <PageHeader actions={<div className="flex shrink-0 items-center gap-2">
+      {!panel && <Button variant="outline" size="sm" onClick={() => setPanel(true)}>Show the work</Button>}
+      <AskMenu trace={trace} />
+    </div>}>
       <nav aria-label="Breadcrumb" className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
         <Link href={projectHref(project.key)} className="max-w-48 truncate hover:underline">
           {project.name}
@@ -91,20 +77,19 @@ function Page({ trace, stale }: { trace: Trace; stale: boolean }) {
         </span>
       </nav>
     </PageHeader>
-    <div className="@container">
-    <div className={cn("mx-auto grid w-full max-w-[1600px] gap-10 px-5 pt-6 pb-14 sm:px-8 sm:pt-12 @4xl:grid-cols-[minmax(0,1fr)_minmax(34rem,40%)]",
+    </div>
+    <div className="@container flex flex-1 flex-col">
+    <div className={cn("mx-auto grid w-full max-w-[1600px] flex-1 grid-rows-[1fr_auto] gap-x-10 px-5 pt-6 sm:px-8 sm:pt-10 @4xl:grid-cols-[minmax(0,1fr)_minmax(34rem,40%)] @4xl:grid-rows-1",
       !panel && "max-w-[760px] @4xl:grid-cols-1")}>
-      <div className="flex min-w-0 flex-col gap-6">
-        {!panel && <Button variant="outline" className="self-end" onClick={() => setPanel(true)}>Show the work</Button>}
+      <div className="mx-auto flex w-full max-w-[720px] min-w-0 flex-col gap-6">
         {stale && <p role="status" className="text-sm text-muted-foreground">Showing the last seen state. The request could not refresh.</p>}
-        <h1 className="text-[26px] leading-[1.15] font-semibold tracking-[-0.025em] [overflow-wrap:anywhere] sm:text-[32px]">{issue.title}</h1>
+        <h1 className="text-[22px] leading-[1.2] font-semibold tracking-[-0.02em] [overflow-wrap:anywhere] sm:text-[26px]">{issue.title}</h1>
         {trace.skill && <p className="-mt-4 text-sm text-muted-foreground">
           {SKILLS[trace.skill.name]} · {trace.skill.forced ? "chosen by you" : "picked by Lattice"}
         </p>}
-        <NowCard trace={trace} stale={stale} />
-        <Tabs trace={trace} />
+        <Thread trace={trace} stale={stale} />
       </div>
-      {panel && <div className="min-w-0 @4xl:sticky @4xl:top-6 @4xl:self-start"><WorkPanel trace={trace} onHide={() => setPanel(false)} /></div>}
+      {panel && <div className="min-w-0 pb-6 @4xl:sticky @4xl:top-[61px] @4xl:self-start"><WorkPanel trace={trace} onHide={() => setPanel(false)} /></div>}
     </div>
     </div>
   </DetailPane>;
