@@ -392,8 +392,8 @@ class LocalQueue:
     def count_reply_try(self, message_id: str, by: Literal[1, -1]) -> None:
         self._run(lambda ctx: count_reply_try(ctx, message_id, by))
 
-    def changeable(self, identifier: str) -> list[str]:
-        """The work a reply on this ask may offer to change."""
+    def changeable(self, identifier: str) -> dict[str, list[str]]:
+        """The work a reply on this ask may offer to change, each with the asks that contain it."""
         return self._run(lambda ctx: changeable(ctx, identifier))
 
     def reply(self, message_id: str, body: str, *, author_role: str, change: Mapping[str, str] | None = None) -> dict | None:

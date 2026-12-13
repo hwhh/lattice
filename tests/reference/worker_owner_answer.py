@@ -631,6 +631,23 @@ def prove_change_clicked(scratch):
           "with no change, an unknown one and an ask that is merging are refused with the reason and nothing written, and a reply written while it merges offers none")
 
 
+def prove_change_bound(scratch):
+    """A message on the top ask is answered with the lines of every ask that contains a part the reply may change, the split part between
+    them included, each bound to its own parts alone."""
+    world, root = published_case(scratch, "change-bound")
+    group = {"goal": "Contract", "done_when": ["Every export covers twelve months"], "out_of_scope": [], "chunks": []}
+    children = [{"key": key, "title": key, "description": f"{key}.", "stage": "build"} for key in ("pdf", "csv")]
+    settled(root, local_queue(root), 3, "plan", {"plan": f"```json plan\n{json.dumps(group)}\n```"}, "close", {"children": children, "edges": []})
+    pause_stages(root)
+    (card,) = offered(world, root, "LAT-1", ("LAT-5", "Cover one month."))
+    require(card["change"] and card["change"]["part"] == "LAT-5", f"a nested part was not offered: {card}")
+    prompt = Path(f"{world.claude}.prompt-0").read_text()
+    (facts,) = [json.loads(line.split(": ", 1)[1]) for line in prompt.splitlines() if line.startswith("Facts ")]
+    bound = [(sorted(held["binds"]), held["lines"]) for held in facts["must_hold"]]
+    require(bound == [(["LAT-2", "LAT-4", "LAT-5"], PLAN["done_when"]), (["LAT-4", "LAT-5"], group["done_when"])], f"the lines that bind the parts are {bound}")
+    print("PASS on the top ask's page the prompt holds the lines of the split part between it and a part it may change, bound to that part and not to another")
+
+
 def prove_change_part(scratch):
     """On a split ask a change names one unmerged part, and the click plans that part again alone. One that names the split ask itself or a
     merged part is dropped; a part that merged, or moved under another ask, after its card was shown is refused with nothing written."""
@@ -984,7 +1001,7 @@ def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_question_park, prove_build_park, prove_dropped, prove_dropped_split,
                  prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_redirect, prove_redirect_running, prove_redirect_approved,
-                 prove_change_running, prove_change_clicked, prove_change_part, prove_change_parked,
+                 prove_change_running, prove_change_clicked, prove_change_bound, prove_change_part, prove_change_parked,
                  prove_redirect_split, prove_redirect_split_child,
                  prove_redirect_wait, prove_fix_forward, prove_many_findings,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)

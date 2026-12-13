@@ -114,10 +114,13 @@ def _ask_and_parts(db: sqlite3.Connection, issue_id: str) -> dict[str, str]:
     return {graph.label(id_): id_ for id_ in (issue_id, *graph.descendants(issue_id))}
 
 
-def changeable(tx: Context, ref: str) -> list[str]:
-    """The identifiers a change on this ask may name: the ask itself while it is not split, else its unmerged parts."""
+def changeable(tx: Context, ref: str) -> dict[str, list[str]]:
+    """What a change on this ask may name, the ask itself while it is not split, else its unmerged parts: each by identifier, with
+    every ask that contains it, the outermost first."""
+    graph, _ = load_graph(tx.db)
     found = _ask_and_parts(tx.db, get_issue(tx.db, ref)["id"])
-    return [name for name, id_ in found.items() if redirectable(tx, get_issue(tx.db, id_))]
+    return {name: [graph.label(ask) for ask in reversed(graph.ancestors(id_))]
+            for name, id_ in found.items() if redirectable(tx, get_issue(tx.db, id_))}
 
 
 def _offered(tx: Context, issue_id: str, change: Mapping[str, str]) -> dict | None:
