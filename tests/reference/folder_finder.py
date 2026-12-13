@@ -101,6 +101,7 @@ def prove_paging(api, home):
         require(after == page["folders"][-1], "the name to continue after is not the page's last")
     require(seen == names and pages == CHILDREN // PAGE, f"{pages} pages gave {len(seen)} names, in order: {seen == names}")
     require(browse(api, {"path": str(many), "after": names[-1]})["folders"] == [], "a name after the last listed something")
+    (many / names[-1] / ".git").mkdir()  # opening runs no git
     opened = api.open(many / names[-1])
     require(api.listed()[opened["key"]]["folder"] == str(many / names[-1]), f"the last child opened as {opened}")
 

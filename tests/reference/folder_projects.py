@@ -240,17 +240,24 @@ def misplaced(world, broken):
     commit(world, sibling, "sibling")
     (sibling / ".git").rename(f"{sibling}.git")
     bad["sibling"] = sibling, "it has no git repository"
+    husk = repository(world, "husk")  # the same, its own .git there and empty
+    commit(world, husk, "husk")
+    (husk / ".git").rename(f"{husk}.git")
+    (husk / ".git").mkdir()
+    bad["husk"] = husk, "not a git repository"
     (world.scratch / "to-broken").symlink_to(broken.parent)  # opened by a link: git may name the folder either way
     bad["broken"] = world.scratch / "to-broken/app", "not a git repository"
     vault = repository(world, world.host / "controller-gh/vault")  # where no session may read, with a work tree outside it
     commit(world, vault, "vault")
     git(world.home, vault, "worktree", "add", "-q", "-b", "side", str(world.scratch / "vaulted/app"))
     bad["vaulted"] = world.scratch / "vaulted/app", "it is private to Lattice or holds credentials"
-    for name in ("objects", "refs"):  # git-new-workdir links both: either alone is enough
-        linked = repository(world, f"by{name}")
-        shutil.rmtree(linked / ".git" / name)
+    git(world.home, vault, "pack-refs", "--all")
+    (vault / ".git/shallow").touch()
+    for name in ("objects", "refs", "packed-refs", "shallow"):  # git-new-workdir links the first three, and git quotes the last two: any one is enough
+        linked = repository(world, f"by{name[:6]}")
+        shutil.rmtree(linked / ".git" / name, ignore_errors=True)
         (linked / ".git" / name).symlink_to(vault / ".git" / name)
-        bad[f"by{name}"] = linked, bad["vaulted"][1]
+        bad[f"by{name[:6]}"] = linked, bad["vaulted"][1]
     return bad
 
 
@@ -269,7 +276,7 @@ def prove_lost_folders(scratch):
     vanished = repository(world, "vanished")
     commit(world, vanished, "vanished")
     for name, folder in [*((name, folder) for name, (folder, _) in bad.items()), ("vanished", vanished)]:
-        opened(root, name, folder, **({"baseBranch": "main"} if name in ("garbled", "sibling") else {}))
+        opened(root, name, folder, **({"baseBranch": "main"} if name in ("garbled", "sibling", "husk") else {}))
     # An earlier build's clone of another folder named app.
     foreign = repository(world, "elsewhere")
     commit(world, foreign, "elsewhere")
@@ -344,6 +351,9 @@ def prove_opened_folders(scratch):
     require_parked(root, parked, "app: ", "Permission denied")
     require(str(shut) in result.stderr, f"the worker's log does not say where the folder is: {result.stderr!r}")
     require_no_paths(root, [parked])
+    briefs = [file.read_text() for file in world.claude.parent.glob(f"{world.claude.name}.prompt-*")]
+    told = [str(folder) for _, folder, _ in shapes if any(str(folder) in brief for brief in briefs)]
+    require(len(briefs) == len(shapes) and not told, f"{len(briefs)} sessions were told where {told} are")
     # The next ask fetches into the clone the first one made, of a folder whose name git's output must keep whole.
     blank = next(folder for name, folder, _ in shapes if name == "blank")
     cited = commit(world, blank, "later")

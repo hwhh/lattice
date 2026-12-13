@@ -223,10 +223,10 @@ The owner's whole job:
 - approve risky work at merge, with one action at the verified head;
 - judge the few goals no gate can measure;
 - answer the occasional push;
-- do the owner-only actions: secrets, workflow-file merges, repo rules, production deploys;
+- do the owner-only actions: secrets, workflow-file merges and repo rules (merged, verified work reaches production through the repo's own deploy on push, and a failed deploy run is pushed to you);
 - read the daily digest, which leads with the gates and the latest audit.
 
-Agents never handle secrets, sign-ins, trades or production. Every repo has rulesets with no bypass. Workflow, CODEOWNERS and gate changes go to the owner. A blocking question parks only its own issue; everything else keeps moving.
+Agent sessions never hold production credentials, handle secrets, sign-ins or trades, or deploy. Every repo has rulesets with no bypass. Workflow, CODEOWNERS and gate changes go to the owner. A blocking question parks only its own issue; everything else keeps moving.
 
 ## Packaging: skills and AGENTS.md
 

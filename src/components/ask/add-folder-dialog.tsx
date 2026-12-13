@@ -4,8 +4,6 @@ import { useEffect, useRef, useState, type FormEvent, type RefObject } from "rea
 import { ArrowUp, ChevronRight, FolderClosed } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { inlineError, useFolderListing, useOpenFolder } from "@/lib/api";
 import type { Project } from "@/lib/domain/model";
 
@@ -17,24 +15,21 @@ type Props = {
   onOpened?: (project: Project) => void;
 };
 
-/** Opens a folder on the machine the API runs on: browse to it from the home folder, or type its path. */
+/** Opens a folder on the machine the API runs on: browse to it from the home folder. */
 export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: Props) {
   const openFolder = useOpenFolder();
-  // `at` is the folder being listed (null is home); `typed` is what the owner has put in the path field since, which is what Open opens.
-  const [at, setAt] = useState<string | null>(null);
-  const [typed, setTyped] = useState<string | null>(null);
+  const [at, setAt] = useState<string | null>(null); // the folder being listed, which is what Open opens; null is home
   const listing = useFolderListing(at, open);
   const pages = listing.data?.pages;
   const here = pages?.[0];
   const list = useRef<HTMLDivElement>(null);
   const moved = useRef(false);
   const before = useRef<number | null>(null); // how many rows there were when Show more was pressed
-  const path = typed ?? at ?? here?.path ?? "";
+  const path = at ?? here?.path ?? "";
   // Home is what the server says has no parent; until a reply comes, the folder asked for. Home itself cannot be opened.
   const atHome = here ? here.parent === null : at === null;
   const up = here?.parent ?? (at?.slice(0, at.lastIndexOf("/")) || "/");
   const name = path.slice(path.lastIndexOf("/") + 1);
-  const openable = !atHome || typed !== null;
 
   // A folder tapped into replaces the rows under the finger: focus goes to the list, whose label names the new folder.
   useEffect(() => {
@@ -48,7 +43,6 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
     before.current = null;
     openFolder.reset();
     setAt(to);
-    setTyped(null);
   };
 
   // Show more keeps focus on its button, then moves it to the first row it added.
@@ -68,13 +62,14 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
     if (!next) {
       openFolder.reset();
       setAt(null);
-      setTyped(null);
     }
     onOpenChange(next);
   };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (openFolder.isPending) return;
+    moved.current = false; // a listing still on its way leaves the focus on Open
     openFolder.mutate(path, { onSuccess: (project) => { close(false); onOpened?.(project); } });
   };
 
@@ -84,16 +79,13 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
         <form onSubmit={submit} className="grid min-w-0 gap-4">
           <DialogHeader>
             <DialogTitle>Open folder</DialogTitle>
-            <DialogDescription>In a git folder, Lattice reads what is committed. Without git, it copies the files when an ask starts, leaving out secret-looking names, dependencies and build output.</DialogDescription>
+            <DialogDescription className="sr-only">Choose a folder on the machine Lattice runs on.</DialogDescription>
           </DialogHeader>
-          <div className="grid min-w-0 gap-1.5">
-            <Label htmlFor="folder-path">Folder path</Label>
-            <div className="flex gap-2">
-              <Button type="button" variant="outline" className="size-11" aria-label="Up one folder" disabled={atHome} onClick={() => go(up)}>
-                <ArrowUp aria-hidden />
-              </Button>
-              <Input id="folder-path" className="h-11" value={path} onFocus={() => { moved.current = false; before.current = null; }} onChange={(e) => setTyped(e.target.value)} placeholder="/path/to/folder" />
-            </div>
+          <div className="flex min-w-0 items-center gap-3">
+            <Button type="button" variant="outline" className="size-11 aria-disabled:opacity-50" aria-label="Up one folder" aria-disabled={atHome} onClick={() => { if (!atHome) go(up); }}>
+              <ArrowUp aria-hidden />
+            </Button>
+            <p id="folder-path" className="min-w-0 flex-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{path}</p>
           </div>
           <div ref={list} tabIndex={-1} role="group" aria-label={here ? `Folders in ${here.path}` : "Folders"} aria-busy={listing.isFetching}
             className="max-h-[40dvh] min-w-0 overflow-y-auto rounded-lg border outline-none">
@@ -130,8 +122,8 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
           </div>
           {openFolder.error && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{inlineError(openFolder.error)}</p>}
           <DialogFooter className="min-w-0">
-            <Button type="submit" className="h-11 min-w-0 max-w-full px-4" disabled={openFolder.isPending || !openable || !path.trim()}>
-              <span className="truncate">{typed === null && !atHome && name ? `Open ${name}` : "Open folder"}</span>
+            <Button type="submit" className="h-11 min-w-0 max-w-full px-4 aria-disabled:opacity-50" disabled={atHome} aria-disabled={openFolder.isPending}>
+              <span className="truncate">{atHome ? "Open folder" : `Open ${name}`}</span>
             </Button>
           </DialogFooter>
         </form>

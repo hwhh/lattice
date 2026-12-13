@@ -21,7 +21,7 @@ from .file_rule import RULED_STAGES, declared_files, overlaps, snapshot, stored_
 from .projects import get_project
 from .rows import get_issue, load_graph
 from .workflow import (
-    Context, emit_issue_updated, return_to_todo, sweep_expired_claims, write,
+    Context, claim_stamp, emit_issue_updated, return_to_todo, sweep_expired_claims, write,
 )
 
 DEFAULT_REPO = "lattice"
@@ -339,7 +339,7 @@ def claim_next(
             """INSERT INTO claims (id, issue_id, agent, token, request_id, state, claimed_at,
                                    lease_seconds, lease_expires_at, stage, files)
                VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?) RETURNING *""",
-            (claim_id, issue_id, scope.agent, token, request_id, now, duration, expiry, stage,
+            (claim_id, issue_id, scope.agent, token, request_id, claim_stamp(tx, issue_id), duration, expiry, stage,
              snapshot(declared_files(description))),
         ).fetchone()
         tx.db.execute("UPDATE issues SET status = 'in_progress', updated_at = ? WHERE id = ?", (now, issue_id))

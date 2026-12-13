@@ -13,6 +13,7 @@ to verify after the controller updates its branch. A refused merge call by itsel
 ghBin is not the gh on the merge PATH is refused at start."""
 
 from contextlib import closing
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -35,6 +36,8 @@ from worker_scope import query
 from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, SONNET, TWO, built, case as verified, closing_view, completed, finding, report, row, settled_retries
 
 from lattice.cli import worker as cli_worker
+from lattice.state.database import open_db
+from lattice.state.workflow import Context, refresh
 from lattice.stages.consult import PROCEED
 from lattice.worker.ladder import criteria_signature
 
@@ -170,6 +173,50 @@ def prove_merged(scratch):
     print("PASS a verified change is merged by the controller with no model session: the evidence comment and the status are "
           "published, pr-ready runs to ready, one squash merge is pinned to the verified head, show prints done and the merge "
           "commit; a worker killed right after the merge call ends done on restart with that one call")
+
+
+def merging_refused(root, name):
+    """A redirect of the leaf is refused as merging (exit 2) and nothing is written: its claims and `show` are as they were."""
+    before = (root.claims(), root.show())
+    result = root.run("redirect", root.identifier, "change course")
+    require_exit(result, 2, name)
+    require(result.stdout == "" and "merging or may have merged" in result.stderr, f"{name}: {result.stdout!r} {result.stderr!r}")
+    require((root.claims(), root.show()) == before, f"{name}: the refused redirect wrote")
+
+
+def prove_redirect_merging(scratch):
+    """A redirect while the merge claim is active, after it expired, and after a retry, is refused, and the pull request lands once:
+    the worker that made the merge call dies before settling, the redirect is refused, and the restart records it merged."""
+    world, root = case(scratch, "redirect-retry", merge={"base_moves_at_view": 4})
+    require(root.ticks(4)[-1] == f"retry {root.identifier} merge" and root.claims()[-1][:2] == ("released", "retry"), f"claims {root.claims()}")
+    merging_refused(root, "redirect after a retry")
+    world, root = case(scratch, "redirect-merging", merge={"hold": True})
+    worker = subprocess.Popen(root.command("worker", "--repo", "lattice", "--until-idle"), cwd=scratch, env=root.env(),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    until = monotonic() + 90
+    while not gh(world).get("merges"):
+        require(monotonic() < until, "the worker made no merge call")
+        sleep(0.2)
+    require(root.claims()[-1][0] == "active", f"claims {root.claims()}")
+    merging_refused(root, "redirect while the merge claim is active")
+    worker.kill()
+    worker.wait()
+    Path(f"{world.gh}.release").touch()  # the merge lands; nothing settles it
+    merging_refused(root, "redirect after the pull request landed, before settling")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db:
+        db.execute("UPDATE claims SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE state = 'active'")
+        db.commit()
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        refresh(Context(db, lambda: datetime.now(UTC), "system"))  # a write: the lease sweep runs inside it
+    require(root.claims()[-1][0] == "expired", f"the merge claim is {root.claims()[-1]}, not expired")
+    merging_refused(root, "redirect after the merge claim expired")
+    result = root.worker()
+    require_exit(result, 0, "recover")
+    require(result.stdout.splitlines()[-2:] == [f"done {root.identifier} verify", "idle"] and len(gh(world)["merges"]) == 1, f"the restart printed {result.stdout!r}")
+    require(f"merged: {merge_commit(world)}" in root.show(), f"show printed {root.show()!r}")
+    root.require_clean("redirect merging")
+    print("PASS a redirect while a merge claim is active, after it expired and after a retry is refused with nothing written; a pull request "
+          "that landed before the worker settled is recorded merged on the restart, once")
 
 
 def prove_unverified(scratch):
@@ -427,7 +474,7 @@ def prove_goal_approval(scratch):
 RED = {"id": 1, "head_sha": "@main", "head_branch": "main", "event": "push", "status": "completed", "conclusion": "failure",
        "jobs": [{"name": PROFILE["mainJob"], "conclusion": "failure"}]}
 GREEN_MAIN = {**RED, "conclusion": "success", "jobs": [{"name": PROFILE["mainJob"], "conclusion": "success"}]}
-RULESET_STEP, MAIN_STEP = "create a ruleset on the base branch", "get the base branch's main workflow green"
+RULESET_STEP, MAIN_STEP = "create a ruleset on the base branch", "re-run it, or land the fix outside Lattice"
 
 
 def parked_on(root, world, name, facts, shown_in_park):
@@ -441,9 +488,9 @@ def parked_on(root, world, name, facts, shown_in_park):
 
 
 def prove_required_checks(scratch):
-    """Both facts missing park once naming both; the park clears only when every named fact reads present."""
+    """A ruleset that is missing and a main run that finished red park once naming both (the run failed, not missing); the park clears only when every named fact reads present."""
     world, root = case(scratch, "both-missing", merge={"rules": [], "main_runs": [RED]})
-    parked_on(root, world, "both-missing", ["ruleset", "main-green"], ["ruleset (missing): ", RULESET_STEP, "main-green (missing): ", MAIN_STEP])
+    parked_on(root, world, "both-missing", ["ruleset", "main-green!"], ["ruleset (missing): ", RULESET_STEP, "main-green (failed): ", MAIN_STEP, "/actions/runs/1"])
     stays(root, "both-missing")
     set_gh(world, rules=LOOSE, bypass="pull_requests_only")  # the ruleset alone is not enough: main is still red
     stays(root, "both-missing: ruleset only")
@@ -926,7 +973,7 @@ def prove_no_reviewer(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    claim_cases((prove_loose, prove_strict_behind, prove_refused_merge, prove_required_checks, prove_stored_prerequisites, prove_merged, prove_live_check, prove_live_blocked,
+    claim_cases((prove_redirect_merging, prove_loose, prove_strict_behind, prove_refused_merge, prove_required_checks, prove_stored_prerequisites, prove_merged, prove_live_check, prove_live_blocked,
                   prove_unverified, prove_moved_head, prove_no_gate_run, prove_goal_approval, prove_refused_path, prove_failed_checks,
                   prove_no_ci, prove_first_ci, prove_ci_kept, prove_stale_branch, prove_retarget_in_mode_read, prove_ready_without_reviewer, prove_impostor_evidence, prove_foreign_evidence_status, prove_stale_evidence, prove_no_reviewer), scratch)
 

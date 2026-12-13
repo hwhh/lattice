@@ -353,11 +353,12 @@ ROW_NAMES = f"[...document.querySelectorAll('{DIALOG} ul button')].map((row) => 
 FOCUSED = "document.activeElement?.getAttribute('aria-label')"
 HEIGHTS = f"[...document.querySelectorAll('{DIALOG} ul button, {DIALOG} button[aria-label=\"Up one folder\"], {DIALOG} button[type=submit]')].map((b) => Math.round(b.getBoundingClientRect().height))"
 FITS = f"(() => {{ const d = document.querySelector('{DIALOG}'); return d.scrollWidth <= d.clientWidth && document.documentElement.scrollWidth <= innerWidth; }})()"
-UP_OFF = f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').disabled"
+UP_OFF = f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').ariaDisabled === 'true'"
 OPENABLE = f"!document.querySelector('{DIALOG} button[type=submit]').disabled"
 SUBMIT_FITS = f"(() => {{ const r = document.querySelector('{DIALOG} button[type=submit]').getBoundingClientRect(), d = document.querySelector('{DIALOG}').getBoundingClientRect(); return r.left >= d.left && r.right <= d.right; }})()"
 # The Open button is reachable: scrolled to, it is inside the window.
 SUBMIT_REACHED = f"(() => {{ const b = document.querySelector('{DIALOG} button[type=submit]'); b.scrollIntoView({{ block: 'nearest' }}); const r = b.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }})()"
+SHOWN = "document.getElementById('folder-path').textContent"
 LONG_NAME = "quarterly-planning-" + "x" * 60
 WORK = sorted(["notes-app", "zebra", "spaced", "spaced ", *(f"m{n}" for n in range(1, 7))], key=lambda name: (name.casefold(), name))
 
@@ -367,25 +368,25 @@ def opened_dialog(tab):
     until(tab, clicked('[role="menuitem"]', "Open folder…"), True, "the picker has no Open folder item")
 
 
-def typed_path(tab, text):
-    tab.evaluate("document.getElementById('folder-path').focus()")
-    tab.call("Input.dispatchKeyEvent", type="keyDown", key="a", code="KeyA", commands=["selectAll"])
-    tab.call("Input.dispatchKeyEvent", type="keyUp", key="a", code="KeyA")
-    tab.call("Input.insertText", text=text)
-
-
 def browsed_on(tab, home):
     # A name that ends in a space is opened as it is, not trimmed to its neighbour; a refused open's message goes once the owner browses on.
     opened_dialog(tab)
     until(tab, ROW_NAMES, [LONG_NAME, "work"], "the dialog did not open on home again")
-    typed_path(tab, f"{home}/missing")
-    tab.evaluate(f"document.querySelector('{DIALOG} button[type=submit]').click()")
-    until(tab, f"document.querySelector('{DIALOG} [role=alert]')?.innerText.includes('There is no folder')", True, "a missing typed folder showed no refusal")
     tab.evaluate(clicked(f"{DIALOG} ul button", "work"))
-    until(tab, f"[document.getElementById('folder-path').value, !!document.querySelector('{DIALOG} [role=alert]')]", [f"{home}/work", False], "the refusal stayed after browsing on")
+    until(tab, f"{ROW_NAMES}.includes('zebra')", True, "work was not listed for zebra")
+    tab.evaluate(clicked(f"{DIALOG} ul button", "zebra"))
+    until(tab, ROW_NAMES, ["inner"], "zebra was not listed")
+    tab.evaluate(clicked(f"{DIALOG} ul button", "inner"))
+    until(tab, SHOWN, f"{home}/work/zebra/inner", "the path did not follow into inner")
+    tab.evaluate(f"(() => {{ const open = document.querySelector('{DIALOG} button[type=submit]'); open.focus(); open.click(); }})()")
+    until(tab, f"document.querySelector('{DIALOG} [role=alert]')?.innerText.includes('is inside the git repository')", True, "a folder inside a repository showed no refusal")
+    require(tab.evaluate("document.activeElement.type") == "submit", "a refused Open lost the focus")
+    for shown in (f"{home}/work/zebra", f"{home}/work"):
+        tab.evaluate(f"document.querySelector('{DIALOG} button[aria-label=\"Up one folder\"]').click()")
+        until(tab, f"[{SHOWN}, !!document.querySelector('{DIALOG} [role=alert]')]", [shown, False], "the refusal stayed after browsing on")
     until(tab, ROW_NAMES, [name.strip() for name in WORK], "work was not listed again")
     tab.evaluate(f"[...document.querySelectorAll('{DIALOG} ul button')].find((row) => row.querySelector('span').textContent === 'spaced ').click()")
-    until(tab, "document.getElementById('folder-path').value", f"{home}/work/spaced ", "the path field did not follow into the name ending in a space")
+    until(tab, SHOWN, f"{home}/work/spaced ", "the path did not follow into the name ending in a space")
     tab.evaluate(f"document.querySelector('{DIALOG} button[type=submit]').click()")
     until(tab, f"!!document.querySelector('{DIALOG}')", False, "Open did not close the dialog for the name ending in a space")
     listed = tab.call("Runtime.evaluate", expression="fetch('/api/projects').then((r) => r.json())", awaitPromise=True, returnByValue=True)["result"]["value"]
@@ -409,6 +410,9 @@ def folder_walk(scratch, binary, shoot=lambda tab, name: None):
     root = Root(world, "walk", kind=None)
     for name in ("gone", f"{LONG_NAME}/inner", *(f"work/{name}" for name in WORK)):
         (world.home / name).mkdir(parents=True)
+    (world.home / "work/zebra/inner").mkdir()
+    for name in ("notes-app", "spaced ", "zebra"):  # opening runs no git
+        (world.home / "work" / name / ".git").mkdir()
     (world.home / "notes.txt").touch()
     with served(world, root, host=True) as proxy, browser.launched(binary) as chrome:
         tab = chrome.open()
@@ -442,7 +446,7 @@ def folder_walk(scratch, binary, shoot=lambda tab, name: None):
         landscape(tab, shoot)
         tab.evaluate(clicked(f"{DIALOG} ul button", "notes-app"))
         until(tab, FOCUSED, f"Folders in {world.home}/work/notes-app", "focus did not go to the list of notes-app")
-        until(tab, "document.getElementById('folder-path').value", f"{world.home}/work/notes-app", "the path field did not follow")
+        until(tab, SHOWN, f"{world.home}/work/notes-app", "the path did not follow")
         until(tab, f"[{OPENABLE}, document.querySelector('{DIALOG}').innerText.includes('No folders here'), document.querySelector('{DIALOG} button[type=submit]').innerText]", [True, True, "Open notes-app"], "notes-app was not openable and empty, or Open did not name it")
         shoot(tab, "inside")
         tab.evaluate(f"document.querySelector('{DIALOG} button[type=submit]').click()")

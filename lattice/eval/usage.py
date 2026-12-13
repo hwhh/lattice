@@ -4,7 +4,7 @@ import asyncio
 from collections import Counter
 
 from lattice.localqueue.queue import LocalQueue
-from lattice.state.park import park_kind
+from lattice.state.park import is_park, park_kind
 from lattice.worker.ladder import is_rework
 from lattice.worker.routing import PROVIDERS, provider_of
 
@@ -52,7 +52,7 @@ def issue_usage(queue: LocalQueue, identifier: str) -> dict[str, Counter]:
 
 def _owner_park(run: dict) -> bool:
     """A released run the owner must answer: not a cause that clears by itself, not a park the oracle answered."""
-    if run["state"] != "released" or run["kind"] != "owner" or park_kind(run["code"]).cls != "owner":
+    if run["state"] != "released" or not is_park(run["kind"], run["code"]) or park_kind(run["code"]).cls != "owner":
         return False
     result = run["result"] or {}
     return result.get("answeredBy") != "oracle" and not isinstance(result.get("overridden"), dict)

@@ -9,7 +9,7 @@ from pathlib import Path
 from lattice.runner.askbranch import ask_base
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
 from lattice.runner.rundir import (
-    Run, blob_lines, composite_head, is_capture, picture_paths, prepare_members, refreshed_base, regular_file, run_at, write_pictures,
+    Run, blob_lines, composite_head, is_capture, picture_paths, prepare_members, refreshed_base, regular_file, run_at, shown_origin, write_pictures,
 )
 from lattice.runner.service import AgentCall, AgentService
 from lattice.runner.session import Controller
@@ -130,7 +130,7 @@ class ReadOnlyBase:
     def with_members(self, prompt: str) -> str:
         if self.solo:
             return prompt
-        held = ", ".join(f"{member.target.key} ({member.target.origin} at {member.head})" for member in self.members)
+        held = ", ".join(f"{member.target.key} ({shown_origin(member.target.origin)} at {member.head})" for member in self.members)
         left = f" Read only (Lattice cannot deliver to these, so no chunk may change them): {'; '.join(self.read_only)}." if self.read_only else ""
         return f"{prompt}\nYour checkout is a folder of separate repositories, one directory per member: {held}.{left}"
 
