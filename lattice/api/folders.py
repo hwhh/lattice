@@ -14,13 +14,13 @@ from uuid import uuid4
 
 from ..cli.host import HostConfig, Refused, hidden_paths, load_host, within
 from ..runner.confined import Hidden
-from ..state.errors import DomainError, invalid_request
+from ..state.errors import DomainError, conflict, invalid_request
 from ..state.input_text import TRIM
-from ..state.projects import delete_project, insert_project, list_projects
+from ..state.projects import ProjectInput, create_project, delete_project, insert_project, list_projects
 from ..state.workflow import Context, reconcile_expiry, writer_transaction
 from ..worker.discovery import discover
 from ..worker.profile import FOLDER_PATH, ProfileError
-from ..worker.project import Project, catalogue, parse_project, read_projects
+from ..worker.project import Project, catalogue, parse_project, read_project, read_projects
 
 _NAME_CHARS, _KEY_CHARS, _STEM_CHARS = 100, 10, 32  # what project_inputs.py and the loader take
 
@@ -162,15 +162,36 @@ def _write(target: Path, profile: dict) -> None:
 
 
 def _profile_of(repos_dir: Path, key: str) -> Path | None:
-    """The file of the project `key`, though another file beside it does not load."""
+    """The file of the project `key`, though another file beside it does not load: one that loads, else the first that says it is."""
+    broken = None
     for path in sorted(repos_dir.glob("*.json")):
         try:
             data = json.loads(path.read_bytes())
         except (OSError, ValueError, RecursionError):
             continue
-        if isinstance(data, dict) and str(data.get("project")).upper() == key:
-            return path
-    return None
+        if not isinstance(data, dict) or str(data.get("project")).upper() != key:
+            continue
+        try:
+            return read_project(path).path
+        except ProfileError:
+            broken = broken or path
+    return broken
+
+
+def _retired(repos_dir: Path, folder: Path | None) -> tuple[set[str], set[str]]:
+    """The keys and file names of the projects removed, but those of `folder` alone. A worker serves what it loaded until it restarts, so a
+    project of another folder that took one of them would have its asks answered from the removed folder."""
+    keys, stems = set(), set()
+    for path in repos_dir.glob("*.removed"):
+        stem = path.name.split(".")[0]
+        try:
+            project = parse_project(repos_dir / f"{stem}.json", json.loads(path.read_bytes()))
+        except (ProfileError, OSError, ValueError, RecursionError):  # edited by hand since, so its key is not known
+            continue
+        if (list(project.paths) or [member.folder for member in project.members.values()]) != [str(folder)]:
+            keys.add(project.key.upper())
+            stems.add(stem.casefold())
+    return keys, stems
 
 
 def _beside(files: list[Project], opened: Project) -> Project:
@@ -201,9 +222,16 @@ class Folders:
     _turn: Lock = field(default_factory=Lock)
 
     def root(self) -> Path:
-        if self.repos_dir is None or self.host_config is None or self.repos_dir.resolve() != self.host_config.resolve().with_name("repos"):
+        if self.repos_dir is None or self.host_config is None or self.host_config.resolve() != self.repos_dir.resolve().with_name("host.json"):
             raise refused("Opening a folder needs the API started with --repos-dir <root>/repos and --host-config <root>/host.json")
         return self.repos_dir.parent
+
+    def create(self, ctx: Context, fields: ProjectInput) -> dict:
+        """A project with no folder, under a key no removed project had."""
+        with self._turn:
+            if self.repos_dir is not None and fields["key"].upper() in _retired(self.repos_dir, None)[0]:
+                raise conflict("key_taken", f"Project key {fields['key'].upper()} was a removed project's")
+            return create_project(ctx, fields)
 
     def open(self, ctx: Context, path: str) -> dict:
         """The project of the folder at `path`: the one that has it already, else a new one. A worker serving every profile sees the
@@ -223,7 +251,9 @@ class Folders:
                 project = next((project for project in catalogue(files) if any(_same(folder, place) for place in project.folders)), None)
                 data = None
                 if project is None:
-                    project, data = _new(root / "repos", folder, {*rows, *(other.key.upper() for other in files)}, {path.stem.casefold() for path in (root / "repos").iterdir()})
+                    keys, stems = _retired(root / "repos", folder)
+                    project, data = _new(root / "repos", folder, {*rows, *keys, *(other.key.upper() for other in files)},
+                                         {*stems, *(path.stem.casefold() for path in (root / "repos").iterdir())})
                     project = _beside(files, project)
                 # A file with no row is what a kill before the commit leaves: opening the folder again finishes it.
                 row = rows.get(project.key.upper()) or insert_project(tx, {"name": project.title or project.name, "key": project.key})

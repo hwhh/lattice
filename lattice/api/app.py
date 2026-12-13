@@ -22,7 +22,7 @@ from ..state.issue_detail import get_issue_detail
 from ..state.issues import create_issue, delete_issue, update_issue
 from ..state.park import answer_park, owner_answer_input
 from ..state.planner import reply_to_park, send_to_planner
-from ..state.projects import create_project, get_project, list_projects, update_project
+from ..state.projects import get_project, list_projects, update_project
 from ..state.retry import retry_issues
 from ..state.similar import similar_issues
 from ..state.workflow import Context
@@ -236,7 +236,7 @@ def create_app(
         require_origin(request)
         await run_in_threadpool(owner, request)
         fields = project_create(await read_json(request))
-        return await run_in_threadpool(mutate, request, lambda ctx: {"project": create_project(ctx, fields)}, status=201)
+        return await run_in_threadpool(mutate, request, lambda ctx: {"project": folders.create(ctx, fields)}, status=201)
 
     @app.post(PROJECT_FOLDER_PATH)
     async def project_folder_post(request: Request) -> Response:
