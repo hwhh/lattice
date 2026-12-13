@@ -29,6 +29,9 @@ from lattice.state.errors import DomainError
 from lattice.state.insights import get_insights
 from lattice.state.issues import create_issue, delete_issue, update_issue
 from lattice.state.park import answer_current_park, requeue_cleared
+from lattice.state.trace_story import proof_of
+from lattice.state.events import iso_timestamp
+from lattice.domain.waits import milliseconds
 from lattice.state.issue_runs import list_runs
 from lattice.state.planner import send_to_planner
 from lattice.state.projects import create_project
@@ -1280,6 +1283,42 @@ def prove_redirect_after_clock_steps_back(ctx):
     refused(parked, "merging")
 
 
+def prove_redirect_scrubbed(ctx):
+    """A GitHub token typed into a redirect, of a parked leaf (it also answers the park's question) or of a running one, is stored,
+    traced and listed as `[hidden]`: never in the trace, the human run list or the claims table."""
+    create_project(ctx, {"name": "Trace", "key": "LAT"})
+    token = "ghp_" + "a" * 36
+    parked = file(ctx, "parked")
+    step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+    identifier, held = claim(ctx, "build")
+    release_stage_job(ctx, identifier, release_input({"token": held, "reason": "asked", "kind": "owner", "code": "needs-input",
+                                                      "questions": [{"q": "Which one?", "options": [], "recommendation": "", "blocking": True}]}), machine=MACHINE)
+    running = file(ctx, "running")
+    step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+    require(claim(ctx, "build")[0] == running, "the second leaf was not claimed")
+    for ref in (parked, running):
+        send_to_planner(ctx, ref, None, f"Use the other one, with {token}.")
+        seen = json.dumps(get_trace(ctx, ref)) + json.dumps(list_runs(ctx, ref, human=True)) + json.dumps(ctx.db.execute("SELECT * FROM claims").fetchall(), default=str)
+        require(token not in seen and "Use the other one, with [hidden]." in seen, f"{ref}: the token is shown, or the direction is not kept scrubbed")
+
+
+def prove_proof_after_clock_steps_back(ctx):
+    """A verify claimed with the clock behind is stamped after its issue's latest claim, so it may begin (by `claimedAt`) after it ended:
+    the proof is dated by the earlier of the two, so a child reopened just after the verify still voids it. Pure decision logic over
+    the runs of a verified leaf, one given that stamp."""
+    create_project(ctx, {"name": "Trace", "key": "LAT"})
+    file(ctx, "verified with the clock behind")
+    step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+    step(ctx, "build", "verify", {"pr": 9})
+    step(ctx, "verify", "merge", {"pr": 9, **verified("d1", "d2")})
+    runs = list_runs(ctx, "LAT-1", refresh_leases=False)
+    verify = next(run for run in runs if run["stage"] == "verify")
+    ended = milliseconds(verify["endedAt"])
+    verify["claimedAt"] = iso_timestamp(datetime.fromisoformat(verify["endedAt"]) + timedelta(seconds=60))  # stamped ahead of the clock
+    require(proof_of(runs, [ended - 1000], set()) is not None, "a change before the verify ended voided its proof")
+    require(proof_of(runs, [ended + 1000], set()) is None, "a child reopened just after the verify left the proof standing")
+
+
 def prove_edges(ctx):
     """Dependencies among descendants read as edges among the trace's direct children: merged when several grandchildren give the same
     one, satisfied ones kept, and a cycle between children folded into linked members so what is left is acyclic."""
@@ -1355,7 +1394,7 @@ if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-skill-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
         prove_skill(Context(db, lambda: next(clock), "owner"))
     for name, proof in (("plan", prove_plan_display), ("cost", prove_cost), ("proof", prove_proof), ("proof-changes", prove_proof_changes), ("proof-tree", prove_proof_tree), ("removed-mid-verify", prove_removed_mid_verify), ("trace-scrub", prove_trace_scrub), ("live-proof", prove_live_proof),
-                        ("requeued-proof", prove_requeued_proof), ("redirected-running", prove_redirected_running), ("redirect-clock", prove_redirect_after_clock_steps_back), ("edges", prove_edges)):
+                        ("requeued-proof", prove_requeued_proof), ("redirected-running", prove_redirected_running), ("redirect-clock", prove_redirect_after_clock_steps_back), ("redirect-scrubbed", prove_redirect_scrubbed), ("proof-clock", prove_proof_after_clock_steps_back), ("edges", prove_edges)):
         with TemporaryDirectory(prefix=f"lattice-{name}-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
             proof(Context(db, lambda: next(clock), "owner"))
     print("PASS the trace reads a published plan, times and marks each story row by its step, stays oldest-first, and says what each agent said")

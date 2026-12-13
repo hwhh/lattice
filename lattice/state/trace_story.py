@@ -482,6 +482,13 @@ def live_check_ids(runs: list[dict]) -> set[str]:
     return live
 
 
+def _verify_start(run: dict) -> int:
+    """When a verify began, as far as the real clock tells: a claim stamped after its issue's latest (the clock having stepped back)
+    may begin after it ended, so the earlier of the two."""
+    start = milliseconds(run["claimedAt"]) or 0
+    return min(start, milliseconds(run["endedAt"]) or start)
+
+
 def proof_of(runs: list[dict], changed_at: list[int], tree: set[str]) -> dict | None:
     """How the issue's own work is known to meet its Done when, from its own runs only. In time order each completed verify replaces
     the proof before it, and a build, an owner's redirect, or a merge that sent the work back, voids it: that proof was for work that has since changed. A
@@ -498,9 +505,9 @@ def proof_of(runs: list[dict], changed_at: list[int], tree: set[str]) -> dict | 
         if stage != "verify":
             continue
         if state == "completed":  # a verify that moved to verify judged nothing: the proof before it was for another head
-            proof, verified_at = (None if run["nextStage"] == "verify" else _met(run, tree)), milliseconds(run["claimedAt"]) or 0
+            proof, verified_at = (None if run["nextStage"] == "verify" else _met(run, tree)), _verify_start(run)
         elif run["kind"] == "owner" and run["endReason"] == LIVE_CHECK_FAILED:
             asked = _object(_first(_object(_record(run)).get("questions"))).get("q")
             proof = {"state": "failed", "runId": run["id"], "reason": asked if isinstance(asked, str) else None, "criteria": []}
-            verified_at = milliseconds(run["claimedAt"]) or 0
+            verified_at = _verify_start(run)
     return None if any(at > verified_at for at in changed_at) else proof

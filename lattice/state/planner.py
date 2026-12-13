@@ -53,7 +53,8 @@ def _merged(db: sqlite3.Connection, issue_id: str) -> bool:
 
 def _may_have_merged(db: sqlite3.Connection, issue_id: str) -> bool:
     """Whether the latest run is a merge that is under way or ended without saying the pull request was still open: it may
-    have landed. A merge that was sent back, or that closed the ask, did not."""
+    have landed. A merge that was sent back, or that closed the ask, did not; an ask closed because its pull request landed elsewhere
+    and then reopened by hand is new work, so it may be redirected."""
     return db.execute(
         """SELECT 1 FROM (SELECT stage, state, kind FROM claims WHERE issue_id = ? ORDER BY rowid DESC LIMIT 1)
            WHERE stage = 'merge' AND (state IN ('active', 'expired', 'revoked') OR (state = 'released' AND kind = 'retry'))""",
@@ -93,12 +94,13 @@ def send_to_planner(ctx: Context, ref: str, park_claim_id: str | None, direction
     (None: the current one). With no park and none named, an open leaf (todo or in progress) is redirected where it stands:
     its session is stopped by revoking its claim (see `_redirect_running`)."""
     def send(tx: Context) -> dict:
+        text = redirect_text(sqlite_text(direction))  # API and CLI both end here; a lone surrogate would not encode into the prompt
         issue = get_issue(tx.db, ref)
         if _may_have_merged(tx.db, issue["id"]):
             raise conflict("merging", f'{issue["identifier"]} is merging or may have merged; redirect it once that is settled')
         park = current_park(tx, issue)
         if not park and park_claim_id is None:
-            return _redirect_running(tx, issue, redirect_text(sqlite_text(direction)))
+            return _redirect_running(tx, issue, text)
         if not park:
             raise conflict("not_parked", f"Issue {ref} is not parked")
         if park_claim_id is not None and park["parkClaimId"] != park_claim_id:
@@ -111,7 +113,6 @@ def send_to_planner(ctx: Context, ref: str, park_claim_id: str | None, direction
             nearest_first=(issues[ancestor]["stage"] for ancestor in graph.ancestors(issue_id)),
         ):
             raise conflict("not_sendable", f'{issue["identifier"]} cannot be sent to the planner')
-        text = sqlite_text(direction)  # API and CLI both end here; a lone surrogate would not encode into the prompt
         if parse_park_record(stored) is not None:
             answer_with_text(tx, ref, claim_id, text)
         store_redirect(tx, claim_id, text)

@@ -5,7 +5,7 @@ from datetime import datetime
 import re
 from typing import NamedTuple, NotRequired, TypedDict
 
-from lattice.domain.scrub import scrub_all
+from lattice.domain.scrub import scrub, scrub_all
 
 from .errors import DomainError, conflict, invalid_field, invalid_request
 from .events import QUEUE_TOPIC, emit, iso_timestamp
@@ -389,8 +389,8 @@ def answer_with_text(tx: Context, ref: str, park_claim_id: str, text: str) -> di
 
 
 def redirect_text(direction: str) -> str:
-    """The owner's direction, trimmed; a refusal when it is not 1 to 2000 characters."""
-    return _text(direction, ANSWER_CHARS, path="direction")
+    """The owner's direction, trimmed and scrubbed of secrets; a refusal when it is not 1 to 2000 characters."""
+    return scrub(_text(direction, ANSWER_CHARS, path="direction"))
 
 
 def store_redirect(tx: Context, claim_id: str, direction: str) -> None:
