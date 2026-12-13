@@ -124,7 +124,7 @@ def unreadable(world):
     first = git(world.home, aged, "rev-parse", "HEAD")
     for text in ("second", "third", "fourth"):
         commit(world, aged, text)
-    hollow = repository(world, "hollow")  # a fetch takes it whole: only the checkout reads the tree
+    hollow = repository(world, "hollow")
     commit(world, hollow, "hollow")
     for folder, name in ((aged, first), (hollow, git(world.home, hollow, "rev-parse", "HEAD^{tree}"))):
         blank = folder / ".git/objects" / name[:2] / name[2:]
@@ -142,13 +142,13 @@ def unreadable(world):
     garbled = repository(world, "garbled")
     commit(world, garbled, "garbled")
     (garbled / ".git/refs/heads/other").write_text("junk\n")
-    partial = repository(world, "partial")  # as a large clone that left its files behind: git names each at the checkout, past what is read of its output
+    partial = repository(world, "partial")  # as a large clone that left its files behind
     listing = "".join(f"100644 blob {number:040x}\t{number:0200}\n" for number in range(1, 9001))
     subprocess.run(["git", "update-index", "--index-info"], cwd=partial, input=listing, text=True, check=True)
     tree = git(world.home, partial, "write-tree", "--missing-ok")
     git(world.home, partial, "update-ref", "refs/heads/main", git(world.home, partial, "commit-tree", "-m", "partial", tree))
-    return (("partial", partial, "git checkout could not run"), ("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"),
-            ("lazy", lazy, "bad object"), ("garbled", garbled, "refs/heads/other"), ("hollow", hollow, "git checkout failed"), ("aged", aged, "error: object file"))
+    return (("partial", partial, "unable to read"), ("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"),
+            ("lazy", lazy, "bad object"), ("garbled", garbled, "refs/heads/other"), ("hollow", hollow, "is empty"), ("aged", aged, "error: object file"))
 
 
 def interrupted_paths_project(world, root):
@@ -409,6 +409,49 @@ def prove_rollback(scratch):
     print("PASS two folders of one name are rolled back to one clone by its old name and forward again, with its refs")
 
 
+def prove_committed_only(scratch):
+    """A session's copy of a folder holds what is committed and not what is staged or stashed, though the controller's own clone, of an earlier build, does. A folder
+    of one commit, cut again at a newer one, is answered from the newer one."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    staged, deep = (repository(world, name) for name in ("staged", "deep"))
+    commit(world, staged, "staged")
+    secrets = []
+    for text in ("stashed", "left staged"):
+        (staged / "note.txt").write_text(f"{text}\n")
+        git(world.home, staged, "add", ".")
+        secrets.append(git(world.home, staged, "rev-parse", ":note.txt"))
+        if text == "stashed":
+            git(world.home, staged, "stash", "-q")
+    commit(world, deep, "deep")
+    shallow = world.scratch / "shallow/app"
+    git(world.home, world.scratch, "clone", "-q", "--depth", "1", f"file://{deep}", str(shallow))
+    (root.path / "clones").mkdir(mode=0o700, exist_ok=True)
+    git(world.home, world.scratch, "clone", "-q", "--bare", str(staged), str(root.path / "clones/local-app"))
+    opened(root, "staged", staged)
+    opened(root, "shallow", shallow, baseBranch="main")
+
+    def answered(observe):
+        asked = {name: ask(root, name) for name in ("staged", "shallow")}
+        script(world, *((question, f"app/note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}", {"observe": observe} if name == "staged" else {})
+                        for (name, (question, _)), folder in zip(asked.items(), (staged, shallow), strict=True)))
+        result = root.run("worker", "--until-idle")
+        require(sorted(result.stdout.splitlines()) == sorted([*(f"done {issue} answer" for _, issue in asked.values()), "idle"]), f"{result.stdout!r} {result.stderr!r}")
+
+    held_by = world.scratch / "objects"
+    answered(f"git -C \"$(dirname \"$(find . -name .git | head -1)\")\" cat-file --batch-all-objects --batch-check > '{held_by}'")
+    (clone,) = (clone for clone in (root.path / "clones").iterdir() if git(world.home, clone, "config", "--get", "remote.origin.url") == str(staged))
+    copied = held_by.read_text()
+    require(git(world.home, staged, "rev-parse", "HEAD") in copied, f"the session's copy was not read: {copied!r}")
+    require(not any(secret in copied for secret in secrets), "the session's copy holds what was never committed")
+    require(all(git(world.home, clone, "cat-file", "-t", secret) == "blob" for secret in secrets), "the controller's clone has none of it, so this proves nothing")
+    commit(world, deep, "deeper")
+    git(world.home, shallow, "fetch", "-q", "--depth", "1")
+    git(world.home, shallow, "reset", "-q", "--hard", "origin/main")
+    answered("true")
+    print("PASS a session is given no staged or stashed content of a folder, and a shallow folder cut at a newer commit is answered from it")
+
+
 def main():
     with TemporaryDirectory() as raw:
         scratch = Path(raw).resolve()
@@ -417,6 +460,7 @@ def main():
         prove_login_outage(scratch / "outage")
         prove_full_disk(scratch / "full")
         prove_rollback(scratch / "rollback")
+        prove_committed_only(scratch / "committed")
 
 
 if __name__ == "__main__":
