@@ -489,7 +489,7 @@ def prove_goal_approval(scratch):
 RED = {"id": 1, "head_sha": "@main", "head_branch": "main", "event": "push", "status": "completed", "conclusion": "failure",
        "jobs": [{"name": PROFILE["mainJob"], "conclusion": "failure"}]}
 GREEN_MAIN = {**RED, "conclusion": "success", "jobs": [{"name": PROFILE["mainJob"], "conclusion": "success"}]}
-RULESET_STEP, MAIN_STEP = "create a ruleset on the base branch", "get the base branch's main workflow green"
+RULESET_STEP, MAIN_STEP = "create a ruleset on the base branch", "re-run it, or land the fix outside Lattice"
 
 
 def parked_on(root, world, name, facts, shown_in_park):
@@ -503,9 +503,9 @@ def parked_on(root, world, name, facts, shown_in_park):
 
 
 def prove_required_checks(scratch):
-    """Both facts missing park once naming both; the park clears only when every named fact reads present."""
+    """A ruleset that is missing and a main run that finished red park once naming both (the run failed, not missing); the park clears only when every named fact reads present."""
     world, root = case(scratch, "both-missing", merge={"rules": [], "main_runs": [RED]})
-    parked_on(root, world, "both-missing", ["ruleset", "main-green"], ["ruleset (missing): ", RULESET_STEP, "main-green (missing): ", MAIN_STEP])
+    parked_on(root, world, "both-missing", ["ruleset", "main-green!"], ["ruleset (missing): ", RULESET_STEP, "main-green (failed): ", MAIN_STEP, "/actions/runs/1"])
     stays(root, "both-missing")
     set_gh(world, rules=LOOSE, bypass="pull_requests_only")  # the ruleset alone is not enough: main is still red
     stays(root, "both-missing: ruleset only")
