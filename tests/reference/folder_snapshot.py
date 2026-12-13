@@ -77,7 +77,7 @@ def with_secrets(world, root, folder):
     put(folder, "gone.txt", "EARLIER\n")
     put(folder, "later.txt", "EARLIER\n")
     put(folder, ".gitignore", "!.env\n!*.pem\nignored.txt\n")
-    for name in ("two\nlines.env", ".env", "sub/.ENV", "sub/server.PEM", "sub/server.key.bak", ".credentials.json", ".config/x/token", "secret.txt", ".netrc.old", ".ssh/config", "node_modules/x.js", "ignored.txt", "login/hosts.yml"):
+    for name in ("two\nlines.env", ".env", "sub/.ENV", "sub/server.PEM", "sub/server.key.bak", ".credentials.json", ".config/x/token", "secret.txt", "token.json", ".netrc.old", ".ssh/config", "node_modules/x.js", "ignored.txt", "login/hosts.yml"):
         put(folder, name, "SECRET\n")
     put(world.home, ".netrc", "SECRET\n")
     git(world.home, folder, "init", "-q", "--bare", "kept.git")
@@ -141,6 +141,10 @@ def prove_plain_folder(scratch):
     held = answered(root, "app", 3)
     require(git(world.home, folder, "rev-parse", "HEAD").encode() in held, f"after a commit the session did not read it: {held!r}")
     require(b"EARLIER" not in held and b"sub/page.md" not in held and len(captures(root)) == 2, f"the first git session held {held!r}")
+    for capture in captures(root):
+        os.utime(capture, (time() - 2 * DAY,) * 2)
+    answered(root, "app", 3)
+    require(not captures(root), "the copies of a folder that has a commit by now were kept for good")
     require(profiles(root) == files, "the folder was opened again")
     root.require_clean("a plain folder")
     print("PASS a folder with no git is opened and answered from its files, after an edit from the edited ones, after git init still, and after a commit from that "

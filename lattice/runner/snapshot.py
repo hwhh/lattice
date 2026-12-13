@@ -21,7 +21,8 @@ _PRIVATE = re.compile("|".join(map(fnmatch.translate, (
     ".ssh", ".config", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".codex", ".password-store",
     "*.pem", "*.key", "*.key.*", "*.p8", "*.p12", "*.pfx", "*.ppk", "*.jks", "*.keystore", "*.kdbx", "*.keychain*", "*.tfstate*",
     "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "credentials", "credentials.*", "secret", "secret.*", "secrets", "secrets.*", "client_secret*.json", "service-account*.json",
-    ".claude.json", ".boto", ".s3cfg", ".terraformrc", "*.tfvars", "auth.json", "token", "tokens.json", "passwords.*", "kubeconfig", "wallet.dat",
+    ".claude.json", ".boto", ".s3cfg", ".terraformrc", ".gitconfig", ".*_history", "*.tfvars", "auth.json", "kubeconfig", "wallet.dat",
+    "token", "token.json", "token.txt", "token.pickle", "tokens.json", "tokens.txt", "password.txt", "passwords.*", "*firebase-adminsdk*.json",
     "service_account*.json", "*credentials*.json", "*credentials*.csv", "*.gpg", "*.ovpn",
 ))))
 _BUILT = {"node_modules", "bower_components", "venv", ".venv", "__pycache__", ".tox", ".gradle", ".next", ".cache", "target", "build", "dist"}
@@ -62,6 +63,12 @@ def within(path: Path, protected: set[tuple[int, int]]) -> bool:
 def _elsewhere(info: os.stat_result) -> bool:
     """Whether macOS keeps only the name here, as of a file in iCloud: to read it waits for a download, while every other folder waits for this."""
     return bool(getattr(info, "st_flags", 0) & stat.SF_DATALESS)
+
+
+def _left_out(key: str, is_folder: bool, info: os.stat_result) -> bool:
+    if key == ".gitignore" and _elsewhere(info):
+        raise SnapshotError("a .gitignore in it is not downloaded from iCloud, so what it leaves out is not known")
+    return bool(_PRIVATE.match(key)) or (is_folder and key in _BUILT) or _elsewhere(info)
 
 
 def _around(folder: int) -> Iterator[tuple[int, int]]:
@@ -111,7 +118,7 @@ class _Copy:
             key, is_folder = entry.name.casefold(), stat.S_ISDIR(info.st_mode)
             if _identity(info) in self.protected or not (is_folder or stat.S_ISREG(info.st_mode)):
                 continue
-            if _PRIVATE.match(key) or (is_folder and key in _BUILT) or _elsewhere(info):
+            if _left_out(key, is_folder, info):
                 if key != ".git":  # no file of the owner's, and the files are the same before and after `git init`
                     self.left_out.append(str(place / entry.name))
             elif is_folder:
@@ -169,5 +176,6 @@ def copy_folder(folder: Path, target: Path, protected: set[tuple[int, int]]) -> 
         if error.errno == errno.ENOSPC:
             raise
         # named without the folders around it: an ask's readers are told no path
-        raise SnapshotError(f"{os.path.basename(error.filename or folder)!r} cannot be copied: {error.strerror}") from error
+        place = error.filename if isinstance(error.filename, str) else folder  # listing an open folder names only its number
+        raise SnapshotError(f"{os.path.basename(place)!r} cannot be copied: {error.strerror}") from error
     return sorted(copy.left_out)

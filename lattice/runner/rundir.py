@@ -351,15 +351,23 @@ def _has_git(controller: Controller, cwd: Path, folder: str, *, any_commit: bool
     return False
 
 
+def _drop_old_captures(root: Path) -> None:
+    """Delete the captures of any folder that were not returned for a day, and what a kill left. The caller holds the lock."""
+    captured = root / "clones" / _CAPTURED
+    for capture in captured.glob("*/*"):
+        if is_capture(capture) and capture.stat().st_mtime < time() - _CAPTURE_KEPT_S:
+            capture.rename(captured / f"{_STAGING}{capture.name}")  # whole or not there: a kill leaves no half of one to be returned later
+    for left in captured.glob(f"{_STAGING}*"):  # one that cannot be deleted is in nobody's way
+        shutil.rmtree(left, ignore_errors=True)
+
+
 def _capture(root: Path, controller: Controller, folder: str, protected: set[tuple[int, int]]) -> Path:
     """The copy of a folder that has no git as it is now: a bare repository of one commit, named for it, and made only when there is none
-    of these files. Each is apart, so a session's clone never holds what another capture held. Being returned sets its time,
-    and one not returned for a day is deleted. The caller holds the lock."""
+    of these files. Each is apart, so a session's clone never holds what another capture held. Being returned sets its time.
+    The caller holds the lock."""
     captured = root / "clones" / _CAPTURED
     captures = captured / folder_hash(folder)
     captures.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for left in captured.glob(f"{_STAGING}*"):  # by a kill; one that cannot be deleted is in nobody's way
-        shutil.rmtree(left, ignore_errors=True)
     staging = Path(tempfile.mkdtemp(dir=captured, prefix=_STAGING))
     files = staging / "files"
     files.mkdir()
@@ -367,9 +375,6 @@ def _capture(root: Path, controller: Controller, folder: str, protected: set[tup
         left_out = copy_folder(Path(folder), files, protected)
         capture = _commit_files(controller, files, staging / "repo", captures, _capture_message(left_out))
         os.utime(capture)
-        for other in captures.iterdir():
-            if other != capture and other.stat().st_mtime < time() - _CAPTURE_KEPT_S:
-                other.rename(staging / other.name)  # whole or not there: a kill leaves no half of one to be returned later
     except SnapshotError as error:
         raise RunDirError(str(error)) from error
     finally:
@@ -424,13 +429,15 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
     with _clones_locked(clone.parent), folder_failures(origin, clone.parent):
         if is_folder(origin):
             protected = _protected(controller, origin)
-            if not _has_git(controller, clone.parent, origin, any_commit=checked_out):
-                if not checked_out:
-                    raise RunDirError("it has no git repository with a commit")  # git would read one beside it, of its name and `.git`
-                try:
+            has_git = _has_git(controller, clone.parent, origin, any_commit=checked_out)
+            if not has_git and not checked_out:
+                raise RunDirError("it has no git repository with a commit")  # git would read one beside it, of its name and `.git`
+            try:
+                _drop_old_captures(root)
+                if not has_git:
                     return _capture(root, controller, origin, protected)
-                except OSError as error:
-                    raise ControllerGitError(f"a folder's copy cannot be kept: {error.strerror}") from error
+            except OSError as error:
+                raise ControllerGitError(f"a folder's copy cannot be kept: {error.strerror}") from error
             _adopt_old_clone(controller, clone, origin)
         _fetch(controller, url, clone)
         if checked_out:
