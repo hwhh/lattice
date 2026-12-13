@@ -73,10 +73,11 @@ require a browser session.
 **New ask** (`/`, and `/projects/<KEY>` for one project) is one composer with a project chip and pictures. Modes are optional: with no mode an ask runs the normal pipeline with no playbook. Lattice may pick a mode for an ask, or type `/` at the start of the text to force one: Debug (`debug`), Refactor (`refactor`), Tests (`tests`), Answer (`answer`) or Audit (`audit`, a cited read-only review). Arrow keys move, Enter, Tab or a click picks, and Escape closes; the pick shows as a removable pill and is sent as the issue's `executionSettings.skill`. An unmatched `/word` stays text. The ask page names the mode only when there is one, and whether you chose it or Lattice picked it. The sidebar has a project
 switcher and lists asks as Needs you, Running and Done, and opens Settings as a sheet.
 
-Every ask has one page (`/issues/<ref>`), read as one conversation in time order: the owner's words, the plan in one line, one line for
-each thing that happened, questions with their answer buttons where they were asked, messages with the team's replies, and the final
-answer. How the ask stands now and the message box stay pinned under it (a member sees the conversation but no message box or action buttons), and the
-work panel beside it holds the Map, Plan and Evidence. A line opens the part or run it is about in a pane. A part opens the same page for itself, and an agent
+Every ask has one page (`/issues/<ref>`), read as one conversation in time order: the owner's words, messages with the team's replies, a few
+lines for what the checklist does not show, one checklist card that ticks itself off (the plan's first line, then a row per part or stage), and the
+final answer. A question with its answer buttons comes last, below the card, and folds to one line once answered; a done ask folds all of that to one line.
+What the team is doing now, and the message box, stay pinned under it (a member sees the conversation but no message box or action buttons), and the
+work panel beside it, closed at first, holds the Map, Plan and Evidence. A checklist row opens the part or run it is about in a pane. A part opens the same page for itself, and an agent
 (`?run=<claim>`) shows what it said it did, then its transcript with tool calls folded. The transcript shows what the agent said and
 the names of the tools it used, never a tool's input or output. Only the owner can read it (`GET /api/issues/<ref>/runs/<claim>/transcript`);
 GitHub token shapes are hidden when it is stored, but any other secret an agent quotes in its own words is kept as said, a known
