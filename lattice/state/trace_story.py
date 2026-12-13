@@ -10,9 +10,9 @@ from ..domain.waits import milliseconds, run_interval
 from ..worker.scope import carried_scope
 from ..worker.scope_playback import _playback_body, played_back
 from .board import _clean, _park_reason
-from .park import _TRIM, CLOSED, LIVE_CHECK_FAILED, parse_park_record
+from .park import _TRIM, CLOSED, LIVE_CHECK_FAILED, REDIRECTED, is_park, parse_park_record
 from .result_json import iter_result_json
-from .worker_history import decided_whys
+from .worker_history import decided_whys, redirect_of
 
 _PLAN_OPENING = re.compile(r"(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]*json[ \t]+plan[ \t]*\r?(?=\n|\Z)", re.IGNORECASE)
 _PLAN_FENCE = re.compile(r"(?:^|\n)```json plan\r?\n([\s\S]*?)\r?\n```\r?(?=\n|\Z)")
@@ -144,6 +144,8 @@ def classify_run(run: dict) -> dict:
             label = {"build": "PR opened", "answer": "Answered", "verify": "Verified"}.get(
                 stage, f"Moved to {next_stage}" if next_stage else "Done",
             )
+    elif run["code"] == REDIRECTED:
+        cls, label = "replan", "Redirected by you"
     elif run["kind"] == "owner":
         return _park_reason({"code": run["code"], "result": _stored_result(run), "end_reason": reason})
     elif run["kind"] == "usage":
@@ -218,6 +220,12 @@ def source_story(issue, part, children, runs, cut, now) -> list[dict]:
             attempt = None
             why = _sentence(result["reason"]) if isinstance(result.get("reason"), str) else None
             events.append(base | {"kind": "replanned", "why": why})
+        elif run["code"] == REDIRECTED:  # the attempt under way was stopped: it is sent back, no longer open or running
+            if attempt is not None:
+                attempt.pop("working", None)
+                send_back(attempt, None, None, "redirected by you")
+            attempt = None
+            events.append(base | {"kind": "replanned", "why": _sentence(redirect_of(run) or "")})
         elif run["code"] == CLOSED:
             events.append(_park_event(run, part, at))
         elif stage == "verify" and live and (state in ("active", "completed") or run["kind"] == "owner"):
@@ -354,7 +362,7 @@ def owner_wait(runs, cut, end_at) -> int:
     ordered = sorted(runs, key=lambda run: milliseconds(run["claimedAt"]) or 0)
     total = 0
     for index, run in enumerate(ordered):
-        if run["kind"] != "owner" or run["code"] == CLOSED or not run["endedAt"]:
+        if not is_park(run["kind"], run["code"]) or not run["endedAt"]:
             continue
         record = _record(run) or {}
         end = record.get("answeredAt") if record.get("answers") else None
@@ -474,9 +482,16 @@ def live_check_ids(runs: list[dict]) -> set[str]:
     return live
 
 
+def _verify_start(run: dict) -> int:
+    """When a verify began, as far as the real clock tells: a claim stamped after its issue's latest (the clock having stepped back)
+    may begin after it ended, so the earlier of the two."""
+    start = milliseconds(run["claimedAt"]) or 0
+    return min(start, milliseconds(run["endedAt"]) or start)
+
+
 def proof_of(runs: list[dict], changed_at: list[int], tree: set[str]) -> dict | None:
     """How the issue's own work is known to meet its Done when, from its own runs only. In time order each completed verify replaces
-    the proof before it, and a build, or a merge that sent the work back, voids it: that proof was for work that has since changed. A
+    the proof before it, and a build, an owner's redirect, or a merge that sent the work back, voids it: that proof was for work that has since changed. A
     live check's park of its failed check (the controller's, by its reason) is a failed proof whose criteria are unknown. Any other
     ended verify (a park, a retry, a usage hold, a wait) checked nothing, and a verify still running changes nothing. None when there
     is no proof. `changed_at` is when (ms) each descendant last changed (created, attached, claimed, built, reopened): a proof whose verify began
@@ -485,14 +500,14 @@ def proof_of(runs: list[dict], changed_at: list[int], tree: set[str]) -> dict | 
     proof, verified_at = None, 0
     for run in sorted(runs, key=lambda row: milliseconds(row["claimedAt"]) or 0):
         stage, state = run["stage"], run["state"]
-        if stage == "build" or (stage == "merge" and state == "completed" and run["nextStage"] is not None and not is_merge(stage, state, run["result"])):
+        if stage == "build" or redirect_of(run) is not None or (stage == "merge" and state == "completed" and run["nextStage"] is not None and not is_merge(stage, state, run["result"])):
             proof = None
         if stage != "verify":
             continue
         if state == "completed":  # a verify that moved to verify judged nothing: the proof before it was for another head
-            proof, verified_at = (None if run["nextStage"] == "verify" else _met(run, tree)), milliseconds(run["claimedAt"]) or 0
+            proof, verified_at = (None if run["nextStage"] == "verify" else _met(run, tree)), _verify_start(run)
         elif run["kind"] == "owner" and run["endReason"] == LIVE_CHECK_FAILED:
             asked = _object(_first(_object(_record(run)).get("questions"))).get("q")
             proof = {"state": "failed", "runId": run["id"], "reason": asked if isinstance(asked, str) else None, "criteria": []}
-            verified_at = milliseconds(run["claimedAt"]) or 0
+            verified_at = _verify_start(run)
     return None if any(at > verified_at for at in changed_at) else proof

@@ -5,7 +5,7 @@ from typing import cast
 
 from ..domain.summary import tidied_result
 from .result_json import MAX_RESULT_BYTES
-from .park import CLOSED
+from .park import CLOSED, REDIRECTED
 from .settlement import BlockedDiscovery, OracleAnswer, ReleaseQuestion, StageReleaseRequest, _answered_record
 from .completion_inputs import _result_size
 from .discovery_inputs import discovery_items
@@ -99,6 +99,8 @@ def _code(value: object) -> str:
     code = request_text(value, field="code")
     if not _PARK_CODE.fullmatch(code):
         raise refuse("code")
+    if code == REDIRECTED:
+        raise refuse("code", "redirected is written only by the owner's redirect")
     return code
 
 

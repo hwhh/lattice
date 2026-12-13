@@ -19,7 +19,7 @@ Lattice is a software engineering team in a box for the owner's repos: a standal
 - Small judgements go through `decide()`: fixed options, a confidence, every decision logged. Code acts only above a threshold.
 - Priorities, in order: correct, self-healing, autonomous, fast. KISS, small isolated modules, no premature optimisation, reuse first; context is a budget.
 - Done means a gate passes on main, with a bad input. Every milestone ends with an audit: black box, engineering quality, course.
-- The owner writes asks, owns the gates and thresholds, answers pushes, and does the owner-only actions (secrets, workflow files, production).
+- The owner writes asks, owns the gates and thresholds, answers pushes, and does the owner-only actions (secrets, workflow files, repo rules). Merged, verified work reaches production through the repo's own deploy; agent sessions never hold production credentials or deploy.
 
 Every agent follows the [Task Execution Protocol](lattice/ai_skills/skills/execution-protocol/SKILL.md), and every change is judged by the [Code Rules](lattice/ai_skills/skills/code-rules/SKILL.md).
 

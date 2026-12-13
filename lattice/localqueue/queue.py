@@ -278,8 +278,8 @@ class LocalQueue:
         return self._run(lambda ctx: answer_current_park(ctx, identifier, text), "owner")
 
     def redirect(self, identifier: str, text: str) -> dict:
-        """Answer the issue's current park with the owner's direction and send it back to planning, for the command line; the
-        issue as it left it. State errors propagate as they are."""
+        """Answer the issue's current park with the owner's direction and send it back to planning, for the command line, and
+        stop an open leaf that is not parked by revoking its claim; the issue as it left it. State errors propagate as they are."""
         return self._run(lambda ctx: send_to_planner(ctx, identifier, None, text), "owner")
 
     def dismiss(self, identifier: str) -> str:

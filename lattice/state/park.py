@@ -5,7 +5,7 @@ from datetime import datetime
 import re
 from typing import NamedTuple, NotRequired, TypedDict
 
-from lattice.domain.scrub import scrub_all
+from lattice.domain.scrub import scrub, scrub_all
 
 from .errors import DomainError, conflict, invalid_field, invalid_request
 from .events import QUEUE_TOPIC, emit, iso_timestamp
@@ -31,6 +31,7 @@ PARK_RECURRING_HINTS = {
 }
 FIX_FORWARD, REVERT = "fix forward", "revert"  # its options
 CLOSED = "closed"  # the release that closes an ask as failed: it never waits for an owner
+REDIRECTED = "redirected"  # the owner's redirect of work that was not parked: a record of direction, never a question
 PREVERIFY_CI = "preverify-ci"
 PREVERIFY_HEAD = "preverify-head"
 PREVERIFY_WAITS = frozenset((PREVERIFY_CI, PREVERIFY_HEAD))
@@ -66,16 +67,18 @@ class ParkKind(NamedTuple):
 
 # The facts a `prerequisites` park names (`lattice.stages.prerequisites` reads and words them), each whether clearing it needs the owner:
 # a fact that waits on CI by itself does not. A fact the read could not decide is stored with `UNKNOWN` after its name: a refused read does
-# not clear by itself, so it is the owner's whatever the fact is. The probe re-reads either kind.
+# not clear by itself, so it is the owner's whatever the fact is. A fact whose run finished and is not green is stored with `FAILED`: the
+# owner re-runs it or lands the fix, so it is told. The probe re-reads every kind, and clears each only on present.
 PREREQUISITES = "parked:prerequisites:"
 UNKNOWN = "?"
+FAILED = "!"
 NEEDS_OWNER = {"ruleset": True, "main-green": False, "workflow-push": True}
 
 
-def prerequisite_facts(reason: str) -> list[tuple[str, bool]] | None:
-    """The (name, could-not-read) pairs a `prerequisites` park's reason lists, or None when it lists none or any that is not a fact."""
+def prerequisite_facts(reason: str) -> list[tuple[str, str]] | None:
+    """The (name, mark) pairs a `prerequisites` park's reason lists (the mark is `UNKNOWN`, `FAILED` or empty), or None when it lists none or any that is not a fact."""
     items = reason.removeprefix(PREREQUISITES).split(",") if reason.startswith(PREREQUISITES) else []
-    facts = [(item.removesuffix(UNKNOWN), item.endswith(UNKNOWN)) for item in items]
+    facts = [(item.removesuffix(UNKNOWN).removesuffix(FAILED), item[-1] if item.endswith((UNKNOWN, FAILED)) else "") for item in items]
     return facts if facts and all(name in NEEDS_OWNER for name, _ in facts) else None
 
 
@@ -100,18 +103,23 @@ PARKS = {
 _STORED = ParkKind("owner", "", ANSWER, "P0")
 
 
+def is_park(kind: str | None, code: str | None) -> bool:
+    """Whether an owner run is a wait for the owner: a closure and a redirect are outcomes, never a question."""
+    return kind == "owner" and code not in (CLOSED, REDIRECTED)
+
+
 def park_kind(code: str | None) -> ParkKind:
     return PARKS.get(code, _STORED)
 
 
 def park_priority(code: str | None, stage: str | None, reason: str | None = None) -> str:
     """P0, P1 or P3: a park with no row is P0, a blocked merge is a merge-gate park, and `prerequisites` is P3 only when every fact its
-    `reason` names is missing, not unknown, and clears without the owner."""
+    `reason` names is missing, not unknown or failed, and clears without the owner."""
     if code == "blocked" and stage == "merge":
         return "P0"
     if code == "prerequisites":
         facts = prerequisite_facts(reason or "")
-        return "P3" if facts and not any(unknown or NEEDS_OWNER[name] for name, unknown in facts) else "P0"
+        return "P3" if facts and not any(mark or NEEDS_OWNER[name] for name, mark in facts) else "P0"
     return park_kind(code).priority
 
 
@@ -271,7 +279,7 @@ def current_park(ctx: Context, issue: dict) -> dict:
         """SELECT id, stage, kind, end_reason, state, code FROM claims WHERE issue_id = ?
            ORDER BY claimed_at DESC, rowid DESC LIMIT 1""", (issue["id"],),
     ).fetchone()
-    if row is None or (row[2], row[4]) != ("owner", "released") or row[5] == CLOSED:  # a closure is an outcome, never a park
+    if row is None or row[4] != "released" or not is_park(row[2], row[5]):
         return {}
     return {"parkStage": row[1], "parkReason": row[3], "parkClaimId": row[0]}
 
@@ -382,12 +390,17 @@ def answer_with_text(tx: Context, ref: str, park_claim_id: str, text: str) -> di
     return {key: response["issue"][key] for key in ("identifier", "status", "stage")} | {key: response[key] for key in ("filed",) if key in response}
 
 
+def redirect_text(direction: str) -> str:
+    """The owner's direction, trimmed and scrubbed of secrets; a refusal when it is not 1 to 2000 characters."""
+    return scrub(_text(direction, ANSWER_CHARS, path="direction"))
+
+
 def store_redirect(tx: Context, claim_id: str, direction: str) -> None:
     """Store the owner's direction on the park `claim_id`, beside whatever it holds (questions, a receipt or nothing), and drop
     the candidate a plan park kept: a redirect plans afresh, with a full review."""
     record = json.loads(tx.db.execute("SELECT result FROM claims WHERE id = ?", (claim_id,)).fetchone()[0] or "{}")
     record.pop("resume", None)
-    record["redirect"] = _text(direction, ANSWER_CHARS, path="direction")
+    record["redirect"] = redirect_text(direction)
     tx.db.execute("UPDATE claims SET result = ? WHERE id = ?", (_result_text(record, "The redirect is too large to store beside the park"), claim_id))
 
 

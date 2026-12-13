@@ -723,6 +723,24 @@ def grouped(tab, world):
     until(tab, f"{THREAD}.querySelector('#recent-steps')?.innerText.includes('Switch the ledger')", True, "the group's live check is not named on its parent's page")
 
 
+def dropped(tab, world, shoot):
+    """k1 on a canceled ask: no list of steps that will not happen, the history says what did; reopened, the list is back."""
+    seed = world.seed
+    ask = seed.ask(seed.project("CANDLE", "Candle"), "Light every room", "plan")
+    parts = seed.publish(ask, {"a": ("Light the hall", "build"), "b": ("Light the attic", "build")})
+    seed.ship(parts["a"], 81)
+    seed.advance(parts["b"], "build", "verify", {"pr": 82})
+    seed.advance(parts["b"], "verify", "build", {"pr": 82, "output": report("rework", findings=[finding(SENT_BACK, lines=[("src/attic.ts", 1)])])})
+    opened(tab, ask, "Live check")
+    seed.call("PATCH", f"/api/issues/{ask['id']}", body={"status": "canceled"})
+    until(tab, f"!!{CARD}", False, "a canceled ask still lists steps that will not happen")
+    text = tab.evaluate(TEXT)
+    require(all(words in text for words in ("Planned", "Light the hall", "merged", "Light the attic", "sent back", "Canceled")), f"a canceled ask lost part of its history: {text!r}")
+    shoot(tab, "canceled-1440")
+    seed.call("PATCH", f"/api/issues/{ask['id']}", body={"status": "todo"})
+    until(tab, f"!!{CARD}", True, "a reopened ask did not get its list back")
+
+
 def many(tab, world, shoot):
     """k1's bad input: 60 parts, 31 done, one asking, two building, the rest to go."""
     seed = world.seed
@@ -879,6 +897,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 other_asks(tab, world, proxy, owner, shoot)
                 at_work(tab, world, proxy, shoot)
                 stages(tab, world, shoot)
+                dropped(tab, world, shoot)
                 many(tab, world, shoot)
                 folding(tab, world, proxy, shoot)
         finally:

@@ -8,6 +8,7 @@ from typing import Any
 
 from lattice.domain.summary import SUMMARY_RULE
 from lattice.runner.github import SHIPYARD_BOT, SHIPYARD_FINDING, CheckRun, check_detail, check_head
+from lattice.runner.rundir import shown_origin
 from lattice.worker.scope import Scope, scope_header
 from lattice.worker.skills import SKILLS, playbook
 
@@ -91,7 +92,7 @@ def repo_facts(facts: Mapping[str, Mapping[str, str]]) -> tuple[str, ...]:
     if not facts:
         return ()
     return ("Repo facts, read by the controller at this session's start: `ci` is `ci` when the base branch holds the main workflow, "
-            "`none` when it declares no CI; `ruleset` and `main-green` are each present or missing; `unknown` "
+            "`none` when it declares no CI; `ruleset` and `main-green` are each present, missing or (main-green only) failed, its run finished red; `unknown` "
             f"means the read failed and is never a pass: {json.dumps(facts)}",)
 
 
@@ -214,7 +215,7 @@ _NO_CI_CHECKS = ("Checks: this repository declares no CI, so no gate runs on thi
 
 
 def _members_subject(members: Sequence[MemberCheck], head: str) -> tuple[str, ...]:
-    held = "; ".join(f"{member.key} ({member.origin}, {member.base} at {member.head})" for member in members)
+    held = "; ".join(f"{member.key} ({shown_origin(member.origin)}, {member.base} at {member.head})" for member in members)
     runs = ", ".join(f"{member.key} {member.main_run}" for member in members if member.main_run)
     ungated = ", ".join(member.key for member in members if not member.main_run)
     return (
