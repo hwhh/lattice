@@ -150,14 +150,14 @@ export function useTrace(ref: string | null) {
   });
 }
 
-/** One run's transcript, owner only; a null claim (no run yet) waits. It is polled while the last answer says the run is live; a finished run's never changes, and an error is not polled or retried: Retry is the user's. */
-export function useTranscript(ref: string, claim: string | null) {
+/** One run's transcript, owner only; a null claim (no run yet) waits. It is polled while the last answer says the run is live; a finished run's never changes, and an error is not polled or retried: Retry is the user's. `running` polls on through an error, for a line that has no Retry and is there only while the run is. */
+export function useTranscript(ref: string, claim: string | null, running = false) {
   return useQuery({
     queryKey: ["transcript", ref, claim],
     queryFn: () => request<Transcript>(`/issues/${encodeURIComponent(ref)}/runs/${encodeURIComponent(claim!)}/transcript`),
     enabled: !!claim,
     retry: false,
-    refetchInterval: (query) => (query.state.data?.live && !query.state.error ? LIVE_INTERVAL_MS : false),
+    refetchInterval: (query) => (running || (query.state.data?.live && !query.state.error) ? LIVE_INTERVAL_MS : false),
   });
 }
 
@@ -493,9 +493,9 @@ export const useDeleteAttachment = () => useApiMutation((id: string) => request<
 /** `onSaved` runs as soon as the message is stored, before the views refetch. */
 export const useAddComment = () =>
   useApiMutation(
-    ({ ref, body, onSaved }: { ref: string; body: string; onSaved: () => void }) =>
+    ({ ref, body, onSaved }: { ref: string; body: string; onSaved: (comment: IssueComment) => void }) =>
       request<{ comment: IssueComment }>(`/issues/${encodeURIComponent(ref)}/comments`, { method: "POST", body: { body, notifyPm: true } }).then((r) => {
-        onSaved();
+        onSaved(r.comment);
         return r.comment;
       }),
     undefined,

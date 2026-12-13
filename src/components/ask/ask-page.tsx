@@ -1,5 +1,6 @@
 "use client";
 
+import { PanelRightIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { PageHeader } from "@/components/layout/page-header";
@@ -56,13 +57,16 @@ export function AskPage({ issueRef }: { issueRef: string }) {
 /** The conversation on the left, the work panel on the right. Below 56rem of page width they stack. */
 function Page({ trace, stale }: { trace: Trace; stale: boolean }) {
   const { issue, project } = trace;
-  const [panel, setPanel] = useState(true);
+  const [panel, setPanel] = useState(false);
   const trail = trace.ancestors.map((above) => ({ label: above.title, href: issueHref(above.identifier) }));
 
   return <DetailPane page={issue.identifier}>
     <div className="sticky top-0 z-10 bg-background">
     <PageHeader actions={<div className="flex shrink-0 items-center gap-2">
-      {!panel && <Button variant="outline" size="sm" onClick={() => setPanel(true)}>Show the work</Button>}
+      {!panel && <>
+        <Button variant="outline" size="sm" className="max-sm:hidden" onClick={() => setPanel(true)}>Show the work</Button>
+        <Button variant="outline" size="icon-sm" className="sm:hidden" aria-label="Show the work" onClick={() => setPanel(true)}><PanelRightIcon /></Button>
+      </>}
       <AskMenu trace={trace} />
     </div>}>
       <nav aria-label="Breadcrumb" className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">

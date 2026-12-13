@@ -2,17 +2,25 @@
 
 One headless Chrome tab (support/browser.py) through ui_preview's forwarder (the owner's cookie), with work, parks and replies written
 through the local queue as the worker writes them.
-k6: the request, the plan line, what happened, messages, a reply and an open question read top to bottom in time order in one thread, which
-opens on the question; a click answers it there and the answer stays. A finished ask's answer and a backlog ask's Queue work and Close are
+k6: the request, messages and replies, then one checklist card (the plan's words, a row per part) and last an open question read top to bottom in
+one thread, which opens on the question with the work panel closed; a click answers it there and the answer stays as one folded line. A finished ask's answer and a backlog ask's Queue work and Close are
 in the thread; the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
 holding a script tag is text; at 375 px a 400-character reply is readable to its end above the box and nothing overflows sideways.
 k7: a draft survives a reload, and an earlier slow send; a reader who scrolled up is not moved by a new row, by rows above them that go or change, nor by a long request or a pane they open, but is taken to their own
 message or answer; one at the end follows. Bad input: a 503 keeps the
 draft and says so; a double Enter sends once, Shift+Enter is a new line and an Enter that confirms an IME composition sends nothing.
+k1: a split ask's card lists its parts in the Map's order with their state, a sent-back part's reason and no event line for anything a row shows,
+a part that merges ticks in the open page, a row opens its part, an unsplit change lists its stages and 60 parts fold to "31 done" and "27 to go".
+k2: while a build runs the line above the box names its newest step and the time since the claim, and opens to the recent steps. Bad input: an
+unrecorded step, a 503 on the transcript, a member and a team that stopped reporting show stage and time only or nothing; a group's live check is named.
+k3: an answered question is one line, a done ask is its request, one "of work" line (the parts' time too) and its result, and an ask that finishes
+while it is read keeps its rows where they are. Bad input: a done question ask has no fold.
 k8: a message owed a reply says Replying…, or that the team is paused or stopped, until the reply arrives in the open page. Bad input: a
-member's session sees the thread with no message box or action buttons, and its POST is a 403. Run by live_ui.py, which needs out/index.html."""
+member's session sees the thread with no message box and no button that changes anything, and its POST is a 403. Run by live_ui.py, which needs out/index.html."""
 
 import asyncio
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 import json
 import re
 from threading import Thread
@@ -22,9 +30,11 @@ from types import SimpleNamespace
 from http_oracle import ROOT, require
 from support import browser
 from support.skill_menu import press, typed, until
-from support.ui_preview import BEAT, Seeder, api, forwarder
+from support.ui_preview import BEAT, PROOF, Seeder, api, builds, forwarder, plan_fence
+from worker_verify import finding, report
 
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
+from lattice.state.database import open_db
 from lattice.state.queue import QueueScope
 from lattice.worker.dispatcher_models import DispatcherReport
 
@@ -32,6 +42,16 @@ THREAD = """document.querySelector('section[aria-label="Conversation"]')"""
 TEXT = f"{THREAD}?.innerText ?? ''"
 BOX = """document.querySelector('textarea[aria-label="Message the team"]')"""
 BUTTONS = f"[...{THREAD}.querySelectorAll('button')].map((button) => button.innerText || button.ariaLabel)"
+# The buttons that do something: a fold or a line that only opens and closes says whether it is open.
+ACTIONS = f"[...{THREAD}.querySelectorAll('button:not([aria-expanded])')].map((button) => button.innerText || button.ariaLabel)"
+CARD = f"{THREAD}.querySelector('section[aria-label=Checklist]')"
+CARD_TEXT = f"({CARD}?.innerText ?? '')"
+# The card's rows as lines, and the kinds of the thread's rows in order.
+LISTED = f"[...{CARD}.querySelectorAll(':scope > ul > li')].map((item) => item.innerText.split('\\n').filter(Boolean).join(' · '))"
+KINDS = f"[...{THREAD}.querySelectorAll('[data-row]')].map((row) => row.dataset.row)"
+LINE = f"{THREAD}.querySelector('button[aria-controls=recent-steps]')"
+# The seconds the line says its stage has run.
+SECONDS = f"((m) => m ? (+m[1] || 0) * 60 + +m[2] : -1)({LINE}?.innerText.match(/ for (?:(\\d+)m )?(\\d+)s/))"
 # Whether the message box, and the last row above it, are wholly in the window.
 BOX_SHOWN = f"(({{ top, bottom }}) => top >= 0 && bottom <= innerHeight)({BOX}.getBoundingClientRect())"
 SETTLED = "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(Math.round(scrollY)))))"
@@ -89,9 +109,9 @@ def size(tab, width, height=900):
     tab.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=2, mobile=width < 1024)  # a phone on its side too
 
 
-def shown(words):
-    """JS: whether the thread's paragraph of exactly these words is in the window, above the box."""
-    return (f"(({{ top, bottom }}) => top >= 0 && bottom <= {BOX}.getBoundingClientRect().top)([...{THREAD}.querySelectorAll('p')]"
+def shown(words, tag="p"):
+    """JS: whether the thread's paragraph (or `tag`) of exactly these words is in the window, above the box."""
+    return (f"(({{ top, bottom }}) => top >= 0 && bottom <= {BOX}.getBoundingClientRect().top)([...{THREAD}.querySelectorAll('{tag}')]"
             f".findLast((p) => p.innerText === {json.dumps(words)})?.getBoundingClientRect() ?? {{ top: -1 }})")
 
 
@@ -111,12 +131,16 @@ def one_thread(tab, world, ask, shoot):
     """k6 on the running ask; ends with its question answered."""
     size(tab, 1440, 700)
     opened(tab, ask, QUESTION)
-    in_order(tab, "Let customers export", "I split this into three parts", "Make the export", "Will this be ok", "THEEND", "CSV and PDF files",
-             MARKUP, "That is only text here.", QUESTION)
+    in_order(tab, "Let customers export", "Will this be ok", "THEEND", MARKUP, "That is only text here.", "I split this into three parts", "Make the export",
+             "CSV and PDF files", "Email big exports", QUESTION)
+    require(tab.evaluate(KINDS)[-2:] == ["checklist", "question"], f"the question is not the last row, below the card: {tab.evaluate(KINDS)}")
     require(tab.evaluate("window.__ran") is None, "a message's script ran")
-    require(tab.evaluate("[...document.querySelectorAll('[role=tab]')].map((tab) => tab.innerText)") == ["Map", "Plan", "Evidence"], "the page has other tabs")
     until(tab, """(({ top, bottom }) => top >= 0 && bottom <= innerHeight)(document.querySelector('[data-asks]').getBoundingClientRect())""", True,
           "the page did not open on the question")
+    require(tab.evaluate("!document.querySelector('[role=tab]')"), "the work panel was open at first")
+    tab.evaluate("[...document.querySelectorAll('button')].find((button) => button.innerText === 'Show the work').click()")
+    until(tab, "[...document.querySelectorAll('[role=tab]')].map((tab) => tab.innerText)", ["Map", "Plan", "Evidence"], "the page has other tabs")
+    tab.evaluate("document.querySelector('button[aria-label=Hide]').click()")
     for at in ("0", "300", "document.body.scrollHeight"):
         tab.evaluate(f"scrollTo(0, {at})")
         settled(tab)
@@ -128,7 +152,7 @@ def one_thread(tab, world, ask, shoot):
         settled(tab)
         shoot(tab, name)
     require(tab.evaluate("document.documentElement.scrollWidth") <= 375, "the page overflows sideways at 375 px")
-    require("2 of 3 parts done. 1 waiting for you." in tab.evaluate(TEXT), "the line above the box does not say that a part waits for the owner")
+    require("2 of 3 parts done" not in tab.evaluate(TEXT), "the line above the box repeats what the question above it says")
     other = f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Something else')"
     tab.evaluate(f"{other}.click()")
     until(tab, f"{other}.parentElement.parentElement.querySelector('form')?.getBoundingClientRect().bottom <= {BOX}.getBoundingClientRect().top", True,
@@ -140,8 +164,14 @@ def one_thread(tab, world, ask, shoot):
     tab.evaluate("document.querySelector('[data-asks]').scrollIntoView()")
     settled(tab)
     tab.evaluate(f"""[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText.startsWith('7 days')).click()""")
-    until(tab, f"/You answered\\s+{re.escape(QUESTION)}\\s+7 days/.test({TEXT})", True, "the answer did not stay in the thread")
-    until(tab, shown(QUESTION), True, "the owner's answer, with messages after its question, was not brought into view")
+    until(tab, shown("You chose 7 days", "button"), True, "the owner's answer, with messages after its question, was not brought into view as one line")
+    require(QUESTION not in tab.evaluate(TEXT), "an answered question was not folded")
+    line = f"Math.round([...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'You chose 7 days').getBoundingClientRect().top)"
+    before = tab.evaluate(line)
+    tab.evaluate(f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'You chose 7 days').click()")
+    until(tab, f"/You answered\\s+{re.escape(QUESTION)}\\s+7 days/.test({TEXT})", True, "the answer did not open to its question")
+    settled(tab)
+    require(abs(tab.evaluate(line) - before) <= 1, f"opening an answered question took its line from {before} to {tab.evaluate(line)}")
 
 
 def readable_reply(tab, world, ask, shoot):
@@ -175,8 +205,11 @@ def following(tab, world, ask):
 
 
 def turned(tab, world):
-    """k7: a phone turned on its side and back leaves the reader where they were: at the end, following what comes next, or at the row they read."""
-    ask = world.seed.ask(world.seed.project("CINDER", "Cinder"), "Keep the invoices", "build")
+    """k7: a phone turned on its side and back leaves the reader where they were: at the end, following what comes next, or at the row they read.
+    From many places: which row holds still depends on how the text wraps, so one place may pass by luck."""
+    cinder = world.seed.project("CINDER", "Cinder")
+    grown(tab, world, cinder)
+    ask = world.seed.ask(cinder, "Keep the invoices", "build")
     for number in range(16):
         world.reply(world.say(ask, f"Question {number}"), LONG_REPLY)
     size(tab, 375, 812)
@@ -184,7 +217,7 @@ def turned(tab, world):
     settled(tab)
     end = f"Math.round({THREAD}.getBoundingClientRect().bottom - innerHeight) || 0"  # -0 is no number to Python
     row = f"Math.round([...{THREAD}.querySelectorAll('[data-row]')].find((row) => row.innerText.includes('Question 14')).getBoundingClientRect().top)"
-    for place, up in ((row, 600), (end, 0)):
+    for place, up in [*((row, up) for up in range(60, 780, 90)), (end, 0)]:
         tab.evaluate(f"{THREAD}.scrollIntoView({{ block: 'end' }}); scrollBy(0, -{up})")
         settled(tab)
         before = tab.evaluate(place)
@@ -195,6 +228,39 @@ def turned(tab, world):
         require(abs(tab.evaluate(place) - before) <= 2, f"turning the phone and back took a reader {up} px from the end from {before} to {tab.evaluate(place)}")
     world.say(ask, "After the turn")
     until(tab, shown("After the turn"), True, "a reader at the end did not follow the row after turning the phone")
+
+
+def grown(tab, world, project):
+    """k7: a reply that pushes the card and the question down, before a turn or a wider page or between a turn and the turn back: the reader's message stays
+    where it is."""
+    ask = world.seed.ask(project, "Move the invoices", "plan")
+    parts = world.seed.publish(ask, builds(*(f"Part {number}" for number in range(1, 8))))
+    world.seed.park(parts["p1"], "build", "needs-input", "One question", [{"q": QUESTION, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True}])
+    for number in range(3):
+        world.reply(world.say(ask, f"Earlier {number}"), LONG_REPLY)
+    phone, side = (375, 812), (812, 375)
+    for first, second, between in ((phone, side, False), ((1000, 800), (1440, 800), False), (side, phone, True)):
+        width = first[0]
+        size(tab, *first)
+        opened(tab, ask, QUESTION)
+        words = f"How far is it at {width}?"
+        typed(tab, words)
+        press(tab, "Enter")
+        until(tab, shown(words), True, "the owner's message did not come into view")
+        if between:
+            size(tab, *second)
+            until(tab, "innerWidth", second[0], "the page did not take its new width")
+            settled(tab)
+        world.reply(next(comment for comment in world.seed.call("GET", f"/api/issues/{ask['id']}")["comments"] if comment["body"] == words), f"At {width}. " + LONG_REPLY * 3)
+        until(tab, f"({TEXT}).includes('At {width}. ')", True, "the reply never arrived")
+        settled(tab)
+        top = f"Math.round([...{THREAD}.querySelectorAll('p')].find((p) => p.innerText === {json.dumps(words)}).getBoundingClientRect().top)"
+        before = tab.evaluate(top)
+        last = first if between else second
+        size(tab, *last)
+        until(tab, "innerWidth", last[0], "the page did not take its new width")
+        settled(tab)
+        require(abs(tab.evaluate(top) - before) <= 2, f"a new width ({last[0]}) after a reply took the reader's message from {before} to {tab.evaluate(top)}")
 
 
 def held(tab, world):
@@ -213,10 +279,9 @@ def held(tab, world):
     settled(tab)
     place = f"Math.round({reading}.getBoundingClientRect().top)"
     before = tab.evaluate(place)
-    rows = f"[...{THREAD}.querySelectorAll('[data-row]')].map((row) => row.innerText)"
-    require(tab.evaluate(f"{rows}[0]") == "Building", "the running build is not the first row")
+    require("building" in tab.evaluate(CARD_TEXT), "the card does not say that the build runs")
     asyncio.run(queue.complete(ask["id"], claim.token, "advanced", "advanced", {"pr": 31}, next_stage="verify"))
-    until(tab, f"{rows}.at(-1)", "Built", "the finished build did not move to the end")
+    until(tab, f"{CARD_TEXT}.includes('building')", False, "the finished build did not tick in the card")
     settled(tab)
     require(abs(tab.evaluate(place) - before) <= 1, f"a row above the reader moved away and took them from {before} to {tab.evaluate(place)}")
     world.reply(early, "A late reply")
@@ -227,7 +292,7 @@ def held(tab, world):
         world.reply(world.say(ask, f"Then {number}"), LONG_REPLY)
     size(tab, 375, 812)
     opened(tab, ask, "Then 3")
-    line = f"[...{THREAD}.querySelectorAll('a')].find((link) => link.innerText === 'Built')"
+    line = f"[...{THREAD}.querySelectorAll('a')].find((link) => link.innerText.startsWith('Build'))"
     tab.evaluate(f"{line}.scrollIntoView({{ block: 'center' }})")
     settled(tab)
     before = tab.evaluate(f"{line}.getBoundingClientRect().top")
@@ -239,6 +304,8 @@ def held(tab, world):
     settled(tab)
     after = tab.evaluate(f"{line}.getBoundingClientRect().top")
     require(abs(after - before) <= 2, f"opening and closing a line's pane at 375 px took the reader from {before} to {after}")
+    tab.evaluate("document.querySelector('button[aria-label=\"Show the work\"]').click()")  # the panel starts closed
+    until(tab, "!!document.querySelector('[role=tablist]')", True, "the icon button did not open the work panel at 375 px")
     tab.evaluate("scrollTo(0, document.body.scrollHeight)")  # on to the panel under the thread
     settled(tab)
     panel = "Math.round(document.querySelector('[role=tablist]').getBoundingClientRect().top)"
@@ -355,6 +422,42 @@ def unread(tab, world, proxy):
     proxy.options.failing = None
 
 
+def sent_late(tab, ask):
+    """k7: a message is brought into view as it shows, not when the slowest view has been read again (the owner may have scrolled away by then),
+    and one that shows while the thread is behind a pane is brought into view once the pane closes."""
+    size(tab, 1440, 700)
+    opened(tab, ask, "Replying…")
+    tab.evaluate("scrollTo(0, 100)")
+    settled(tab)
+    hold(tab, "method === 'GET' && !/\\/api\\/issues\\/[^/?]+$/.test(path)")
+    words = "Sent before the other reads came back"
+    typed(tab, words)
+    press(tab, "Enter")
+    until(tab, shown(words), True, "a message that arrived before the other reads finished was not brought into view")
+    tab.evaluate("scrollTo(0, 0)")
+    settled(tab)
+    tab.evaluate("window.__go()")
+    sleep(1)
+    require(settled(tab) == 0, f"a read that came late took the reader from the top to {tab.evaluate('scrollY')}")
+    size(tab, 375, 480)  # short, so that the end of the page does not show the message by luck
+    opened(tab, ask, "Replying…")
+    hold(tab, "method === 'GET' && /\\/api\\/issues\\/[^/?]+$/.test(path)")
+    behind = "Sent while a part was open"
+    typed(tab, behind)
+    tab.evaluate("scrollTo(0, 0)")
+    settled(tab)
+    press(tab, "Enter")
+    tab.evaluate(f"[...{CARD}.querySelectorAll('a')].find((link) => link.innerText.startsWith('Make the export')).click()")
+    until(tab, f"!!document.querySelector('aside') && {THREAD}.clientWidth === 0", True, "a part did not open its pane over the page at 375 px")
+    tab.evaluate("window.__go()")
+    sleep(1)
+    tab.evaluate("document.querySelector('aside button[aria-label=Close]').click()")
+    until(tab, f"!document.querySelector('aside') && {THREAD}.clientWidth > 0", True, "the pane did not close")
+    until(tab, shown(behind), True, "a message that showed behind a pane was not brought into view as the pane closed", 2)
+    size(tab, 1440, 700)
+    opened(tab, ask, "Replying…")  # the sidebar does not come back by itself
+
+
 def slow_send(tab):
     """k7: the owner sends, leaves, comes back and writes something else before the message is saved: what they wrote since stays."""
     box = f"{BOX}?.value"
@@ -389,7 +492,7 @@ def owed(tab, world, ask, proxy, shoot):
     proxy.session, owner = proxy.member, proxy.session
     opened(tab, ask, "Noted, and nothing")
     sleep(0.5)
-    require(tab.evaluate(f"[!!{BOX}, {BUTTONS}]") == [False, []], f"a member was offered {tab.evaluate(BUTTONS)!r}")
+    require(tab.evaluate(f"[!!{BOX}, {ACTIONS}]") == [False, []], f"a member was offered {tab.evaluate(ACTIONS)!r}")
     done = tab.call("Runtime.evaluate", awaitPromise=True, returnByValue=True, expression=f"""fetch('/api/issues/{ask["identifier"]}/comments',
   {{ method: 'POST', headers: {{ 'content-type': 'application/json' }}, body: '{{"body":"hi"}}' }}).then((answer) => answer.status)""")
     require(done["result"]["value"] == 403, f"a member's message got {done['result']['value']}")
@@ -431,6 +534,324 @@ def other_asks(tab, world, proxy, owner, shoot):
     require(seed.call("GET", f"/api/issues/{saved['id']}")["issue"]["status"] == "todo", "Queue work did not queue the ask")
 
 
+def edit(seed, sql, *values):
+    with closing(open_db(seed.issue_db)) as db:
+        db.execute(sql, values)
+        db.commit()
+
+
+def ago(seconds):
+    return (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def lines(tab, expression=LISTED):
+    return tab.evaluate(expression)
+
+
+SENT_BACK = "The button showed for customers with no invoices."
+
+
+def split(world):
+    """A split ask mid-build: one part merged, one sent back once and building again (four minutes into its claim, its last steps recorded),
+    one parked on a question, one waiting for both, one canceled. Returns the ask, its parts and the builder's claim."""
+    seed = world.seed
+    ask = seed.ask(seed.project("DOCK", "Date picker"), "Move every screen to the new date picker", "plan")
+    parts = seed.publish(ask, {"a": ("Make the export", "build"), "b": ("CSV and PDF files", "build"), "c": ("Email big exports", "build"),
+                               "d": ("Try it all together", "build"), "e": ("Old logs", "build")},
+                         [("b", "a"), ("c", "a"), ("d", "b"), ("d", "c")], said="I split this into four parts: the export, the files, the email and a check of all three.")
+    seed.call("PATCH", f"/api/issues/{parts['e']['id']}", body={"status": "canceled"})
+    seed.ship(parts["a"], 41)
+    seed.advance(parts["b"], "build", "verify", {"pr": 42})
+    seed.advance(parts["b"], "verify", "build", {"pr": 42, "output": report("rework", findings=[finding(SENT_BACK, lines=[("src/pdf.ts", 1)])])})
+    queue, claim = seed.claim(parts["b"], "build")
+    seed.talk(queue, claim, parts["b"], "build", [(("Read", "src/pdf.ts"), ("Edit", "src/pdf.ts"))])
+    edit(seed, "UPDATE claims SET claimed_at = ? WHERE id = ?", ago(252), claim.id)
+    seed.park(parts["c"], "build", "needs-input", "One question", [{"q": QUESTION, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True}])
+    return ask, parts, queue, claim
+
+
+def transcripts(tab):
+    return tab.evaluate("performance.getEntriesByType('resource').filter((entry) => entry.name.includes('/transcript')).length")
+
+
+def at_work(tab, world, proxy, shoot):
+    """k1 and k2 on the split ask: the card, the line above the box, what each bad input leaves of it, then the part ticking off."""
+    ask, parts, queue, claim = split(world)
+    size(tab, 1440, 900)
+    opened(tab, ask, "Editing src/pdf.ts")
+    require(lines(tab) == ["Make the export · Done", f"CSV and PDF files · building · Sent back: {SENT_BACK}", "Email big exports · needs you",
+                           "Try it all together · To do", "Live check · To do"], f"the card reads {lines(tab)}")
+    require(tab.evaluate(KINDS) == ["event", "checklist", "question"], f"an event line stayed for what a row shows, or the question is not last: {tab.evaluate(KINDS)}")
+    require("Old logs" in tab.evaluate(TEXT) and "Old logs" not in "".join(lines(tab)), "the canceled part has a row, or lost its line")
+    require("I split this into four parts" in tab.evaluate(CARD_TEXT), "the card does not say what the plan said")
+    first = tab.evaluate(SECONDS)
+    require(4 * 60 <= first < 4 * 60 + 40, f"the line does not count from the claim, four minutes ago: {first}")
+    # The page reads again every 4 s, which alone moves the time once in this window; only the clock moves it three times.
+    seen = {first}
+    for _ in range(12):
+        sleep(0.25)
+        seen.add(tab.evaluate(SECONDS))
+    require(len(seen) >= 3, f"the stage's time did not tick: {sorted(seen)}")
+    until(tab, f"{LINE}.innerText.startsWith('Editing src/pdf.ts') && {LINE}.innerText.includes('Building for')", True, "the line does not name the newest step and the stage")
+    require(tab.evaluate(f"[!!{LINE}.closest('[aria-live], [role=status]'), {LINE}.getAttribute('aria-expanded')]") == [False, "false"], "the ticking line is in a live region")
+    shoot(tab, "split-line-1440")
+    tab.evaluate(f"{LINE}.click()")
+    until(tab, f"{THREAD}.querySelector('#recent-steps')?.innerText.includes('Edit · src/pdf.ts')", True, "the line did not open to the recent steps")
+    steps = tab.evaluate(f"{THREAD}.querySelector('#recent-steps').innerText")
+    require("CSV and PDF files" in steps and "Building" in steps and " for " not in steps, f"the opened line does not name the part and stage alone: {steps!r}")
+    shoot(tab, "split-open-1440")
+    tab.evaluate(f"{LINE}.focus()")
+    press(tab, "Escape")
+    until(tab, f"[!{THREAD}.querySelector('#recent-steps'), document.activeElement === {LINE}]", [True, True], "Escape did not close the steps and return to the line")
+    size(tab, 375, 812)
+    opened(tab, ask, "Editing src/pdf.ts")
+    require(tab.evaluate("document.documentElement.scrollWidth") <= 375, "the card or the line overflows sideways at 375 px")
+    shoot(tab, "split-375")
+    size(tab, 1440, 900)
+    unreadable(tab, world, proxy, ask)
+    ticking(tab, world, ask, parts, queue, claim, shoot)
+
+
+def unreadable(tab, world, proxy, ask):
+    """k2's bad input: a transcript that will not load, a member, and a team that stopped reporting."""
+    require(transcripts(tab) > 0, "the owner's page never asked for the transcript")
+    proxy.options.failing = ("GET", re.compile(r"/transcript$"))
+    until(tab, f"{LINE}.innerText.includes('Editing')", False, "a read that failed after a good one left the old step on the line", 30)
+    require(tab.evaluate(f"{LINE}.innerText.includes('Building for')"), "the line lost its stage with the step")
+    opened(tab, ask, "Building for")
+    require(not tab.evaluate(f"{LINE}.innerText.includes('Editing')"), "a step showed although its transcript failed")
+    proxy.options.failing = None
+    until(tab, f"{LINE}.innerText.includes('Editing')", True, "the step did not come back by itself once the transcript loaded again")
+    owner = proxy.session
+    proxy.session = proxy.member
+    opened(tab, ask, "Building for")
+    sleep(0.5)
+    require(transcripts(tab) == 0 and not tab.evaluate(f"{LINE}.innerText.includes('Editing')"), "a member was sent a transcript request or shown a step")
+    require(tab.evaluate(ACTIONS) == [], f"a member was offered {tab.evaluate(ACTIONS)!r}")
+    proxy.session = owner
+    opened(tab, ask, "Editing src/pdf.ts")
+    tab.evaluate(f"{LINE}.click()")
+    until(tab, f"!!{THREAD}.querySelector('#recent-steps')", True, "the steps did not open")
+    edit(world.seed, "UPDATE dispatcher_status SET seen_at = ?", ago(3600))
+    until(tab, f"({TEXT}).includes('Building for')", False, "a team that stopped reporting still shows a running clock")
+    require(tab.evaluate(f"!{THREAD}.querySelector('#recent-steps')"), "the steps stayed open after the team stopped reporting")
+    require(tab.evaluate(KINDS)[-1] == "question", "the question is not the last row")
+    world.team("running")
+    until(tab, f"({TEXT}).includes('Building for')", True, "the clock did not return once the team reported")
+
+
+def ticking(tab, world, ask, parts, queue, claim, shoot):
+    """A row opens its part; the part merging ticks its row in the open page."""
+    tab.evaluate(f"[...{CARD}.querySelectorAll('a')].find((link) => link.innerText.startsWith('CSV')).click()")
+    until(tab, f"location.search === '?part=' + {json.dumps(parts['b']['identifier'])}", True, "a row did not open its part")
+    tab.evaluate("document.querySelector('aside button[aria-label=Close]').click()")
+    asyncio.run(queue.complete(parts["b"]["id"], claim.token, "advanced", "advanced", {"pr": 42}, next_stage="verify"))
+    until(tab, f"{LISTED}[1].startsWith('CSV and PDF files · To do')", True, "the finished build did not leave the row's state")
+    seed = world.seed
+    seed.advance(parts["b"], "verify", "merge", {"pr": 42, "output": PROOF})
+    seed.finish(parts["b"], "merge", {"pr": 42, "merge": "m42"})
+    until(tab, f"{LISTED}[1]", "CSV and PDF files · Done", "a merged part did not tick its row, or its reason stayed")
+    until(tab, f"({TEXT}).includes('Building for')", False, "the line stayed after the build ended")
+    shoot(tab, "split-ticked-1440")
+
+
+def stages(tab, world, shoot):
+    """k1 on a change that was not split: in its live check, planned again, and after a merge that only updated its branch."""
+    seed = world.seed
+    atlas = seed.project("BACKSTAGE", "Backstage")
+    ask = seed.ask(atlas, "Name the export file", "build")
+    seed.advance(ask, "build", "verify", {"pr": 71})
+    seed.advance(ask, "verify", "merge", {"pr": 71, "output": PROOF})
+    seed.advance(ask, "merge", "verify", {"pr": 71, "merge": "m71"})
+    seed.claim(ask, "verify")
+    before = next(run["id"] for run in seed.call("GET", f"/api/issues/{ask['id']}/trace")["runs"] if run["stage"] == "verify" and not run["liveCheck"])
+    opened(tab, ask, "Live check")
+    require(lines(tab) == ["Build · Done", "Check · Done", "Merge · Done", "Live check · checking"], f"an unsplit ask in its live check reads {lines(tab)}")
+    require(tab.evaluate(f"new URL([...{CARD}.querySelectorAll('a')].find((link) => link.innerText.startsWith('Check')).href).searchParams.get('run')") == before,
+            "Check does not open the check before the merge")
+    until(tab, f"{LINE}.innerText.startsWith('Checking for')", True, "an unrecorded step did not leave the stage and its time alone")
+    shoot(tab, "unsplit-1440")
+    again = seed.ask(atlas, "Name the log file", "plan")
+    seed.advance(again, "plan", "build", {"plan": plan_fence(again["title"], ["The log is named"], [{"id": "p1", "title": "Name it"}])})
+    seed.advance(again, "build", "verify", {"pr": 73})
+    seed.advance(again, "verify", "build", {"pr": 73, "output": report("rework", findings=[finding(SENT_BACK, lines=[("src/log.ts", 1)])])})
+    seed.advance(again, "build", "plan", {"reason": "The ask needs a new plan"})
+    seed.claim(again, "plan")
+    opened(tab, again, "Planning again")
+    until(tab, f"[({TEXT}).includes('Planned'), ({TEXT}).includes('Sent back'), {LISTED}]", [True, True, ["Plan · planning"]],
+          "an ask planned again lost the events its card does not show")
+    updated = seed.ask(atlas, "Name the import file", "build")
+    seed.advance(updated, "build", "verify", {"pr": 72})
+    seed.advance(updated, "verify", "merge", {"pr": 72, "output": PROOF})
+    seed.advance(updated, "merge", "verify", {"pr": 72})  # only brought the branch up to date: nothing merged
+    seed.claim(updated, "verify")
+    opened(tab, updated, "Live check")  # the live line says "Checking" before the card is there
+    until(tab, LISTED, ["Build · Done", "Check · checking", "Merge · To do", "Live check · To do"], "a merge that only updated the branch ticked Merge, or hid the check that runs")
+    shoot(tab, "updated-1440")
+    grouped(tab, world)
+
+
+def grouped(tab, world):
+    """k1's order of parks, one of which clears by itself, and a part with a part of its own: under way only while that one runs, then
+    k2's live check with no part running."""
+    seed = world.seed
+    waits = seed.ask(seed.project("SEXTANT", "Sextant"), "Chart the coast", "plan")
+    parts = seed.publish(waits, {"a": ("Draw the coast", "build"), "b": ("Name the bays", "build"), "c": ("Mark the rocks", "build")})
+    for key, code, questions in (("a", "needs-input", [{"q": QUESTION, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True}]), ("b", "full-ci-not-green", None), ("c", "over-budget", None)):
+        seed.park(parts[key], "build", code, "One question" if questions else code, questions)
+    world.say(waits, "How far are you?")
+    opened(tab, waits, "How far are you?")
+    until(tab, KINDS, ["question", "message", "checklist", "question", "question"], "a park that clears by itself is not in its time order, or one the owner can act on is")
+    require("clears by itself" in tab.evaluate(f"{THREAD}.querySelector('[data-row]').innerText"), "the park in its time order is not the one that clears by itself")
+    ledger = seed.project("LEDGER", "Ledger")
+    parent = seed.ask(ledger, "Move the invoices to the new ledger", "plan")
+    group = seed.publish(parent, {"g": ("Switch the ledger", "plan")})["g"]
+    inner = seed.publish(group, builds("Write the new ledger"))["p1"]
+    opened(tab, parent, "Switch the ledger")
+    require(lines(tab)[0] == "Switch the ledger · To do", f"a group with nothing running reads {lines(tab)}")
+    queue, claim = seed.claim(inner, "build")
+    until(tab, f"{LISTED}[0]", "Switch the ledger · in progress", "the group did not read in progress once its part ran")
+    edit(seed, "UPDATE dispatcher_status SET seen_at = ?", ago(3600))
+    until(tab, f"{LISTED}[0]", "Switch the ledger · To do", "a group under way still said so while the team was not reporting", 30)
+    world.team("running")
+    asyncio.run(queue.complete(inner["id"], claim.token, "advanced", "advanced", {"pr": 61}, next_stage="verify"))
+    seed.advance(inner, "verify", "merge", {"pr": 61, "output": PROOF})
+    seed.finish(inner, "merge", {"pr": 61, "merge": "m61"})
+    seed.claim(group, "verify")
+    opened(tab, parent, "Live check for")
+    tab.evaluate(f"{LINE}.click()")
+    until(tab, f"{THREAD}.querySelector('#recent-steps')?.innerText.includes('Switch the ledger')", True, "the group's live check is not named on its parent's page")
+
+
+def many(tab, world, shoot):
+    """k1's bad input: 60 parts, 31 done, one asking, two building, the rest to go."""
+    seed = world.seed
+    quiet = seed.project("QUIET", "Quiet")
+    ask = seed.ask(quiet, "Move every screen to the new date picker", "plan")
+    seed.publish(ask, {"p60": ("Screen 60", "build")}, planned={f"p{n}": f"Screen {n}" for n in range(1, 61)})
+    for n in range(1, 60):
+        seed.ask(quiet, f"Screen {n}", "build", parentId=ask["id"], **({"status": "done"} if n <= 31 else {"priority": n - 31} if n <= 34 else {}))
+    seed.park(seed.call("GET", f"/api/issues/{ask['id']}")["children"][32], "build", "needs-input", "One question", [
+        {"q": QUESTION, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True}])
+    for index in (33, 34):
+        seed.claim(seed.call("GET", f"/api/issues/{ask['id']}")["children"][index], "build")
+    group = seed.ask(quiet, "Reconcile the totals", "plan", parentId=ask["id"])  # a part with a part of its own that has not run: not under way, yet not counted as to come
+    seed.ask(quiet, "Check the totals", "build", parentId=group["id"])
+    for width, height in ((1440, 900), (375, 812)):
+        size(tab, width, height)
+        opened(tab, ask, "31 done")
+        require(lines(tab) == ["31 done", "Screen 32 · needs you", "Screen 33 · building", "Screen 34 · building", "Reconcile the totals · To do", "27 to go"],
+                f"60 parts read {lines(tab)}")
+        require(tab.evaluate("document.documentElement.scrollWidth") <= width, f"60 parts overflow sideways at {width} px")
+        tab.evaluate(f"[...{CARD}.querySelectorAll('button')].find((button) => button.innerText === '31 done').click()")
+        until(tab, f"{CARD}.querySelectorAll('li li').length", 31, "the finished parts did not open in place")
+        if width == 375:  # a part that finishes during a poll keeps the group open
+            seed.call("PATCH", f"/api/issues/{seed.call('GET', f'/api/issues/{ask['id']}')['children'][40]['id']}", body={"status": "done"})
+            until(tab, f"{CARD}.querySelectorAll('li li').length", 32, "the open group did not take the part that finished")
+        shoot(tab, f"sixty-{width}")
+        asked(tab, width, shoot)
+
+
+def asked(tab, width, shoot):
+    """k7: a message sent under a card and an open question comes into view, with its Replying… line, below the header."""
+    words = f"Which screen is first at {width}?"
+    tab.evaluate("scrollTo(0, 0)")
+    settled(tab)
+    typed(tab, words)
+    press(tab, "Enter")
+    until(tab, f"({TEXT}).includes({json.dumps(words)})", True, "the message sent under the card never arrived")
+    sleep(1)  # its Replying… line comes with the next read of the team's work
+    top, line, header, box = tab.evaluate(f"""(() => {{ const mine = [...{THREAD}.querySelectorAll('p')].findLast((p) => p.innerText === {json.dumps(words)});
+  return [mine.getBoundingClientRect().top, mine.parentElement.parentElement.querySelector('[role=status]').getBoundingClientRect().bottom,
+    document.querySelector('header.workspace-topbar').closest('.sticky').getBoundingClientRect().bottom, {BOX}.getBoundingClientRect().top]; }})()""")
+    require(top >= header and line <= box, f"the owner's message and its Replying… line were at {top} to {line}, with the header to {header} and the box from {box} at {width} px")
+    shoot(tab, f"sent-{width}")
+
+
+def folding(tab, world, proxy, shoot):
+    """k3: an ask that finishes under a reader keeps every row where it is; at the next visit it is its request, one line and its result."""
+    seed = world.seed
+    quiet = seed.project("ENCORE", "Encore")
+    ask = seed.ask(quiet, "Zip the export file", "build")
+    queue, claim = seed.claim(ask, "build")
+    early = world.say(ask, "An early message")
+    for number in range(8):
+        world.reply(world.say(ask, f"Question {number}"), LONG_REPLY)
+    world.reply(early, "A late reply")
+    size(tab, 1440)
+    opened(tab, ask, "Question 7")
+    reading = f"[...{THREAD}.querySelectorAll('p')].find((p) => p.innerText === 'Question 4')"
+    tab.evaluate(f"{reading}.scrollIntoView({{ block: 'center' }})")
+    settled(tab)
+    place = f"Math.round({reading}.getBoundingClientRect().top)"
+    before = tab.evaluate(place)
+    asyncio.run(queue.complete(ask["id"], claim.token, "advanced", "advanced", {"pr": 81}, next_stage="verify"))
+    seed.advance(ask, "verify", "merge", {"pr": 81, "output": PROOF})
+    seed.advance(ask, "merge", "verify", {"pr": 81, "merge": "m81"})
+    seed.finish(ask, "verify", {"pr": 81, "merge": "m81", "live": "default-branch@m81", "output": PROOF})
+    until(tab, f"({TEXT}).includes('of work')", True, "the finished ask has no line for its work")
+    settled(tab)
+    require("Question 4" in tab.evaluate(TEXT) and abs(tab.evaluate(place) - before) <= 1,
+            f"an ask that finished under a reader took their message from {before} to {tab.evaluate(place)}")
+    opened(tab, ask, "of work")
+    require("Question 4" not in tab.evaluate(TEXT) and tab.evaluate(CARD) is None, "a done ask was not folded at the next visit")
+    fold = f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText.includes('of work'))"
+    shoot(tab, "done-1440")
+    line = f"Math.round({fold}.getBoundingClientRect().top)"
+    before = tab.evaluate(line)
+    tab.evaluate(f"{fold}.click()")
+    until(tab, f"({TEXT}).includes('Question 4') && {CARD_TEXT}.includes('Merge')", True, "the fold did not open to the thread and its card")
+    require(tab.evaluate(f"{fold}.ariaExpanded") == "true", "the fold does not say that it is open")
+    settled(tab)
+    require(abs(tab.evaluate(line) - before) <= 1, f"opening the fold took its line from {before} to {tab.evaluate(line)}")
+    shoot(tab, "done-open-1440")
+    tab.evaluate(f"{fold}.click()")
+    until(tab, f"({TEXT}).includes('Question 4')", False, "the fold did not close")
+    settled(tab)
+    require(abs(tab.evaluate(line) - before) <= 1, f"closing the fold took its line from {before} to {tab.evaluate(line)}")
+    # A new part reopens the ask in this same page, folded until now; it finishes again under the reader.
+    late = seed.ask(quiet, "Name the zip file", "build", parentId=ask["id"])
+    until(tab, f"({TEXT}).includes('Question 4')", True, "a reopened ask stayed folded")
+    # A jump in the very frame the reopened rows render is put back, as no scroll event has told the page of it: jump until it was seen.
+    until(tab, f"{place} > 0 || void {reading}.scrollIntoView({{ block: 'center' }})", True, "the page did not scroll to the message")
+    before = tab.evaluate(place)
+    seed.ship(late, 82)
+    seed.call("PATCH", f"/api/issues/{ask['id']}", body={"status": "done"})
+    until(tab, f"({TEXT}).includes('of work')", True, "the ask did not finish again")
+    settled(tab)
+    require("Question 4" in tab.evaluate(TEXT) and abs(tab.evaluate(place) - before) <= 1, f"an ask that finished a second time took its reader's message from {before}")
+    counted(tab, world, shoot, fold)
+
+
+def counted(tab, world, shoot, fold):
+    """The parts' runs count: a done ask with two parts and two answers given at once, every run ten minutes long; and a done question has no fold."""
+    seed = world.seed
+    ledger = seed.project("REPRISE", "Reprise")
+    done = seed.ask(ledger, "Add the export filter", "plan")
+    parts = seed.publish(done, builds("Filter the rows", "Filter the columns"))
+    seed.ship(parts["p1"], 91)
+    parked = seed.park(parts["p2"], "build", "needs-input", "Two questions", [
+        {"q": question, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True} for question in (QUESTION, "How long should a file stay?")])
+    seed.call("POST", f"/api/issues/{parts['p2']['id']}/answers", body={"claimId": parked, "answers": [{"index": 0, "answer": "7 days"}, {"index": 1, "answer": "24 hours"}]})
+    seed.ship(parts["p2"], 92)
+    seed.finish(done, "verify", {"output": PROOF})
+    edit(seed, "UPDATE claims SET claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ', julianday(ended_at) - 600 / 86400.0) WHERE ended_at IS NOT NULL")
+    runs = seed.call("GET", f"/api/issues/{done['id']}/trace")["effort"]["runs"]
+    work = f"{runs * 10 // 60}h {runs * 10 % 60}m"
+    opened(tab, done, "of work")
+    require(tab.evaluate(f"{fold}.innerText") == f"{work} of work · 2 parts · 2 answers from you", f"the done ask's line reads {tab.evaluate(f'{fold}.innerText')!r}, not {work} (every run, the parts' too)")
+    shoot(tab, "split-done-1440")
+    size(tab, 375, 812)
+    opened(tab, done, "of work")
+    shoot(tab, "split-done-375")
+    # A done question has nothing between its request and its answer: no fold.
+    question = seed.ask(ledger, "How does the filter work?", "answer")
+    seed.finish(question, "answer", {"verdict": "answered", "answers": [{"answer": "It keeps the rows that match.", "evidence": ["src/filter.ts:1"]}]})
+    opened(tab, question, "It keeps the rows that match.")
+    require(tab.evaluate(f"{THREAD}.querySelectorAll('button[aria-expanded]').length") == 0, "a done question has a fold with nothing in it")
+
+
+
 def proof(scratch, binary, shoot=lambda tab, name: None):
     with api(scratch, ROOT / "out") as (port, session, member, db):
         world = World(Seeder(port, session, db))
@@ -452,15 +873,27 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 opened_up(tab, world)
                 following(tab, world, ask)
                 sending(tab, world, ask, proxy)
+                sent_late(tab, ask)
                 slow_send(tab)
                 owner = owed(tab, world, ask, proxy, shoot)
                 other_asks(tab, world, proxy, owner, shoot)
+                at_work(tab, world, proxy, shoot)
+                stages(tab, world, shoot)
+                many(tab, world, shoot)
+                folding(tab, world, proxy, shoot)
         finally:
             proxy.shutdown()
             proxy.server_close()
     print("PASS k6 the request, plan, parts, messages, reply and question read in time order in one thread with no tab of its own and the box in view; "
           "the question was answered in it, a finished question's answer and the backlog buttons are in it; markup stayed text and a "
           "400-character reply was readable to its end at 375 px")
+    print("PASS k1 a split ask's card listed its parts in the Map's order with their state, a sent-back part's reason, no event line for what a row shows "
+          "and the question last; a merge ticked a row in the open page, a row opened its part, an unsplit change in its live check kept Check and Merge ticked "
+          "and opened the check before the merge, and 60 parts read 31 done, the three at work and 27 to go with nothing overflowing at 375 px")
+    print("PASS k2 the line above the box named the newest step and counted the stage from its claim, opened to the recent steps, and with no step, a 503, a "
+          "member (no transcript request), a team that stopped reporting or a group's live check showed stage and time only, nothing, or the group")
+    print("PASS k3 an answered question was one line that opened to it; a done ask was its request, one line counting every run, and its result, with the rest "
+          "one click away; an ask that finished under a reader kept every row in place; a done question had no fold")
     print("PASS k7 the draft survived a reload and a 503, a double Enter sent once, a new row moved only the reader who was at the end, rows that went or changed above a "
           "reader did not move them, and the owner's own message and answer came into view")
     print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came; a member saw no message box or action buttons and its POST was a 403")
