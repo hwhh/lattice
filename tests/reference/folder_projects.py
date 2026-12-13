@@ -227,6 +227,27 @@ def worker_losing(root, folder):
     return out.splitlines(), err
 
 
+def misplaced(world, broken):
+    """Folders whose `.git` leads nowhere or to a private place, one with none beside a repository, and one opened by a link, with what each park says."""
+    orphan = world.scratch / "orphan-tree/app"  # a linked work tree whose repository is gone: git names that one's path
+    commit(world, repository(world, "orphan"), "orphan")
+    git(world.home, world.scratch / "orphan/app", "worktree", "add", "-q", "-b", "side", str(orphan))
+    shutil.rmtree(world.scratch / "orphan")
+    bad = {}
+    bad["orphan"] = orphan, "its .git names a place that cannot be read"
+    sibling = repository(world, "sibling")  # with a base branch and no git, beside a repository that git would read instead
+    commit(world, sibling, "sibling")
+    (sibling / ".git").rename(f"{sibling}.git")
+    bad["sibling"] = sibling, "it has no git repository"
+    (world.scratch / "to-broken").symlink_to(broken.parent)  # opened by a link: git may name the folder either way
+    bad["broken"] = world.scratch / "to-broken/app", "not a git repository"
+    vault = repository(world, world.host / "controller-gh/vault")  # where no session may read, with a work tree outside it
+    commit(world, vault, "vault")
+    git(world.home, vault, "worktree", "add", "-q", "-b", "side", str(world.scratch / "vaulted/app"))
+    bad["vaulted"] = world.scratch / "vaulted/app", "it is private to Lattice or holds credentials"
+    return bad
+
+
 def prove_lost_folders(scratch):
     """One worker over every shape: it starts paused, so its probe must pass over the folders, and it is told to recover a lost project's run."""
     world = session_world(scratch)
@@ -238,21 +259,7 @@ def prove_lost_folders(scratch):
         said = opened(root, name, folder, **({"baseBranch": "main"} if based else {}))
         require(said == f"app  {folder}  {'main' if based else 'HEAD'}  can deliver: no (missing {'' if based else 'baseBranch, '}installCmd, gateCmd, pathPrepend)\n", f"init said {said!r}")
     bad = {name: (folder, why) for name, folder, why in unreadable(world)}
-    orphan = world.scratch / "orphan-tree/app"  # a linked work tree whose repository is gone: git names that one's path
-    commit(world, repository(world, "orphan"), "orphan")
-    git(world.home, world.scratch / "orphan/app", "worktree", "add", "-q", "-b", "side", str(orphan))
-    shutil.rmtree(world.scratch / "orphan")
-    bad["orphan"] = orphan, "its .git names a place that cannot be read"
-    sibling = repository(world, "sibling")  # with a base branch and no git, beside a repository that git would read instead
-    commit(world, sibling, "sibling")
-    (sibling / ".git").rename(f"{sibling}.git")
-    bad["sibling"] = sibling, "it has no git repository"
-    (world.scratch / "to-broken").symlink_to(bad["broken"][0].parent)  # opened by a link: git may name the folder either way
-    bad["broken"] = world.scratch / "to-broken/app", bad["broken"][1]
-    vault = repository(world, world.host / "controller-gh/vault")  # where no session may read, with a work tree outside it
-    commit(world, vault, "vault")
-    git(world.home, vault, "worktree", "add", "-q", "-b", "side", str(world.scratch / "vaulted/app"))
-    bad["vaulted"] = world.scratch / "vaulted/app", "it is private to Lattice or holds credentials"
+    bad |= misplaced(world, bad["broken"][0])
     vanished = repository(world, "vanished")
     commit(world, vanished, "vanished")
     for name, folder in [*((name, folder) for name, (folder, _) in bad.items()), ("vanished", vanished)]:
