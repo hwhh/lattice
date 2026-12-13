@@ -9,6 +9,7 @@ from typing import Any, Literal
 from lattice.domain.scrub import cut, scrub
 from lattice.state.park import ANSWER, PREVERIFY_WAITS, park_kind
 from lattice.state.worker_history import owner_pairs, redirect_of, was_decided
+from lattice.state.workflow import LIVE_CHECK_FAILED
 
 from .profile import _JS_SPACE
 
@@ -159,10 +160,12 @@ def _owner_answered(run: Run) -> bool:
 
 
 def _owner_boundary(run: Run) -> bool:
-    """The owner's answer to a park that asks for one, or the owner's redirect of any park: new information, so the failures
-    before it no longer count. Budget parks, preverification waits, state parks (whose answer is not the remedy) and automated
-    answers keep the window."""
+    """The owner's answer to a park that asks for one, the owner's redirect of any park, or a failed live check's repair: new
+    information, so the failures before it no longer count. Budget parks, preverification waits, state parks (whose answer is not
+    the remedy) and automated answers keep the window."""
     if run.get("kind") == "owner" and isinstance(_object(run.get("result")).get("redirect"), str):
+        return True
+    if run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED:
         return True
     return (run.get("kind") == "owner" and run.get("code") not in _NON_RESETTING_PARKS and not _oracle_answered(run)
             and park_kind(run.get("code")).remedy == ANSWER and _owner_answered(run))

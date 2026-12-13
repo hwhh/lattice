@@ -104,24 +104,9 @@ def return_to_todo(tx: Context, issue_id: str, previous: Literal["in_progress", 
     return changed > 0
 
 
-# The reason of a failed live check's park (lattice/stages/verify.py). It is the controller's own: an agent's park reason is
-# `parked:<its status>`, so no agent can make its question pass for a failed live check.
-LIVE_CHECK_FAILED = "parked:needs-input:live-check"
-
-
-def recheck_fixed(tx: Context, issue_id: str) -> None:
-    """A change that fix forward filed for a failed live check, once done by any route (its own live check, its parts merging
-    and it closing, or the owner marking it done), sends the issue it was filed for back to that live check. Only while that
-    issue is still parked by that check; a second call finds it already requeued."""
-    for parent_id, park_id in tx.db.execute(
-        """SELECT d.source_issue_id, d.source_claim_id FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id
-           WHERE d.target_issue_id = ? AND c.end_reason = ?""", (issue_id, LIVE_CHECK_FAILED),
-    ).fetchall():
-        latest = tx.db.execute(
-            "SELECT id FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC, rowid DESC LIMIT 1", (parent_id,),
-        ).fetchone()
-        if latest is not None and latest[0] == park_id:
-            return_to_todo(tx, parent_id, previous="backlog")
+# The reason of a failed live check's release (lattice/stages/verify.py). It is the controller's own: an agent's reason is
+# `parked:<its status>`, so no agent can make its release pass for a failed live check.
+LIVE_CHECK_FAILED = "live check failed"
 
 
 def has_pending_publication(db: sqlite3.Connection, issue_id: str) -> bool:

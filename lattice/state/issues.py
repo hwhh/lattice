@@ -10,7 +10,7 @@ from .errors import conflict, invalid_request
 from .events import ISSUES_TOPIC, emit, iso_timestamp
 from .projects import get_project
 from .rows import get_issue, load_graph
-from .workflow import Context, emit_issue_updated, recheck_fixed, replan_dependents, retire_from_queue, return_to_todo, revoke_claim, write
+from .workflow import Context, emit_issue_updated, replan_dependents, retire_from_queue, return_to_todo, revoke_claim, write
 
 MAX_DISCOVERY_DEPTH = 2
 FiledBy = Literal["owner", "agent"]
@@ -181,8 +181,6 @@ def _set_status(tx: Context, issue_id: str, status: Status, now: str) -> None:
            WHERE id = ?""",
         (status, now, status, now, issue_id),
     )
-    if status == "done":
-        recheck_fixed(tx, issue_id)
 
 
 def _reopen_resolved_ancestors(tx: Context, issue_id: str) -> None:

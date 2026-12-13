@@ -19,9 +19,8 @@ from lattice.runner.claude import OracleStream
 from lattice.runner.codex import CodexStream
 from lattice.runner.guarded import TOOLS
 from lattice.stages.publication import published
-from lattice.stages.bounds import QUESTION_CHARS
 from lattice.stages.results import Finding, VerifyResult, displayed, park
-from lattice.stages.verify import FIX_FORWARD, REVERT, _already_verified, _live_failed
+from lattice.stages.verify import _already_verified, _kept_findings
 from lattice.state.completion_inputs import completion_input
 from lattice.state.database import open_db
 from lattice.state.dependencies import add_dependency
@@ -43,7 +42,7 @@ from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.trace import get_trace
 from lattice.state.work import get_work
 from lattice.state.board import get_board
-from lattice.state.workflow import Context
+from lattice.state.workflow import LIVE_CHECK_FAILED, Context
 from lattice.worker.oracle import Session
 
 MACHINE = (DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, "lattice"), QueueScope(LOCAL_AGENT, "lattice"))
@@ -66,6 +65,16 @@ def file(ctx, title):
 def claim(ctx, stage):
     claimed = claim_next(ctx, *MACHINE, stage=stage)
     return claimed["job"]["issue"]["identifier"], claimed["claim"]["token"]
+
+
+def repaired(ctx, ref, listed):
+    """Claim `ref`'s live check and release it as the worker settles a failed one: one repair, listing `listed`, which the ask waits on."""
+    identifier, token = claim(ctx, "verify")
+    assert identifier == ref, identifier
+    repair = {"listed": listed, "omitted": 0, "reply": "The change is merged and fails its live check; to undo it, revert PR #9."}
+    release_stage_job(ctx, identifier, release_input({"token": token, "reason": LIVE_CHECK_FAILED, "kind": "repair", "repair": repair}), machine=MACHINE)
+    ctx.db.execute("UPDATE issues SET status = 'backlog' WHERE title LIKE 'Fix forward%'")  # the repair waits, so no later claim here takes it
+    ctx.db.commit()
 
 
 def complete(ctx, claimed, then, result, **publication):
@@ -451,8 +460,8 @@ def prove_latest_run(ctx):
 
 
 def prove_live_check(ctx):
-    """An issue with no parent that merges reads as merged, then live-checked: passed, or failed when the live check parks for the
-    owner, which is no send-back and no rework, and never done."""
+    """An issue with no parent that merges reads as merged, then live-checked: passed, or failed when the live check files its repair
+    and waits on it, which is no send-back, no rework and no question for the owner, and never done."""
     failures = []
 
     def check(condition, label):
@@ -464,10 +473,7 @@ def prove_live_check(ctx):
     passed = merged_leaf(ctx, "live check passes")
     step(ctx, "verify", None, {"pr": 9, "merge": MERGE, "live": LIVE})
     failed = merged_leaf(ctx, "live check fails")
-    identifier, token = claim(ctx, "verify")
-    asked = [{"q": "Live check failed. Recommended: revert PR #9. Found: the feature crashes.", "options": [], "recommendation": "", "blocking": True}]
-    release_stage_job(ctx, identifier, release_input({"token": token, "reason": "live check failed", "kind": "owner", "code": "needs-input",
-                                                      "questions": asked}), machine=MACHINE)
+    repaired(ctx, failed, ["[d1] the feature crashes."])
 
     def kinds(ref):
         return [(row["kind"], row.get("outcome")) for row in get_trace(ctx, ref)["story"]]
@@ -476,8 +482,8 @@ def prove_live_check(ctx):
     check(kinds(failed) == [("planned", None), ("attempt", "merged"), ("live-check", "failed")], f"a failed live check does not read as failed: {kinds(failed)}")
     trace = get_trace(ctx, failed)
     (row,) = [row for row in trace["story"] if row["kind"] == "live-check"]
-    check(row["why"].startswith("Live check failed") and "revert PR #9" in trace["leaf"]["reason"]["question"] and trace["leaf"]["reworks"] == 0
-          and trace["issue"]["status"] != "done",
+    check(row["why"] == "[d1] the feature crashes." and trace["leaf"]["reason"]["label"].startswith("Blocked by") and trace["leaf"]["reason"]["action"] is None
+          and trace["leaf"]["reworks"] == 0 and trace["issue"]["status"] != "done",
           f"a failed live check is a send-back, a rework or done: {row}, {trace['leaf']}")
     check([run["view"]["label"] for run in get_trace(ctx, passed)["runs"] if run["stage"] in ("merge", "verify")] == ["Verified", "Merged", "Live check passed"],
           f"the live check run is not labelled: {[run['view']['label'] for run in get_trace(ctx, passed)['runs']]}")
@@ -1072,7 +1078,7 @@ def prove_removed_mid_verify(ctx):
 
 def prove_trace_scrub(ctx):
     """No field of the trace returns a GitHub token, whichever field it came in through: a plan chunk's demo, a plan criterion's check,
-    a proof's criterion text and evidence result, and the question a failed live check parked with."""
+    a proof's criterion text and evidence result, and the finding a failed live check's repair lists."""
     create_project(ctx, {"name": "Trace", "key": "LAT"})
     token = "gh" + "p_" + "A1b2" * 9
     body = token[4:]
@@ -1087,7 +1093,7 @@ def prove_trace_scrub(ctx):
     step(ctx, "merge", None, {"pr": 7, "merge": MERGE})
     step(ctx, "verify", None, verified("d1", evidence=[{"criterion": "d1", "check": "ran", "result": f"saw {token}"}], done_when=done_when))
     parked = leaf_verified(ctx, "token park", verified("d1", "d2"))
-    released(ctx, parked, _live_failed([Finding(severity="P1", claim=f"crashed with {token}", evidence="app.py:3", criterion="d2")], [], "abc", "PR #9"))
+    repaired(ctx, parked, _kept_findings([Finding(severity="P1", claim=f"crashed with {token}", evidence="app.py:3", criterion="d2")])["listed"])
     for ref, hidden in ((ask, 4), (parked, 1)):
         served = json.dumps(get_trace(ctx, ref))
         require(token not in served and body[:20] not in served and body[-20:] not in served, f"{ref}: the trace served a token or a slice of one")
@@ -1096,10 +1102,9 @@ def prove_trace_scrub(ctx):
     described = create_issue(ctx, {"projectId": "LAT", "title": "edited", "description": f"Rotate {token} soon."})["identifier"]
     require(get_trace(ctx, described)["issue"]["description"] == f"Rotate {token} soon.", "the trace rewrote an issue's description")
     # A token straddling the queue's cut of a question or the cap on a stored plan is scrubbed before the cut, never left in part.
-    stem = len(_live_failed([Finding(severity="P1", claim="", evidence="app.py:3", criterion="d2")], [], "abc", "PR #9").questions[0]["q"])
-    long_claim = "x" * (QUESTION_CHARS - stem - 30) + token
+    long_claim = "x" * (1000 - len("[d2] ") - 30) + token
     cut = leaf_verified(ctx, "cut park", verified("d1", "d2"))
-    released(ctx, cut, _live_failed([Finding(severity="P1", claim=long_claim, evidence="app.py:3", criterion="d2")], [], "abc", "PR #9"))
+    repaired(ctx, cut, _kept_findings([Finding(severity="P1", claim=long_claim, evidence="app.py:3", criterion="d2")])["listed"])
     base = {**PUBLISHED.result, "summary": "x"}
     room = MAX_RESULT_BYTES - result_size({**base, "prose": "", "rounds": []})
     stored = displayed(base, "x" * (room - 4) + token, [])
@@ -1118,7 +1123,7 @@ def released(ctx, ref, outcome):
 
 
 def prove_live_proof(ctx):
-    """A live check's own park of its failed check is a failed proof until a later build; any other park of the live check, such as
+    """A live check's own repair is a failed proof until a later build; any other park of the live check, such as
     a red main or an agent's question that offers the same remedies, leaves the proof it had."""
     failures = []
 
@@ -1130,12 +1135,11 @@ def prove_live_proof(ctx):
     parked = leaf_verified(ctx, "live check fails", verified("d1", "d2"))
     before = get_trace(ctx, parked)["proof"]
     check(before is not None and before["state"] == "met", f"a merge that went on to its live check voided the proof: {before}")
-    failed = _live_failed([Finding(severity="P1", claim="the empty state crashes", evidence="app.py:3", criterion="d2")], [], "abc", "PR #9")
-    released(ctx, parked, failed)
+    repaired(ctx, parked, _kept_findings([Finding(severity="P1", claim="the empty state crashes", evidence="app.py:3", criterion="d2")])["listed"])
     trace = get_trace(ctx, parked)
     proof = trace["proof"]
-    check(proof is not None and (proof["state"], proof["reason"], proof["runId"], proof["criteria"]) == ("failed", failed.questions[0]["q"], trace["runs"][-1]["id"], []),
-          f"a parked failed live check is not a failed proof whose criteria are unknown: {proof}")
+    check(proof is not None and (proof["state"], proof["reason"], proof["runId"], proof["criteria"]) == ("failed", "[d2] the empty state crashes", trace["runs"][-1]["id"], []),
+          f"a failed live check is not a failed proof whose criteria are unknown: {proof}")
     # The owner's remedy for a failed live check is a new change, not a build of this issue, so date its first build after the park.
     ctx.db.execute("UPDATE claims SET claimed_at = '2099-01-01T00:00:00.000Z' WHERE stage = 'build' AND issue_id = (SELECT id FROM issues WHERE number = ?)",
                    (int(parked.rsplit("-", 1)[1]),))
@@ -1154,7 +1158,7 @@ def prove_live_proof(ctx):
     mimic = leaf_verified(ctx, "the verifier asks about a revert", verified("d1", "d2"))
     asked = VerifyResult.model_validate({
         "verdict": "needs-input", "gate": {"exit": 0, "tree_clean_before": True, "tree_clean_after": True}, "tier": "T1", "xreview": "not-run",
-        "questions": [{"q": "Should this fix forward or revert?", "options": [FIX_FORWARD, REVERT], "recommendation": FIX_FORWARD, "blocking": True,
+        "questions": [{"q": "Should this fix forward or revert?", "options": ["fix forward", "revert"], "recommendation": "fix forward", "blocking": True,
                        "liveCheck": True}]})
     released(ctx, mimic, park(asked))
     proof = get_trace(ctx, mimic)["proof"]

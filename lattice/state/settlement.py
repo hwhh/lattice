@@ -11,7 +11,7 @@ from .assignments import NativeCompletion, published_origin, record_assignment, 
 from .closure import close_failed
 from .comments import insert_comment, notify_backlog_overlap_in_tx
 from .dependencies import insert_dependency
-from .discovery import DiscoveryItem, file_blockers, file_discoveries
+from .discovery import DiscoveryItem, file_blockers, file_discoveries, file_repair
 from .errors import conflict, invalid_field
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp, sqlite_text
 from .issues import assert_acyclic, insert_issue
@@ -21,7 +21,7 @@ from .queue import (
 )
 from .result_json import MAX_RESULT_BYTES, iter_result_json, result_size
 from .rows import get_issue, load_graph
-from .workflow import Context, close_open_spans, emit_issue_updated, end_claim, recheck_fixed, return_to_todo, write
+from .workflow import Context, close_open_spans, emit_issue_updated, end_claim, return_to_todo, write
 
 ADVANCE_EDGES = {
     "plan": ("close", "build", "answer"),
@@ -120,7 +120,12 @@ class BlockedRelease(_ReleaseBase):
     blocked: BlockedDiscovery
 
 
-type StageReleaseRequest = RetryRelease | WaitRelease | OwnerRelease | BlockedRelease
+class RepairRelease(_ReleaseBase):
+    kind: Literal["repair"]
+    repair: dict[str, JSONValue]  # a failed live check's `listed` findings, how many were `omitted`, and the `reply` that closes the ask
+
+
+type StageReleaseRequest = RetryRelease | WaitRelease | OwnerRelease | BlockedRelease | RepairRelease
 
 # The one question stored when a blocked report has no evidenced prerequisite.
 _BLOCKED_QUESTION: ReleaseQuestion = {
@@ -425,7 +430,6 @@ def complete_stage_job(
                 "UPDATE issues SET status = 'done', completed_at = ?, stage = ?, updated_at = ? WHERE id = ?",
                 (now, "close" if parent else None, now, issue_id),
             )
-            recheck_fixed(tx, issue_id)
         else:
             tx.db.execute("UPDATE issues SET stage = ?, status = 'todo', updated_at = ? WHERE id = ?",
                           (next_stage, now, issue_id))
@@ -455,15 +459,13 @@ def complete_stage_job(
 
 def _blocked_release(tx: Context, claim: sqlite3.Row, blocked: BlockedDiscovery) -> Literal["owner", "blocked"]:
     """File an evidenced blocker and wait on it, or park for the owner with the legacy blocked question."""
-    issue_id, claim_id, stage = claim["issue_id"], claim["id"], claim["stage"]
-    if stage not in ("build", "verify"):
-        raise conflict("invalid_transition", "Blocked discovery requires a build or verify claim")
-    # A published parent's failed verify files its fix at build and waits at verify for it to resolve.
-    parent = stage == "verify" and _is_published_parent(tx, issue_id)
+    issue_id, claim_id = claim["issue_id"], claim["id"]
+    if claim["stage"] != "build":
+        raise conflict("invalid_transition", "Blocked discovery requires a build claim")
     items = blocked["discovered"]
     record = {"blocked": blocked["result"]}
     if any(item["kind"] == "blocker" and item["evidence"] for item in items):
-        record["targets"] = file_blockers(tx, get_issue(tx.db, issue_id), claim_id, items, parent_verify=parent)
+        record["targets"] = file_blockers(tx, get_issue(tx.db, issue_id), claim_id, items)
         kind = "blocked"
     else:
         kind = "owner"
@@ -480,10 +482,23 @@ def _blocked_release(tx: Context, claim: sqlite3.Row, blocked: BlockedDiscovery)
     if len(stored.encode("utf-8")) > MAX_RESULT_BYTES:
         raise invalid_field("queue request", "blocked.result", "exceeds the result byte limit")
     tx.db.execute("UPDATE claims SET result = ? WHERE id = ?", (stored, claim_id))
-    tx.db.execute("UPDATE issues SET stage = ?, updated_at = ? WHERE id = ?",
-                  ("verify" if parent else "build", iso_timestamp(tx.now()), issue_id))
+    tx.db.execute("UPDATE issues SET stage = 'build', updated_at = ? WHERE id = ?", (iso_timestamp(tx.now()), issue_id))
     emit_issue_updated(tx, issue_id, ["stage"])
     return kind
+
+
+def _repair_release(tx: Context, claim: sqlite3.Row, repair: dict[str, JSONValue]) -> Literal["blocked"]:
+    """A failed live check's release: file its one repair, make the ask wait on it and keep the record, which stays at verify.
+    Only a live check (a published parent's verify, or the verify of a merged change) may release one."""
+    issue_id = claim["issue_id"]
+    if claim["stage"] != "verify" or not (_is_published_parent(tx, issue_id) or landed(tx.db, issue_id)):
+        raise conflict("invalid_transition", "Only the live check of merged work can file a repair")
+    targets = file_repair(tx, get_issue(tx.db, issue_id), claim["id"], repair)
+    stored = "".join(iter_result_json({"blocked": repair, "targets": targets}))
+    if len(stored.encode("utf-8")) > MAX_RESULT_BYTES:
+        raise invalid_field("queue request", "repair", "exceeds the result byte limit")
+    tx.db.execute("UPDATE claims SET result = ? WHERE id = ?", (stored, claim["id"]))
+    return "blocked"
 
 
 def _leave_issue(tx: Context, issue_id: str, kind: str, code: str | None, questions: list | None, now: str) -> None:
@@ -519,6 +534,8 @@ def release_stage_job(
         code = request["code"] if request["kind"] in ("owner", "wait") else None  # ty: ignore[invalid-typed-dict-key]
         if request["kind"] == "blocked":
             kind, code = _blocked_release(tx, claim, request["blocked"]), tabled("blocked")
+        elif request["kind"] == "repair":
+            kind = _repair_release(tx, claim, request["repair"])
         end_claim(tx, claim_id, "released", sqlite_text(reason))
         questions = request.get("questions") if request["kind"] == "owner" else None
         oracle = request.get("oracle") if request["kind"] == "owner" else None

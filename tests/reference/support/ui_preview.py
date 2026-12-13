@@ -37,6 +37,7 @@ from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue, capacity_for
 from lattice.state.assignments import NativeCompletion
 from lattice.state.database import open_db
 from lattice.state.queue import DispatchConfig, QueueScope
+from lattice.state.workflow import LIVE_CHECK_FAILED
 from lattice.worker.dispatcher_models import DispatcherCurrent, DispatcherReport
 
 MEMBER = 202  # a signed-in member who is not the owner: `--member` browses as them
@@ -191,6 +192,17 @@ class Seeder:
         body = {"kind": "owner", "code": code, "reason": reason} | ({"questions": questions} if questions else {}) | ({"oracle": oracle} if oracle else {})
         asyncio.run(queue.release(issue["id"], claim.token, body))
         return claim.id
+
+    def repair(self, issue, stage, listed, hold=True):
+        """The live check `issue` is at fails: it files its one repair and waits on it. `hold` parks the repair in the backlog, so
+        no later claim at its stage takes it; its id."""
+        queue, claim = self.claim(issue, stage)
+        repair = {"listed": listed, "omitted": 0, "reply": "The change is merged and fails its live check; to undo it, revert its PR."}
+        receipt = asyncio.run(queue.release(issue["id"], claim.token, {"kind": "repair", "reason": LIVE_CHECK_FAILED, "repair": repair}))
+        filed = receipt.targets[0].targetIssueId
+        if hold:
+            self.call("PATCH", f"/api/issues/{filed}", body={"status": "backlog"})
+        return filed
 
     def ship(self, issue, pr, proof=True, said=(None, None), model=None, publication=None):
         """Build, verify (with recorded checks unless proof is False) and merge, as one PR, then live check an issue with no parent;
@@ -585,12 +597,11 @@ def seed_canceled_rest_done(seed, atlas):
 
 
 def seed_failed_live_check(seed, atlas):
-    """F40: its one part merged, then the ask's own live check failed and parked: the Live check stop reads failed."""
+    """F40: its one part merged, then the ask's own live check failed and it waits on its repair: the Live check stop reads failed."""
     f40 = seed.ask(atlas, "Add the export filter", "plan")
     seed.ship(seed.publish(f40, builds("Filter the export rows"))["p1"], 92)
-    seed.park(f40, "verify", "needs-input", "parked:needs-input:live-check", [
-        {"q": "The live check failed: the filter is missing on main.", "options": ["Fix forward", "Revert"], "recommendation": "Fix forward", "blocking": True}])
-    seed.record("F40", f40, "its part merged, then its own live check failed and parked on a question: the Live check stop reads failed")
+    seed.repair(f40, "verify", ["[d1] the filter is missing on main."])
+    seed.record("F40", f40, "its part merged, then its own live check failed and it waits on its repair: the Live check stop reads failed, and nothing asks you")
 
 
 def checked_ask(seed, harbor, title, part, pr):
@@ -615,15 +626,14 @@ def seed_live_check_stops(seed, harbor):
     """F41 F42 F43 F44, in a project of their own, in the order their claims need: the retried check holds the last verify slot."""
     f41 = seed.ask(harbor, "Add the import filter", "plan")
     seed.ship(seed.publish(f41, builds("Filter the import rows"))["p1"], 95)
-    parked = seed.park(f41, "verify", "needs-input", "parked:needs-input:live-check", [
-        {"q": "The live check failed: the import filter is missing on main.", "options": ["Fix forward", "Revert"], "recommendation": "Fix forward", "blocking": True}])
+    filed = seed.repair(f41, "verify", ["[d1] the import filter is missing on main."])
     f42 = seed.ask(harbor, "Trim the import log", "plan")
     seed.ship(seed.publish(f42, builds("Shorten the log lines"))["p1"], 96)
     seed.call("PATCH", f"/api/issues/{f42['id']}", body={"status": "done"})
     seed.record("F42", f42, "its part merged and the ask was marked done by hand, with no proof recorded: the Live check stop reads no result")
     f43 = checked_ask(seed, harbor, "Rename the import columns", "Rename the first column", 97)
     f44 = checked_ask(seed, harbor, "Order the import columns", "Sort the first column", 98)
-    filed = seed.call("POST", f"/api/issues/{f41['id']}/answers", body={"claimId": parked, "answers": [{"index": 0, "answer": "Fix forward"}]})["filed"]
+    seed.call("PATCH", f"/api/issues/{filed}", body={"status": "todo"})
     change = seed.call("GET", f"/api/issues/{filed}")["issue"]
     seed.advance(change, "plan", "build", {"plan": "Fix the import filter."})
     seed.ship(change, 99)  # done before the reopened parts exist, so no other build or verify is open; F41 goes back to its live check
@@ -634,7 +644,7 @@ def seed_live_check_stops(seed, harbor):
     seed.call("PATCH", f"/api/issues/{f44['id']}", body={"status": "done"})
     seed.record("F44", f44, "like F43, then its new part canceled and the ask marked done by hand: the Live check stop reads no result, not passed from the check before the new part")
     seed.claim(f41, "verify")  # held, and not reported live: the run still reads active
-    seed.record("F41", f41, f"its live check failed, fix forward filed {filed}, and once {filed} was done the check is being tried again: "
+    seed.record("F41", f41, f"its live check failed, its repair {change['identifier']} was filed, and once that was done the check is being tried again: "
                 "the Live check stop reads running, not failed")
 
 
@@ -794,9 +804,8 @@ def seed_full(seed):
     seed.advance(f38, "build", "verify", {"pr": 2})
     seed.advance(f38, "verify", "merge", {"pr": 2, "output": checking()})
     seed.advance(f38, "merge", "verify", {"pr": 2, "merge": "m2"})
-    seed.park(f38, "verify", "needs-input", "parked:needs-input:live-check", [
-        {"q": "The live check failed: the toggle is missing on main.", "options": ["Fix forward", "Revert"], "recommendation": "Fix forward", "blocking": True}])
-    seed.record("F38", f38, "merged, then its live check failed and parked on a question: Evidence shows the check failed with that question")
+    seed.repair(f38, "verify", ["[d1] the toggle is missing on main."])
+    seed.record("F38", f38, "merged, then its live check failed and it waits on its repair: Evidence shows the check failed with its first finding")
     seed_plan_pages(seed, quiet)
     for n in range(1, 21):
         seed.ask(shipyard, f"Finished shipyard ask {n}", "build", status="done")

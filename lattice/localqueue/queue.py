@@ -20,6 +20,7 @@ from lattice.state.comments import (
     reply_to_message,
 )
 from lattice.state.database import open_db
+from lattice.state.discovery import repair_of
 from lattice.state.dispatcher import dispatcher_status, record_dispatcher_status
 from lattice.state.dropped import dropped_dependents
 from lattice.state.completion_inputs import completion_input
@@ -41,7 +42,7 @@ from lattice.state.settlement import complete_stage_job, release_stage_job, sett
 from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.token_counts import session_counts
 from lattice.state.trace import get_trace
-from lattice.state.workflow import Actor, Context, closing_verdict
+from lattice.state.workflow import LIVE_CHECK_FAILED, Actor, Context, closing_verdict
 from lattice.worker import wire
 from lattice.worker.dispatcher_models import DispatcherReport
 from lattice.worker.queue_models import (
@@ -182,6 +183,10 @@ class LocalQueue:
     async def landed(self, issue: str) -> tuple[Landed, ...]:
         return await self._call(lambda ctx: landed_members(ctx.db, issue))
 
+    async def repair_of(self, issue: str) -> str | None:
+        """The identifier of the issue whose failed live check filed this issue, or an ancestor of it, as its repair; else None."""
+        return await self._call(lambda ctx: repair_of(ctx.db, issue))
+
     async def ask_spend(self, issue: str) -> tuple[int, int]:
         """The tokens every session of the issue's ask has spent (cache reads not counted), and how many of the ask's
         `over-budget` parks the owner has answered. The ask is the issue's root ancestor and everything under it."""
@@ -295,11 +300,15 @@ class LocalQueue:
         return self._run(lambda ctx: requeue_cleared(ctx, identifier, claim_id))
 
     def parents(self) -> dict[str, str | None]:
-        """Every issue, done or not, with the identifier of its parent."""
+        """Every issue, done or not, with the identifier of its parent, or of the issue a failed live check filed it for as its repair:
+        a repair belongs to the ask it repairs."""
         def read(ctx: Context) -> dict[str, str | None]:
             _, rows = load_graph(ctx.db)
             name = {id_: f'{row["project_key"]}-{row["number"]}' for id_, row in rows.items()}
-            return {name[id_]: name.get(row["parent_id"]) for id_, row in rows.items()}
+            repaired = dict(ctx.db.execute(
+                """SELECT d.target_issue_id, d.source_issue_id FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id
+                   WHERE c.kind = 'blocked' AND c.end_reason = ?""", (LIVE_CHECK_FAILED,)))
+            return {name[id_]: name.get(row["parent_id"] or repaired.get(id_)) for id_, row in rows.items()}
         return self._run(read)
 
     def done_count(self) -> int:

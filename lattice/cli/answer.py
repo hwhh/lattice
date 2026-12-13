@@ -27,8 +27,6 @@ def answer(args: argparse.Namespace) -> None:
         time = datetime.now(UTC).strftime(TIME_FORMAT)
         write_evidence(root, "parks", f"answer-{identifier}-{time}", {"issue": identifier, "time": time})
         print(f"answered {identifier} -> {printable_line(receipt['status'])} at {printable_line(receipt['stage'] or 'none')}")
-        if "filed" in receipt:
-            print(f"filed {printable_line(receipt['filed'])}")
 
 
 def redirect(args: argparse.Namespace) -> None:

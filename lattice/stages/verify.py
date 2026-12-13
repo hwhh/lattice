@@ -19,22 +19,23 @@ from lattice.runner.rundir import (
 )
 from lattice.state.assignments import LeafAssignment
 from lattice.state.model_tiers import is_top_model
-from lattice.state.park import FIX_FORWARD, HEAD_CONVERGENCE_SECONDS, LIVE_CHECK_FAILED, PREVERIFY_CI, REVERT, PREVERIFY_HEAD, PreverifyReceipt, PublishedPush
+from lattice.state.park import HEAD_CONVERGENCE_SECONDS, PREVERIFY_CI, PREVERIFY_HEAD, PreverifyReceipt, PublishedPush
 from lattice.state.release_inputs import MAX_LISTED_FINDINGS
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
+from lattice.state.workflow import LIVE_CHECK_FAILED
 from lattice.worker.difficulty import DIFFICULTIES, Choice, at_least, choice_for
 from lattice.worker.ladder import UNKNOWN, VERIFY_INFRA_BLOCK, criteria_signature
 from lattice.worker.profile import RepoProfile, branch_for
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope
 
-from .anchors import MAX_ANCHORS, bounded_drops, plain, refusal, with_drops
+from .anchors import MAX_ANCHORS, bounded_drops, plain, refusal
 from . import facts
 from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
 from .guarded import GuardedStage
 from .handoff import landed, latest, to_verify, to_verify_claim
 from .moved import ELSEWHERE, closed, once, standing
-from .outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Park, Retry
+from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Repair, Retry
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .prerequisites import Fact, park as park_prerequisites
 from .publication import parent_scope
@@ -100,31 +101,35 @@ def _blocking(findings: Sequence[Finding]) -> bool:
     return any(item.severity != "P2" for item in findings)
 
 
-FIX_FORWARD_BYTES = 16_384  # of the admitted findings a failed live check's park keeps for the change fix forward files
+REPAIR_BYTES = 16_384  # of the admitted findings a failed live check's repair keeps for the change it files
+SHOWN_FINDINGS = 3  # of them, the reply of a closed ask quotes this many
 
 
 def _kept_findings(findings: Sequence[Finding]) -> dict[str, Any]:
-    """The admitted findings, each cut, in order while they fit `FIX_FORWARD_BYTES` and `MAX_LISTED_FINDINGS`, and how many did not."""
+    """The admitted findings, each cut, in order while they fit `REPAIR_BYTES` and `MAX_LISTED_FINDINGS`, and how many did not."""
     listed, size = [], 0
     for item in findings[:MAX_LISTED_FINDINGS]:
         text = cut(scrub(f"[{item.criterion or 'none'}] {item.claim}"), 1000)
         size += len(text.encode("utf-8"))
-        if size > FIX_FORWARD_BYTES:
+        if size > REPAIR_BYTES:
             break
         listed.append(text)
     return {"listed": listed, "omitted": len(findings) - len(listed)}
 
 
-def _live_failed(findings: Sequence[Finding], dropped: list[dict], head: str, revert: str) -> Park:
-    """The owner's park of a failed live check: fix forward is recommended over reverting `revert`, and every admitted finding is
-    listed, after the remedy so the queue's cut of a long question drops findings before it drops the choice. The dropped
-    ones follow, named by `with_drops`. The park keeps the admitted findings too, for the change fix forward files."""
-    found = scrub("; ".join(f"{number}) [{item.criterion or 'none'}] {item.claim}" for number, item in enumerate(findings, 1)))  # before the queue's cut
-    ask = (f"The live check at {head} found {len(findings)} defect(s). Recommended, {FIX_FORWARD}: answer it and Lattice files one "
-           "`change` that covers every finding, and runs this live check again when that change is done. "
-           f"Or {REVERT}: revert {revert}, then dismiss this issue and file a new ask. Found: {found}")
-    return Park("needs-input", LIVE_CHECK_FAILED, [{"q": with_drops(ask, dropped), "options": [FIX_FORWARD, REVERT], "recommendation": FIX_FORWARD, "blocking": True}],
-                record={"findings": _kept_findings(findings)})
+def _failed_live(attempt: Attempt, findings: Sequence[Finding], head: str, revert: str) -> Repair | Closed:
+    """A failed live check: one repair, which the ask then waits on. An ask gets one, whatever its second check finds, and a repair
+    gets none, so the queue never files a repair for one. Closed, it tells the owner the change is merged and broken."""
+    kept = _kept_findings(findings)
+    shown = "; ".join(f"{number}) {cut(text, 200)}" for number, text in enumerate(kept["listed"][:SHOWN_FINDINGS], 1))
+    more = f", and {len(findings) - SHOWN_FINDINGS} more" if len(findings) > SHOWN_FINDINGS else ""
+    reply = (f"The change is merged and fails its live check at {head}; to undo it, revert {revert}. "
+             f"The check found {len(findings)} defect(s): {shown}{more}.")
+    if attempt.repair_of is not None:
+        return Closed("the repair failed its own live check", f"{reply} This was the repair of {attempt.repair_of}, so Lattice filed no other. Follow up to try again.")
+    if any(run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED for run in attempt.runs):
+        return Closed("the live check failed again after its repair", f"{reply} Lattice already tried one repair of it. Follow up to try again.")
+    return Repair(kept["listed"], kept["omitted"], reply)
 
 
 def _with_done_when(result: dict[str, Any], checked: Sequence[Mapping[str, str]]) -> dict[str, Any]:
@@ -353,7 +358,7 @@ class VerifyStage(GuardedStage):
         head, run_url = main
         checked = await self._session(attempt, scope, None, head, head, _launched(attempt.runs), run_url, gated=run_url is not None)
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
-        return await self._concluded(checked, scope, head, revert, merged, f"default-branch@{head}", lines_of)
+        return await self._concluded(attempt, checked, scope, head, revert, merged, f"default-branch@{head}", lines_of)
 
     async def live_members(self, attempt: Attempt, plan: Mapping[str, Any], members: Mapping[str, "VerifyStage"]) -> Outcome:
         """A parent's live check over several members (key to the stage of each), one session over a clone of each: every
@@ -370,13 +375,13 @@ class VerifyStage(GuardedStage):
         checked = await self._session(attempt, scope, None, head, head, _launched(attempt.runs), checks=checks,
                                       profiles=[stage.profile for stage in members.values()])
         live = {check.key: {"live": f"default-branch@{check.head}", "mainRun": check.main_run} for check in checks}
-        return await self._concluded(checked, scope, head, self._parts(attempt), {}, live, _member_lines(self.controller, self.root, checks))
+        return await self._concluded(attempt, checked, scope, head, self._parts(attempt), {}, live, _member_lines(self.controller, self.root, checks))
 
     async def _concluded(
-        self, checked: tuple[VerifyResult, Any, object] | Outcome, scope: Scope, head: str, revert: str, merged: Mapping[str, Any],
+        self, attempt: Attempt, checked: tuple[VerifyResult, Any, object] | Outcome, scope: Scope, head: str, revert: str, merged: Mapping[str, Any],
         live: str | Mapping[str, Any], lines_of: Callable[[str], int | None],
     ) -> Outcome:
-        """The outcome of a live check's session: its failed check parked when a finding cites a line of a file at the head (a
+        """The outcome of a live check's session: its failed check repaired when a finding cites a line of a file at the head (a
         live check has no diff to quote), a rework with none retried, an unproven result retried (a rework of P2 notes alone is
         judged as verified), or done with `live` recorded."""
         if not isinstance(checked, tuple):
@@ -389,7 +394,7 @@ class VerifyStage(GuardedStage):
             kept, dropped = await asyncio.to_thread(admitted, claim.findings, None, lines_of)
             if not _blocking(kept):
                 return Retry(UNBLOCKED, record={"dropped": dropped})
-            return _live_failed(kept, dropped, head, revert)
+            return _failed_live(attempt, kept, head, revert)
         checked_criteria = criteria(scope)
         if (reason := _unproven(claim, head, [row["id"] for row in checked_criteria])) is not None:
             return Retry(f"verify result not proven: {reason}")

@@ -33,7 +33,7 @@ from lattice.dispatch.tick import Tick
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.stages.consult import OWNER_ONLY
 from lattice.stages.outcome import Advance
-from lattice.state.park import LIVE_CHECK_FAILED
+from lattice.state.workflow import LIVE_CHECK_FAILED
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.dispatch.worker import Worker
 from lattice.worker.control import locked_state
@@ -215,20 +215,28 @@ def prove_failed_child(scratch):
 
 
 def prove_rework(scratch):
-    world, root, out = play_all(scratch, "rework", parent("rework", findings=[FINDING, DOCS]))
-    require(out == lines(*CHILDREN, ("park", "LAT-1", "verify")) + "idle\n", f"rework: the worker printed {out!r}")
-    require(root.show().splitlines()[1] == "stage: verify", f"rework: show printed {root.show()!r}")
-    require(rows(root, PARENT.format("c.state, c.kind, c.code, c.end_reason")) == [("released", "owner", "needs-input", LIVE_CHECK_FAILED)],
-            "rework: not parked needs-input as the controller's failed live check")
+    """A parent whose live check reports rework files one repair for the whole of it and waits on it at verify, with no session
+    spent sending it back to build; when the repair is done, the live check runs again and a pass closes the parent."""
+    world, root = prepared(scratch, "rework", [*block(API[1]), parent("rework", findings=[FINDING, DOCS]), parent("verified"), AUDIT, PM])
+    require(root.ticks(len(CHILDREN) + 1) == lines(*CHILDREN, ("repair", "LAT-1", "verify")).splitlines(), "rework: the repair was not filed")
+    require(root.show().splitlines()[:2] == ["status: todo", "stage: verify"], f"rework: show printed {root.show()!r}")
+    require(rows(root, PARENT.format("c.state, c.kind, c.code, c.end_reason")) == [("released", "blocked", None, LIVE_CHECK_FAILED)],
+            "rework: not released as the controller's failed live check, waiting on its repair")
     ((stored,),) = rows(root, PARENT.format("c.result"))
-    (asked,) = json.loads(stored)["questions"]
-    require(asked["recommendation"] == "fix forward" and asked["options"] == ["fix forward", "revert"], f"rework: the park offers {asked}")
-    require(all(item["claim"] in asked["q"] for item in (FINDING, DOCS)) and "LAT-2" in asked["q"] and "LAT-3" in asked["q"],
-            f"rework: the park does not list every finding and the parts to revert: {asked['q']!r}")
+    held = json.loads(stored)["blocked"]
+    require(all(any(item["claim"] in text for text in held["listed"]) for item in (FINDING, DOCS)) and "LAT-2" in held["reply"] and "LAT-3" in held["reply"],
+            f"rework: the repair does not list every finding and the reply the parts to revert: {held}")
+    (repair,) = rows(root, "SELECT i.number, i.stage, i.status FROM issues i WHERE i.number = 4")
+    require(repair == (4, "plan", "todo") and rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id WHERE a.number = 1") == [(1,)],
+            f"rework: the parent's repair is {repair}")
     require(Path(f"{world.claude}.taken").read_text() == "5", "rework: not five sessions")
+    edit(root, "UPDATE issues SET status = 'done' WHERE number = 4")
+    result = root.worker()
+    require_exit(result, 0, "rework")
+    require(result.stdout.startswith("done LAT-1 verify\n"), f"rework: the worker printed {result.stdout!r}")
     root.require_clean("rework")
-    print("PASS a parent verify that reports rework parks the parent for the owner at verify after that one session, recommending "
-          "fix forward over reverting its parts and listing every finding, and no session is spent sending it back to build")
+    print("PASS a parent verify that reports rework files one repair listing every finding, waits on it at verify after that one session, "
+          "with no session spent sending it back to build, and closes the parent once the repair is done and its live check passes")
 
 
 def prove_main_not_green(scratch):

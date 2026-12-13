@@ -121,10 +121,11 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         runs = tuple(await queue.runs(run["issueId"]))
         assignment = await queue.assignment(job.issue.id, stage.stage, runs)
         landed = await queue.landed(job.issue.id) if stage.stage == "verify" and job.children else ()
+        repair_of = await queue.repair_of(job.issue.id) if stage.stage == "verify" else None
         policy = await queue.scope_policy(job.issue.id)
         attempt = Attempt(
             job, run["requestId"], state, run["claimId"], runs, context, pictures,
-            assignment=assignment, landed=landed, scope_policy=policy,
+            assignment=assignment, landed=landed, repair_of=repair_of, scope_policy=policy,
         )
         started = monotonic()
         outcome = await run_with_lease(

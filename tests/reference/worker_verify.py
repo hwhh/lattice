@@ -489,19 +489,19 @@ def prove_live_anchors(scratch):
     root.require_clean("live-unevidenced")
     world, root = live_case(scratch, "live-mixed", report("rework", findings=[missing, finding("c-live-anchored", lines=[("calc.py", 2)])]))
     result = root.worker()
-    require_exit(result, 0, "live-mixed")
-    require(root.claims()[-1][:3] == ("released", "owner", "needs-input"), f"live-mixed: claims {root.claims()}")
-    (stored,) = query(root, "SELECT result FROM claims WHERE state = 'released' AND kind = 'owner'")
-    asked = json.loads(stored[0])["questions"][0]["q"]
-    require("found 1 defect(s)" in asked and "c-live-anchored" in asked and "dropped 1 unevidenced" in asked and "c-live-missing" in asked
-            and asked.index("c-live-anchored") < asked.index("c-live-missing"), f"live-mixed: the question was {asked!r}")
+    # The worker goes on to the filed repair, whose plan has no session here: that is the stop, after the repair.
+    require_exit(result, 3, "live-mixed")
+    require("repair LAT-1 verify" in result.stdout and any(claim[:3] == ("released", "blocked", None) for claim in root.claims()), f"live-mixed: claims {root.claims()}")
+    (stored,) = query(root, "SELECT result FROM claims WHERE state = 'released' AND kind = 'blocked'")
+    asked = json.dumps(json.loads(stored[0])["blocked"])
+    require("found 1 defect(s)" in asked and "c-live-anchored" in asked and "c-live-missing" not in asked, f"live-mixed: the repair was {asked!r}")
     root.require_clean("live-mixed")
     print("PASS a live check whose rework cites no line that checks (a path absent at the head, none, past the end) retries with "
-          "the drops in the settled claim's result; one with an anchored finding parks the owner, whose stored question lists the dropped one")
+          "the drops in the settled claim's result; one with an anchored finding files its repair for that finding alone")
 
 
 def prove_scrubbed_findings(scratch):
-    """A token in a kept finding's claim is in neither the rework's end reason nor the live check's park question."""
+    """A token in a kept finding's claim is in neither the rework's end reason nor the live check's repair."""
     claim = f"the doubling leaks {TOKEN}"
     leaking = finding(claim, quotes=['return x * 3 # café "naïve" ✓'])
     world, root = case(scratch, "scrub-rework", [built(3, note=NOTE), reworked_by(leaking), built(2), HONEST], scoped=TWO)
@@ -513,10 +513,11 @@ def prove_scrubbed_findings(scratch):
     require(TOKEN[:30] not in Path(f"{world.claude}.prompt-3").read_text(), "scrub-rework: the rebuild was handed the token")
     root.require_clean("scrub-rework")
     world, root = live_case(scratch, "scrub-live", report("rework", findings=[finding(claim, lines=[("calc.py", 2)])]))
-    require_exit(root.worker(), 0, "scrub-live")
-    (stored,) = query(root, "SELECT result FROM claims WHERE state = 'released' AND kind = 'owner'")
-    asked = json.loads(stored[0])["questions"][0]["q"]
-    require("the doubling leaks [hidden]" in asked and TOKEN[:30] not in asked, f"scrub-live: the question was {asked!r}")
+    require_exit(root.worker(), 3, "scrub-live")  # on to the filed repair's plan, which has no session here
+    (stored,) = query(root, "SELECT result FROM claims WHERE state = 'released' AND kind = 'blocked'")
+    asked = json.dumps(json.loads(stored[0])["blocked"])
+    (title,) = query(root, "SELECT title || description FROM issues WHERE title LIKE 'Fix forward%'")
+    require("the doubling leaks [hidden]" in asked and TOKEN[:30] not in asked + title[0], f"scrub-live: the repair was {asked!r}")
     root.require_clean("scrub-live")
     # A red gate check whose title and summary carry a token straddling their cuts, and whose URL carries one; a passing check's URL carries one too.
     url = f"https://ci.example/{TOKEN}/runs/42"

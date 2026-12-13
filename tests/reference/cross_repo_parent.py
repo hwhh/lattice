@@ -287,10 +287,9 @@ def prove_lines(fixture, routers):
     findings = [found("c-wrong-member", "b/only-a.txt"), found("c-right-member", "a/only-a.txt")]
     word, _, started = fixture.run(routers["verify"], {"commands": ["true"], "output": {**report("rework", findings=findings), "head": composite(fixture)}})
     ((result,),) = fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC LIMIT 1", fixture.queue.show(root)["id"])
-    asked = json.loads(result)["questions"][0]["q"]
-    found_part, _, dropped_part = asked.partition("The controller dropped")
-    require(word == "park" and started == 1 and "c-right-member" in found_part and "c-wrong-member" not in found_part and "c-wrong-member" in dropped_part,
-            f"live lines: {word} {started}: the park asked {asked!r}")
+    asked = json.dumps(json.loads(result)["blocked"])
+    fixture.sql("UPDATE issues SET status = 'backlog' WHERE title LIKE 'Fix forward%'")  # the repair waits, so no later claim here takes it
+    require(word == "repair" and started == 1 and "c-right-member" in asked and "c-wrong-member" not in asked, f"live lines: {word} {started}: the repair was {asked!r}")
     print("PASS a parent's live check line named under the member that holds it is admitted, and under the other member, where that line is not, is dropped")
 
 
