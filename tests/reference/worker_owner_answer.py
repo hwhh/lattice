@@ -10,7 +10,7 @@ a dependent that cannot go back refuses the dismissal, a dependent inside the ca
 ordinary issue's cancel leaves its dependents as they were."""
 
 import asyncio
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 import json
 import os
@@ -20,29 +20,34 @@ import sqlite3
 import sys
 import subprocess
 from tempfile import TemporaryDirectory
-from time import monotonic, sleep
+from threading import Barrier, Thread
+from time import monotonic, sleep, time
 
-from http_oracle import require
+from http_oracle import OracleFailure, require
+from process_adapter import group_alive
+from support.api_server import api_start, available_port, request, serve
 from support.park import set_gh
 from support.plan_world import CONTRACT, GOAL, chunk, defect, nominate, plan, review, sub_plan
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.published import PLAN, publish, rows, two
-from support.worker_world import PROFILE, require_exit
+from support.worker_world import PROFILE, git, require_exit
 from worker_build import BUNDLE, blocked, branch_head, case
 from worker_merge import GREEN, case as merge_case, ended, gh
 from worker_scope import SCOPE, query, scripted as scope_scripted
 from worker_plan import asking, building, child, deciding, local_queue, planning, prompt as planner_prompt, scope as scoping, scripted, world_and_root
-from worker_verify import HONEST, TWO, built, case as verify_case, finding, report
+from worker_verify import DOUBLES, FLOORED, HONEST, IMPORTS, OPUS, PY, TWO, built, case as verify_case, finding, report, row
 from worker_verify_ci_wait import ABSENT_GATE
 
 from lattice.api.issue_inputs import issue_update
 from lattice.stages.consult import OWNER_ONLY
 from lattice.cli import worker as cli_worker
 from lattice.cli.printable import printable_line
+from lattice.auth.routes import SESSION_COOKIE
+from lattice.auth.store import AuthStore
 from lattice.stages.handoff import with_owner_answers
 from lattice.stages.publication import parent_scope
 from lattice.state.database import open_db
-from lattice.state.comments import notify_backlog_overlap
+from lattice.state.comments import NO_BUTTON, notify_backlog_overlap
 from lattice.state.dependencies import add_dependency
 from lattice.state.issues import create_issue, delete_issue, update_issue
 from lattice.state.dropped import NOTE
@@ -153,14 +158,14 @@ def prove_build_park(scratch):
     print("PASS a build-stage park is answered too, and the rebuild's prompt carries the park's question and the answer in the fenced block, and the resumed build asking again closes the ask instead of parking twice")
 
 
-def published_case(scratch, name):
+def published_case(scratch, name, plan=PLAN):
     """The plan's api block (LAT-2) published needing its contract block (LAT-3) under the root's change (LAT-1); the
     stand-in parks the contract block's build, then scopes the next plan claim."""
     world, root = case(scratch, name, [{"commands": [], "output": blocked(1)}])
     sidecar = Path(f"{world.claude}.json")
     scope, park = json.loads(sidecar.read_text())["sessions"]
     sidecar.write_text(json.dumps({"sessions": [park, deciding(OWNER_ONLY, 0.9), scope]}))
-    require(asyncio.run(publish(root, two(PLAN))) == "advance", f"{name}: the plan was not published")
+    require(asyncio.run(publish(root, two(plan))) == "advance", f"{name}: the plan was not published")
     return world, root
 
 
@@ -391,6 +396,8 @@ def prove_redirect(scratch):
     scripted_after(world, {**scope, "output": fresh}, {**build, "commands": BUNDLE}, verify)  # a build that commits nothing new
     result = root.run("redirect", lat, ANSWER)
     require_exit(result, 0, "redirect")
+    records = sorted(path.name for path in root.path.glob("eval/evidence/parks/*"))
+    require(records and all(name.startswith("answer-") for name in records), f"a redirect left a record the parks gate refuses: {records}")
     require(result.stdout == f"redirected {lat} -> todo at plan\n", f"redirect printed {result.stdout!r}")
     require(owner(root, get_trace, lat)["proof"] is None, "the trace still shows the proof from before the redirect of a parked leaf")
     set_gh(world, checks=GREEN)
@@ -501,6 +508,284 @@ def prove_redirect_approved(scratch):
     root.require_clean("redirect approved")
     print("PASS a redirect between an approving verify and its merge clears the trace's proof at once, never merges on the old approval "
           "and merges after a new plan, build and verify; a done, canceled, backlog or split ask is refused with nothing written")
+
+
+MEMBER = 202
+
+
+class Page:
+    """The owner's page of a root, through the real API: what it posts and what it clicks."""
+
+    def __init__(self, port, owner, member):
+        self.port, self.owner, self.member = port, owner, {**owner, "cookies": {SESSION_COOKIE: member}}
+
+    def post(self, path, expected, *, who=None, origin=True):
+        who = who or self.owner
+        sent = f"https://{who['host']}" if origin is True else origin
+        return json.loads(request(self.port, "POST", f"/api/issues/{path}", expected, host=who["host"], cookies=who["cookies"], origin=sent)[1])
+
+    def click(self, ask, comment, expected=200, **options):
+        """The response to a click on the change `comment` offers: the issue as it left it, or the error."""
+        answer = self.post(f"{ask}/comments/{comment['id']}/change", expected, **options)
+        return answer["issue"] if expected == 200 else answer["error"]
+
+
+@contextmanager
+def page(world, root):
+    port = available_port()
+    command, env, owner, session = api_start(root, world.scratch, port)
+    store = AuthStore(world.scratch / f"auth-{port}" / "auth.sqlite")
+    require(store.admit_member(session, str(MEMBER), clock=time) is not None, "admit the member")
+    with serve(command, world.scratch, env, port, [session]):
+        yield Page(port, owner, store.create_session(MEMBER, now=int(time()), ttl=900))
+
+
+def pause_stages(root):
+    """No stage takes work, so the worker only replies."""
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE stages SET paused = 1")
+
+
+def offering(part, direction):
+    return {**REPLYING, "output": {"reply": f"Click to change {part}.", "change": {"part": part, "direction": direction}}}
+
+
+def replied(world, root, ask, *sessions):
+    """The real worker's replies to one message on `ask` for each session, as the API lists them."""
+    # In order, not by prompt: what a script's `match` entries took stays taken in the next script.
+    scripted(world, *({key: value for key, value in session.items() if key != "match"} for session in sessions))
+    for _ in sessions:
+        require_exit(root.run("comment", ask, "Do it another way."), 0, "comment")
+    require_exit(root.worker(), 0, "the replies")
+    found = [comment for comment in local_queue(root).comments(ask) if comment["replyTo"]][-len(sessions):]
+    said = [session["output"]["reply"] + (f" {NO_BUTTON}" if session["output"].get("change") and comment["change"] is None else "")
+            for session, comment in zip(sessions, found, strict=True)]
+    require([comment["body"] for comment in found] == said, f"the messages got {found}")
+    return found
+
+
+def offered(world, root, ask, *changes):
+    return replied(world, root, ask, *(offering(*change) for change in changes))
+
+
+def stored(root):
+    """Everything a click could write."""
+    return [rows(root, f"SELECT * FROM {table} ORDER BY rowid") for table in ("issues", "claims", "issue_comments", "outbox")]
+
+
+def prove_change_clicked(scratch):
+    """Two clicks on one card at once redirect once; a click by a member, from another origin, on another ask's comment, on one that offers
+    nothing or on no comment, and one after the ask began merging, writes nothing and says why."""
+    world, root = world_and_root(scratch, "change-clicked")
+    pause_stages(root)
+    queue = local_queue(root)
+    other = queue.file("LAT", stage="build", title="Another ask", description="Else.")
+    card, late = offered(world, root, "LAT-1", ("LAT-1", "Export CSV."), ("LAT-1", "Export PDF."))
+    (plain,) = replied(world, root, "LAT-1", REPLYING)
+    require(plain["change"] is None and root.claims() == [], f"a reply that offers nothing holds {plain}, or a message moved the work")
+    with page(world, root) as owner:
+        before = stored(root)
+        for name, ask, comment, status, options, code in (
+            ("a member", "LAT-1", card, 403, {"who": owner.member}, "forbidden"),
+            ("another origin", "LAT-1", card, 403, {"origin": "https://elsewhere.test"}, "forbidden"),
+            ("no origin", "LAT-1", card, 403, {"origin": None}, "forbidden"),
+            ("another ask's comment", other, card, 409, {}, "no_change"),
+            ("a reply that offers nothing", "LAT-1", plain, 409, {}, "no_change"),
+            ("no such comment", "LAT-1", {"id": "none"}, 409, {}, "no_change"),
+            ("no such ask", "LAT-99", card, 404, {}, "not_found"),
+        ):
+            error = owner.click(ask, comment, status, **options)
+            require(error["code"] == code and stored(root) == before, f"{name}: the click answered {error}, or wrote")
+        barrier, codes = Barrier(2), []
+
+        def click():
+            barrier.wait()
+            try:
+                owner.click("LAT-1", card)
+                codes.append(200)
+            except OracleFailure as refusal:
+                codes.append(str(refusal))
+        twins = [Thread(target=click) for _ in range(2)]
+        for twin in twins:
+            twin.start()
+        for twin in twins:
+            twin.join()
+        require(sorted(map(str, codes)) == ["200", "POST expected HTTP 200, got 409"], f"two clicks at once got {codes}")
+        redirects = rows(root, "SELECT json_extract(result, '$.redirect') FROM claims WHERE code = 'redirected'")
+        require(redirects == [("Export CSV.",)] and issue_row(root, 1)[:2] == ("plan", "todo"), f"two clicks at once wrote {redirects}")
+        made = next(comment for comment in queue.comments("LAT-1") if comment["id"] == card["id"])["change"]
+        require(made["appliedAt"] and {**made, "appliedAt": None} == card["change"], f"the clicked card holds {made}")
+        before = stored(root)
+        require(owner.click("LAT-1", card, 409)["code"] == "already_changed" and stored(root) == before, "a card was made twice")
+        with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+            db.execute("UPDATE stages SET paused = 0")
+            db.execute("UPDATE issues SET stage = 'merge' WHERE number = 1")
+        merging = asyncio.run(queue.claim("merge", LOCAL_AGENT, 60, "merging", repo="lattice"))
+        require(merging.job is not None and merging.job.issue.identifier == "LAT-1", "the ask did not begin merging")
+        before = stored(root)
+        error = owner.click("LAT-1", late, 409)
+        require(error["code"] == "merging" and stored(root) == before, f"a click while the ask merges answered {error}, or wrote")
+        pause_stages(root)
+        (dropped,) = offered(world, root, "LAT-1", ("LAT-1", "Export XML."))
+        prompt = Path(f"{world.claude}.prompt-0").read_text()
+        require(dropped["change"] is None and '"changeable": []' in prompt, f"a reply written while the ask merges offers {dropped}")
+        for direction, state in (("Export CSV.", "made"), ("Export PDF.", "no longer possible")):
+            require(json.dumps({"part": "LAT-1", "direction": direction, "state": state}) in prompt, f"the prompt does not say the change {direction!r} is {state}")
+    print("PASS two clicks at once on a change give one 200, one 409 and one redirect; a member, another origin, another ask's comment, a reply "
+          "with no change, an unknown one and an ask that is merging are refused with the reason and nothing written, and a reply written while it merges offers none")
+
+
+def prove_change_bound(scratch):
+    """A message on the top ask is answered with the lines of every ask that contains a part the reply may change, the split part between
+    them included, each bound to its own parts alone."""
+    world, root = published_case(scratch, "change-bound")
+    group = {"goal": "Contract", "done_when": ["Every export covers twelve months"], "out_of_scope": [], "chunks": []}
+    children = [{"key": key, "title": key, "description": f"{key}.", "stage": "build"} for key in ("pdf", "csv")]
+    settled(root, local_queue(root), 3, "plan", {"plan": f"```json plan\n{json.dumps(group)}\n```"}, "close", {"children": children, "edges": []})
+    pause_stages(root)
+    (card,) = offered(world, root, "LAT-1", ("LAT-5", "Cover one month."))
+    require(card["change"] and card["change"]["part"] == "LAT-5", f"a nested part was not offered: {card}")
+    prompt = Path(f"{world.claude}.prompt-0").read_text()
+    (facts,) = [json.loads(line.split(": ", 1)[1]) for line in prompt.splitlines() if line.startswith("Facts ")]
+    bound = [(sorted(held["binds"]), held["lines"]) for held in facts["must_hold"]]
+    require(bound == [(["LAT-2", "LAT-4", "LAT-5"], PLAN["done_when"]), (["LAT-4", "LAT-5"], group["done_when"])], f"the lines that bind the parts are {bound}")
+    print("PASS on the top ask's page the prompt holds the lines of the split part between it and a part it may change, bound to that part and not to another")
+
+
+def prove_change_part(scratch):
+    """On a split ask a change names one unmerged part, and the click plans that part again alone. One that names the split ask itself or a
+    merged part is dropped; a part that merged, or moved under another ask, after its card was shown is refused with nothing written."""
+    # A line past the thirtieth and one past its 400th character bind a change like any other, so the session must be shown them whole.
+    lines = [*PLAN["done_when"], *(f"Region {number} has a row" for number in range(30)), f"The report file {'x' * 450} is CSV"]
+    world, root = published_case(scratch, "change-part", {**PLAN, "done_when": lines})
+    pause_stages(root)
+    queue = local_queue(root)
+    first, api, whole = offered(world, root, "LAT-1", ("LAT-3", "Use a view."), ("LAT-2", "Return CSV."), ("LAT-1", "Start over."))
+    require([card["change"] and card["change"]["part"] for card in (first, api, whole)] == ["LAT-3", "LAT-2", None], f"the replies offer {first}, {api}, {whole}")
+    prompt = Path(f"{world.claude}.prompt-0").read_text()
+    require(all(json.dumps(line) in prompt for line in lines), "the prompt lacks a done-when line of the split ask")
+    require(json.dumps({"part": "LAT-2", "direction": "Return CSV.", "state": "offered"}) in Path(f"{world.claude}.prompt-2").read_text(),
+            "the prompt does not say an earlier change can still be made")
+    (own,) = offered(world, root, "LAT-2", ("LAT-2", "Return JSON."))
+    require(own["change"] and own["change"]["part"] == "LAT-2", f"on the part's own page the reply offers {own}")
+    prompt = Path(f"{world.claude}.prompt-0").read_text()
+    require(all(json.dumps(line) in prompt for line in lines), "on a part's page the prompt lacks a done-when line of the ask it is part of")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE stages SET paused = 0")
+    # Merged with its live check queued: still open and not parked, so only its merge says it cannot be planned again.
+    settled(root, queue, 3, "merge", {"pr": 3, "merge": "m3"}, "verify")
+    require(issue_row(root, 3)[:2] == ("verify", "todo"), f"the merged part is {issue_row(root, 3)[:2]}")
+    pause_stages(root)
+    (merged, moved) = offered(world, root, "LAT-1", ("LAT-3", "Use a table."), ("LAT-2", "Return XML."))
+    require(merged["change"] is None and moved["change"] is not None, f"after the merge the replies offer {merged}, {moved}")
+    with page(world, root) as owner:
+        before = stored(root)
+        error = owner.click("LAT-1", first, 409)
+        require(error["code"] == "not_sendable" and stored(root) == before, f"a click on a merged part answered {error}, or wrote")
+        others = "SELECT * FROM issues WHERE number <> 2 ORDER BY number"
+        untouched = rows(root, others)
+        require(owner.click("LAT-1", api)["identifier"] == "LAT-2" and issue_row(root, 2)[:2] == ("plan", "todo"), f"LAT-2 is {issue_row(root, 2)}")
+        require(rows(root, others) == untouched, "the click on one part changed another, or the ask")
+        redirects = "SELECT i.number, json_extract(c.result, '$.redirect') FROM claims c JOIN issues i ON i.id = c.issue_id WHERE c.code = 'redirected'"
+        require(rows(root, redirects) == [(2, "Return CSV.")], f"the click wrote {rows(root, redirects)}")
+        elsewhere = queue.file("LAT", stage="plan", title="Another ask", description="Else.", status="backlog")
+        with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+            db.execute("UPDATE issues SET parent_id = (SELECT id FROM issues WHERE number = ?) WHERE number = 2", (int(elsewhere.split("-")[1]),))
+        before = stored(root)
+        error = owner.click("LAT-1", moved, 409)
+        require(error["code"] == "not_a_part" and "LAT-2" in error["message"] and stored(root) == before, f"a click on a part that moved answered {error}, or wrote")
+    print("PASS a change on a split ask plans its one part again and touches no other; one that names the split ask or a merged part is dropped, and a "
+          "part that merged or moved under another ask after the card was shown is refused with nothing written")
+
+
+def prove_change_parked(scratch):
+    """On an ask parked on a question, a message and the change its reply offers leave the question open; the click answers it once with the
+    direction and plans the ask again with it."""
+    world, root = world_and_root(scratch, "change-parked")
+    scripted(world, scoping(), planning(asking("x" * 600)))
+    require(root.worker().stdout == "park LAT-1 plan\nidle\n", f"the question did not park: {root.claims()}")
+    ((parked, record),) = rows(root, "SELECT id, result FROM claims WHERE kind = 'owner'")
+    (card,) = offered(world, root, "LAT-1", ("LAT-1", ANSWER))
+    held = "SELECT id, result FROM claims WHERE kind = 'owner'"
+    require(rows(root, held) == [(parked, record)] and issue_row(root, 1)[:2] == ("plan", "backlog"), "the message or its change answered the question")
+    with page(world, root) as owner:
+        require(owner.click("LAT-1", card)["status"] == "todo", "the click did not queue the ask")
+        ((same, answered),) = rows(root, held)
+        answered = json.loads(answered)
+        require(same == parked and answered["redirect"] == ANSWER
+                and answered["answers"] == [{"index": index, "answer": ANSWER} for index in range(len(answered["questions"]))],
+                f"the click stored {answered}")
+        before = stored(root)
+        require(owner.click("LAT-1", card, 409)["code"] == "already_changed" and stored(root) == before, "a second click answered the question again")
+    scripted(world, scoping(), planning(asking("y" * 600)))
+    require(root.ticks(1) == ["park LAT-1 plan"], f"the ask was not planned again: {root.claims()}")
+    direction_in(Path(f"{world.claude}.prompt-0").read_text(), ANSWER)
+    print("PASS on an ask parked on a question the message and its change leave the question open, and the click answers it once and plans again with the direction")
+
+
+DIRECTION = "Also add triple(x), which returns three times x."
+TRIPLES = f"{PY} -c 'import calc; assert calc.triple(2) == 6'"
+
+
+def prove_change_running(scratch):
+    """From a message to a merge: while a build session runs, the owner's message gets a reply that offers a change, and one click stops the
+    session at the worker's next heartbeat, at most 60 seconds on, so the click soon after the launch's heartbeat is the longest wait. The ask is
+    planned again with the direction; a build that meets only the old criteria is sent back, and the pull request that merges holds the new work."""
+    world, root = merge_case(scratch, "change-running", live=False)
+    lat = root.identifier
+    sidecar = Path(f"{world.claude}.json")
+    scope, build, _ = json.loads(sidecar.read_text())["sessions"]
+    wider = {**FLOORED, "done_when": [*TWO["done_when"], "triple(2) is 6"]}
+    session = {"model": OPUS, "tools": build["tools"]}
+    running = Path(f"{world.claude}.running")
+    both = "printf 'def double(x):\\n    return x * 2\\n\\n\\ndef triple(x):\\n    return x * 3\\n' > calc.py"
+    proven = {"commands": [DOUBLES, IMPORTS, TRIPLES], "output": report("verified", [row("d1", DOUBLES), row("d2", IMPORTS), row("d3", TRIPLES)])}
+    missing = finding("calc has no triple", lines=[("calc.py", 1)], criterion="d3")
+    steps = [scope, {**build, "commands": [f"echo $PPID > {running}; exec sleep 400"]}, {**scope, "output": wider}, {**session, **built(2)},
+             {**session, "commands": [TRIPLES], "output": report("rework", findings=[missing])},
+             {**session, **built(2), "commands": [both, *built(2)["commands"][1:]]}, {**session, **proven}, {**session, **proven}]
+    # A reply runs beside the stages, so it is found by its prompt; the stages take theirs in order.
+    sidecar.write_text(json.dumps({"sessions": [{**offering(lat, DIRECTION), "match": "You answer one message from the owner"}, *({**step, "match": ""} for step in steps)]}))
+    worker = subprocess.Popen(root.command("worker", "--repo", "lattice", "--until-idle"), cwd=scratch, env=root.env(),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def wait(ready, seconds, why):
+        until = monotonic() + seconds
+        while not (found := ready()):
+            require(worker.poll() is None and monotonic() < until, why)
+            sleep(0.05)
+        return found
+    try:
+        wait(lambda: running.exists() and running.read_text().strip(), 90, "the build session never ran")
+        group = os.getpgid(int(running.read_text()))
+        require_exit(root.run("comment", lat, "I need triple as well."), 0, "comment")
+        card = wait(lambda: [comment for comment in local_queue(root).comments(lat) if comment["replyTo"]], 60, "the message got no reply")[0]
+        require(root.claims()[-1][0] == "active" and group_alive(group), f"the reply stopped the build: {root.claims()}")
+        with page(world, root) as owner:
+            owner.click(lat, card)
+            clicked = monotonic()
+            require(group_alive(group), "the build had ended before the click could stop it")
+            wait(lambda: not group_alive(group), 75, "the build still ran 75 seconds after the click")
+            stopped = monotonic() - clicked
+        out, err = worker.communicate(timeout=180)
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait()
+    require("Traceback" not in err, f"the worker failed: {err}")
+    ticks = ["advance plan", "reply answered", "fenced build", "advance plan", "advance build", "advance verify", "advance build", "advance verify",
+             "advance merge", "done verify"]
+    require([line.replace(f" {lat}", "", 1) for line in out.splitlines() if line != "idle"] == ticks,
+            f"the changed ask ran {out!r} {root.claims()}")
+    stages = query(root, "SELECT stage, state, next_stage FROM claims ORDER BY claimed_at, rowid")
+    require(stages[1:4] == [("build", "revoked", None), ("plan", "released", None), ("plan", "completed", "build")] and stages[5] == ("verify", "completed", "build"),
+            f"the old build was settled, or the one without the new work was not sent back: {stages}")
+    require(f"owner-direction\n{DIRECTION}\n" in Path(f"{world.claude}.prompt-3").read_text(), "the new plan was not given the direction")
+    require(all("triple(2) is 6" in Path(f"{world.claude}.prompt-{at}").read_text() for at in (4, 5, 7)), "a build or verify was not given the new criteria")
+    require(len(gh(world)["merges"]) == 1 and "def triple" in git(world.home, world.origin, "show", "main:calc.py"), "the merged pull request lacks the new work")
+    root.require_clean("change running")
+    print(f"PASS one click on the change a reply offered stopped the running build {stopped:.0f} s later (limit 75), the ask was planned again with the "
+          "direction, a build that met only the old criteria was sent back, and the one pull request that merged holds the new work")
 
 
 def prove_redirect_split(scratch):
@@ -722,6 +1007,7 @@ def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_question_park, prove_build_park, prove_dropped, prove_dropped_split,
                  prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_redirect, prove_redirect_running, prove_redirect_approved,
+                 prove_change_running, prove_change_clicked, prove_change_bound, prove_change_part, prove_change_parked,
                  prove_redirect_split, prove_redirect_split_child,
                  prove_redirect_wait, prove_fix_forward, prove_many_findings,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
