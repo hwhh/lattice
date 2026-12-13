@@ -382,7 +382,7 @@ def prove_copy_kept_nowhere(scratch):
     put(folder, "note.txt", "kept\n")
     opened(root, "kept", folder)
     question, issue = ask(root, "kept")
-    script(world, (question, "note.txt:1@@HEAD(app)", {}))
+    script(world, (question, "note.txt:1@@HEAD", {}))
     clones.mkdir(mode=0o700, exist_ok=True)
     clones.chmod(0o500)
     try:
