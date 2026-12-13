@@ -10,7 +10,6 @@ from lattice.domain.scrub import scrub_all
 from .errors import DomainError, conflict, invalid_field, invalid_request
 from .events import QUEUE_TOPIC, emit, iso_timestamp
 from .issues import insert_issue, update_issue_in_transaction
-from .queue import DispatchConfig, QueueScope, assert_live, find_scoped_claim
 from .result_json import MAX_RESULT_BYTES, iter_result_json
 from .rows import get_issue
 from .workflow import LIVE_CHECK_FAILED, Context, return_to_todo, write
@@ -93,11 +92,6 @@ PARKS = {
     "blocked": ParkKind("owner", "blocked with no evidenced prerequisite", ANSWER, "P1"),
     "over-budget": ParkKind("owner", "ask is over its token budget", ANSWER, "P1"),
     CLOSED: ParkKind("closed", "closed as failed", "Follow up", "P1"),
-    "pr-identity": ParkKind("owner", "PR does not match its branch", "Review PR", "P0"),
-    "pr-closed": ParkKind("owner", "PR was closed", "Review PR", "P0"),
-    "head-moved": ParkKind("owner", "PR head moved during merge", "Review PR", "P0"),
-    "merged-unverified": ParkKind("owner", "PR was merged at a head that was not verified", "Review PR", "P0"),
-    "not-ready": ParkKind("owner", "pr-ready does not clear the PR", "Review PR", "P0"),
     "approve-merge": ParkKind("owner", "Approve merge", "Review PR", "P0"),
     PREVERIFY_CI: ParkKind("cause-clears", "Waiting for CI before verification", "Check CI", "P3"),
     PREVERIFY_HEAD: ParkKind("cause-clears", "Waiting for GitHub to report the published head", "Review PR", "P3"),
@@ -294,52 +288,6 @@ def requeue_cleared(ctx: Context, ref: str, claim_id: str) -> bool:
             return False
         result = tx.db.execute("SELECT result FROM claims WHERE id = ?", (claim_id,)).fetchone()[0]
         return "answers" not in (parse_park_record(result) or {}) and return_to_todo(tx, issue["id"], previous="backlog")
-
-    return write(ctx, apply)
-
-
-def convergence_admission(
-    ctx: Context, config: DispatchConfig, scope: QueueScope, token: str, wait: str,
-    receipt: PreverifyReceipt, gate: str, record: bool,
-) -> bool | None:
-    """Check or record the latest head wait's admission under the live verify lease. None means the wait is invalid."""
-    def apply(tx: Context) -> bool | None:
-        claim, _ = find_scoped_claim(tx, config, scope, receipt["issue"], token)
-        assert_live(tx, claim)
-        push = receipt.get("push")
-        if claim["stage"] != "verify" or push is None:
-            return None
-        row = tx.db.execute(
-            """SELECT id, code, result FROM claims WHERE issue_id = ?
-               AND (state = 'completed' OR (state = 'released' AND kind = 'owner'))
-               ORDER BY claimed_at DESC, rowid DESC LIMIT 1""",
-            (receipt["issue"],),
-        ).fetchone()
-        if row is None or tuple(row[:2]) != (wait, PREVERIFY_HEAD) or not row[2]:
-            return None
-        try:
-            stored = json.loads(row[2])
-        except (ValueError, RecursionError):
-            return None
-        if not isinstance(stored, dict):
-            return None
-        marked = "admission" in stored
-        marker = stored.pop("admission", None)
-        expected = {**receipt, "observedHead": push["predecessor"]}
-        if json.dumps(stored, sort_keys=True) != json.dumps(expected, sort_keys=True):
-            return None
-        if marked:
-            if (not isinstance(marker, dict) or marker.keys() != {"wait", "gate", "at"} or marker["wait"] != wait
-                or not isinstance(marker["gate"], str) or type(marker["at"]) is not int or not push["pushedAt"] <= marker["at"] < push["deadline"]):
-                return None
-            if marker["gate"] == gate:
-                return True
-        now = int(tx.now().timestamp())
-        if not record or not push["pushedAt"] <= now < push["deadline"]:
-            return False
-        stored["admission"] = {"wait": wait, "gate": gate, "at": now}
-        tx.db.execute("UPDATE claims SET result = ? WHERE id = ?", (json.dumps(stored), wait))
-        return True
 
     return write(ctx, apply)
 

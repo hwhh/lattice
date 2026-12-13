@@ -209,6 +209,11 @@ def owner_park(code: str, ask: str) -> Park:
     return Park(code, f"parked:{code}", question(ask))
 
 
+def folder_park(reason: str) -> Park:
+    """The park of an ask whose local folder cannot be used."""
+    return owner_park("blocked", f"{reason}. Put that folder right, then answer.")
+
+
 def park(result: "BuildResult | VerifyResult") -> Park:
     """Park with the controller's own question first when the result names a blocker or the session asked nothing (its
     ask first so a cut keeps it), then the session's questions."""

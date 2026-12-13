@@ -2,7 +2,8 @@
 the scope, build and verify sessions are scripted stand-ins, `gh` is a fake and the real pinned `pr-ready` runs against it.
 The controller publishes the evidence comment and status, runs pr-ready until it is ready, finds the gate check green at the
 verified head and squash-merges pinned to that head; a worker killed right after the merge call ends done on restart with that
-one call. A head pushed after verification, a PR closed, a PR retargeted to another branch (pr-identity naming both branches),
+one call. A head pushed after verification goes back to verify as `moved@<head>`, waits for its own CI, is verified again and merged at the
+new head (a rewritten or moved-twice head, a PR closed, merged elsewhere or retargeted to another branch closes the ask, naming its state), and
 a ready PR with no completed, successful gate check run at the controller's own read, and a base branch without readable
 required status checks park with no merge call. A PR renaming the nominated file parks for owner approval. The verifier's
 evidence rows are hostile and the posted comment still ends in the controller's own verdict line, the only one, with every
@@ -29,7 +30,7 @@ from support.park import set_gh, stays
 from support.plan_world import GOAL, nominate
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import PROFILE, Root, World, amend_member, git, require_exit
-from worker_build import BUNDLE, COMMIT, OPENED, branch_head
+from worker_build import BRANCH, BUNDLE, COMMIT, OPENED, branch_head
 from worker_scope import query
 from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, SONNET, TWO, built, case as verified, closing_view, completed, finding, report, row, settled_retries
 
@@ -172,32 +173,95 @@ def prove_merged(scratch):
 
 
 def prove_unverified(scratch):
-    # The merge stage's first read of the PR is the fourth `pr view`: the build's check, verify's two, then merge's.
-    for name, knobs, code in (("moved", {"moved_at_view": 3}, "head-moved"),
-                              ("merged-elsewhere", {"moved_at_view": 3, "merged_at_view": 3}, "merged-unverified"),
-                              ("closed", {"merge": {"closed_at_view": 3}}, "pr-closed"),
-                              ("retargeted", {"merge": {"retarget_at_view": 3}}, "pr-identity"),
-                              ("retargeted-merged", {"merged_at_view": 3, "merge": {"retarget_at_view": 3}}, "pr-identity"),
-                              # pr-ready is ready and does not look at the target branch: the read before the merge call does.
-                              ("retargeted-in-wait", {"merge": {"retarget_at_ready": 1}}, "pr-identity")):
+    """A PR that cannot be merged closes the ask with a reply naming its state, and no merge call is made: merged at another head,
+    closed, or retargeted (the view numbers count `pr view` reads: verify's two, then merge's first)."""
+    for name, knobs, named in (("merged-elsewhere", {"moved_at_view": 3, "merged_at_view": 3}, ["PR 1", "merged", "without Lattice's check"]),
+                               ("closed", {"merge": {"closed_at_view": 3}}, ["PR 1", "CLOSED"]),
+                               ("retargeted", {"merge": {"retarget_at_view": 3}}, ["PR 1", "elsewhere", PROFILE["baseBranch"]]),
+                               ("retargeted-merged", {"merged_at_view": 3, "merge": {"retarget_at_view": 3}}, ["elsewhere", PROFILE["baseBranch"]]),
+                               # pr-ready is ready and does not look at the target branch: the read before the merge call does.
+                               ("retargeted-in-wait", {"merge": {"retarget_at_ready": 1}}, ["elsewhere", PROFILE["baseBranch"]])):
         world, root = case(scratch, name, **knobs)
         result = root.worker()
         require_exit(result, 0, name)
-        require(result.stdout == ended(root, "park"), f"{name}: the worker printed {result.stdout!r}")
-        verified_head, moved_head = completed(root)[-1][2]["head"], branch_head(world)
-        named = {"pr-closed": ["CLOSED"], "pr-identity": ["elsewhere", PROFILE["baseBranch"]]}.get(code, [verified_head, moved_head])
-        require((verified_head != moved_head) == (code in ("head-moved", "merged-unverified")) and root.claims()[-1][:3] == ("released", "owner", code),
-                f"{name}: claims {root.claims()}")
+        require(result.stdout == ended(root, "closed"), f"{name}: the worker printed {result.stdout!r}")
+        require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"{name}: claims {root.claims()}")
         shown = root.show()
-        require(all(word in shown for word in named), f"{name}: the park does not name {named}: {shown!r}")
+        require(shown.startswith("status: canceled") and all(word in shown for word in named), f"{name}: the reply does not name {named}: {shown!r}")
         state = gh(world)
         require("merges" not in state, f"{name}: a merge call was made")
         require(len(state.get("comments", [])) == int(name.endswith("in-wait")), f"{name}: {len(state.get('comments', []))} comments")
         require("stage: merge" in shown, f"{name}: the issue left stage merge: {shown!r}")
         root.require_clean(name)
-    print("PASS a PR whose head was pushed after verification parks head-moved naming both heads, a closed one parks pr-closed "
-          "naming its state, and one that no longer targets the base branch parks pr-identity naming both branches, with no merge call, "
-          "and the issue stays at stage merge")
+    print("PASS a PR merged at another head, a closed one and one that no longer targets the base branch close the ask with a reply naming "
+          "PR 1 and its state and the way out, with no merge call, and the issue stays at stage merge")
+
+
+def descend(world):
+    """A commit pushed on top of the PR's branch, as a collaborator's push after verification is."""
+    head = branch_head(world)
+    new = git(world.home, world.origin, "commit-tree", f"{head}^{{tree}}", "-p", head, "-m", "pushed later")
+    git(world.home, world.origin, "update-ref", f"refs/heads/{BRANCH}", new)
+    return new
+
+
+def rewrite(world):
+    """The branch rewritten: a commit that does not contain the head verify judged."""
+    new = git(world.home, world.origin, "commit-tree", f"{world.head}^{{tree}}", "-p", world.head, "-m", "rewritten")
+    git(world.home, world.origin, "update-ref", f"refs/heads/{BRANCH}", new)
+    return new
+
+
+def prove_moved_head(scratch):
+    """k11: a head pushed forward after verify goes back to verify as `moved@<head>` whoever pushed it, waits for its own CI, gets a
+    fresh verify session, and the merge call is pinned to the new head with evidence published for it alone. A `full-ci-not-green` wait
+    whose PR moved is requeued the same way. A rewritten head during that wait closes the ask with no merge call."""
+    name = "moved-forward"
+    world, root = verified(scratch, name, [built(2), HONEST, HONEST], scoped=TWO, merge={"checks": GREEN}, moved_at_view=3)
+    with_live(world)
+    result = root.worker()
+    require_exit(result, 0, name)
+    lat = root.identifier
+    require(result.stdout == "".join(f"advance {lat} {stage}\n" for stage in ("plan", "build", "verify", "merge", "verify", "merge")) + f"done {lat} verify\nidle\n",
+            f"{name}: the worker printed {result.stdout!r}")
+    runs, state, final = completed(root), gh(world), branch_head(world)
+    old = runs[2][2]["head"]
+    (reason,) = query(root, "SELECT end_reason FROM claims WHERE stage = 'merge' AND next_stage = 'verify'")[0]
+    require(reason == f"moved@{final}" and runs[3][:2] == ("merge", "verify") and runs[3][2] == {"pr": 1, "head": final, "base": world.head} and final != old,
+            f"{name}: the moved handoff was {reason} {runs[3]}")
+    require(runs[4][:2] == ("verify", "merge") and runs[4][2]["head"] == final, f"{name}: verify did not judge the new head: {runs[4]}")
+    (call,) = state["merges"]
+    require(call[call.index("--match-head-commit") + 1] == final and {status["sha"] for status in state["statuses"]} == {final}
+            and Path(f"{world.claude}.taken").read_text() == "5", f"{name}: merge calls {state['merges']}, statuses {state['statuses']}")
+    root.require_clean(name)
+
+    for name, move in (("moved-wait", descend), ("rewritten-wait", rewrite)):
+        world, root = verified(scratch, name, [built(2), HONEST, HONEST], scoped=TWO, merge={"checks": GREEN})
+        with_live(world)
+        lat = root.identifier
+        require(root.ticks(3)[-1] == f"advance {lat} verify", f"{name}: verify did not finish")
+        set_gh(world, checks=[PROFILE["reviewerCheck"]])
+        require(root.worker().stdout == f"park {lat} merge\nidle\n" and root.claims()[-1][2] == "full-ci-not-green", f"{name}: no wait: {root.claims()}")
+        verified_head, moved = completed(root)[-1][2]["head"], move(world)
+        result = root.worker()  # the gate check is still missing: only the PR's new head can end the wait
+        require_exit(result, 0, name)
+        lines = result.stdout.splitlines()
+        require(lines[0] == f"requeued {lat} merge", f"{name}: the wait was not requeued: {result.stdout!r}")
+        if name == "moved-wait":
+            require(lines[1:] == [f"advance {lat} merge", f"park {lat} verify", "idle"], f"{name}: the new head did not wait for its CI: {result.stdout!r}")
+            set_gh(world, checks=GREEN)
+            result = root.worker()
+            require_exit(result, 0, name)
+            require(result.stdout.splitlines() == [f"requeued {lat} verify", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle"]
+                    and branch_head(world) == moved != verified_head, f"{name}: the worker printed {result.stdout!r}")
+            (call,) = gh(world)["merges"]
+            require(call[call.index("--match-head-commit") + 1] == moved, f"{name}: the merge call was {call}")
+        else:
+            require(lines[1:] == [f"closed {lat} merge", "idle"] and not gh(world).get("merges") and root.claims()[-1][2] == "closed"
+                    and "was rewritten" in root.show() and Path(f"{world.claude}.taken").read_text() == "3", f"{name}: the worker printed {result.stdout!r}, claims {root.claims()}")
+        root.require_clean(name)
+    print("PASS a head pushed forward after verify goes back to verify as moved@<head>, waits for its own CI, is verified again and merged pinned to the new head "
+          "with evidence for it alone; a full-ci-not-green wait whose PR moved is requeued the same way, and a rewritten head during it closes the ask with no merge call")
 
 
 def prove_no_gate_run(scratch):
@@ -285,7 +349,8 @@ def prove_loose(scratch):
 
 
 def prove_strict_behind(scratch):
-    """An explicitly BEHIND PR is updated, verified again and merged at the new head without rework."""
+    """An explicitly BEHIND PR is updated, verified again and merged at the new head without rework. One rewritten while the update
+    ran closes the ask: its new head is not the verified one updated."""
     name = "strict-behind"
     world, root = verified(scratch, name, [built(2), HONEST, HONEST], scoped=TWO,
                            merge={"checks": GREEN, "base_moves_at_view": 3, "merge_states": ["BEHIND", "CLEAN"]})
@@ -317,7 +382,15 @@ def prove_strict_behind(scratch):
     require({old, final} == {status["sha"] for status in state["statuses"] if status["context"] == "evidence/verified"}, f"{name}: no evidence for the new head")
     root.require_clean(name)
 
-    print("PASS an explicitly BEHIND strict PR is updated, then merged at its newly verified head without rework")
+    for name, refused in (("rewritten-update", False), ("rewritten-conflict", True)):
+        world, root = case(scratch, name, merge={"base_moves_at_view": 3, "merge_states": ["BEHIND", "CLEAN"], "rewrite_at_update": True, "conflict_at_update": refused})
+        result = root.worker()
+        require_exit(result, 0, name)
+        require(result.stdout.splitlines()[-2:] == [f"closed {root.identifier} merge", "idle"] and "was rewritten" in root.show() and len(gh(world).get("updates", [])) == (0 if refused else 1)
+                and "merges" not in gh(world) and Path(f"{world.claude}.taken").read_text() == "3", f"{name}: the worker printed {result.stdout!r}, claims {root.claims()}")
+        root.require_clean(name)
+
+    print("PASS an explicitly BEHIND strict PR is updated, then merged at its newly verified head without rework; one rewritten while the update ran, also when the update meets a conflict, closes the ask")
 
 
 def prove_refused_merge(scratch):
@@ -343,12 +416,12 @@ def prove_goal_approval(scratch):
     approval = root.run("answer", root.identifier, f"approve {head}")
     require_exit(approval, 0, "approve the verified head")
     require(approval.stdout.startswith(f"answered {root.identifier} -> todo"), approval.stdout)
-    git(world.home, world.origin, "update-ref", f"refs/heads/work/{root.identifier.lower()}", world.head)
+    rewrite(world)
     require_exit(root.worker(), 0, "head changed after approval")
-    require(root.claims()[-1][:3] == ("released", "owner", "head-moved") and "attempts" not in gh(world)
+    require(root.claims()[-1][:3] == ("released", "owner", "closed") and "attempts" not in gh(world)
             and "merges" not in gh(world) and Path(f"{world.claude}.taken").read_text() == "3",
             "a PR at a different head used the approval")
-    print("PASS a PR renaming the nominated file parks for owner approval, and a change after that approval stays blocked")
+    print("PASS a PR renaming the nominated file parks for owner approval, and a rewrite after that approval closes the ask with no merge")
 
 
 RED = {"id": 1, "head_sha": "@main", "head_branch": "main", "event": "push", "status": "completed", "conclusion": "failure",
@@ -507,7 +580,8 @@ def prove_live_check(scratch):
 
 def prove_failed_checks(scratch):
     """A PR with failing checks goes back to build with pr-ready's reasons and the checks' own lines; the signature it records is of
-    the reasons alone, the same wherever the checks' titles, summaries and links differ."""
+    the reasons alone, the same wherever the checks' titles, summaries and links differ. When a push lands after pr-ready read the
+    head, the failure is the old head's: the new head is verified and nothing is rebuilt."""
     name = "failed-checks"
     red = ("CI — tests", "CI — lint")
     detail = {"conclusion": "failure", "output": {"title": "Unit suite failed", "summary": "3 tests failed in calc"}, "details_url": "https://ci.example/run/1"}
@@ -520,7 +594,14 @@ def prove_failed_checks(scratch):
             f"{name}: the checks' lines were not appended to pr-ready's reasons: {sent['reasons']}")
     require(sent["signature"] == criteria_signature(ready), f"{name}: the send-back recorded {sent.get('signature')} for {sent['reasons']}")
     root.require_clean(name)
-    print("PASS a PR with failing checks goes back to build recording the signature of pr-ready's reasons, not of the checks' lines")
+    name = "failed-then-pushed"
+    world, root = case(scratch, name, merge={"checks": [*GREEN, *red], "check_fields": {check: detail for check in red}, "push_at_ready": 1})
+    require(root.ticks(4)[-1] == f"advance {root.identifier} merge", f"{name}: claims {root.claims()}")
+    then, sent = completed(root)[-1][1:]
+    require(then == "verify" and sent["head"] == branch_head(world) != completed(root)[-2][2]["head"], f"{name}: the old head's failure went on as {then} {sent}")
+    root.require_clean(name)
+    print("PASS a PR with failing checks goes back to build recording the signature of pr-ready's reasons, not of the checks' lines; "
+          "one pushed to after pr-ready read it has its new head verified instead")
 
 
 WORKFLOW = PROFILE["mainWorkflow"]
@@ -639,30 +720,26 @@ def prove_first_ci(scratch):
 
 
 def prove_ci_kept(scratch):
-    """A base that holds the main workflow keeps its gates: a head that deletes it parks with no merge call, with the owner's approval
-    and a green check of the gate's name; a base with CI and no gate check run, or a red one, never merges."""
+    """A base that holds the main workflow keeps its gates: a head that deletes it closes the ask with no merge call; a base with CI and no gate check run, or a red one, never merges."""
     name = "ci-deleted"
     world, root = ci_case(scratch, name, True, DELETES, {"files": [[WORKFLOW, "calc.py"]]})
-    require(root.ticks(4)[-1] == f"park {root.identifier} merge" and root.claims()[-1][2] == "not-ready", f"{name}: claims {root.claims()}")
-    approve(world, root, name, branch_head(world))
-    require_exit(root.worker(), 0, name)
-    require(root.claims()[-1][2] == "not-ready" and "deletes" in root.show() and not merge_calls(world), f"{name}: claims {root.claims()}")
+    require(root.ticks(4)[-1] == f"closed {root.identifier} merge" and root.claims()[-1][2] == "closed", f"{name}: claims {root.claims()}")
+    require("deletes" in root.show() and not merge_calls(world), f"{name}: claims {root.claims()}")
     root.require_clean(name)
-    print("PASS a head that deletes the main workflow the base holds parks not-ready with no merge call, even with the owner's approval of it "
-          "and a green check of the gate's name")
+    print("PASS a head that deletes the main workflow the base holds closes the ask with no merge call, naming the workflow, and no approval changes that")
 
 
 def prove_retarget_in_mode_read(scratch):
-    """The PR read is the last before the merge call: a retarget during the workflow reads before it parks pr-identity, no merge."""
+    """The PR read is the last before the merge call: a retarget during the workflow reads before it closes the ask, no merge."""
     name = "retarget-in-mode"
     world, root = ci_case(scratch, name, False, built(2), CI_ABSENT)
     require(root.ticks(3)[-1] == f"advance {root.identifier} verify", f"{name}: verify did not finish")
     # The merge claim reads the mode (2 file reads) before readiness, then again before the final PR read: the 3rd from now is the first of that pair.
     set_gh(world, checks=[], retarget_at_contents=gh(world).get("contents", 0) + 3)
-    require(root.ticks(1) == [f"park {root.identifier} merge"] and root.claims()[-1][2] == "pr-identity" and not merge_calls(world),
+    require(root.ticks(1) == [f"closed {root.identifier} merge"] and root.claims()[-1][2] == "closed" and "elsewhere" in root.show() and not merge_calls(world),
             f"{name}: claims {root.claims()}")
     root.require_clean(name)
-    print("PASS a PR retargeted during the workflow reads before the merge call parks pr-identity with no merge call")
+    print("PASS a PR retargeted during the workflow reads before the merge call closes the ask with no merge call")
 
 
 def prove_ready_without_reviewer(scratch):
@@ -850,7 +927,7 @@ def prove_no_reviewer(scratch):
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_loose, prove_strict_behind, prove_refused_merge, prove_required_checks, prove_stored_prerequisites, prove_merged, prove_live_check, prove_live_blocked,
-                  prove_unverified, prove_no_gate_run, prove_goal_approval, prove_refused_path, prove_failed_checks,
+                  prove_unverified, prove_moved_head, prove_no_gate_run, prove_goal_approval, prove_refused_path, prove_failed_checks,
                   prove_no_ci, prove_first_ci, prove_ci_kept, prove_stale_branch, prove_retarget_in_mode_read, prove_ready_without_reviewer, prove_impostor_evidence, prove_foreign_evidence_status, prove_stale_evidence, prove_no_reviewer), scratch)
 
 

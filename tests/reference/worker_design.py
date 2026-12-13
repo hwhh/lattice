@@ -96,7 +96,7 @@ def prove_flagged(scratch):
     config = "mkdir -p .impeccable && printf '{\"detector\": {\"ignoreRules\": [\"side-tab\"]}}\\n' > .impeccable/config.json && git add -f .impeccable"
     world, root = case(scratch, "flagged", [built("mkdir -p src", css, config), verified(OK), verified(WAIVED)],
                       scoped={**SCOPE, "goal": "Add the promo style the ask requires: a side tab, which the design checker flags."})
-    run_to(root, world, "flagged", None, ["advance plan", "advance build", "retry verify", "advance verify", "park merge"])
+    run_to(root, world, "flagged", None, ["advance plan", "advance build", "retry verify", "advance verify", "closed merge"])
     retries = [claim for claim in root.claims() if claim[:2] == ("released", "retry")]
     require(len(retries) == 1 and "verify result not proven: evidence criteria" == retries[0][3], f"flagged: claims {root.claims()}")
     prompt = verify_prompt(world)
@@ -138,7 +138,7 @@ def prove_nothing_new(scratch):
     """A non-UI change never starts the engine and records a design check of no files; a verify prompt without findings or skips is
     unchanged."""
     world, root = case(scratch, "non-ui", [built("mkdir -p docs", "printf 'note\\n' > docs/note.md"), verified(OK)], scoped=SCOPE)
-    run_to(root, world, "non-ui", None, ["advance plan", "advance build", "advance verify", "park merge"])
+    run_to(root, world, "non-ui", None, ["advance plan", "advance build", "advance verify", "closed merge"])
     *_, last = completed(root)
     require(last[2]["design"] == {**SETTLED, "scanned": 0, "skipped": 0, "new": 0} and not scans(world), f"non-ui: {last[2]}, scans {scans(world)}")
     require("id `design`" not in verify_prompt(world) and "Design check" not in verify_prompt(world), "non-ui: the prompt mentions the design check")
@@ -169,7 +169,7 @@ def prove_unscannable(scratch):
         "mkdir -p src", "ln -s /etc/passwd src/x.css", "printf '\\377\\376 FLAGME\\n' > src/bin.css", "printf 'a { }\\n' > src/ok.css",
         "printf 'a { FLAGME }\\n' > src/shrunk.css"), verified(OK)], scoped=SCOPE)
     with_base(world, {"src/shrunk.css": "a { FLAGME }\n" + "/* pad */\n" * 30000})
-    run_to(root, world, "unscannable", None, ["advance plan", "advance build", "advance verify", "park merge"])
+    run_to(root, world, "unscannable", None, ["advance plan", "advance build", "advance verify", "closed merge"])
     *_, last = completed(root)
     require(last[2]["design"] == {**SETTLED, "scanned": 1, "skipped": 3, "new": 0}, f"unscannable: the result holds {last[2]}")
     (scan,) = scans(world)
