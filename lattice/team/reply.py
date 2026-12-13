@@ -167,7 +167,7 @@ async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: 
             raise Held
         ref = message["identifier"]
         changeable = queue.changeable(ref)
-        containing = {ask: queue.trace(ask) for asks in changeable.values() for ask in asks}
+        containing = {ask: queue.trace(ask) for ask in dict.fromkeys(ask for asks in changeable.values() for ask in asks)}
         return reply_prompt(head, queue.trace(ref), queue.answers(ref), queue.comments(ref), message, changeable, containing)
 
     def give_back() -> None:
