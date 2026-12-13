@@ -106,7 +106,7 @@ def settled(tab):
 
 
 def size(tab, width, height=900):
-    tab.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=2, mobile=width < 768)
+    tab.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=2, mobile=width < 1024)  # a phone on its side too
 
 
 def shown(words, tag="p"):
@@ -202,11 +202,29 @@ def following(tab, world, ask):
     world.say(ask, "Second new row")
     until(tab, f"({TEXT}).includes('Second new row')", True, "the second row never arrived")
     require(settled(tab) == before == end - 80, f"a new row moved a reader who had scrolled up from {before} to {tab.evaluate('scrollY')}")
-    tab.evaluate("scrollTo(0, document.body.scrollHeight)")
-    end = settled(tab)
-    tab.evaluate(f"{THREAD}.parentElement.style.width = '500px'; scrollBy(0, -400)")
-    require(settled(tab) == end - 400, f"a reader who scrolled up as the width changed was taken from {end - 400} to {tab.evaluate('scrollY')}")
-    tab.evaluate(f"{THREAD}.parentElement.style.width = ''")
+
+
+def turned(tab, world):
+    """k7: a phone turned on its side and back leaves the reader where they were: at the end, following what comes next, or at the row they read."""
+    ask = world.seed.ask(world.seed.project("CINDER", "Cinder"), "Keep the invoices", "build")
+    for number in range(16):
+        world.reply(world.say(ask, f"Question {number}"), LONG_REPLY)
+    size(tab, 375, 812)
+    opened(tab, ask, "Question 15")
+    settled(tab)
+    end = f"Math.round({THREAD}.getBoundingClientRect().bottom - innerHeight) || 0"  # -0 is no number to Python
+    row = f"Math.round([...{THREAD}.querySelectorAll('[data-row]')].find((row) => row.innerText.includes('Question 14')).getBoundingClientRect().top)"
+    for place, up in ((row, 600), (end, 0)):
+        tab.evaluate(f"{THREAD}.scrollIntoView({{ block: 'end' }}); scrollBy(0, -{up})")
+        settled(tab)
+        before = tab.evaluate(place)
+        for width, height in ((812, 375), (375, 812)):
+            size(tab, width, height)
+            until(tab, "innerWidth", width, "the phone did not turn")
+            settled(tab)
+        require(abs(tab.evaluate(place) - before) <= 2, f"turning the phone and back took a reader {up} px from the end from {before} to {tab.evaluate(place)}")
+    world.say(ask, "After the turn")
+    until(tab, shown("After the turn"), True, "a reader at the end did not follow the row after turning the phone")
 
 
 def held(tab, world):
@@ -781,6 +799,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 one_thread(tab, world, ask, shoot)
                 readable_reply(tab, world, ask, shoot)
                 held(tab, world)
+                turned(tab, world)
                 arriving(tab, world)
                 unread(tab, world, proxy)
                 opened_up(tab, world)
