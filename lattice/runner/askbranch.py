@@ -53,11 +53,14 @@ def holding(root: Path, controller: Controller, folder: str, branch: str, landed
 
 
 def accept(root: Path, controller: Controller, folder: str, branch: str, head: str) -> None:
-    """Lattice left the branch at `head`, whoever committed it: its live check passed there, so what is delivered next stands on it."""
+    """Lattice left the branch at `head`, whoever committed it: its live check passed there, so what is delivered next stands on it.
+    Another part may have landed while that check ran: a record that holds `head` already stays."""
     _, clone = _location(root, folder)
     with _clones_locked(clone.parent):
         for kind in (_INTENDED, _DELIVERED):  # the first is read as a push to settle, which would set the second back
-            _git(controller, clone, "update-ref", kind + branch, head, git_dir=clone)
+            left = _tip(controller, clone, kind + branch)
+            if not left or not in_history(clone, controller, left, head):
+                _git(controller, clone, "update-ref", kind + branch, head, git_dir=clone)
 
 
 def receiving(controller: Controller, clone: Path, folder: str) -> tuple[str, dict[str, str]]:

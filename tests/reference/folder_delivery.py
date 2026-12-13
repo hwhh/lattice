@@ -27,7 +27,7 @@ from worker_verify import finding, report, row
 from worker_verify_ci_wait import local_case
 
 from lattice.runner import rundir
-from lattice.runner.askbranch import deliver, receiving
+from lattice.runner.askbranch import accept, deliver, receiving
 from lattice.runner.guarded import TOOLS
 from lattice.runner.session import Controller
 from lattice.worker.scope import SCOPE_TOOLS
@@ -452,13 +452,18 @@ def prove_push(scratch):
         require(delivering.is_alive() and not tip(world, folder, "lattice/z"), "a delivery did not wait for the lock")
     delivering.join()
     require(tip(world, folder, "lattice/z") == head, "the delivery that waited was lost")
+    landed, built = (git(world.home, clone, "commit-tree", "-p", head, "-m", text, tree) for text in ("landed", "built"))
+    git(world.home, clone, "update-ref", "refs/lattice/built", built)
+    deliver(root.path, controller, str(folder), "lattice/z", landed)  # while the live check of `head` runs, which ends now
+    accept(root.path, controller, str(folder), "lattice/z", head)
+    require(deliver(root.path, controller, str(folder), "lattice/z", built).state == "behind", "a live check that ended set the record back over a part that landed while it ran")
     try:
         deliver(root.path, replace(controller, protected=(folder,)), str(folder), "lattice/private", head)
     except rundir.FolderError as error:
         refused = str(error)
     require("private to Lattice" in refused and not tip(world, folder, "lattice/private"), f"a private folder was written: {refused}")
     print("PASS the push refuses a branch that moved since it was read, a commit it would drop and a checked-out branch, and its git is given nothing of the controller's; "
-          "a delivery waits for another's lock, and writes to no folder that has become private")
+          "a delivery waits for another's lock, is not undone by the live check of an earlier one, and writes to no folder that has become private")
 
 
 def prove_shallow(scratch):
