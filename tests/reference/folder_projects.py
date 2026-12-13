@@ -242,7 +242,7 @@ def prove_lost_folders(scratch):
     commit(world, repository(world, "orphan"), "orphan")
     git(world.home, world.scratch / "orphan/app", "worktree", "add", "-q", "-b", "side", str(orphan))
     shutil.rmtree(world.scratch / "orphan")
-    bad["orphan"] = orphan, "not a git repository"
+    bad["orphan"] = orphan, "repository"  # git 2.56 says "gitfile does not point to a valid repository", an earlier one "not a git repository"
     (world.scratch / "to-empty").symlink_to(world.scratch / "empty")  # opened by a link: git may name the folder either way
     bad["empty"] = world.scratch / "to-empty/app", bad["empty"][1]
     vanished = repository(world, "vanished")
