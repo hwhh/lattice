@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from http_oracle import require
 
 from lattice.cli.push import message
+from lattice.eval.usage import _owner_park
 from lattice.dispatch.telemetry import _session_span
 from lattice.domain.trace_spans import sessions_of
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH
@@ -27,6 +28,7 @@ from lattice.state.errors import DomainError
 from lattice.state.insights import get_insights
 from lattice.state.issues import create_issue, delete_issue, update_issue
 from lattice.state.park import answer_current_park
+from lattice.state.planner import send_to_planner
 from lattice.state.projects import create_project
 from lattice.state.release_inputs import release_input
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
@@ -35,6 +37,7 @@ from lattice.state.settlement import complete_stage_job, release_stage_job
 from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.trace import get_trace
 from lattice.state.work import get_work
+from lattice.state.board import get_board
 from lattice.state.workflow import Context
 from lattice.worker.oracle import Session
 
@@ -1166,6 +1169,51 @@ def prove_requeued_proof(ctx):
         require(proof is not None and proof["state"] == "met", f"a live check released as {kind['kind']} turned a met proof into {proof}")
 
 
+def prove_redirected_running(ctx):
+    """An owner's redirect of work that was not parked: the story shows planning again with the direction, the attempt it stopped
+    (approved and waiting to merge, or still building) is sent back, not open or running, the proof is cleared at once, and the
+    run is never a question: not on the desk, in the owner count or on the board, also once the issue is moved to the backlog by hand."""
+    create_project(ctx, {"name": "Trace", "key": "LAT"})
+    approved = file(ctx, "redirected after its approval")
+    step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+    step(ctx, "build", "verify", {"pr": 9})
+    step(ctx, "verify", "merge", {"pr": 9, **verified("d1", "d2")})
+    building = file(ctx, "redirected while building")
+    step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
+    running = claim(ctx, "build")
+    require(running[0] == building, f"claimed {running}")
+    require(get_trace(ctx, approved)["proof"] is not None, "the approved leaf had no proof to clear")
+    for ref in (approved, building):
+        send_to_planner(ctx, ref, None, f"Use the other approach for {ref}.")
+        trace = get_trace(ctx, ref)
+        story = trace["story"]
+        require([row["why"] for row in story if row["kind"] == "replanned"] == [f"Use the other approach for {ref}."],
+                f"the story does not show the direction: {story}")
+        attempts = [row for row in story if row["kind"] == "attempt"]
+        require([row["outcome"] for row in attempts] == (["sent-back"] if ref == approved else []) and not any("working" in row for row in attempts),
+                f"the stopped attempt is still open or running: {attempts}")
+        require(trace["proof"] is None, f"the redirect left a proof: {trace['proof']}")
+        last = trace["runs"][-1]
+        require((last["state"], last["stage"], last["view"]["label"]) == ("released", "plan", "Redirected by you"),
+                f"the redirect is not its own run: {trace['runs'][-1]}")
+        require(trace["neededOwner"] == 0 and trace["leaf"]["state"] != "needs-you", f"the redirect reads as a question: {trace['leaf']['state']}")
+        record = ctx.db.execute("SELECT state, kind, code, result FROM claims WHERE id = ?", (last["id"],)).fetchone()
+        require(record[1:3] == ("owner", "redirected") and not _owner_park({"state": record[0], "kind": record[1], "code": record[2], "result": json.loads(record[3])}),
+                "the eval's owner-park count includes the redirect")
+    require(get_trace(ctx, building)["runs"][-2]["state"] == "revoked", "the running claim was not revoked")
+    # Moved to the backlog by hand, it asks nothing of the owner anywhere.
+    for ref in (approved, building):
+        update_issue(ctx, ref, {"status": "backlog"})
+    board = {row["identifier"]: row for row in get_board(ctx, "LAT")["issues"]}
+    work = get_work(ctx, None, default_repo="lattice", repos={}, capacities=dict.fromkeys(("plan", "build", "verify", "merge", "answer"), 1))
+    desk = {item["identifier"] for group in work["desk"] for item in group["items"]}
+    for ref in (approved, building):
+        trace = get_trace(ctx, ref)
+        require(not board[ref]["parked"] and board[ref]["leaf"]["state"] != "needs-you" and ref not in desk and trace["neededOwner"] == 0
+                and trace["leaf"]["state"] != "needs-you" and not any(row["kind"] in ("asked", "answered") for row in trace["story"]),
+                f"{ref}, moved to the backlog after a redirect, shows a question: {board[ref]['leaf']}, {trace['story']}")
+
+
 def prove_edges(ctx):
     """Dependencies among descendants read as edges among the trace's direct children: merged when several grandchildren give the same
     one, satisfied ones kept, and a cycle between children folded into linked members so what is left is acyclic."""
@@ -1241,7 +1289,7 @@ if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-skill-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
         prove_skill(Context(db, lambda: next(clock), "owner"))
     for name, proof in (("plan", prove_plan_display), ("cost", prove_cost), ("proof", prove_proof), ("proof-changes", prove_proof_changes), ("proof-tree", prove_proof_tree), ("removed-mid-verify", prove_removed_mid_verify), ("trace-scrub", prove_trace_scrub), ("live-proof", prove_live_proof),
-                        ("requeued-proof", prove_requeued_proof), ("edges", prove_edges)):
+                        ("requeued-proof", prove_requeued_proof), ("redirected-running", prove_redirected_running), ("edges", prove_edges)):
         with TemporaryDirectory(prefix=f"lattice-{name}-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
             proof(Context(db, lambda: next(clock), "owner"))
     print("PASS the trace reads a published plan, times and marks each story row by its step, stays oldest-first, and says what each agent said")
