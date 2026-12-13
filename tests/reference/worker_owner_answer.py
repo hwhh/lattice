@@ -46,6 +46,7 @@ from lattice.eval.usage import beneath
 from lattice.cli.printable import printable_line
 from lattice.auth.routes import SESSION_COOKIE
 from lattice.auth.store import AuthStore
+from lattice.dispatch.tick import Tick
 from lattice.stages.handoff import with_owner_answers
 from lattice.stages.publication import parent_scope
 from lattice.state.database import open_db
@@ -917,29 +918,37 @@ def prove_fix_forward(scratch):
     held = json.loads(stored)["blocked"]
     filed = query(root, "SELECT number, stage, status, title, description FROM issues WHERE number > 1")
     require(len(held["listed"]) == 15 and held["omitted"] == 0 and "revert PR #1" in held["reply"] and "defect 1:" in held["reply"] and "defect 4:" not in held["reply"]
-            and len(filed) == 1 and filed[0][1:3] == ("plan", "todo") and lat in filed[0][3] and all(f"defect {number}: calc.double(2) is 6" in filed[0][4] for number in range(1, 16)),
+            and len(filed) == 1 and filed[0][1:3] == ("plan", "todo") and lat in filed[0][3] and all(f"defect {number}: calc.double(2) is 6" in filed[0][4] for number in range(1, 16))
+            and filed[0][4].count("(calc.py:1) Evidence: double(2) returned 6") == 15,
             f"the record is {held}, the filed changes {filed}")
     require(rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id JOIN issues b ON b.id = d.depends_on_id "
                        "WHERE a.number = 1 AND b.number = 2") == [(1,)], "the ask does not wait on its repair alone")
     require(root.show().startswith("status: todo\nstage: verify\n") and root.run("decisions").stdout == "no decisions\n", f"show printed {root.show()!r}")
     require(f"{lat} todo verify" in issues(root) and "parked" not in issues(root).splitlines()[0], f"list printed {issues(root)!r}")
     # eval measures the ask with its repair: it is the ask's own work, not other work filed during the ask
-    parents = local_queue(root).parents()
-    require(parents == {lat: None, "LAT-2": lat} and beneath(parents, lat) == [lat, "LAT-2"] and _other_work(parents, [lat], lat, "LAT") == [], f"the repair is not the ask's own: {parents}")
+    owners = local_queue(root).owners()
+    require(owners == {lat: None, "LAT-2": lat} and beneath(owners, lat) == [lat, "LAT-2"] and _other_work(owners, [lat], lat, "LAT") == [], f"the repair is not the ask's own: {owners}")
     refused(root, "answer an ask that waits on its repair", lat, "Fix forward")
     refused(root, "redirect a merged ask", lat, "plan it again", command="redirect")
     sessions = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
     scripted_after(world, sessions[0])
     require(root.ticks(1) == ["advance LAT-2 plan"] and live_checks(root) == 2, f"the ask was checked before its repair was done: {root.claims()}")
 
-    # the repair merges, touching no file the ask declares, then its own live check passes
+    # the repair spends the ask's budget, not one of its own
     queue = local_queue(root)
+    ((alone,),) = query(root, "SELECT sum(s.input_tokens + s.output_tokens) FROM run_spans s JOIN claims c ON c.id = s.claim_id JOIN issues i ON i.id = c.issue_id WHERE s.kind = 'session' AND i.number = 2")
+    spent, repairing = (asyncio.run(queue.ask_spend(issue))[0] for issue in (lat, "LAT-2"))
+    require(spent == repairing > alone > 0, f"the ask has spent {spent}, its repair {repairing}, of which {alone} its own")
+
+    # the repair merges, touching no file the ask declares, then its own live check passes
     settled(root, queue, 2, "merge", MERGED, next_stage="verify")
     require(live_checks(root) == 2 and query(root, "SELECT status FROM issues WHERE number = 2") == [("todo",)], "the ask was checked before its repair was done")
     settled(root, queue, 2, "verify", {"pr": 2, "merge": "f" * 40, "live": "default-branch@" + "f" * 40})
     taken = int(Path(f"{world.claude}.taken").read_text())
     require(root.ticks(2) == [f"retry {lat} verify", f"done {lat} verify"] and root.show().startswith("status: done"), f"the ask was not checked again: {root.claims()}")
     require(REFUSED not in Path(f"{world.claude}.prompt-{taken}").read_text(), "the first check after the repair was told of one before it")
+    done = Tick("done", {"stage": "verify", "identifier": lat})
+    require(not asyncio.run(cli_worker._parent_done(done, queue)), "an ask with a repair and no parts was audited as a milestone")
     require(local_queue(root).open_issues() == [] and _unparked(local_queue(root)) is None, "the carried ask left work open, which the next ask's run would refuse")
     print("PASS a failed live check files exactly one change linked to the ask, holding all 15 admitted findings; the ask waits on it at verify, "
           "is no decision for the owner, refuses an answer and is not claimed; when the repair is done by its own live check the ask is "
@@ -1027,17 +1036,17 @@ def prove_repair_replay(scratch):
 
 def prove_many_findings(scratch):
     """A failed live check with more findings than a repair lists still files one: it lists the most it takes and counts the rest as
-    omitted, by number of findings and by bytes."""
+    omitted, by number of findings and by bytes; a note that blocks nothing is the first to go."""
     for name, findings, kept, omitted in (
-        ("count", [finding(f"defect {number}", lines=[("calc.py", 1)]) for number in range(1, 102)], 100, 1),
-        ("bytes", [finding(f"defect {number}: " + "z" * 1500, lines=[("calc.py", 1)]) for number in range(1, 21)], 16, 4),
+        ("count", [finding("a nicety", severity="P2"), *(finding(f"defect {number}", lines=[("calc.py", 1)]) for number in range(1, 101))], 100, 1),
+        ("bytes", [finding(f"defect {number}: " + "z" * 1500, lines=[("calc.py", 1)]) | {"evidence": "y" * 1500} for number in range(1, 21)], 16, 4),
     ):
         world, root = live_failed(scratch, f"many-{name}", report("rework", findings=findings))
         ((stored,),) = rows(root, "SELECT result FROM claims WHERE end_reason = ?", (LIVE_CHECK_FAILED,))
         held = json.loads(stored)["blocked"]
         (description,) = query(root, "SELECT description FROM issues WHERE number = 2")[0]
         require(len(held["listed"]) == kept and held["omitted"] == omitted and query(root, "SELECT count(*) FROM issues") == [(2,)]
-                and f"{omitted} more finding(s) did not fit" in description, f"{name}: the repair lists {len(held['listed'])} findings, omitting {held['omitted']}")
+                and f"{omitted} more finding(s) did not fit" in description and "a nicety" not in description and "(calc.py:1)" in held["listed"][-1], f"{name}: the repair lists {len(held['listed'])} findings, omitting {held['omitted']}")
     print("PASS a failed live check with 101 findings, or 20 long ones past the byte cap, files one repair listing the most it takes and counting the rest omitted")
 
 

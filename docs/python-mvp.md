@@ -181,7 +181,7 @@ New native builds and PR verifications use the leaf assignment accepted during s
 
 The controller's clone of a folder is `clones/local-<basename>-<12 hex of the path's SHA-256>`. One named `local-<basename>` by an earlier build is renamed the first time its folder is read, keeping its refs. To go back to such a build: `pause`; move out of `repos/` every local profile without `baseBranch` and, of those whose folders share a basename (in any letter case), all but one, which that build refuses (keep the one whose clone is still named `local-<basename>`, if any); also move out a `paths` profile whose folder is gone. Then, for each local profile that stayed, rename its clone (`git config --get remote.origin.url` in it prints the folder) back to `local-<basename>`, and deploy the earlier build. Nothing is deleted: after going forward again, move the profiles back.
 
-`askTokenBudget` is an optional integer of 1 or more that goes at the top of the project file, not in a member (a member that sets it is refused as an unknown key): the tokens one ask may spend (below, under the park `over-budget`). `init` and `worker` refuse `true`, `0`, a negative number, a float or a string, naming `askTokenBudget`. Absent, an ask's spend is not bounded and not read.
+`askTokenBudget` is an optional integer of 1 or more that goes at the top of the project file, not in a member (a member that sets it is refused as an unknown key): the tokens one ask may spend, the repair of its failed live check included (below, under the park `over-budget`). `init` and `worker` refuse `true`, `0`, a negative number, a float or a string, naming `askTokenBudget`. Absent, an ask's spend is not bounded and not read.
 
 ## The agent boundary
 

@@ -166,6 +166,14 @@ def file_repair(tx: Context, source: dict, claim_id: str, repair: dict) -> list[
     return [{"ordinal": 0, "targetIssueId": filed["id"], "targetIdentifier": filed["identifier"], "kind": "follow-up", "created": True}]
 
 
+# Every issue with the issue whose ask it is part of: its parent, or for a failed live check's repair the issue that check judged.
+OWNED = f"""owned(id, parent_id) AS (
+    SELECT i.id, coalesce(i.parent_id, (
+        SELECT d.source_issue_id FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id
+         WHERE d.target_issue_id = i.id AND c.kind = 'blocked' AND c.end_reason = '{LIVE_CHECK_FAILED}'))
+      FROM issues i)"""
+
+
 def repair_of(db: sqlite3.Connection, issue_id: str) -> str | None:
     """The identifier of the issue whose failed live check filed this issue, or an ancestor of it, as its repair; else None. Only
     a failed live check's claim counts: no other follow-up or blocker is a repair."""

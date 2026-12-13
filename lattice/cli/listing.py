@@ -66,7 +66,7 @@ def cost_lines(queue: LocalQueue, identifier: str) -> list[str]:
     shows neither line, and usage is left out when there is none."""
     seconds = [
         max(0, (datetime.fromisoformat(run["endedAt"]) - datetime.fromisoformat(run["claimedAt"])).total_seconds())
-        for issue in beneath(queue.parents(), identifier)
+        for issue in beneath(queue.owners(), identifier)
         for run in asyncio.run(queue.runs(issue))
         if run["endedAt"]
     ]

@@ -20,7 +20,7 @@ from lattice.state.comments import (
     owed_message, reply_to_message,
 )
 from lattice.state.database import open_db
-from lattice.state.discovery import repair_of
+from lattice.state.discovery import OWNED, repair_of
 from lattice.state.dispatcher import dispatcher_status, record_dispatcher_status
 from lattice.state.dropped import dropped_dependents
 from lattice.state.completion_inputs import completion_input
@@ -42,7 +42,7 @@ from lattice.state.settlement import complete_stage_job, release_stage_job, sett
 from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.token_counts import session_counts
 from lattice.state.trace import get_trace
-from lattice.state.workflow import LIVE_CHECK_FAILED, Actor, Context, closing_verdict
+from lattice.state.workflow import Actor, Context, closing_verdict
 from lattice.worker import wire
 from lattice.worker.dispatcher_models import DispatcherReport
 from lattice.worker.queue_models import (
@@ -189,15 +189,16 @@ class LocalQueue:
 
     async def ask_spend(self, issue: str) -> tuple[int, int]:
         """The tokens every session of the issue's ask has spent (cache reads not counted), and how many of the ask's
-        `over-budget` parks the owner has answered. The ask is the issue's root ancestor and everything under it."""
+        `over-budget` parks the owner has answered. The ask is the issue's root ancestor and everything under it, a failed live
+        check's repair included."""
         def read(ctx: Context) -> tuple[int, int]:
             rows = ctx.db.execute(
-                """WITH RECURSIVE up(id, parent_id) AS (
-                       SELECT id, parent_id FROM issues WHERE id = ?
-                       UNION ALL SELECT i.id, i.parent_id FROM issues i JOIN up ON i.id = up.parent_id),
+                f"""WITH RECURSIVE {OWNED}, up(id, parent_id) AS (
+                       SELECT id, parent_id FROM owned WHERE id = ?
+                       UNION ALL SELECT i.id, i.parent_id FROM owned i JOIN up ON i.id = up.parent_id),
                      ask(id) AS (
                        SELECT id FROM up WHERE parent_id IS NULL
-                       UNION ALL SELECT i.id FROM issues i JOIN ask ON i.parent_id = ask.id),
+                       UNION ALL SELECT i.id FROM owned i JOIN ask ON i.parent_id = ask.id),
                      answered(n) AS (
                        SELECT COUNT(*) FROM claims WHERE issue_id IN ask AND code = 'over-budget'
                        AND json_extract(result, '$.answers') IS NOT NULL)
@@ -300,15 +301,19 @@ class LocalQueue:
         return self._run(lambda ctx: requeue_cleared(ctx, identifier, claim_id))
 
     def parents(self) -> dict[str, str | None]:
-        """Every issue, done or not, with the identifier of its parent, or of the issue a failed live check filed it for as its repair:
-        a repair belongs to the ask it repairs."""
+        """Every issue, done or not, with the identifier of its parent."""
         def read(ctx: Context) -> dict[str, str | None]:
             _, rows = load_graph(ctx.db)
             name = {id_: f'{row["project_key"]}-{row["number"]}' for id_, row in rows.items()}
-            repaired = dict(ctx.db.execute(
-                """SELECT d.target_issue_id, d.source_issue_id FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id
-                   WHERE c.kind = 'blocked' AND c.end_reason = ?""", (LIVE_CHECK_FAILED,)))
-            return {name[id_]: name.get(row["parent_id"] or repaired.get(id_)) for id_, row in rows.items()}
+            return {name[id_]: name.get(row["parent_id"]) for id_, row in rows.items()}
+        return self._run(read)
+
+    def owners(self) -> dict[str, str | None]:
+        """Like `parents`, and a failed live check's repair with the issue that check judged: the work that belongs to an ask."""
+        def read(ctx: Context) -> dict[str, str | None]:
+            owned = dict(ctx.db.execute(f"WITH {OWNED} SELECT id, parent_id FROM owned"))
+            name = {id_: f'{row["project_key"]}-{row["number"]}' for id_, row in load_graph(ctx.db)[1].items()}
+            return {name[id_]: name.get(owned[id_]) for id_ in name}
         return self._run(read)
 
     def done_count(self) -> int:

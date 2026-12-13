@@ -172,19 +172,17 @@ class _Run:
         counts = stage_counts(queue, identifier)
         if stop:
             return Result(f"no evidence (worker stopped, exit {stop})", identifier, counts, stop, fixture_commit=fixture_commit)
-        if other := _other_work(queue.parents(), before, identifier, profile.project.upper()):  # ty: ignore[missing-union-attribute]
+        if other := _other_work(queue.owners(), before, identifier, profile.project.upper()):  # ty: ignore[missing-union-attribute]
             return Result(f"no evidence (other work was filed during this ask: {', '.join(other)})", identifier, counts, FAILED_EXIT, fixture_commit=fixture_commit)
-        shown = queue.show(identifier)
-        if shown["status"] == "done":
-            # a part has the ask as its parent; a repair of its live check is beneath it but is no part
-            split = ask.kind != "multi" or any(queue.show(name)["parentId"] == shown["id"] for name in beneath(queue.parents(), identifier))
+        if queue.show(identifier)["status"] == "done":
+            split = ask.kind != "multi" or len(beneath(queue.parents(), identifier)) > 1
             answer = "\n".join(outcome_lines(runs[-1])) if ask.kind == "question" else None
             return Result(accept(self.root, self.controller, hidden_paths(self.root, self.host), profile, self.host.sandboxExecBin, ask.acceptance, answer), identifier, counts, merged=merged(runs), split=split, fixture_commit=fixture_commit)  # ty: ignore[invalid-argument-type]
         return _not_done(queue, identifier, counts)._replace(fixture_commit=fixture_commit)
 
 
 def _not_done(queue: LocalQueue, identifier: str, counts: dict[str, dict]) -> Result:
-    own = beneath(queue.parents(), identifier)
+    own = beneath(queue.owners(), identifier)
     for issue in queue.open_issues():
         park = issue.get("park")
         if park and issue["identifier"] in own:  # the ask itself, or the child a waiting parent is held up by
