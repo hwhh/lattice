@@ -41,7 +41,7 @@ class MemberRouter:
         return _undeliverable(f"This leaf is bound to {origin}, which is no longer a member this project delivers to")
 
     def member(self, assignment: LeafAssignment | None) -> Stage | Closed:
-        """The stage of the leaf's member, or the park that says why it has none."""
+        """The stage of the leaf's member, or the close that says why it has none."""
         if assignment is None:
             if self.many or not self.members:
                 return _undeliverable("This leaf has no member repo bound, so no member's build, verify or merge can take it")
@@ -49,8 +49,8 @@ class MemberRouter:
         return self.members.get(assignment.github) or self._gone(assignment.github)
 
     def touched(self, landed: Sequence[Landed]) -> dict[str, Stage] | Closed:
-        """The stage of each member a parent's landed leaves touched, by origin, or the park that names the leaf or origin that has
-        none. A project of several never guesses a member: a landed leaf with none recorded parks, and so does a parent with no
+        """The stage of each member a parent's landed leaves touched, by origin, or the close that names the leaf or origin that has
+        none. A project of several never guesses a member: a landed leaf with none recorded closes, and so does a parent with no
         landed leaf. A project of one member verifies its parent on that member, with or without a record."""
         found = {}
         for leaf in landed:

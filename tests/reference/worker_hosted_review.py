@@ -46,6 +46,19 @@ async def refuse_conflict(stage, attempt, path, state):
     require(after["attempts"] == state["attempts"] and "updates" not in after, "the conflicting PR attempted a merge or update")
 
 
+async def move_while_read(world, stage, attempt, path, state):
+    """A head pushed while the merge stage reads the hosted review goes back to verify at that head, and nothing merges."""
+    branch = f"refs/heads/{state['prs'][0]['head']}"
+    before = git(world.home, world.origin, "rev-parse", branch)
+    path.write_text(json.dumps({**state, "attempt": 1, "hosted_fixture": {"moved": True}, "moved_at_view": state["views"] + 2}))
+    outcome = await stage.run(attempt)
+    pushed = git(world.home, world.origin, "rev-parse", branch)
+    require(isinstance(outcome, Advance) and outcome.reason == f"moved@{pushed}" and pushed != before,
+            f"a head pushed while the review was read was not sent back to verify: {outcome}")
+    require(json.loads(path.read_text())["merges"] == state["merges"], "a head pushed while the review was read was merged")
+    git(world.home, world.origin, "update-ref", branch, before)
+
+
 async def refuse(world, root, base):
     require_pinned_skills()  # worker startup checks the installed readiness script before using it
     queue = local_queue(root)
@@ -102,6 +115,7 @@ async def refuse(world, root, base):
     path.write_text(json.dumps({**state, "attempt": 1, "hosted_fixture": {"moved": True}}))
     require(isinstance(await stage.run(attempt), Closed) and json.loads(path.read_text())["woken_jobs"] == [801],
             "a PR whose head changed before rerun woke the stale job")
+    await move_while_read(world, stage, attempt, path, state)
     older = [{**run, "result": {k: v for k, v in run["result"].items() if k != "hostedReview"}} if run is verified else run for run in runs]
     redo = await stage.run(replace(attempt, runs=tuple(older)))
     require(isinstance(redo, Advance) and redo.next_stage == "verify" and not redo.result.get("merge"), f"enrollment let a pre-enrollment verify merge: {redo}")

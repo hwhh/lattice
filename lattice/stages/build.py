@@ -93,7 +93,7 @@ class BuildStage(GuardedStage):
                 return await asyncio.to_thread(open_threads, self.controller, self.profile.github, back.pr)  # ty: ignore[invalid-argument-type]
         except GithubError as error:
             return github_failed(error)
-        return closed(back.pr, "is not open", f"is {state}, not open, so it cannot be rebuilt")  # ty: ignore[invalid-argument-type]
+        return closed(back.pr, "is not open", f"is {state}, not open")  # ty: ignore[invalid-argument-type]
 
     def _claim(self, output: str | bytes) -> BuildResult | None:
         try:
@@ -156,11 +156,10 @@ class BuildStage(GuardedStage):
         # The push moves the branch under every open PR from it, so each one must be Lattice's own into the base.
         foreign = next((pull for pull in pulls if not (same_login(pull.login, me) and pull.base == base)), None)
         if foreign is not None:
-            return closed(foreign.number, "is not Lattice's", f"from {branch} is by {foreign.login} into {foreign.base}, not by Lattice's own login {me} into {base}, "
-                                                              "so Lattice will not push to it")
+            return closed(foreign.number, "is not Lattice's", f"from {branch} is by {foreign.login} into {foreign.base}, not by Lattice's own login {me} into {base}")
         pull = next((pull for pull in pulls if pinned in (None, pull.number)), None)
         if pinned is not None and pull is None:
-            return closed(pinned, "is not open", f"is no longer open from {branch}, so it cannot be rebuilt")
+            return closed(pinned, "is not open", f"is no longer open from {branch}")
         await self._replied(claim, threads, pull.number if pull is not None else None, head == captured)  # before the push, which Shipyard reassesses
         try:
             result = await asyncio.to_thread(push_branch, self.controller, clone, branch, head, captured)

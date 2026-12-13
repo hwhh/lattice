@@ -15,10 +15,9 @@ ELSEWHERE = "elsewhere"  # what a wait's probe answers when its cause did not cl
 OLDER_HEAD = "the PR reports an older head than the one being judged"  # fixed, so the ladder counts a repeat
 
 
-def closed(number: int, why: str, state: str) -> Closed:
+def closed(number: int, why: str, state: str, way_out: str = "Follow up to try again with a new PR, or finish this one yourself.") -> Closed:
     """The ask closes: the PR number and its state, why Lattice stopped, and the way out."""
-    return Closed(f"PR {number} {why}", f"Closed as failed: PR {number} {state}, so Lattice stopped. "
-                                        "Fix or replace the PR yourself, then follow up to try again.")
+    return Closed(f"PR {number} {why}", f"Closed as failed: PR {number} {state}, so Lattice stopped. {way_out}")
 
 
 def standing(
@@ -26,12 +25,15 @@ def standing(
 ) -> Outcome | None:
     """None while the open PR is at `head`. Otherwise what its state decides: a PR that cannot be merged closes the ask, one whose
     head moved forward verifies that head (`once` stops a second move), one that reports an older head is retried. `identity` is the caller's check that it is still the PR it built: its base branch, head branch and repository."""
+    if pr.baseRefName != base:
+        return closed(number, "was retargeted", f"targets {pr.baseRefName}, not {base}, the branch it was built for")
     if not identity:
-        return closed(number, "no longer matches", f"targets {pr.baseRefName}, not {base}, and is from {pr.headRefName}: it is not the PR Lattice built")
+        return closed(number, "no longer matches", "no longer has the branch, repository or author Lattice published it with")
     if pr.state == "MERGED":
-        return closed(number, "was merged unverified", f"was merged at {pr.headRefOid}, but Lattice judged {head}: the change is on {base} without Lattice's check, so review it there")
+        return closed(number, "was merged unverified", f"was merged at {pr.headRefOid}, but Lattice judged {head}: the change is on {base} without Lattice's check",
+                      "Review the change there, and follow up only if it needs more work.")
     if pr.state != "OPEN":
-        return closed(number, "is not open", f"is {pr.state}, not open, so it cannot be merged")
+        return closed(number, "is not open", f"is {pr.state}, not open")
     if pr.headRefOid == head:
         return None
     compared = compare(controller, github, head, pr.headRefOid)

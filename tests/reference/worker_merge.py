@@ -187,7 +187,7 @@ def prove_unverified(scratch):
         require(result.stdout == ended(root, "closed"), f"{name}: the worker printed {result.stdout!r}")
         require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"{name}: claims {root.claims()}")
         shown = root.show()
-        require(shown.startswith("status: canceled") and all(word in shown for word in named) and "follow up" in shown, f"{name}: the reply does not name {named}: {shown!r}")
+        require(shown.startswith("status: canceled") and all(word in shown for word in named), f"{name}: the reply does not name {named}: {shown!r}")
         state = gh(world)
         require("merges" not in state, f"{name}: a merge call was made")
         require(len(state.get("comments", [])) == int(name.endswith("in-wait")), f"{name}: {len(state.get('comments', []))} comments")

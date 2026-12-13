@@ -363,6 +363,16 @@ class MergeStage:
                 outcome = Done(outcome.reason, {**outcome.result, "files": list(files)[:200]}, outcome.publication)
             return attempt.after_merge(outcome)
         except ReviewMismatch as error:
-            return closed(number, "cannot clear the hosted review", f"at {head} cannot clear the merge: the hosted review failed ({error})")
+            return await self._review_refused(number, head, error)
         except GithubError as error:
             return github_failed(error)
+
+    async def _review_refused(self, number: int, head: str, refusal: ReviewMismatch) -> Outcome:
+        """The hosted review reads the PR itself and refuses one that moved meanwhile: where the PR stands decides first."""
+        try:
+            stands = await self._standing(number, head)
+        except GithubError as error:
+            return github_failed(error)
+        if stands is None or isinstance(stands, Done):
+            return closed(number, "cannot clear the hosted review", f"at {head} cannot clear the merge: the hosted review failed ({refusal})")
+        return stands
