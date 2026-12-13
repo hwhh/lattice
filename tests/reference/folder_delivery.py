@@ -260,6 +260,21 @@ def prove_rework_and_failed_check(scratch):
     print("PASS a change sent back after the owner switched branch stays on the commit it started from; a failed live check names the branch to fix, and checks it with the fix")
 
 
+def prove_redirect(scratch):
+    """The owner switches to a branch with a commit of its own, then redirects a change that is built and not delivered."""
+    world, root, folder = asked(scratch, "redirect", SCOPED, BUILD, SCOPED, {"commands": AGAIN, "output": OPENED}, CHECK, CHECK)
+    lat, branch = root.identifier, branch_of(root, root.identifier)
+    require(root.ticks(2)[-1] == f"advance {lat} build", f"not built: {root.claims()}")
+    git(world.home, folder, "checkout", "-q", "-b", "feature")
+    commit(world, folder, "the owner's own work")
+    left = as_left(folder, branch)
+    require_exit(root.run("redirect", lat, "Say it twice."), 0, "redirect")
+    require_words(root.worker(), f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
+    require_done(world, root, folder, branch, left)
+    require(names_at(world, folder, branch) == {"note.txt", "change.txt"}, "the redirected change took in the branch the owner switched to")
+    print("PASS a built change redirected after the owner switched branch stays on the commit it started from")
+
+
 def split_case(scratch, name, plan, *entries, linked=False):
     world, root, folder = asked(scratch, name, *entries)
     if linked:
@@ -304,6 +319,22 @@ def prove_split(scratch):
     require_no_paths(root, ["LAT-1", "LAT-2", "LAT-3"])
     print("PASS two dependent leaves stack on one branch of a linked work tree's repository and the parent is verified there; with the branch checked out, or with a "
           "commit the owner added to it, the second leaf's merge parks and the branch is left as it is")
+
+
+def prove_none_delivered(scratch):
+    """The owner marks both parts done by hand: there is no branch to check, so the parent parks saying how to name one."""
+    world, root, folder, branch = split_case(scratch, "none", two(PLAN), verified("note.txt"), PM)
+    api = FolderApi(root)
+    with api.running():
+        for (part,) in query(root, "SELECT id FROM issues WHERE parent_id IS NOT NULL"):
+            api.send("PATCH", f"/api/issues/{part}", 200, {"status": "done"})
+    require_words(root.worker(), "park LAT-1 verify", "idle")
+    require_parked_last(root, "LAT-1", f"app has no branch {branch}", f"git branch {branch} <commit>")
+    git(world.home, folder, "branch", branch, "HEAD")
+    answer(root, "LAT-1")
+    result = root.worker()
+    require(result.stdout.startswith("done LAT-1 verify\n"), f"{result.stdout!r} {result.stderr!r}")
+    print("PASS a split ask whose parts the owner finished by hand parks naming the branch to make, and is checked there at the answer")
 
 
 def killed_after_push(root, folder, world, branch):
@@ -408,6 +439,14 @@ def prove_no_git(scratch):
     sessions(world, SCOPED)
     require_words(root.run("worker", "--repo", "several", "--until-idle"), f"park {many} plan", "idle")
     require_parked(root, many, "none of the several repositories here", "open that repository's own folder", "one: missing")
+
+    (clones / "bare").mkdir()
+    write(root, "mixed", {"project": "MIX", "branchPrefix": "lattice", "members": {"code": {"local": str(repository(world, "code"))}, "notes": {"local": str(clones / "bare")}}})
+    require_exit(root.run("init", "--repo", "mixed"), 0, "init mixed")
+    both = root.run("change", "--repo", "mixed", "Add it").stdout.strip()
+    sessions(world, SCOPED)
+    require_words(root.run("worker", "--repo", "mixed", "--until-idle"), f"park {both} plan", "idle")
+    require_parked(root, both, "none of the several repositories here", "open that repository's own folder")
     print("PASS a change in a folder with no git parks naming git init, and is delivered once there is a commit and an answer; a folder of several clones parks with what to do")
 
 
@@ -564,7 +603,7 @@ def prove_gated(scratch):
     print("PASS a local profile with a base branch and a gate moves that branch as before")
 
 
-PROOFS = (prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_split, prove_killed, prove_no_git, prove_gated)
+PROOFS = (prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_none_delivered, prove_split, prove_killed, prove_no_git, prove_gated)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-delivery-") as scratch:

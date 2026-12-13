@@ -235,11 +235,14 @@ def placed(profile: RepoProfile, said: object) -> str:
 def branch_park(profile: RepoProfile, found: AskBranch) -> Park:
     """The park when the ask's branch in the folder is not where Lattice left it: Lattice moves it only from there."""
     folder, branch = Path(profile.origin).name, profile.base_branch
+    if not (found.tip or found.ours):  # every part was marked done by hand, so Lattice delivered none
+        return owner_park("blocked", f"{folder} has no branch {branch}, as nothing of this ask was delivered there. "
+                          f"Make it at the commit to check (`git branch {branch} <commit>`), then answer.")
     if not found.ours:
         return owner_park("blocked", f"{folder} already has a branch {branch}, which Lattice did not make, so it is left as it is. "
                           f"Rename it (`git branch -m {branch} <another name>`), then answer.")
     return owner_park("blocked", f"{branch} in {folder} is {f'at {found.tip}' if found.tip else 'gone'}; Lattice left it at {found.ours} and will not "
-                      f"move it from elsewhere. Keep what you need of it on another branch, check out another branch where this one is checked out, run `git branch -f {branch} {found.ours}`, then answer.")
+                      f"move it from elsewhere. If another check of this ask asked for a fix there, answer that check first, then this one. Otherwise keep what you need of it on another branch, check out another branch where this one is checked out, run `git branch -f {branch} {found.ours}`, then answer.")
 
 
 def park(result: "BuildResult | VerifyResult") -> Park:

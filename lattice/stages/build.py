@@ -60,7 +60,7 @@ class BuildStage(GuardedStage):
     ) -> tuple[Run, str, str, str]:
         """The run, the base head, the GitHub branch's commit at this fetch ("" when absent: the lease the push is made on) and the prompt."""
         clone, base = self._base()
-        if (self.profile.by_branch and back is not None and (built := to_verify(attempt.runs)) is not None
+        if (self.profile.by_branch and (built := to_verify(attempt.runs)) is not None
                 and not branch_tip(self.controller, clone, self.profile.base_branch)):
             base = built["base"]  # the owner may have switched branch since: the change stays on the commit it started from
         captured = "" if self.profile.local else branch_tip(self.controller, clone, branch)

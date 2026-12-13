@@ -31,13 +31,13 @@ RESUME_HEADROOM = 16_384  # the owner's answers are stored beside the kept candi
 
 def _undeliverable(base: ReadOnlyBase) -> Closed | Park:
     """The remedy comes first and the members last, so the reply's clip only ever loses the tail of the member list."""
-    if base.captured:
-        return owner_park("blocked", f"This asks for a change, and Lattice only reads a folder that has no git. In {', '.join(base.captured)} run "
-                          "`git init` and commit the files, then answer.")
     if len(base.members) > 1:
         return owner_park("blocked", "This asks for a change, and none of the several repositories here is set up for one. In the project file add the missing "
                           "settings to the one to change (init --repo <key> lists them) and restart the worker, then answer. Or remove this folder from "
                           f"Lattice, open that repository's own folder and ask there. Repositories: {'; '.join(base.read_only)}.")
+    if base.captured:
+        return owner_park("blocked", f"This asks for a change, and Lattice only reads a folder that has no git. In {base.captured[0]} run "
+                          "`git init` and commit the files, then answer.")
     return Closed("no member can deliver a change", "Closed as failed: this asks for a change, and no member of this project can deliver one yet. "
                   "Add the missing settings to it in the project file (init --repo <key> lists them), restart the worker so it reads them "
                   "(pause, then resume once it has stopped; a worker started by hand: run its command again), then file the ask again, or file it "
