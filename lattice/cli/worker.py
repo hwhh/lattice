@@ -105,8 +105,10 @@ def _protocol() -> str:
 def _controller(root: Path, host: HostConfig) -> Controller:
     """Controller git reads only this HOME's .gitconfig, never the host's, which a session can write. The directory
     is made by run_worker once the start is accepted, or by the App's first token."""
+    hidden = hidden_paths(root, host)
     return Controller(home=root / "state" / "controller-home", gh_bin=Path(host.ghBin), gh_config=Path(host.controllerGithubConfigDir),
-                      runs=Path(host.runsDir), agent=agent_user(host), app=host.githubApp)
+                      runs=Path(host.runsDir), agent=agent_user(host), app=host.githubApp,
+                      protected=(*hidden.dirs, *hidden.files))
 
 
 def _local_merge(root: Path, host: HostConfig, profile: RepoProfile, controller: Controller) -> LocalMergeStage:

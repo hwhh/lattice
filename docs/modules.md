@@ -166,11 +166,12 @@ contract or other stage depends on it, and a profile without `local` runs exactl
 
 - First remove the optional `onboard --break` module (`lattice/gate/recon.py`, the section below): it imports `_tail` from `local.py` and uses `profile.gate_cmd`, so the grep matches it until then.
 - `lattice/gate/local.py`: delete the file (`LocalMergeStage`, `LocalRefused`).
+- `lattice/runner/snapshot.py`: delete the file; `Controller.protected` (`lattice/runner/session.py`) and its value in `_controller`.
 - `lattice/cli/worker.py`: `_local_merge`, the `LocalMergeStage`/`LocalRefused`/`Unconfined`/`check_confinement`/`hidden_paths`
   imports, the `except LocalRefused` in the start-check loop, and the `profile.local` branch in `_stages` (keep `MergeStage`);
   in `_git_probe` the two `is_folder(origin)` tests and the `is_folder` import.
 - `lattice/runner/rundir.py`: `is_folder`, the folder branch of `_location`, `push_fast_forward`, `checked_out`, `FolderError`, `folder_failures`, `without_paths`, `rename_paths`,
-  `_adopt_old_clone`, `_require_commit`, `_CHECKED_OUT` and the `checked_out` argument of `refresh_clone`
+  `_adopt_old_clone`, `_pointed`, `_git_dirs`, `_require_open`, `_require_commit`, `_CHECKED_OUT` and the `checked_out` argument of `refresh_clone`
   (`take_bundle` and `refs/lattice/` stay: a GitHub build hands over a bundle too).
 - `lattice/stages/build.py`: the `profile.local` tests (no `gate_check`, a handoff with no PR); `verify.py`: the
   same test and the `number is None` path; `prompts.py`: `_local_checks`, `_LOCAL_VERIFY`, `_LOCAL_LIVE` and

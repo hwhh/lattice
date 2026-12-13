@@ -26,6 +26,7 @@ from lattice.worker.project import clone_name
 from .app_token import AppTokenError
 from .inrun import make_dir, open_dir, write_file
 from .session import Controller, controller_env
+from .snapshot import identities, within
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
@@ -34,6 +35,7 @@ _GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 _RECEIVE = "git -c receive.denyCurrentBranch=refuse receive-pack"
 _GIT_DEADLINE_MS = 120_000
 _GIT_OUTPUT_BYTES = 1024 * 1024
+_POINTER_BYTES = 4096  # four times the longest path macOS opens
 _BUNDLE_BYTES = 64 * 1024 * 1024
 _CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a folder has checked out
 PM_PREFIX = "pm-"  # the PM names its run directory this; no slot owns one
@@ -274,6 +276,48 @@ def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
         old.rename(clone)
 
 
+def _pointed(file: Path, prefix: str = "") -> Path:
+    """The place a file of git's names, read no further than a path can be: the folder's owner, or a program, may have made it any size.
+    Refused unless it is found, as git may open what Python does not find: it reads a path up to a NUL, and follows one too long to open whole."""
+    if not file.is_file():
+        raise RunDirError(f"its {file.name} is not a regular file")
+    with file.open("rb") as opened:
+        text = opened.read(_POINTER_BYTES + 1)
+    if len(text) > _POINTER_BYTES:
+        raise RunDirError(f"its {file.name} is too long to name a git directory")
+    if b"\0" in text:
+        raise RunDirError(f"its {file.name} holds a NUL, so it names no git directory")
+    try:
+        return (file.parent / os.fsdecode(text).rstrip("\r\n").removeprefix(prefix)).resolve(strict=True)
+    except OSError as error:
+        raise RunDirError(f"its {file.name} names a place that cannot be read: {error.strerror}") from error
+
+
+def _git_dirs(folder: Path) -> list[Path]:
+    """Where a folder's `.git` leads: its git directory, which a file there may name, and the one a linked work tree shares. None without one."""
+    git_dir = folder / ".git"
+    if not os.path.lexists(git_dir):
+        return []
+    git_dir = _pointed(git_dir, "gitdir: ") if git_dir.is_file() else git_dir.resolve(strict=True)
+    shared = git_dir / "commondir"
+    return [git_dir, _pointed(shared)] if os.path.lexists(shared) else [git_dir]
+
+
+def _require_open(controller: Controller, folder: str) -> None:
+    """Neither the folder nor its git directory is in what no session may read: either may lead elsewhere since it was opened.
+    Git then opens the path itself, so a program that swaps the folder in between is not caught: one that runs as the owner can read those places without Lattice, and a folder
+    that others may write is not one to open."""
+    if controller.protected is None:
+        raise RunDirError("what is private on this Mac is not known, so it is not read")
+    try:
+        protected = identities(controller.protected)
+        private = any(within(place, protected) for place in (Path(folder), *_git_dirs(Path(folder))))
+    except OSError as error:
+        raise RunDirError(f"it cannot be read: {error.strerror}") from error
+    if private:
+        raise RunDirError("it is private to Lattice or holds credentials")
+
+
 def _require_commit(controller: Controller, cwd: Path, folder: str) -> None:
     """A repository with nothing committed yet reads well and lists no commit; git fails here on a damaged one, which a fetch
     can take for an empty one."""
@@ -299,6 +343,7 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
     url, clone = _location(root, origin)
     with _clones_locked(clone.parent), folder_failures(origin, clone.parent):
         if is_folder(origin):
+            _require_open(controller, origin)
             _adopt_old_clone(controller, clone, origin)
         if checked_out:
             _require_commit(controller, clone.parent, origin)

@@ -242,7 +242,11 @@ def prove_lost_folders(scratch):
     commit(world, repository(world, "orphan"), "orphan")
     git(world.home, world.scratch / "orphan/app", "worktree", "add", "-q", "-b", "side", str(orphan))
     shutil.rmtree(world.scratch / "orphan")
-    bad["orphan"] = orphan, "repository"  # git 2.56 says "gitfile does not point to a valid repository", an earlier one "not a git repository"
+    bad["orphan"] = orphan, "its .git names a place that cannot be read"
+    vault = repository(world, world.host / "controller-gh/vault")  # where no session may read, with a work tree outside it
+    commit(world, vault, "vault")
+    git(world.home, vault, "worktree", "add", "-q", "-b", "side", str(world.scratch / "vaulted/app"))
+    bad["vaulted"] = world.scratch / "vaulted/app", "it is private to Lattice or holds credentials"
     (world.scratch / "to-empty").symlink_to(world.scratch / "empty")  # opened by a link: git may name the folder either way
     bad["empty"] = world.scratch / "to-empty/app", bad["empty"][1]
     vanished = repository(world, "vanished")
@@ -259,7 +263,7 @@ def prove_lost_folders(scratch):
     alive, alive_issue = ask(root, "lattice")
     asked = {name: ask(root, name) for name, *_ in shapes}
     parked = [(ask(root, name)[1], folder, why) for name, (folder, why) in bad.items()]
-    parked += [(ask(root, "vanished")[1], vanished, "not a git repository") for _ in range(3)]
+    parked += [(ask(root, "vanished")[1], vanished, "No such file or directory") for _ in range(3)]
     # The first shape's session is held: by then every project is loaded, and no ask of the folder that goes meanwhile is claimed.
     script(world, *((asked[name][0], cited, {"hold": name == shapes[0][0]}) for name, _, cited in shapes), (alive, f"{ALIVE}@{world.head}", {}))
     update(root.state / "journal.json", paused=True, pauseReason="infra-streak", infraStreak=3)
@@ -282,7 +286,7 @@ def prove_lost_folders(scratch):
 
     prove_after_loss(world, root, *shapes[0][:2])
     print("PASS a folder given by its path alone is answered from its checked-out commit (no remote, a foreign one, no origin/HEAD, detached, "
-          "linked, after a switch, with objects that cannot be linked); a deleted, broken, damaged or empty one parks its own asks with the reason, with no strike or pause, "
+          "linked, after a switch, with objects that cannot be linked); a deleted, broken, damaged or empty one, or one whose repository is where no session may read, parks its own asks with the reason, with no strike or pause, "
           "while the rest are answered, a stale run is recovered, the pause probe heals and the API starts")
 
 
