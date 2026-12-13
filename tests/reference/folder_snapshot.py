@@ -92,6 +92,15 @@ def with_secrets(world, root, folder):
     host.write_text(json.dumps({**json.loads(host.read_text()), "controllerGithubConfigDir": str(folder / "login")}))
 
 
+def twins_aged(root):
+    """Every capture is two days old, and so is one of the same name, of another folder that held the same files."""
+    for capture in captures(root):
+        twin = root.path / "clones/captured/twin" / capture.name
+        shutil.copytree(capture, twin)
+        for old in (capture, twin):
+            os.utime(old, (time() - 2 * DAY,) * 2)
+
+
 def prove_plain_folder(scratch):
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
@@ -142,11 +151,7 @@ def prove_plain_folder(scratch):
     held = answered(root, "app", 3)
     require(git(world.home, folder, "rev-parse", "HEAD").encode() in held, f"after a commit the session did not read it: {held!r}")
     require(b"EARLIER" not in held and b"sub/page.md" not in held and len(captures(root)) == 2, f"the first git session held {held!r}")
-    for capture in captures(root):
-        twin = root.path / "clones/captured/twin" / capture.name  # of another folder that held the same files
-        shutil.copytree(capture, twin)
-        for old in (capture, twin):
-            os.utime(old, (time() - 2 * DAY,) * 2)
+    twins_aged(root)
     answered(root, "app", 3)
     require(not captures(root), "the copies of a folder that has a commit by now were kept for good")
     require(profiles(root) == files, "the folder was opened again")
