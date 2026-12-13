@@ -181,10 +181,12 @@ def _git(
     except ProcessError as error:
         raise RunDirError(f"git {verb} could not run: {error}") from error
     if result.timed_out or result.status != 0:
-        full = os.strerror(errno.ENOSPC)  # git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
-        if any(line.rstrip(" .").endswith(full) for line in result.stderr.splitlines()):  # the reason ends a line; a folder's own name is quoted in one
+        full = os.strerror(errno.ENOSPC)  # or in git's own words; git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
+        told = result.stderr.strip().splitlines()
+        if any(line.rstrip(" .").endswith((full, "Out of diskspace")) for line in told):  # the reason ends a line; a folder's own name is quoted in one
             raise ControllerGitError(f"git {verb} failed: {full}")
-        why = f"it was not done in {_GIT_DEADLINE_MS // 1000} seconds" if result.timed_out else cut(result.stderr.strip(), 300)
+        reason = "\n".join(line for line in told if not line.removeprefix("remote: ").startswith("warning: "))  # a partial clone's failure starts with one
+        why = f"it was not done in {_GIT_DEADLINE_MS // 1000} seconds" if result.timed_out else cut(reason, 300)
         raise RunDirError(f"git {verb} failed: {why}")
     return result.stdout.strip() if strip else result.stdout
 
@@ -279,6 +281,7 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
     with _clones_locked(clone.parent), folder_failures(origin, clone.parent):
         if is_folder(origin):
             _adopt_old_clone(controller, clone, origin)
+        if checked_out:
             _require_commit(controller, clone.parent, origin)
         _fetch(controller, url, clone)
         if checked_out:

@@ -93,7 +93,7 @@ def started(root, *argv):
 
 def readable(world):
     """Each shape of folder whose checked-out commit an ask reads: its name, the folder and the citation of that commit."""
-    for name in ("nohead", "plain", "foreign", "detached", "linked", "moving"):
+    for name in ("nohead", "plain", "foreign", "detached", "linked", "moving", "based"):
         folder = repository(world, name)
         cited = commit(world, folder, name)
         if name in ("foreign", "nohead"):
@@ -106,6 +106,9 @@ def readable(world):
             tree = world.scratch / "linked-tree/app"
             git(world.home, folder, "worktree", "add", "-q", "-b", "side", str(tree))
             folder, cited = tree, commit(world, tree, "linked side")
+        if name == "based":  # a ref the work does not need names nothing
+            (folder / ".git/refs/remotes/origin").mkdir(parents=True)
+            (folder / ".git/refs/remotes/origin/gone").write_text(f"{'1' * 40}\n")
         if name == "moving":  # git cannot link its objects, as when one goes while it does, and can read them
             (folder / ".git/objects/gone").symlink_to("nowhere")
         yield name, folder, cited
@@ -142,13 +145,14 @@ def unreadable(world):
     garbled = repository(world, "garbled")
     commit(world, garbled, "garbled")
     (garbled / ".git/refs/heads/other").write_text("junk\n")
-    partial = repository(world, "partial")  # as a large clone that left its files behind
-    listing = "".join(f"100644 blob {number:040x}\t{number:0200}\n" for number in range(1, 9001))
-    subprocess.run(["git", "update-index", "--index-info"], cwd=partial, input=listing, text=True, check=True)
-    tree = git(world.home, partial, "write-tree", "--missing-ok")
-    git(world.home, partial, "update-ref", "refs/heads/main", git(world.home, partial, "commit-tree", "-m", "partial", tree))
-    return (("partial", partial, "unable to read"), ("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"),
-            ("lazy", lazy, "bad object"), ("garbled", garbled, "refs/heads/other"), ("hollow", hollow, "is empty"), ("aged", aged, "error: object file"))
+    whole = repository(world, "whole")
+    for text in ("first", "second"):
+        commit(world, whole, text)
+    git(world.home, whole, "config", "uploadpack.allowFilter", "true")
+    partial = world.scratch / "partial/app"  # left its old files behind
+    git(world.home, world.scratch, "clone", "-q", "--filter=blob:none", f"file://{whole}", str(partial))
+    return (("partial", partial, "could not fetch"), ("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"),
+            ("lazy", lazy, "bad object"), ("garbled", garbled, "not our ref"), ("hollow", hollow, "is empty"), ("aged", aged, "error: object file"))
 
 
 def interrupted_paths_project(world, root):
@@ -202,8 +206,9 @@ def prove_lost_folders(scratch):
     lost, interrupted = interrupted_paths_project(world, root)
     shapes = list(readable(world))
     for name, folder, _ in shapes:
-        said = opened(root, name, folder)
-        require(said == f"app  {folder}  HEAD  can deliver: no (missing baseBranch, installCmd, gateCmd, pathPrepend)\n", f"init said {said!r}")
+        based = name == "based"
+        said = opened(root, name, folder, **({"baseBranch": "main"} if based else {}))
+        require(said == f"app  {folder}  {'main' if based else 'HEAD'}  can deliver: no (missing {'' if based else 'baseBranch, '}installCmd, gateCmd, pathPrepend)\n", f"init said {said!r}")
     bad = {name: (folder, why) for name, folder, why in unreadable(world)}
     vanished = repository(world, "vanished")
     commit(world, vanished, "vanished")
@@ -362,7 +367,8 @@ def prove_full_disk(scratch):
     config = root.state / "controller-home/.gitconfig"
     as_it_was = config.read_text()
     hook = world.scratch / "full.sh"  # run by the git that writes: it finds the disk full part way, and by the time it has failed there is space again
-    hook.write_text("#!/bin/sh\necho 'error: cannot write' >&2\necho 'fatal: write error: No space left on device' >&2\nexit 1\n")
+    once = world.scratch / "full.once"  # git has two ways to say it
+    hook.write_text(f"#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\necho 'error: cannot write' >&2\nif mkdir '{once}' 2>/dev/null; then echo 'fatal: write error. Out of diskspace' >&2; else echo 'fatal: write error: No space left on device' >&2; fi\nexit 1\n")
     hook.chmod(0o755)
     config.write_text(f'{as_it_was}[hook "full"]\n\tevent = reference-transaction\n\tcommand = {hook}\n')
     result = root.run("worker", "--repo", "full", "--until-idle")
