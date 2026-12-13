@@ -1,5 +1,6 @@
 "use client";
 
+import { PanelRightIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { PageHeader } from "@/components/layout/page-header";
@@ -62,7 +63,10 @@ function Page({ trace, stale }: { trace: Trace; stale: boolean }) {
   return <DetailPane page={issue.identifier}>
     <div className="sticky top-0 z-10 bg-background">
     <PageHeader actions={<div className="flex shrink-0 items-center gap-2">
-      {!panel && <Button variant="outline" size="sm" onClick={() => setPanel(true)}>Show the work</Button>}
+      {!panel && <>
+        <Button variant="outline" size="sm" className="max-sm:hidden" onClick={() => setPanel(true)}>Show the work</Button>
+        <Button variant="outline" size="icon-sm" className="sm:hidden" aria-label="Show the work" onClick={() => setPanel(true)}><PanelRightIcon /></Button>
+      </>}
       <AskMenu trace={trace} />
     </div>}>
       <nav aria-label="Breadcrumb" className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">

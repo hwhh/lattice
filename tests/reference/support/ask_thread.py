@@ -478,8 +478,8 @@ def at_work(tab, world, proxy, shoot):
     ask, parts, queue, claim = split(world)
     size(tab, 1440, 900)
     opened(tab, ask, "Editing src/pdf.ts")
-    require(lines(tab) == ["Make the export · Done", f"CSV and PDF files · building · {SENT_BACK}", "Email big exports · needs you",
-                           "Try it all together · waiting", "Live check · Not started"], f"the card reads {lines(tab)}")
+    require(lines(tab) == ["Make the export · Done", f"CSV and PDF files · building · Sent back: {SENT_BACK}", "Email big exports · needs you",
+                           "Try it all together · Not started", "Live check · Not started"], f"the card reads {lines(tab)}")
     require(tab.evaluate(KINDS) == ["event", "checklist", "question"], f"an event line stayed for what a row shows, or the question is not last: {tab.evaluate(KINDS)}")
     require("Old logs" in tab.evaluate(TEXT) and "Old logs" not in "".join(lines(tab)), "the canceled part has a row, or lost its line")
     require("I split this into four parts" in tab.evaluate(CARD_TEXT), "the card does not say what the plan said")
@@ -492,9 +492,12 @@ def at_work(tab, world, proxy, shoot):
     shoot(tab, "split-line-1440")
     tab.evaluate(f"{LINE}.click()")
     until(tab, f"{THREAD}.querySelector('#recent-steps')?.innerText.includes('Edit · src/pdf.ts')", True, "the line did not open to the recent steps")
-    require("CSV and PDF files" in tab.evaluate(f"{THREAD}.querySelector('#recent-steps').innerText"), "the opened line does not name the part")
+    steps = tab.evaluate(f"{THREAD}.querySelector('#recent-steps').innerText")
+    require("CSV and PDF files" in steps and "Building" in steps and " for " not in steps, f"the opened line does not name the part and stage alone: {steps!r}")
     shoot(tab, "split-open-1440")
-    tab.evaluate(f"{LINE}.click()")
+    tab.evaluate(f"{LINE}.focus()")
+    press(tab, "Escape")
+    until(tab, f"[!{THREAD}.querySelector('#recent-steps'), document.activeElement === {LINE}]", [True, True], "Escape did not close the steps and return to the line")
     size(tab, 375, 812)
     opened(tab, ask, "Editing src/pdf.ts")
     require(tab.evaluate("document.documentElement.scrollWidth") <= 375, "the card or the line overflows sideways at 375 px")
@@ -519,8 +522,11 @@ def unreadable(tab, world, proxy, ask):
     require(tab.evaluate(ACTIONS) == [], f"a member was offered {tab.evaluate(ACTIONS)!r}")
     proxy.session = owner
     opened(tab, ask, "Editing src/pdf.ts")
+    tab.evaluate(f"{LINE}.click()")
+    until(tab, f"!!{THREAD}.querySelector('#recent-steps')", True, "the steps did not open")
     edit(world.seed, "UPDATE dispatcher_status SET seen_at = ?", ago(3600))
     until(tab, f"({TEXT}).includes('Building for')", False, "a team that stopped reporting still shows a running clock")
+    require(tab.evaluate(f"!{THREAD}.querySelector('#recent-steps')"), "the steps stayed open after the team stopped reporting")
     require(tab.evaluate(KINDS)[-1] == "question", "the question is not the last row")
     world.team("running")
     until(tab, f"({TEXT}).includes('Building for')", True, "the clock did not return once the team reported")
@@ -586,6 +592,9 @@ def many(tab, world, shoot):
         require(tab.evaluate("document.documentElement.scrollWidth") <= width, f"60 parts overflow sideways at {width} px")
         tab.evaluate(f"[...{CARD}.querySelectorAll('button')].find((button) => button.innerText === '31 done').click()")
         until(tab, f"{CARD}.querySelectorAll('li li').length", 31, "the finished parts did not open in place")
+        if width == 375:  # a part that finishes during a poll keeps the group open
+            seed.call("PATCH", f"/api/issues/{seed.call('GET', f'/api/issues/{ask['id']}')['children'][40]['id']}", body={"status": "done"})
+            until(tab, f"{CARD}.querySelectorAll('li li').length", 32, "the open group did not take the part that finished")
         shoot(tab, f"sixty-{width}")
 
 

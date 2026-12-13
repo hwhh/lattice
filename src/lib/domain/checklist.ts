@@ -18,13 +18,15 @@ function wordOf(trace: Trace, part: Leaf, glyph: LeafState): string {
   if (glyph === "needs-you") return "needs you";
   if (glyph === "paused") return "paused";
   if (glyph !== "blocked") return "";
-  return part.blockedBy.length || parkWord(partPark(trace, part)) === "Waiting" ? "waiting" : "stopped";
+  // A part that waits for others has not started, like any row to come.
+  if (part.blockedBy.length) return "";
+  return parkWord(partPark(trace, part)) === "Waiting" ? "waiting" : "stopped";
 }
 
 /** Why the latest attempt of this part (null: the ask itself) was sent back, as one sentence. */
 function sentBack({ story }: Trace, part: string | null): string | undefined {
   const event = story.findLast((item) => item.kind === "attempt" && item.outcome === "sent-back" && (item.part?.identifier ?? null) === part);
-  return event?.kind === "attempt" && event.why ? firstSentence(event.why) : undefined;
+  return event?.kind === "attempt" && event.why ? `Sent back: ${firstSentence(event.why)}` : undefined;
 }
 
 function partItem(trace: Trace, part: Leaf): Item {

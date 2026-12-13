@@ -13,7 +13,7 @@ const MOST = 8;
 const ROW = "flex min-h-10 w-full items-center gap-3.5 rounded-xl px-2.5 py-1.5 text-left text-[15px]";
 
 function Row({ item }: { item: Item }) {
-  const quiet = item.glyph === "queued" || item.glyph === "done";
+  const quiet = item.glyph === "queued" || item.glyph === "done" || item.todo;
   const body = <>
     <StationGlyph state={item.glyph} check className="size-4.5" />
     <span className={cn("min-w-0 flex-1 [overflow-wrap:anywhere]", quiet && "text-muted-foreground", (item.glyph === "running" || item.glyph === "needs-you") && "font-medium")}>{item.title}</span>
@@ -23,7 +23,7 @@ function Row({ item }: { item: Item }) {
   </>;
   return <li>
     {item.href ? <Link href={item.href} scroll={false} className={cn(ROW, "transition-colors hover:bg-muted/60")}>{body}</Link> : <p className={ROW}>{body}</p>}
-    {item.why && <p className="line-clamp-1 pr-2.5 pl-12 text-[13px] text-muted-foreground">{item.why}</p>}
+    {item.why && <p className="line-clamp-1 pr-2.5 pl-10.5 text-[13px] text-muted-foreground">{item.why}</p>}
   </li>;
 }
 
