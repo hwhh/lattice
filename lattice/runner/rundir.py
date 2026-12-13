@@ -299,15 +299,15 @@ def _pointed(file: Path, prefix: str = "") -> Path:
 
 
 def _git_dirs(folder: Path) -> list[Path]:
-    """Where a folder's `.git` leads: its git directory, which a file there may name, the one a linked work tree shares, and what
-    holds its commits and branches, which `git-new-workdir` links. None without one."""
+    """Where a folder's `.git` leads: its git directory, which a file there may name, the one a linked work tree shares, and
+    what either links to, as `git-new-workdir` does for commits and branches. None without one."""
     git_dir = folder / ".git"
     if not os.path.lexists(git_dir):
         return []
     git_dir = _pointed(git_dir, "gitdir: ") if git_dir.is_file() else git_dir.resolve(strict=True)
     shared = git_dir / "commondir"
     common = _pointed(shared) if os.path.lexists(shared) else git_dir
-    return [git_dir, common, *(place for name in ("objects", "refs", "packed-refs") if (place := common / name).exists())]
+    return [git_dir, common, *(entry for place in {git_dir, common} for entry in place.iterdir() if entry.is_symlink() and entry.exists())]
 
 
 def _require_open(controller: Controller, folder: str) -> None:
