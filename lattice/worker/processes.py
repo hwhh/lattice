@@ -13,6 +13,10 @@ class ProcessError(RuntimeError):
     """A helper could not run to a reliable result."""
 
 
+class ProcessSpawnError(ProcessError):
+    """The helper never started."""
+
+
 class ProcessOwnershipError(ProcessError):
     """The worker lacks exclusive authority to wait for or signal the helper."""
 
@@ -134,7 +138,7 @@ def run_bounded(
                 start_new_session=True,
             )
         except OSError as error:
-            raise ProcessError(f"helper spawn failed (errno {error.errno})") from None
+            raise ProcessSpawnError(f"helper spawn failed (errno {error.errno})") from None
         except (ValueError, IndexError):
             raise ProcessError("invalid helper spawn arguments") from None
 

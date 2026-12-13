@@ -15,7 +15,7 @@ from lattice.runner.github import (
     same_login,
 )
 from lattice.runner.rundir import (
-    PushRefused, PushResult, Run, base_head, branch_tip, clone_path, in_history, prepare_branch, push_branch, refresh_clone, take_bundle,
+    PushRefused, PushResult, Run, branch_tip, clone_path, in_history, prepare_branch, push_branch, refreshed_base, take_bundle,
 )
 from lattice.state.park import HEAD_CONVERGENCE_SECONDS, PublishedPush
 from lattice.worker.oracle import Continuation
@@ -58,8 +58,7 @@ class BuildStage(GuardedStage):
         threads: list[dict[str, object]],
     ) -> tuple[Run, str, str, str]:
         """The run, the base head, the GitHub branch's commit at this fetch ("" when absent: the lease the push is made on) and the prompt."""
-        clone = refresh_clone(self.root, self.controller, self.profile.origin)
-        base = base_head(clone, self.controller, self.profile.base_branch)
+        clone, base = refreshed_base(self.root, self.controller, self.profile.origin, self.profile.base_branch)
         captured = "" if self.profile.local else branch_tip(self.controller, clone, branch)
         prior_build = back is not None or any(
             item.get("stage") in ("build", "merge") and item.get("id") != attempt.claim_id for item in attempt.runs
