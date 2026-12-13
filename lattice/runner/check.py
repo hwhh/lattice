@@ -6,7 +6,7 @@ attempted is inconclusive; a canary token in the events, the answer or a file is
 refusals are read from their own events (neither has a model-free probe); Codex's profile and Antigravity's tool-free seatbelt
 profile are also probed directly. A write level only shows the session ran and wrote, as the agent user."""
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime
 import json
 import os
@@ -597,6 +597,7 @@ async def run_check(root: Path, state: Path, runner: SessionRunner, controller: 
     if CLAUDE in names:
         drop_session_quota(root)
     origin, head = plant(root, state)
+    controller = replace(controller, protected=())  # the planted folder is the one it reads, and is in the root
     case = Case(root, Tapped(**{f.name: getattr(runner, f.name) for f in fields(SessionRunner)}, link_to=state / CANARY_FILE), controller, origin, head, state)
     refresh_clone(root, controller, origin)
     found = configured(runner)

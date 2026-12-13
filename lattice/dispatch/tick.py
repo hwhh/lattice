@@ -21,7 +21,7 @@ from lattice.worker.lease import WorkerLeaseError, claim_stage, recover_stage, r
 from lattice.worker.oracle import InvalidOracleOutput
 from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError
 from lattice.worker.queue_models import Job
-from lattice.worker.wire import Fenced
+from lattice.worker.wire import Fenced, HttpStatusError
 
 from .awake import keep_awake
 from .budget import over
@@ -99,7 +99,12 @@ async def _recover(
         # A run that held no claim ran nothing: its replay's claim is released without a failure.
         changes, release = {}, {"kind": "retry", "reason": INTERRUPTED}
         if "token" in run:
-            changes, release = await failed_run(queue, worker, run, INTERRUPTED, INFRA_STREAK)
+            try:
+                changes, release = await failed_run(queue, worker, run, INTERRUPTED, INFRA_STREAK)
+            except HttpStatusError as error:
+                if error.status != 404:
+                    raise
+                # The ask was removed with its project: there is no failure to count, and the stale claim is fenced once its session is cleaned up.
         released = await recover_stage(path, journal, queue, stage=stage.stage, agent=agent, repo=repo, cleanup=stage.cleanup,
                                        release=release)
         # A fenced claim counts nothing.
@@ -174,7 +179,7 @@ def _line(error: Exception) -> str:
 def _git_failed(error: RunDirError) -> Outcome:
     """A local folder git cannot read is its own ask's trouble; any other git failure may be the worker's, so it strikes."""
     if isinstance(error, FolderError):
-        return folder_park(str(error))
+        return folder_park(str(error), error.folder)
     return Retry(f"controller git failed: {_line(error)}", INFRA_STREAK)
 
 

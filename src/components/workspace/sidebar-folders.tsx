@@ -9,6 +9,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui
 import { Skeleton } from "@/components/ui/skeleton";
 import { useBoard, type RepoProject, type Work } from "@/lib/api";
 import { doneAsks, openAsks, projectKeyOf } from "@/lib/domain/work-view";
+import { folderHint } from "@/lib/folder-hint";
 import { cn } from "@/lib/utils";
 import { AskRow, QUIET, ROW, projectHref, rowOf, type Row } from "./sidebar-asks";
 
@@ -57,15 +58,17 @@ function FolderAsks({ project, work, pathname, onNavigate }: Props & { project: 
   );
 }
 
-function ProjectFolder({ project, open, onOpenChange, ...props }: Props & { project: RepoProject; open: boolean; onOpenChange: (open: boolean) => void }) {
+function ProjectFolder({ project, where, open, onOpenChange, ...props }: Props & { project: RepoProject; where?: string; open: boolean; onOpenChange: (open: boolean) => void }) {
   const Icon = open ? FolderOpen : Folder;
   return (
     <SidebarMenuItem>
       <Collapsible open={open} onOpenChange={onOpenChange}>
         <CollapsibleTrigger asChild>
-          <SidebarMenuButton className={cn(ROW, "pr-9")} title={project.name}>
+          <SidebarMenuButton className={cn(ROW, "pr-9")} title={where ? `${project.name}, ${where}` : project.name}>
             <Icon aria-hidden />
-            <span className="min-w-0 flex-1 truncate">{project.name}</span>
+            <span className="max-w-full truncate">{project.name}</span>
+            {/* Cut at its start: the end of the path is what differs. */}
+            <span className="flex min-w-0 flex-1 justify-end overflow-hidden text-xs whitespace-nowrap text-muted-foreground"><span>{where}</span></span>
             <ChevronRight aria-hidden className={cn("size-4 text-muted-foreground transition-transform", open && "rotate-90")} />
           </SidebarMenuButton>
         </CollapsibleTrigger>
@@ -88,7 +91,7 @@ export function ProjectFolders({ projects, current, ...props }: Props & { projec
       <h2 className="flex h-8 items-center px-2.5 text-[13px] font-normal text-muted-foreground">Folders</h2>
       <SidebarMenu className="gap-0.5">
         {projects.map((project) => (
-          <ProjectFolder key={project.id} project={project} open={toggled[project.key] ?? project.key.toUpperCase() === current?.toUpperCase()}
+          <ProjectFolder key={project.id} project={project} where={folderHint(project, projects)} open={toggled[project.key] ?? project.key.toUpperCase() === current?.toUpperCase()}
             onOpenChange={(open) => setToggled((was) => ({ ...was, [project.key]: open }))} {...props} />
         ))}
       </SidebarMenu>

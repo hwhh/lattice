@@ -16,6 +16,8 @@ _SEGMENT = r"(?![-.])(?![^/]*\.lock(?:/|\Z))[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*"
 _BRANCH = rf"{_SEGMENT}(?:/{_SEGMENT})*"
 BRANCH_PREFIX = re.compile(rf"{_BRANCH}/?")
 _PATH_DIR = re.compile(r"/[A-Za-z0-9._@+ /-]*")
+# A folder may have any name a disk gives it, but no control character (it would split a line or a request) and no lone surrogate (no text holds it).
+FOLDER_PATH = re.compile(r"/(?!/)[^\x00-\x1f\x7f-\x9f\ud800-\udfff]*")
 _OWNER_PATH = re.compile(r"(?!-)[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*")
 # ECMAScript trim includes BOM and excludes U+0085 and U+001C–U+001F.
 _JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
@@ -174,8 +176,8 @@ def _local_problems(data: dict) -> list[str]:
     """`local` is a normalised absolute path, and nothing about GitHub goes with it."""
     problems = ["local: must not be set with github"] if "github" in data else []
     path = data["local"]
-    if not isinstance(path, str) or not _PATH_DIR.fullmatch(path) or posixpath.normpath(path) != path:
-        problems.append("local: must be a normalised absolute folder path")
+    if not isinstance(path, str) or not FOLDER_PATH.fullmatch(path) or posixpath.normpath(path) != path:
+        problems.append("local: must be a normalised absolute folder path with no control character")
     problems += [f"{key}: not allowed with local" for key in _GITHUB_ONLY[1:] if key in data]
     return problems
 

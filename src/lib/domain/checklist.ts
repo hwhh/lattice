@@ -84,11 +84,11 @@ function intro(trace: Trace): Checklist["intro"] {
   return { text, href: runHref(trace.issue.identifier, trace.issue.identifier, event.runId) };
 }
 
-/** The ask's progress as one list; null for an ask that has none: a question, one not started from the backlog, or one canceled before it had a plan. */
+/** The ask's progress as one list; null for an ask that has none: a question, one not started from the backlog, or a canceled one, whose history says what was done. */
 export function checklist(trace: Trace): Checklist | null {
   const { issue, leaf, runs, children } = trace;
   if (leaf.stage === "answer" || runs.some((run) => run.stage === "answer")) return null;
-  if ((issue.status === "backlog" && runs.length === 0) || (issue.status === "canceled" && !trace.plan)) return null;
+  if ((issue.status === "backlog" && runs.length === 0) || issue.status === "canceled") return null;
   if (isPlanning(trace)) {
     const plan = runs.findLast((run) => run.stage === "plan");
     const { glyph } = partView(trace, leaf, trace.liveness === "live", (id) => id);

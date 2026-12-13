@@ -12,6 +12,7 @@ and a conflicted PR returns to build without a merge or branch update. On a stri
 to verify after the controller updates its branch. A refused merge call by itself does not update the branch. A worker whose
 ghBin is not the gh on the merge PATH is refused at start."""
 
+import asyncio
 from contextlib import closing
 from datetime import UTC, datetime
 import json
@@ -32,11 +33,14 @@ from support.plan_world import GOAL, nominate
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import PROFILE, Root, World, amend_member, git, require_exit
 from worker_build import BRANCH, BUNDLE, COMMIT, OPENED, branch_head
+from worker_plan import local_queue
 from worker_scope import query
 from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, SONNET, TWO, built, case as verified, closing_view, completed, finding, report, row, settled_retries
 
 from lattice.cli import worker as cli_worker
+from lattice.localqueue.queue import LOCAL_AGENT
 from lattice.state.database import open_db
+from lattice.state.issues import update_issue
 from lattice.state.workflow import LIVE_CHECK_FAILED, Context, refresh
 from lattice.stages.consult import PROCEED
 from lattice.worker.ladder import criteria_signature
@@ -185,11 +189,22 @@ def merging_refused(root, name):
 
 
 def prove_redirect_merging(scratch):
-    """A redirect while the merge claim is active, after it expired, and after a retry, is refused, and the pull request lands once:
+    """A redirect while the merge claim is active, after it expired, was revoked or ended in a retry, is refused, and the pull request lands once:
     the worker that made the merge call dies before settling, the redirect is refused, and the restart records it merged."""
     world, root = case(scratch, "redirect-retry", merge={"base_moves_at_view": 4})
     require(root.ticks(4)[-1] == f"retry {root.identifier} merge" and root.claims()[-1][:2] == ("released", "retry"), f"claims {root.claims()}")
     merging_refused(root, "redirect after a retry")
+    merging = asyncio.run(local_queue(root).claim("merge", LOCAL_AGENT, 60, "merging", repo="lattice"))
+    require(merging.job is not None, "the ask did not begin merging again")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        for status in ("backlog", "todo"):
+            update_issue(Context(db, lambda: datetime.now(UTC), "owner"), root.identifier, {"status": status})
+    require(root.claims()[-1][0] == "revoked", f"the merge claim is {root.claims()[-1]}, not revoked")
+    merging_refused(root, "redirect after the merging ask went to the backlog and back")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        update_issue(Context(db, lambda: datetime.now(UTC), "owner"), root.identifier, {"status": "canceled"})
+    result = root.run("redirect", root.identifier, "change course")
+    require(result.returncode == 2 and "merging" not in result.stderr, f"a cancelled ask is told to wait for its merge: {result.stderr!r}")
     world, root = case(scratch, "redirect-merging", merge={"hold": True})
     worker = subprocess.Popen(root.command("worker", "--repo", "lattice", "--until-idle"), cwd=scratch, env=root.env(),
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
@@ -215,7 +230,7 @@ def prove_redirect_merging(scratch):
     require(result.stdout.splitlines()[-2:] == [f"done {root.identifier} verify", "idle"] and len(gh(world)["merges"]) == 1, f"the restart printed {result.stdout!r}")
     require(f"merged: {merge_commit(world)}" in root.show(), f"show printed {root.show()!r}")
     root.require_clean("redirect merging")
-    print("PASS a redirect while a merge claim is active, after it expired and after a retry is refused with nothing written; a pull request "
+    print("PASS a redirect while a merge claim is active, after it expired, was revoked or ended in a retry is refused with nothing written; a pull request "
           "that landed before the worker settled is recorded merged on the restart, once")
 
 
@@ -474,7 +489,7 @@ def prove_goal_approval(scratch):
 RED = {"id": 1, "head_sha": "@main", "head_branch": "main", "event": "push", "status": "completed", "conclusion": "failure",
        "jobs": [{"name": PROFILE["mainJob"], "conclusion": "failure"}]}
 GREEN_MAIN = {**RED, "conclusion": "success", "jobs": [{"name": PROFILE["mainJob"], "conclusion": "success"}]}
-RULESET_STEP, MAIN_STEP = "create a ruleset on the base branch", "get the base branch's main workflow green"
+RULESET_STEP, MAIN_STEP = "create a ruleset on the base branch", "re-run it, or land the fix outside Lattice"
 
 
 def parked_on(root, world, name, facts, shown_in_park):
@@ -488,9 +503,9 @@ def parked_on(root, world, name, facts, shown_in_park):
 
 
 def prove_required_checks(scratch):
-    """Both facts missing park once naming both; the park clears only when every named fact reads present."""
+    """A ruleset that is missing and a main run that finished red park once naming both (the run failed, not missing); the park clears only when every named fact reads present."""
     world, root = case(scratch, "both-missing", merge={"rules": [], "main_runs": [RED]})
-    parked_on(root, world, "both-missing", ["ruleset", "main-green"], ["ruleset (missing): ", RULESET_STEP, "main-green (missing): ", MAIN_STEP])
+    parked_on(root, world, "both-missing", ["ruleset", "main-green!"], ["ruleset (missing): ", RULESET_STEP, "main-green (failed): ", MAIN_STEP, "/actions/runs/1"])
     stays(root, "both-missing")
     set_gh(world, rules=LOOSE, bypass="pull_requests_only")  # the ruleset alone is not enough: main is still red
     stays(root, "both-missing: ruleset only")

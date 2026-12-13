@@ -205,7 +205,7 @@ def root_lock(root: Path, busy: str) -> Iterator[None]:
         os.close(fd)
 
 
-def _within(path: Path, folder: Path) -> bool:
+def within(path: Path, folder: Path) -> bool:
     """Whether `path` is `folder` or inside it, by file identity: a case-insensitive volume spells one folder many ways."""
     return any(step.samefile(folder) for step in (path, *path.parents))
 
@@ -225,9 +225,9 @@ def load_host(root: Path) -> HostConfig:
         )) from None
     runs, private = Path(host.runsDir).resolve(), root.resolve()
     try:
-        if _within(Path(host.agentHome), Path.home()):
+        if within(Path(host.agentHome), Path.home()):
             raise Refused("host.json: agentHome: must be outside your home")
-        overlap = _within(runs, private) or _within(private, runs)
+        overlap = within(runs, private) or within(private, runs)
     except OSError:
         raise Refused("host.json: runsDir: cannot be compared with the private root") from None
     if overlap:
@@ -273,10 +273,11 @@ def load_repos(root: Path) -> list[Project]:
     return projects
 
 
-def hidden_paths(root: Path, host: HostConfig, controller: Controller) -> Hidden:
-    """The root, the runs folder (a run is re-allowed inside it), the controller's GitHub config and home, and what no agent session may read."""
+def hidden_paths(root: Path, host: HostConfig) -> Hidden:
+    """The root (the controller's home is in it), the runs folder (a run is re-allowed inside it), the controller's GitHub config, and what
+    no agent session may read. The API opens no folder in one of these either."""
     dirs, files = home_credentials(Path.home(), Path(host.claudeConfigDir))
-    return Hidden([root, controller.runs, controller.gh_config, controller.home, *dirs], files)
+    return Hidden([root, Path(host.runsDir), Path(host.controllerGithubConfigDir), *dirs], files)
 
 
 def agent_user(host: HostConfig) -> AgentUser:

@@ -18,7 +18,6 @@ import type {
   ModelTier,
   ModelTierInput,
   Models,
-  ProjectInput,
   Retried,
   RetryRequest,
   StagePauseInput,
@@ -32,8 +31,8 @@ import { askTitle } from "@/lib/domain/work-view";
 import { pictureUpload } from "@/lib/picture";
 
 export type { Difficulty, ExecutionSettings, ExecutorConfig, ExecutorProvider, IssueComment, ModelTier, Trace, Work };
-/** A project as `GET /api/projects` lists it, labelled with the repo it is mapped to. */
-export type RepoProject = Project & { repo: string; executionSettings?: ExecutionSettings };
+/** A project as `GET /api/projects` lists it, labelled with the repo it is mapped to, and for the owner with the folder it is of, when it has one on that machine. */
+export type RepoProject = Project & { repo: string; folder?: string; executionSettings?: ExecutionSettings };
 
 /** Agents change state through the API, so views poll to stay current. */
 const LIVE_INTERVAL_MS = 4000;
@@ -197,9 +196,9 @@ export function useApiMutation<TInput, TResult>(
   });
 }
 
-/** Adds a local folder as a project; the server writes its profile file, which the worker picks up between runs. The new project joins the cached
+/** Opens a local folder as a project, or finds the one that has it; the server writes its profile file, which the worker picks up between runs. The project joins the cached
  * lists before they are refetched, so a failed refetch leaves a list that holds it. */
-export const useAddFolder = () => {
+export const useOpenFolder = () => {
   const queryClient = useQueryClient();
   const add = (project: RepoProject) => {
     for (const kind of ["projects", "layout-projects"]) {
@@ -207,8 +206,8 @@ export const useAddFolder = () => {
     }
   };
   return useApiMutation(
-    (input: { path: string; name: string; key: string }) =>
-      request<{ project: RepoProject }>("/projects/folders", { method: "POST", body: input }).then((r) => {
+    (path: string) =>
+      request<{ project: RepoProject }>("/projects/folders", { method: "POST", body: { path } }).then((r) => {
         add(r.project);
         return r.project;
       }),
@@ -498,6 +497,15 @@ export const useAddComment = () =>
         onSaved(r.comment);
         return r.comment;
       }),
+    undefined,
+    true,
+  );
+
+/** Makes the change a reply offers. A refused one is shown on its card. */
+export const useMakeChange = () =>
+  useApiMutation(
+    ({ ref, commentId }: { ref: string; commentId: string }) =>
+      request<{ issue: IssueDetail["issue"] }>(`/issues/${encodeURIComponent(ref)}/comments/${encodeURIComponent(commentId)}/change`, { method: "POST" }),
     undefined,
     true,
   );

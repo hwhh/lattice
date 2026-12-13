@@ -34,7 +34,7 @@ elif "/actions/runners" in call:
         fail("HTTP 403: Must have admin rights to Repository")
     print(state["runners"])
 elif "/actions/workflows/" in call and "/runs?" in call:
-    print(json.dumps({{"workflow_runs": [{{"id": 1, "status": "completed", "conclusion": "success", "html_url": "https://x"}}] if state["main_green"] else []}}))
+    print(json.dumps({{"workflow_runs": [{{"id": 1, "status": "completed", "conclusion": "failure" if state["main_green"] == "red" else "success", "html_url": "https://x/runs/1"}}] if state["main_green"] else []}}))
 elif "/actions/runs/1/jobs" in call:
     print(json.dumps([{{"jobs": [{{"name": "{job}", "conclusion": "success"}}]}}]))
 elif "/commits/" in call:
@@ -92,6 +92,14 @@ def prove_facts(world):
     result = onboard(root, {"ci": False}, "--stack", "expo-yarn")
     require_exit(result, 1, "onboard of a repo with no CI and a stack")
     require(", for a project on expo-yarn, and merge it by hand" in result.stdout, f"the stack was ignored: {result.stdout!r}")
+
+    result = onboard(root, {"main_green": False})
+    require_exit(result, 1, "onboard of a repo whose main run has not finished")
+    require("main-green: missing" in result.stdout and "failed" not in result.stdout, f"a pending main run was told as failed: {result.stdout!r}")
+    result = onboard(root, {"main_green": "red"})
+    require_exit(result, 1, "onboard of a repo whose main run is red")
+    require("main-green: failed\n  1. the run https://x/runs/1 finished and is not green: re-run it, or land the fix outside Lattice" in result.stdout
+            and "missing: main-green\n" in result.stdout, f"a red main was not told with its step: {result.stdout!r}")
 
     result = onboard(root, {"rules_fail": True, "scopes": "repo"})
     require_exit(result, 1, "onboard with an unreadable ruleset and no workflow scope")

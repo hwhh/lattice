@@ -30,11 +30,9 @@ def answer(args: argparse.Namespace) -> None:
 
 
 def redirect(args: argparse.Namespace) -> None:
-    root, queue = _queue(args)
+    _, queue = _queue(args)
     issue = queue.redirect(args.identifier, args.text)
     identifier = issue["identifier"]
-    time = datetime.now(UTC).strftime(TIME_FORMAT)
-    write_evidence(root, "parks", f"redirect-{identifier}-{time}", {"issue": identifier, "time": time})
     print(f"redirected {identifier} -> {printable_line(issue['status'])} at {printable_line(issue['stage'] or 'none')}")
 
 

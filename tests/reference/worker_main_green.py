@@ -21,7 +21,7 @@ from support.park import set_gh, stays
 from support.project_http import install_wheel
 from support.worker_world import PROFILE, git, require_exit
 from worker_build import branch_head
-from worker_merge import case, drop_ci, ended, gh
+from worker_merge import LOOSE, case, drop_ci, ended, gh
 from worker_scope import SCOPE, SCOPE_MODEL, query
 
 from lattice.cli import worker as cli_worker
@@ -38,28 +38,38 @@ def run(head, number, jobs=((JOB, "success"),), sha=None, branch="main", event="
             "jobs": [{"name": name, "conclusion": result} for name, result in jobs]}
 
 
-SEEDS = {  # the base branch's runs, newest first, each a world where its head is not proven green
+SEEDS = {  # the base branch's runs, newest first, each a world where its head has a finished run that is not green
     "failed": lambda head: [run(head, 1, conclusion="failure")],
-    "no run at the head": lambda head: [run(head, 1, sha="1" * 40)],
+    "cancelled": lambda head: [run(head, 1, conclusion="cancelled")],
     "job skipped": lambda head: [run(head, 1, jobs=[(JOB, "skipped")])],
     "no such job": lambda head: [run(head, 1, jobs=[("other", "success")])],
     "job twice": lambda head: [run(head, 1, jobs=[(JOB, "success"), ("other", "success"), (JOB, "failure")])],
 }
+PENDING = {  # worlds where it has none yet, or one still going: main is not red, so the park waits, quietly
+    "no run at the head": lambda head: [run(head, 1, sha="1" * 40)],
+    "run going": lambda head: [run(head, 1, status="in_progress", conclusion=None)],
+}
+WAY_OUT = "re-run it, or land the fix outside Lattice"
 
 
 def prove_not_green(scratch):
-    for name, seed in SEEDS.items():
+    for name, seed in {**PENDING, **SEEDS}.items():
         world, root = case(scratch, name)
         set_gh(world, main_runs=seed(world.head))
         result = root.worker()
         require_exit(result, 0, name)
         require(result.stdout == ended(root, "park"), f"{name}: the worker printed {result.stdout!r}")
-        require(root.claims()[-1][:4] == ("released", "owner", "prerequisites", "parked:prerequisites:main-green") and "merges" not in gh(world), f"{name}: claims {root.claims()}")
+        failed = name in SEEDS
+        mark = "!" if failed else ""
+        require(root.claims()[-1][:4] == ("released", "owner", "prerequisites", f"parked:prerequisites:main-green{mark}") and "merges" not in gh(world), f"{name}: claims {root.claims()}")
         root.require_clean(name)
         require("  remedy: Fix the prerequisites listed (cause-clears)" in root.run("list").stdout.splitlines(), f"{name}: list did not say the cause clears")
-        require(not pushes(root, "merge"), f"{name}: a run still pending or red on main notified the owner")
-    print("PASS a ready PR whose base branch head has a failed newest run of the main workflow, no run at the head, a skipped, "
-          "absent or doubled main job parks prerequisites with no merge call, and list says the cause clears")
+        require((pushes(root) is not None) == failed, f"{name}: the owner was {'not ' if failed else ''}notified of a run that is {'red' if failed else 'only pending'}")
+        if failed:
+            shown = root.show()
+            require("main-green (failed)" in shown and "/actions/runs/1" in shown and WAY_OUT in shown, f"{name}: the park does not name the run and the way out: {shown!r}")
+    print("PASS a ready PR whose base branch head has a failed, cancelled or doubled/skipped/absent main job run parks prerequisites naming main-green! "
+          "(P0, pushed, with the run's address and the way out) and no merge call, and one with no run or a run still going parks main-green, quietly")
 
 
 def prove_green(scratch):
@@ -76,20 +86,87 @@ def prove_requeued(scratch):
     set_gh(world, main_runs=SEEDS["failed"](world.head))
     require_exit(root.worker(), 0, "recovers")
     stays(root, "recovers")
+    set_gh(world, main_runs=[run(world.head, 3, conclusion="failure"), run(world.head, 1, conclusion="failure")])  # a re-run that goes red again
+    stays(root, "recovers: red again")
+    answered = root.run("answer", root.identifier, "I re-ran it")  # the owner answers the failed park: it is requeued and judged again
+    require_exit(answered, 0, "recovers")
+    require(answered.stdout.startswith(f"answered {root.identifier} -> todo"), f"recovers: {answered.stdout!r}")
+    result = root.worker()
+    require(result.stdout == f"park {root.identifier} merge\nidle\n" and root.claims()[-1][3] == "parked:prerequisites:main-green!" and pushes(root), f"recovers: answered, still red: {result.stdout!r}")
     set_gh(world, main_runs=[run("@main", 2)])
     result = root.worker()
     require_exit(result, 0, "recovers")
     require(result.stdout == f"requeued {root.identifier} merge\nadvance {root.identifier} merge\ndone {root.identifier} verify\nidle\n", f"recovers: {result.stdout!r}")
     (call,) = gh(world)["merges"]
     require(call[call.index("--match-head-commit") + 1] == branch_head(world), f"recovers: the merge was not pinned to the head: {call}")
-    print("PASS a prerequisites park stays parked while main is not green, and is requeued then merged once it is")
+    print("PASS a main-green! park stays parked while main is red, even after a re-run goes red again, and is requeued then merged once it is green")
 
 
-def pushes(root, stage):
-    """Whether the park the issue now holds sends the owner a push, as the tick that parked it would."""
-    _, _, code, reason, *_ = root.claims()[-1]
-    run = {"id": 1, "kind": "owner", "code": code, "endReason": reason, "stage": stage, "state": "released", "outcome": None, "result": None}
-    return message({"claimId": 1, "identifier": root.identifier}, [run]) is not None
+def prove_turns_red(scratch):
+    """A park waiting on a run still going is requeued once when that run finishes red, and parks as failed with one push."""
+    world, root = case(scratch, "turns-red")
+    lat = root.identifier
+    set_gh(world, main_runs=PENDING["run going"](world.head))
+    require_exit(root.worker(), 0, "turns-red")
+    require(root.claims()[-1][3] == "parked:prerequisites:main-green" and not pushes(root), f"turns-red: claims {root.claims()}")
+    stays(root, "turns-red: still going")
+    set_gh(world, main_runs=[run(world.head, 1, conclusion="failure")], runs_fail=True)
+    stays(root, "turns-red: unreadable")
+    set_gh(world, runs_fail=False)
+    result = root.worker()
+    require_exit(result, 0, "turns-red")
+    require(result.stdout == f"requeued {lat} merge\npark {lat} merge\nidle\n", f"turns-red: {result.stdout!r}")
+    require(root.claims()[-1][3] == "parked:prerequisites:main-green!" and pushes(root) and "/actions/runs/1" in root.show(), f"turns-red: claims {root.claims()}")
+    require(not list(root.path.glob("eval/evidence/parks/probe-*")), "turns-red: the requeue wrote a probe record, which the Parks gate counts as a cleared cause")
+    stays(root, "turns-red: still red")
+    set_gh(world, main_runs=[run(world.head, 2, status="in_progress", conclusion=None)])  # re-run going: the park stays as failed
+    stays(root, "turns-red: re-run going")
+    set_gh(world, main_runs=[run(world.head, 2, conclusion="failure")])  # and red again: no second requeue or push
+    stays(root, "turns-red: re-run red")
+    set_gh(world, main_runs=[run("@main", 3)])
+    result = root.worker()
+    require_exit(result, 0, "turns-red")
+    require(result.stdout.startswith(f"requeued {lat} merge\n") and len(gh(world)["merges"]) == 1, f"turns-red: {result.stdout!r}")
+    print("PASS a park waiting on a run that turns red is requeued once with no probe record and parks main-green! with a push; it clears only on green")
+
+
+def prove_pending_then_red_and_ruleset(scratch):
+    """`ruleset,main-green` parked while the run is pending, then the run goes red and the ruleset is fixed: the park names the run, once."""
+    world, root = case(scratch, "ruleset-then-red", merge={"rules": [], "main_runs": [run("@main", 1, status="in_progress", conclusion=None)]})
+    require_exit(root.worker(), 0, "ruleset-then-red")
+    require(root.claims()[-1][3] == "parked:prerequisites:ruleset,main-green" and pushes(root), f"ruleset-then-red: claims {root.claims()}")
+    set_gh(world, rules=LOOSE, bypass="pull_requests_only", main_runs=[run("@main", 2, conclusion="failure")])
+    result = root.worker()
+    require_exit(result, 0, "ruleset-then-red")
+    require(result.stdout == f"requeued {root.identifier} merge\npark {root.identifier} merge\nidle\n", f"ruleset-then-red: {result.stdout!r}")
+    require(root.claims()[-1][3] == "parked:prerequisites:main-green!" and "/actions/runs/2" in pushes(root), f"ruleset-then-red: claims {root.claims()}")
+    set_gh(world, main_runs=[run("@main", 3, conclusion="failure")])  # a newer red run in the same repository: no second requeue or push
+    stays(root, "ruleset-then-red: newer red run")
+    print("PASS a park naming the ruleset and a pending run is requeued once when the run goes red, and parks naming that run; a newer red run changes nothing")
+
+
+def prove_ci_then_red_main(scratch):
+    """`full-ci-not-green` clears on its own cause, so a main that is red when the gate check turns green is told, with the probe's record."""
+    world, root = case(scratch, "ci-then-red")
+    require(root.ticks(3)[-1] == f"advance {root.identifier} verify", "ci-then-red: verify did not finish")
+    set_gh(world, controller_runs={PROFILE["gateCheck"]: {"conclusion": "failure"}})
+    require_exit(root.worker(), 0, "ci-then-red")
+    require(root.claims()[-1][2] == "full-ci-not-green", f"ci-then-red: claims {root.claims()}")
+    set_gh(world, main_runs=[run("@main", 2, conclusion="failure")])  # the gate check reads green again, and main is red
+    result = root.worker()
+    require_exit(result, 0, "ci-then-red")
+    require(result.stdout == f"requeued {root.identifier} merge\npark {root.identifier} merge\nidle\n" and len(list(root.path.glob("eval/evidence/parks/probe-*"))) == 1,
+            f"ci-then-red: {result.stdout!r}")
+    require(root.claims()[-1][3] == "parked:prerequisites:main-green!" and "/actions/runs/2" in pushes(root) and "merges" not in gh(world), f"ci-then-red: claims {root.claims()}")
+    print("PASS a full-ci-not-green park clears on the gate check alone, with a probe record, and the next claim refuses a red main and tells it")
+
+
+def pushes(root):
+    """The push the park the issue holds sends the owner, built from its stored claim as the tick that parked it would; None when it sends none."""
+    names = ("id", "kind", "code", "endReason", "stage", "state", "outcome", "result")
+    (row,) = query(root, f"SELECT {', '.join(names[:3] + ('end_reason',) + names[4:])} FROM claims ORDER BY claimed_at DESC, rowid DESC LIMIT 1")
+    run = {**dict(zip(names, row)), "result": json.loads(row[-1] or "null")}
+    return message({"claimId": run["id"], "identifier": root.identifier}, [run])
 
 
 def live_parked(world, root, name, result, reason="main-green"):
@@ -111,8 +188,12 @@ def prove_live_check(scratch):
     set_gh(world, main_runs=[run(merged, 2, conclusion="failure")])
     result = root.worker()
     require_exit(result, 0, "live-check")
-    require("requeued" not in result.stdout, f"live-check: a red main-gate run requeued the live check: {result.stdout!r}")
-    live_parked(world, root, "live-check: red", result)
+    require("requeued" in result.stdout and "park" in result.stdout, f"live-check: the pending live check did not requeue and re-park when its run turned red: {result.stdout!r}")
+    live_parked(world, root, "live-check: red", result, "main-green!")
+    require(pushes(root) and "/actions/runs/2" in root.show() and WAY_OUT in root.show(), f"live-check: a red run did not notify the owner: {root.show()!r}")
+    set_gh(world, main_runs=[run(merged, 4, conclusion="cancelled")])
+    stays_verify = root.worker()
+    require("requeued" not in stays_verify.stdout, f"live-check: a cancelled re-run requeued a failed park: {stays_verify.stdout!r}")
     set_gh(world, main_runs=[run(merged, 3)])
     result = root.worker()
     require_exit(result, 0, "live-check")
@@ -138,15 +219,21 @@ def prove_live_unreadable(scratch):
     require(result.stdout == f"requeued {lat} verify\npark {lat} verify\nidle\n" and "infra-streak" not in json.dumps(root.journal()),
             f"live-unreadable: {result.stdout!r}, journal {root.journal()}")
     live_parked(world, root, "live-unreadable", result, "main-green?")
-    require("main-green (could not read)" in root.show() and pushes(root, "verify"), f"live-unreadable: a refused read did not notify the owner: show {root.show()!r}")
+    require("main-green (could not read)" in root.show() and pushes(root), f"live-unreadable: a refused read did not notify the owner: show {root.show()!r}")
     result = root.worker()
     require_exit(result, 0, "live-unreadable")
     require("requeued" not in result.stdout, f"live-unreadable: a refused read requeued the park: {result.stdout!r}")
-    set_gh(world, runs_fail=False)
+    set_gh(world, runs_fail=False, main_runs=[run(merged, 3, conclusion="failure")])  # the read recovers, and main is red
+    result = root.worker()
+    require_exit(result, 0, "live-unreadable")
+    require(result.stdout == f"requeued {lat} verify\npark {lat} verify\nidle\n", f"live-unreadable: recovered red: {result.stdout!r}")
+    live_parked(world, root, "live-unreadable: red", result, "main-green!")
+    require("/actions/runs/3" in pushes(root), "live-unreadable: the red run was not pushed")
+    set_gh(world, main_runs=[run(merged, 4)])
     result = root.worker()
     require_exit(result, 0, "live-unreadable")
     require(result.stdout == f"requeued {lat} verify\ndone {lat} verify\nidle\n", f"live-unreadable: {result.stdout!r}")
-    print("PASS a refused read of main's runs at the live check parks prerequisites naming main-green (could not read) with no infra retry; once allowed it is requeued and verified")
+    print("PASS a refused read of main's runs at the live check parks prerequisites naming main-green (could not read) with no infra retry; once allowed and red it re-parks as failed with a push, and once green it is requeued and verified")
 
 
 def prove_live_no_ci(scratch):
@@ -183,7 +270,7 @@ def active_wake_case(scratch):
     world, root = case(scratch, "active-wake")
     set_gh(world, main_runs=SEEDS["failed"](world.head))
     require_exit(root.worker(), 0, "park red main")
-    require(root.claims()[-1][:4] == ("released", "owner", "prerequisites", "parked:prerequisites:main-green"), "the merge did not park on red main")
+    require(root.claims()[-1][:4] == ("released", "owner", "prerequisites", "parked:prerequisites:main-green!"), "the merge did not park on red main")
 
     sidecar = Path(f"{world.claude}.json")
     live = json.loads(sidecar.read_text())["sessions"][-1]
@@ -272,7 +359,7 @@ def prove_final_probe(scratch):
     green = [run("@main", 2)]
     set_gh(world, main_runs=red)
     require_exit(root.worker(), 0, "park before final probe")
-    require(root.claims()[-1][:4] == ("released", "owner", "prerequisites", "parked:prerequisites:main-green"), "the merge did not park on red main")
+    require(root.claims()[-1][:4] == ("released", "owner", "prerequisites", "parked:prerequisites:main-green!"), "the merge did not park on red main")
 
     source = world.gh.read_text()
     respond = "    code = command(active, argv)\n"
@@ -312,7 +399,7 @@ def prove_final_probe(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_not_green, prove_green, prove_requeued, prove_live_check, prove_live_unreadable, prove_live_no_ci, prove_wake_while_active, prove_final_probe):
+    for prove in (prove_not_green, prove_green, prove_requeued, prove_turns_red, prove_pending_then_red_and_ruleset, prove_ci_then_red_main, prove_live_check, prove_live_unreadable, prove_live_no_ci, prove_wake_while_active, prove_final_probe):
         prove(scratch)
 
 

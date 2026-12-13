@@ -168,6 +168,15 @@ export interface IssueComment {
   replyTo: string | null;
   /** An owner's message still waiting for its one reply. */
   replyOwed: boolean;
+  /** The one change a reply offers; null when it offers none. */
+  change: OfferedChange | null;
+}
+
+/** What would change, in the part it names (the ask itself when it is not split), and when the owner made it. */
+export interface OfferedChange {
+  part: string;
+  direction: string;
+  appliedAt: string | null;
 }
 
 export type IssueDetail = {
@@ -396,15 +405,6 @@ export interface UpdateIssueInput extends Partial<IssueFields> {
   parentId?: string | null;
   /** With `status: "todo"` (and optionally `description`): a reply to the park this claim made, refused if the ask is no longer parked by it. */
   parkClaimId?: string;
-}
-
-/** `POST /api/projects`. */
-export interface ProjectInput {
-  name: string;
-  key: string;
-  description?: string;
-  color?: string;
-  executionSettings?: ExecutionSettings | null;
 }
 
 /** `retried` sent it back; `changed`: it is no longer parked by the claim the owner saw. */

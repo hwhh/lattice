@@ -7,12 +7,14 @@ from collections.abc import Sequence
 from typing import Literal, NamedTuple
 
 from lattice.runner.session import Controller
-from lattice.state.park import PREREQUISITES as PREFIX, UNKNOWN
+from lattice.state.park import FAILED, PREREQUISITES as PREFIX, UNKNOWN
 
 from .outcome import Park
 from .results import question
 
-State = Literal["present", "missing", "unknown"]
+State = Literal["present", "missing", "unknown", "failed"]
+MARKS = {"unknown": UNKNOWN, "failed": FAILED}
+WORDS = {"missing": "missing", "unknown": "could not read", "failed": "failed"}
 OWNERS = {
     "ruleset": "create a ruleset on the base branch requiring the gate check and `evidence/verified`: an active ruleset with Require status checks and at least one required check",
     "main-green": "get the base branch's main workflow green: a finished green run of the profile's mainJob in its mainWorkflow at the base head",
@@ -26,10 +28,13 @@ _WORKFLOW_REFUSAL = re.compile(r"refusing to allow .{1,80} to create or update w
 class Fact(NamedTuple):
     name: str
     state: State
+    run: str = ""  # the address of a failed fact's run
 
 
 def step(fact: Fact, controller: Controller) -> str:
     """Who fixes the fact and how; the push login's own step, for the login this controller has."""
+    if fact.state == "failed":
+        return f"the run {fact.run} finished and is not green: re-run it, or land the fix outside Lattice (the merge gate holds every merge while main is red)"
     if fact.name != "workflow-push":
         return OWNERS[fact.name]
     if controller.app is not None:
@@ -43,6 +48,6 @@ def workflow_refusal(text: str) -> bool:
 
 def park(facts: Sequence[Fact], controller: Controller, detail: str = "") -> Park:
     """The park for every fact that is not present: it names each, what is wrong and who fixes it."""
-    lines = [f"- {fact.name} ({'could not read' if fact.state == 'unknown' else 'missing'}): {step(fact, controller)}" for fact in facts]
+    lines = [f"- {fact.name} ({WORDS[fact.state]}): {step(fact, controller)}" for fact in facts]
     ask = "How should it proceed? The repo is missing prerequisites. The issue resumes once each reads present:\n" + "\n".join(lines)
-    return Park("prerequisites", PREFIX + ",".join(fact.name + (UNKNOWN if fact.state == "unknown" else "") for fact in facts), question(f"{ask}\n{detail}" if detail else ask))
+    return Park("prerequisites", PREFIX + ",".join(fact.name + MARKS.get(fact.state, "") for fact in facts), question(f"{ask}\n{detail}" if detail else ask))

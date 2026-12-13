@@ -110,8 +110,18 @@ def prove_chain(fixture, routers):
     merged, first = (fixture.sql("SELECT {} FROM claims WHERE issue_id = ? AND stage = '{}' ORDER BY claimed_at{}".format(*args), fixture.queue.show(leaf[name])["id"])[0][0]
                      for args, name in ((("ended_at", "merge", ""), "alpha"), (("claimed_at", "build", ""), "beta")))
     require(first > merged, f"beta's first claim at {first} does not follow alpha's merge at {merged}")
-    fixture.edit_gh(GITHUB, main_runs=[MAIN])
+    fixture.edit_gh(GITHUB, main_runs=[RED])
     fixture.edit_gh(OTHER, main_runs=[RED])
+    word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py"]))
+    def asked():
+        return fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC", fixture.queue.show(root)["id"])[0][0]
+
+    require(word == "park" and not started and GITHUB in asked() and OTHER not in asked(), f"both mains red: {word} {started} {asked()}")
+    fixture.probe_parks(routers)
+    require(fixture.parked(root) == "prerequisites", "the parent was requeued while the run it names is still red")
+    fixture.edit_gh(GITHUB, main_runs=[MAIN])  # a goes green: b's red run is not named yet, so the park is judged again, once
+    fixture.probe_parks(routers)
+    require(fixture.parked(root) is None and not any(record["issue"] == root for _, record in probes(fixture)), "the parent was not requeued without a probe record when b's red run turned up")
     word, calls, started = fixture.run(routers["verify"], session(["test -f a/calc.py"]))
     require(word == "park" and fixture.parked(root) == "prerequisites" and not started and calls[-1][2] == OTHER,
             f"the parent with b's main red: {word} {fixture.parked(root)} {started} {calls}")
@@ -119,6 +129,13 @@ def prove_chain(fixture, routers):
             "the park does not name b's repository")
     fixture.probe_parks(routers)
     require(fixture.parked(root) == "prerequisites", "the parent was requeued while only a's main was green")
+    fixture.edit_gh(GITHUB, main_runs=[RED])  # a goes red again: judged again once, naming a, and no ping-pong after
+    fixture.probe_parks(routers)
+    require(fixture.parked(root) is None, "the parent was not requeued when a's red run turned up")
+    word, _, _ = fixture.run(routers["verify"], session(["test -f a/calc.py"]))
+    require(word == "park" and GITHUB in asked(), f"a red again: {word} {asked()}")
+    fixture.probe_parks(routers)
+    require(fixture.parked(root) == "prerequisites", "the parent was requeued twice for the same red runs")
     both_green(fixture)
     fixture.probe_parks(routers)
     require(fixture.parked(root) is None and any(record["issue"] == root for _, record in probes(fixture)), "the parent was not requeued, with a probe record, once both mains were green")

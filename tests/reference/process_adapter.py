@@ -57,6 +57,8 @@ def group_alive(pgid):
         os.killpg(pgid, 0)
     except ProcessLookupError:
         return False
+    except PermissionError:
+        pass  # macOS refuses to signal a group that holds only zombies; the process list says what runs
     rows = subprocess.run(("/bin/ps", "-ax", "-o", "pgid=,stat="), env=ENV, capture_output=True, text=True,
                           timeout=5, check=True).stdout
     # Orphaned zombies can linger in a group on Linux. They execute no code.

@@ -1,6 +1,6 @@
 """Compose the private API with explicit data and authority configuration."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from datetime import UTC, datetime
 import json
@@ -15,17 +15,18 @@ from fastapi.responses import JSONResponse
 from ..auth.github import GitHubOAuth
 from ..auth.routes import SESSION_COOKIE, create_auth_router, lookup_native_session, same_origin
 from ..auth.store import Account, AuthStore
-from ..state.comments import add_comment, list_comments
+from ..state.comments import add_comment, list_comments, make_change
 from ..state.dependencies import add_dependency, mark_duplicate, remove_dependency
 from ..state.errors import DomainError, invalid_request
 from ..state.issue_detail import get_issue_detail
 from ..state.issues import create_issue, delete_issue, update_issue
 from ..state.park import answer_park, owner_answer_input
 from ..state.planner import reply_to_park, send_to_planner
-from ..state.projects import create_project, delete_project, get_project, list_projects, update_project
+from ..state.projects import get_project, list_projects, update_project
 from ..state.retry import retry_issues
 from ..state.similar import similar_issues
 from ..state.workflow import Context
+from ..worker.project import Project
 from .activity import (
     change_executor, change_tier, create_activity_router, executor_change, set_stage_paused, stage_pause, tier_change,
 )
@@ -39,15 +40,15 @@ from ..state.queue_inputs import STAGES
 from .insights import create_insights_router
 from .issue_inputs import issue_create, issue_link, issue_retry, issue_update
 from .issue_path import (
-    ANSWERS_SUFFIX, COMMENTS_SUFFIX, DEPENDENCIES_SUFFIX, DUPLICATE_SUFFIX, ISSUE_PATH, ISSUE_RETRY_PATH,
-    is_issue_action_path, is_issue_dependency_path, is_issue_reference, is_native_issue_write_path,
+    ANSWERS_SUFFIX, CHANGE_SUFFIX, COMMENTS_SUFFIX, DEPENDENCIES_SUFFIX, DUPLICATE_SUFFIX, ISSUE_PATH, ISSUE_RETRY_PATH,
+    is_comment_change_path, is_issue_action_path, is_issue_dependency_path, is_issue_reference, is_native_issue_write_path,
 )
 from .issue_runs import create_issue_runs_router
 from .paths import (
     ISSUE_LIST_PATH, PROJECT_FOLDER_PATH, PROJECT_LIST_PATH, PROJECT_PATH, _raw_path, is_issue_list_path, is_project_list_path,
     is_project_reference,
 )
-from .folders import add_folder, folder_input
+from .folders import Folders, folder_input
 from .project_inputs import project_create, project_update
 from .ui import create_ui_router
 from .work import create_work_router
@@ -65,7 +66,7 @@ def create_app(
     *,
     open_issue_db: Callable[[], sqlite3.Connection],
     default_repo: str,
-    project_repos: Mapping[str, str],
+    projects: Iterable[Project] = (),
     clock: Callable[[], float] = time,
     ui_dir: Path | None = None,
     host_config: Path | None = None,
@@ -75,7 +76,9 @@ def create_app(
     """Each authorized request owns and closes the connection returned by open_issue_db."""
     app = FastAPI(openapi_url=None, redirect_slashes=False)
     app.include_router(create_auth_router(store, github, clock=clock, app_return=app_return))
-    repos = {key.upper(): repo for key, repo in project_repos.items()}
+    folders = Folders(repos_dir, host_config, {}, {})
+    folders.remember(projects)
+    repos = folders.repos
     capacities = dict.fromkeys(STAGES, 1)
 
     @app.exception_handler(DomainError)
@@ -208,11 +211,11 @@ def create_app(
     def project_list(request: Request) -> JSONResponse:
         if not is_project_list_path(request):
             return _route_not_found()
-        session(request, allow_native=True)
+        owner_browser = session(request, allow_native=True).role == "owner" and has_session_cookie(request)
         with closing(open_issue_db()) as db:
-            projects = list_projects(db)
+            rows = list_projects(db)
         return JSONResponse(
-            {"projects": [{**project, "repo": repos.get(project["key"].upper(), default_repo)} for project in projects]},
+            {"projects": [folders.shown(row, owner=owner_browser, default_repo=default_repo) for row in rows]},
             headers=_HEADERS,
         )
 
@@ -232,7 +235,7 @@ def create_app(
         require_origin(request)
         await run_in_threadpool(owner, request)
         fields = project_create(await read_json(request))
-        return await run_in_threadpool(mutate, request, lambda ctx: {"project": create_project(ctx, fields)}, status=201)
+        return await run_in_threadpool(mutate, request, lambda ctx: {"project": folders.create(ctx, fields)}, status=201)
 
     @app.post(PROJECT_FOLDER_PATH)
     async def project_folder_post(request: Request) -> Response:
@@ -240,8 +243,8 @@ def create_app(
             return _route_not_found()
         require_origin(request)
         await run_in_threadpool(owner, request)
-        fields = folder_input(await read_json(request))
-        return await run_in_threadpool(mutate, request, lambda ctx: add_folder(ctx, repos_dir, repos, fields), status=201)
+        path = folder_input(await read_json(request))
+        return await run_in_threadpool(mutate, request, lambda ctx: folders.open(ctx, path))
 
     @app.patch(PROJECT_PATH + "{ref:path}")
     async def project_patch(request: Request, ref: str) -> Response:
@@ -257,7 +260,7 @@ def create_app(
         if not is_project_reference(request, ref):
             return _route_not_found()
         require_origin(request)
-        return mutate(request, lambda ctx: delete_project(ctx, ref))
+        return mutate(request, lambda ctx: folders.remove(ctx, ref))
 
     @app.post(ISSUE_LIST_PATH)
     async def issue_post(request: Request) -> Response:
@@ -323,6 +326,13 @@ def create_app(
             lambda ctx: {"comment": add_comment(ctx, ref, author_role="owner", author="owner", body=payload["body"], notify_pm=notify_pm)},
             status=201, allow_native=True,
         )
+
+    @app.post(ISSUE_PATH + "{ref:path}" + COMMENTS_SUFFIX + "/{comment_id}" + CHANGE_SUFFIX)
+    def issue_comment_change(request: Request, ref: str, comment_id: str) -> Response:
+        if not is_comment_change_path(request.scope.get("raw_path") or b"", ref, comment_id):
+            return _route_not_found()
+        require_origin(request)
+        return mutate(request, lambda ctx: {"issue": make_change(ctx, ref, comment_id)}, allow_native=True)
 
     @app.post(ISSUE_PATH + "{ref:path}" + DEPENDENCIES_SUFFIX)
     async def issue_dependency_post(request: Request, ref: str) -> Response:

@@ -174,10 +174,12 @@ class _Run:
             return Result(f"no evidence (worker stopped, exit {stop})", identifier, counts, stop, fixture_commit=fixture_commit)
         if other := _other_work(queue.parents(), before, identifier, profile.project.upper()):  # ty: ignore[missing-union-attribute]
             return Result(f"no evidence (other work was filed during this ask: {', '.join(other)})", identifier, counts, FAILED_EXIT, fixture_commit=fixture_commit)
-        if queue.show(identifier)["status"] == "done":
-            split = ask.kind != "multi" or len(beneath(queue.parents(), identifier)) > 1
+        shown = queue.show(identifier)
+        if shown["status"] == "done":
+            # a part has the ask as its parent; a repair of its live check is beneath it but is no part
+            split = ask.kind != "multi" or any(queue.show(name)["parentId"] == shown["id"] for name in beneath(queue.parents(), identifier))
             answer = "\n".join(outcome_lines(runs[-1])) if ask.kind == "question" else None
-            return Result(accept(self.root, self.controller, hidden_paths(self.root, self.host, self.controller), profile, self.host.sandboxExecBin, ask.acceptance, answer), identifier, counts, merged=merged(runs), split=split, fixture_commit=fixture_commit)  # ty: ignore[invalid-argument-type]
+            return Result(accept(self.root, self.controller, hidden_paths(self.root, self.host), profile, self.host.sandboxExecBin, ask.acceptance, answer), identifier, counts, merged=merged(runs), split=split, fixture_commit=fixture_commit)  # ty: ignore[invalid-argument-type]
         return _not_done(queue, identifier, counts)._replace(fixture_commit=fixture_commit)
 
 
@@ -250,7 +252,7 @@ def _run(args: argparse.Namespace, open_queue: OpenQueue, file_ask: FileAsk) -> 
         if not profile.eval_fixture:
             raise Refused(f"repo {profile.name}: profile is not marked evalFixture: refusing to move its branch")
     try:
-        check_confinement(root, Path(host.runsDir), hidden_paths(root, host, _controller(root, host)), host.sandboxExecBin)
+        check_confinement(root, Path(host.runsDir), hidden_paths(root, host), host.sandboxExecBin)
     except Unconfined as error:
         raise Refused(f"acceptance commands cannot be confined here: {printable_line(str(error), ERROR_CHARS)}") from None
     with locked_state(root, SLOT) as state:

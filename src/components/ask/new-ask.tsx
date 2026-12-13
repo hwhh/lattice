@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowUp, ChevronDown, FolderClosed, FolderPlus, Paperclip, X } from "lucide-react";
+import { ArrowUp, ChevronDown, FolderClosed, FolderOpen, Paperclip, X } from "lucide-react";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
-import { AddFolderDialog } from "@/components/ask/add-folder-dialog";
+import { OpenFolderDialog } from "@/components/ask/add-folder-dialog";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -12,6 +12,7 @@ import { inlineError, useAsk, useHydrated, useProjects } from "@/lib/api";
 import { SKILLS, type SkillName } from "@/lib/domain/model";
 import { isPicture, PICTURE_ACCEPT } from "@/lib/picture";
 import { entersSubmit } from "@/lib/enter-submits";
+import { folderHint } from "@/lib/folder-hint";
 import { useOpenIssue } from "@/lib/use-search-param";
 import { store, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
@@ -69,23 +70,22 @@ function Composer({ projectKey }: { projectKey?: string }) {
   const last = useStored(LAST_PROJECT);
   const [text, setText] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [opening, setOpening] = useState(false);
   const [skill, setSkill] = useState<SkillName | null>(null);
   const [active, setActive] = useState(0);
   const [menuClosed, setMenuClosed] = useState(false);
   const [pictures, setPictures] = useState<{ key: string; file: File }[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
+  const folderButton = useRef<HTMLButtonElement>(null);
   // Until the page has hydrated the projects are unknown, so Send stays disabled and no notice shows.
   const list = hydrated ? projects.data : undefined;
-  // Two folders may share a name; the repo tells those apart.
-  const names = list?.map((candidate) => candidate.name) ?? [];
-  const shared = (name: string) => names.indexOf(name) !== names.lastIndexOf(name);
   // A chosen folder missing from the list (deleted since) leaves none, never another one.
   const project =
     chosen !== null
       ? list?.find((candidate) => candidate.id === chosen)
       : // An address that names a folder never falls back to the last-used one: an unknown key starts at the first folder.
         (list?.find((candidate) => (wanted ? candidate.key === wanted : candidate.id === last)) ?? list?.[0]);
+  const where = project && list && folderHint(project, list);
   const failure = inlineError(ask.error);
   const tooLong = text.length > MAX_CHARS;
   const disabled = !text.trim() || tooLong || ask.isPending || !project;
@@ -126,14 +126,14 @@ function Composer({ projectKey }: { projectKey?: string }) {
   return (
     <>
       <PageHeader>New ask</PageHeader>
-      <AddFolderDialog open={adding} onOpenChange={setAdding} onAdded={(added) => setChosen(added.id)} />
+      <OpenFolderDialog open={opening} onOpenChange={setOpening} returnFocus={folderButton} onOpened={(project) => setChosen(project.id)} />
       <div className="mx-auto flex w-full max-w-[880px] flex-col gap-7 px-5 pt-8 pb-12 sm:px-8 sm:pt-[18vh]">
         {list?.length === 0 ? (
           <div className="flex flex-col items-center gap-4">
-            <p role="alert" className="text-center text-[15px] text-muted-foreground">Add a folder to start an ask.</p>
-            <Button type="button" variant="outline" onClick={() => setAdding(true)}>
-              <FolderPlus aria-hidden />
-              Add folder…
+            <p role="alert" className="text-center text-[15px] text-muted-foreground">Open a folder to start an ask.</p>
+            <Button ref={folderButton} type="button" variant="outline" onClick={() => setOpening(true)}>
+              <FolderOpen aria-hidden />
+              Open folder…
             </Button>
           </div>
         ) : (
@@ -234,24 +234,26 @@ function Composer({ projectKey }: { projectKey?: string }) {
             <div className="flex flex-wrap items-center gap-2">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button type="button" variant="outline" className="h-9 min-w-0 shrink rounded-full px-3 text-sm" disabled={ask.isPending || !list} aria-label={project ? `Folder: ${project.name}` : list ? "Choose a folder" : "Folder: loading"}>
+                  <Button ref={folderButton} type="button" variant="outline" className="h-9 min-w-0 shrink rounded-full px-3 text-sm" disabled={ask.isPending || !list} title={where} aria-label={project ? `Folder: ${project.name}${where ? `, ${where}` : ""}` : list ? "Choose a folder" : "Folder: loading"}>
                     <FolderClosed aria-hidden />
                     <span className="truncate">{project?.name ?? (list && "Choose a folder")}</span>
                     <ChevronDown aria-hidden />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="flex w-72 max-w-(--radix-dropdown-menu-content-available-width) flex-col overflow-hidden">
-                  <DropdownMenuItem onSelect={() => setAdding(true)}>
-                    <FolderPlus aria-hidden />
-                    Add folder…
+                  <DropdownMenuItem onSelect={() => setOpening(true)}>
+                    <FolderOpen aria-hidden />
+                    Open folder…
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <div className="min-h-0 overflow-y-auto">
                     <DropdownMenuRadioGroup value={project?.id} onValueChange={setChosen}>
                       {list?.map((candidate) => (
                         <DropdownMenuRadioItem key={candidate.id} value={candidate.id}>
-                          <span className="min-w-0 [overflow-wrap:anywhere]">{candidate.name}</span>
-                          {shared(candidate.name) && <span className="ml-auto max-w-[40%] truncate pl-2 text-xs text-muted-foreground">{candidate.repo}</span>}
+                          <span className="min-w-0 [overflow-wrap:anywhere]">
+                            {candidate.name}
+                            <span className="block text-xs text-muted-foreground empty:hidden">{folderHint(candidate, list)}</span>
+                          </span>
                         </DropdownMenuRadioItem>
                       ))}
                     </DropdownMenuRadioGroup>
