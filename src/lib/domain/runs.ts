@@ -121,6 +121,7 @@ function summarize(run: RunHistoryEntry, pr: RunDescription["pr"], linesChanged:
       return `PR #${pr.number} opened${linesChanged ? ` · +${linesChanged.additions} −${linesChanged.deletions} lines` : ""}`;
     }
     case "verify": {
+      if (run.nextStage === "verify") return "The PR head moved, so it is verified again";
       const output = isRecord(result.output) ? result.output : null;
       if (output?.verdict === "verified") {
         const proof = describeProof(output);

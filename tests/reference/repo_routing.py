@@ -143,17 +143,18 @@ def reached(calls, origin):
 
 
 def refused(fixture, identifier, reason):
-    """The leaf's last claim is an owner park, not-ready, whose stored question holds `reason`."""
+    """The leaf's last claim closed the ask, whose stored reply holds `reason`."""
     state, kind, code, _ = fixture.claims(identifier)[-1]
     result = fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at, rowid", fixture.queue.show(identifier)["id"])[-1][0]
-    require((state, kind, code) == ("released", "owner", "not-ready") and reason in result, f"{identifier}: parked as {state} {kind} {code}: {result}")
+    require((state, kind, code) == ("released", "owner", "closed") and reason in result, f"{identifier}: ended as {state} {kind} {code}: {result}")
 
 
 def setup(fixture):
-    """Two asks planned into leaves bound by chunk (alpha to a; beta to epsilon to b; the second ask's zeta to b), and one leaf
+    """Four asks planned into leaves bound by chunk (alpha to a, beta and gamma to b; delta, epsilon and zeta, each in its own ask, to b), and one leaf
     with no member bound, filed directly. Returns each leaf's identifier by name."""
-    first = [("alpha", "a"), ("beta", "b"), ("gamma", "b"), ("delta", "b"), ("epsilon", "b")]
-    for chunks in ([(name, repo, [f"lattice/{name}.py"]) for name, repo in first], [("zeta", "b", ["lattice/zeta.py"])]):
+    # Each ask that a later case closes is its own, since closing an ask cancels all its leaves.
+    asks = [[("alpha", "a"), ("beta", "b"), ("gamma", "b")], [("delta", "b")], [("epsilon", "b")], [("zeta", "b")]]
+    for chunks in ([(name, repo, [f"lattice/{name}.py"]) for name, repo in ask] for ask in asks):
         identifier = fixture.ask()
         require(settle(fixture, member_plan(*chunks, repos=("a", "b")), review("pass")) == "advance",
                 f"the plan of {chunks[0][0]} was not accepted: {fixture.claims(identifier)}")
@@ -174,17 +175,17 @@ def prove_build(fixture, leaf, routers):
 
 
 def prove_build_refused(fixture, leaf, routers):
-    """A leaf bound to an origin the project no longer has, or bound to none in a project of several, parks before any call."""
+    """A leaf bound to an origin the project no longer has, or bound to none in a project of several, closes the ask before any call."""
     word, calls, started = fixture.without_b(lambda gone: fixture.run(gone["build"]))
-    require(word == "park" and not calls and not started, f"delta, bound to a removed member: {word} {calls} {started}")
+    require(word == "closed" and not calls and not started, f"delta, bound to a removed member: {word} {calls} {started}")
     refused(fixture, leaf["delta"], OTHER)
     for name in ("epsilon", "zeta"):
         word, calls, started = fixture.run(routers["build"], fixture.build(leaf[name]))
         require(word == "advance" and reached(calls, OTHER), f"{name} was not built on b: {word} {calls}")
     word, calls, started = fixture.run(routers["build"])
-    require(word == "park" and not calls and not started, f"loose, with no member bound: {word} {calls} {started}")
+    require(word == "closed" and not calls and not started, f"loose, with no member bound: {word} {calls} {started}")
     refused(fixture, leaf["loose"], "no member repo bound")
-    print("PASS a leaf bound to a removed member parks naming its origin, and a leaf bound to none in a project of several parks saying so, each before any gh call or session")
+    print("PASS a leaf bound to a removed member closes the ask naming its origin, and a leaf bound to none in a project of several closes it saying so, each before any gh call or session")
 
 
 def reviews(fixture, number):
@@ -207,7 +208,7 @@ def prove_verify(fixture, leaf, routers):
     require(not fixture.gh_state(GITHUB)["prs"][0].get("reviews"), "a review was posted on a's pull request")
     moved = fixture.routers({"a": GITHUB, "b": MOVED})
     word, calls, started = fixture.run(moved["verify"], HONEST)
-    require(word == "park" and not calls and not started, f"epsilon, bound to a member whose key now names another repo: {word} {calls} {started}")
+    require(word == "closed" and not calls and not started, f"epsilon, bound to a member whose key now names another repo: {word} {calls} {started}")
     refused(fixture, leaf["epsilon"], OTHER)
     ((plan_claim,),) = fixture.sql("SELECT plan_claim FROM assignment_sources WHERE leaf = ?", fixture.queue.show(leaf["zeta"])["id"])
     ((result,),) = fixture.sql("SELECT result FROM claims WHERE id = ?", plan_claim)
@@ -216,7 +217,7 @@ def prove_verify(fixture, leaf, routers):
     fixture.sql("UPDATE claims SET result = ? WHERE id = ?", json.dumps(result), plan_claim)
     word, calls, started = fixture.run(hosted["verify"], HONEST)
     require(word == "retry" and not started and not reviews(fixture, 4), f"zeta, whose goal is pinned at a's commit: {word} {started} {reviews(fixture, 4)}")
-    print("PASS verify runs on the leaf's own member, the hosted-review handoff of a b-bound leaf signs b's goal at b's commit and one pinned at a's is refused, and a member whose key now names another repo parks before any call")
+    print("PASS verify runs on the leaf's own member, the hosted-review handoff of a b-bound leaf signs b's goal at b's commit and one pinned at a's is refused, and a member whose key now names another repo closes the ask before any call")
 
 
 def probes(fixture):
@@ -255,9 +256,9 @@ def prove_merge_removed(fixture, leaf, routers):
     require(fixture.parked(leaf["zeta"]) is None, "the park of a leaf whose member was removed was not requeued")
     require(not any(record["issue"] == leaf["zeta"] for _, record in probes(fixture)), "a removed member's requeue wrote a probe record, which the Parks gate counts as a cleared cause")
     word, calls, started = fixture.without_b(lambda gone: fixture.run(gone["merge"]))
-    require(word == "park" and not calls and not started, f"zeta, bound to a removed member: {word} {calls} {started}")
+    require(word == "closed" and not calls and not started, f"zeta, bound to a removed member: {word} {calls} {started}")
     refused(fixture, leaf["zeta"], OTHER)
-    print("PASS a leaf parked prerequisites whose member is then removed is requeued by the probe and parks naming its origin before any gh call")
+    print("PASS a leaf parked prerequisites whose member is then removed is requeued by the probe and closes the ask naming its origin before any gh call")
 
 
 def prove_local(fixture):
@@ -270,18 +271,18 @@ def prove_local(fixture):
     folder = {"local": str(fixture.scratch / "app"), "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []}
     fixture.queue = fixture.queue_of(None)  # the queue a worker of a local folder runs: it serves no GitHub origin
     word, calls, started = fixture.run(fixture.routers({"app": folder})["build"])
-    require(word == "park" and not calls and not started, f"eta, bound to a's origin in a local project: {word} {calls} {started}")
+    require(word == "closed" and not calls and not started, f"eta, bound to a's origin in a local project: {word} {calls} {started}")
     refused(fixture, eta, GITHUB)
-    print("PASS a leaf bound to a GitHub origin parks naming it, with no session, once the project's only member is a local folder")
+    print("PASS a leaf bound to a GitHub origin closes the ask naming it, with no session, once the project's only member is a local folder")
 
 
 def prove_no_member(fixture):
     """An unbound leaf of a project of one member that cannot deliver (so no member stage) parks before any gh call or session."""
     bare = fixture.queue.file("LAT", stage="build", title="Block bare", description="A leaf in a project nothing can deliver to")
     word, calls, started = fixture.run(MemberRouter("build", {}, {}, False, "LAT", fixture.root.path, fixture.root.runs, agent_in(fixture.root.path)))
-    require(word == "park" and not calls and not started, f"bare, in a project with no member to deliver: {word} {calls} {started}")
+    require(word == "closed" and not calls and not started, f"bare, in a project with no member to deliver: {word} {calls} {started}")
     refused(fixture, bare, "no member repo bound")
-    print("PASS an unbound leaf of a project with no member that can deliver parks not-ready before any gh call or session")
+    print("PASS an unbound leaf of a project with no member that can deliver closes the ask before any gh call or session")
 
 
 def main(scratch):

@@ -30,9 +30,10 @@ from . import facts
 from .guarded import GuardedStage
 from .prerequisites import Fact, park as park_prerequisites, workflow_refusal
 from .handoff import SentBack, sent_back
+from .moved import closed
 from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Closed, Outcome, Retry
 from .prompts import TIER, build_prompt
-from .results import BuildResult, github_failed, owner_park, park, summarized
+from .results import BuildResult, github_failed, park, summarized
 
 
 def _no_progress(runs: tuple, stall: Stall) -> Closed:
@@ -91,7 +92,7 @@ class BuildStage(GuardedStage):
                 return await asyncio.to_thread(open_threads, self.controller, self.profile.github, back.pr)  # ty: ignore[invalid-argument-type]
         except GithubError as error:
             return github_failed(error)
-        return owner_park("pr-closed", f"How should it proceed? PR {back.pr} is {state}, not open, so it cannot be rebuilt.")
+        return closed(back.pr, "is not open", f"is {state}, not open")  # ty: ignore[invalid-argument-type]
 
     def _claim(self, output: str | bytes) -> BuildResult | None:
         try:
@@ -154,11 +155,10 @@ class BuildStage(GuardedStage):
         # The push moves the branch under every open PR from it, so each one must be Lattice's own into the base.
         foreign = next((pull for pull in pulls if not (same_login(pull.login, me) and pull.base == base)), None)
         if foreign is not None:
-            return owner_park("pr-identity", f"How should it proceed? The open PR {foreign.number} from {branch} is by {foreign.login} "
-                                             f"into {foreign.base}, not by Lattice's own login {me} into {base}, so Lattice will not push to it.")
+            return closed(foreign.number, "is not Lattice's", f"from {branch} is by {foreign.login} into {foreign.base}, not by Lattice's own login {me} into {base}")
         pull = next((pull for pull in pulls if pinned in (None, pull.number)), None)
         if pinned is not None and pull is None:
-            return owner_park("pr-closed", f"How should it proceed? PR {pinned} is no longer open from {branch}, so it cannot be rebuilt.")
+            return closed(pinned, "is not open", f"is no longer open from {branch}")
         await self._replied(claim, threads, pull.number if pull is not None else None, head == captured)  # before the push, which Shipyard reassesses
         try:
             result = await asyncio.to_thread(push_branch, self.controller, clone, branch, head, captured)

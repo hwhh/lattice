@@ -144,7 +144,7 @@ def leaf_projection(graph, graph_rows, *, paused, live):
             since = (latest["ended_at"] if latest is not None else None) or issue["createdAt"]
         reworks = sum(
             run["state"] == "completed" and run["stage"] in STAGES and run["next_stage"] in STAGES
-            and STAGES.index(run["next_stage"]) < STAGES.index(run["stage"]) and not merged_run(run)
+            and STAGES.index(run["next_stage"]) < STAGES.index(run["stage"]) and run["next_stage"] != "verify"
             for run in history
         )
         return {

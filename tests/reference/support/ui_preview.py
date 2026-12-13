@@ -383,7 +383,7 @@ def seed_shipyard(seed, shipyard):
     f9 = seed.ask(shipyard, "Speed up the search index", "build")
     seed.advance(f9, "build", "verify", {"pr": 57})
     seed.advance(f9, "verify", "merge", {"pr": 57, "output": PROOF})
-    seed.park(f9, "merge", "pr-closed", "The PR was closed before merge")
+    seed.park(f9, "merge", "full-ci-not-green", "The gate check is not green at the verified head")
     seed.record("F9", f9, "send-back park, no question (Retry)")
     f20 = seed.ask(shipyard, "Split the settings page", "plan")
     seed.park(f20, "plan", "already-published", "Its plan was already published")
