@@ -292,7 +292,11 @@ def sending(tab, world, ask, proxy):
     until(tab, f"({TEXT}).includes('Couldn’t load the messages.') && ({TEXT}).includes('By the button')", True, "a failed refresh of the messages said nothing", 30)
     proxy.options.failing = None
     until(tab, f"({TEXT}).includes('Couldn’t load the messages.')", False, "the failure stayed after the messages were read again")
-    # A slow send: the owner leaves, comes back and writes something else before the first message is saved.
+
+
+def slow_send(tab):
+    """k7: the owner sends, leaves, comes back and writes something else before the message is saved: what they wrote since stays."""
+    box = f"{BOX}?.value"
     hold(tab, "path.endsWith('/comments')")
     typed(tab, "Sent slowly")
     press(tab, "Enter")
@@ -385,6 +389,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 opened_up(tab, world)
                 following(tab, world, ask)
                 sending(tab, world, ask, proxy)
+                slow_send(tab)
                 owner = owed(tab, world, ask, proxy, shoot)
                 other_asks(tab, world, proxy, owner, shoot)
         finally:
