@@ -115,6 +115,7 @@ def unreadable(world):
     """Each folder git cannot give a commit of, with what its park says."""
     broken, damaged, empty = (repository(world, name) for name in ("broken", "damaged", "empty"))
     commit(world, broken, "broken")
+    broken = broken.parent.rename(world.scratch / "No space left on device") / "app"  # its name is not git's reason
     (broken / ".git/HEAD").write_text("junk\n")
     commit(world, damaged, "damaged")
     (damaged / ".git/refs/heads/main").write_text("junk\n")  # a fetch takes this one for a repository with no commit

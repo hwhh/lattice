@@ -182,7 +182,7 @@ def _git(
         raise RunDirError(f"git {verb} could not run: {error}") from error
     if result.timed_out or result.status != 0:
         full = os.strerror(errno.ENOSPC)  # git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
-        if full in result.stderr:
+        if any(line.rstrip(" .").endswith(full) for line in result.stderr.splitlines()):  # the reason ends a line; a folder's own name is quoted in one
             raise ControllerGitError(f"git {verb} failed: {full}")
         why = f"it was not done in {_GIT_DEADLINE_MS // 1000} seconds" if result.timed_out else cut(result.stderr.strip(), 300)
         raise RunDirError(f"git {verb} failed: {why}")
