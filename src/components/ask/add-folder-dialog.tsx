@@ -75,7 +75,7 @@ export function OpenFolderDialog({ open, onOpenChange, returnFocus, onOpened }: 
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    openFolder.mutate(typed === null ? path : path.trim(), { onSuccess: (project) => { close(false); onOpened?.(project); } });
+    openFolder.mutate(path, { onSuccess: (project) => { close(false); onOpened?.(project); } });
   };
 
   return (

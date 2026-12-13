@@ -616,25 +616,25 @@ def prove_push_refused(scratch):
 
 def parks_pr_identity(scratch, name, pr, words, app=False, own_first=False):
     """An open PR from the branch, `pr`, that is not Lattice's own into the base (after Lattice's own PR 1 when `own_first`): it
-    parks pr-identity naming `words`, nothing pushed."""
+    closes the ask naming `words`, nothing pushed."""
     own = [{"base": "main", "login": "controller-bot"}] if own_first else []
     prs = [{"number": number, "state": "OPEN", "head": BRANCH, **item} for number, item in enumerate([*own, pr], 1)]
     world, root = case(scratch, name, [{"commands": FIRST, "output": OPENED}], prs=prs)
     endpoint = root.enable_app() if app else None
     try:
         lat = root.identifier
-        require(root.ticks(2) == [f"advance {lat} plan", f"park {lat} build"], f"{name}: claims {root.claims()}")
+        require(root.ticks(2) == [f"advance {lat} plan", f"closed {lat} build"], f"{name}: claims {root.claims()}")
     finally:
         if endpoint is not None:
             endpoint.close()
-    require(root.claims()[-1][:3] == ("released", "owner", "pr-identity"), f"{name}: claims {root.claims()}")
+    require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"{name}: claims {root.claims()}")
     require(words in root.show() and pushed(world) == "", f"{name}: show {root.show()!r}, pushed {pushed(world)}")
     root.require_clean(name)
 
 
 def prove_pr_identity(scratch):
     """An open PR from the branch that another login made, that a user named as the App's slug made while the controller is the
-    App, or that targets another base, even beside Lattice's own PR from the same branch, parks pr-identity at once, never pushed to, never a retry loop. The App's own PR is reused."""
+    App, or that targets another base, even beside Lattice's own PR from the same branch, closes the ask at once, never pushed to, never a retry loop. The App's own PR is reused."""
     parks_pr_identity(scratch, "pr-identity", {"base": "main", "login": "someone-else"}, "by someone-else")
     parks_pr_identity(scratch, "pr-slug-user", {"base": "main", "login": "hwhh-lattice"}, "by hwhh-lattice into main", app=True)
     parks_pr_identity(scratch, "pr-other-base", {"base": "release", "login": "controller-bot"}, "into release")
@@ -650,7 +650,7 @@ def prove_pr_identity(scratch):
             f"pr-app-own: PRs {gh_state(world)['prs']}, show {root.show()!r}")
     root.require_clean("pr-app-own")
     print("PASS an open PR from the branch by another login, by a user whose login is the App's slug while the controller is the App, "
-          "or into another base, even beside Lattice's own PR from the branch, parks pr-identity naming it, with nothing pushed and no retry; the App's own open PR (`<slug>[bot]` to REST) is pushed to and kept")
+          "or into another base, even beside Lattice's own PR from the branch, closes the ask naming it, with nothing pushed and no retry; the App's own open PR (`<slug>[bot]` to REST) is pushed to and kept")
 
 
 def prove_build_infra_close(scratch):

@@ -1,6 +1,6 @@
 """The one result a stage returns to the tick, and the shape every stage has."""
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -120,7 +120,6 @@ class Attempt:
     assignment: LeafAssignment | None = None
     landed: tuple[Landed, ...] = ()  # a parent's landed descendant leaves, which its verify and park probe route by
     scope_policy: ScopePolicy = field(default_factory=ScopePolicy)
-    convergence_admission: Callable[[str, PreverifyReceipt, str, bool], Awaitable[bool | None]] | None = None
 
     def after_merge(self, outcome: Outcome) -> Outcome:
         """A merge that landed the change: a part of a split ask is done, its parent's verify covers it; an issue with no parent

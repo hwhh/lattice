@@ -190,9 +190,9 @@ def prove_gone(fixture, routers):
     land(fixture, routers, leaf["xi"], OTHER)
     both_green(fixture)
     word, calls, started = fixture.without_b(lambda gone: fixture.run(gone["verify"], session(["test -f calc.py"])))
-    require(word == "park" and not calls and not started, f"the parent with b gone: {word} {calls} {started}")
-    require(OTHER in fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC", fixture.queue.show(root)["id"])[0][0], "the park does not name b's origin")
-    print("PASS a parent whose landed leaf touched an origin since removed from the project file parks naming it, before any gh call or session")
+    require(word == "closed" and not calls and not started, f"the parent with b gone: {word} {calls} {started}")
+    require(OTHER in fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC", fixture.queue.show(root)["id"])[0][0], "the reply does not name b's origin")
+    print("PASS a parent whose landed leaf touched an origin since removed from the project file closes the ask naming it, before any gh call or session")
     fixture.sql("UPDATE issues SET status = 'canceled' WHERE id = ?", fixture.queue.show(root)["id"])
 
 
@@ -204,9 +204,9 @@ def prove_unrecoverable(fixture, routers):
     fixture.sql("UPDATE claims SET assignment_id = NULL WHERE issue_id = ?", fixture.queue.show(leaf["pi"])["id"])
     both_green(fixture)
     word, calls, started = fixture.run(routers["verify"], session(["test -f calc.py"]))
-    require(word == "park" and not calls and not started, f"the parent with an unrecoverable leaf: {word} {calls} {started}")
-    require(leaf["pi"] in fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC", fixture.queue.show(root)["id"])[0][0], "the park does not name the leaf")
-    print("PASS a landed leaf with no member recoverable, in a project of several, parks the parent naming the leaf, before any gh call or session")
+    require(word == "closed" and not calls and not started, f"the parent with an unrecoverable leaf: {word} {calls} {started}")
+    require(leaf["pi"] in fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC", fixture.queue.show(root)["id"])[0][0], "the reply does not name the leaf")
+    print("PASS a landed leaf with no member recoverable, in a project of several, closes the parent's ask naming the leaf, before any gh call or session")
     fixture.sql("UPDATE issues SET status = 'canceled' WHERE id = ?", fixture.queue.show(root)["id"])
 
 

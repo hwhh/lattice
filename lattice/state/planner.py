@@ -46,12 +46,9 @@ def _merged(db: sqlite3.Connection, issue_id: str) -> bool:
     ).fetchone() is not None
 
 
-_MERGED_PARKS = frozenset({"merged-unverified"})  # parks whose PR GitHub reports merged
-
-
 def send_to_planner(ctx: Context, ref: str, park_claim_id: str | None, direction: str) -> dict:
     """The owner's redirect: store `direction` on the issue's park, answering its questions with it when it asked any, and send
-    the unmerged leaf back to planning, after a completed build too. A park that says its PR merged is not redirected. The plan
+    the unmerged leaf back to planning, after a completed build too. A leaf that has merged is not redirected. The plan
     binds a fresh assignment, so nothing verified or approved before is reused. `park_claim_id` is the park the caller saw
     (None: the current one)."""
     def send(tx: Context) -> dict:
@@ -62,9 +59,9 @@ def send_to_planner(ctx: Context, ref: str, park_claim_id: str | None, direction
         if park_claim_id is not None and park["parkClaimId"] != park_claim_id:
             raise conflict("stale_park", "Changed since you looked; nothing was done")
         issue_id, claim_id = issue["id"], park["parkClaimId"]
-        code, stored = tx.db.execute("SELECT code, result FROM claims WHERE id = ?", (claim_id,)).fetchone()
+        stored = tx.db.execute("SELECT result FROM claims WHERE id = ?", (claim_id,)).fetchone()[0]
         graph, issues = load_graph(tx.db)
-        if code in _MERGED_PARKS or _merged(tx.db, issue_id) or has_pending_publication(tx.db, issue_id) or not is_plannable(
+        if _merged(tx.db, issue_id) or has_pending_publication(tx.db, issue_id) or not is_plannable(
             has_children=bool(graph.children(issue_id)),
             nearest_first=(issues[ancestor]["stage"] for ancestor in graph.ancestors(issue_id)),
         ):

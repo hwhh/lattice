@@ -286,6 +286,9 @@ def prove_merged(ctx):
             step(ctx, "plan", "build", {"scope": {"goal": "Do it"}})
         step(ctx, "build", "verify", {"pr": 9})
         step(ctx, "verify", "merge", {"pr": 9})
+        if result:  # the head moved once before it landed
+            step(ctx, "merge", "verify", {"pr": 9})
+            step(ctx, "verify", "merge", {"pr": 9})
         return step(ctx, "merge", then, {"pr": 9, **result})
 
     history = merged_part("merged at once", {"merge": MERGE}, "verify")
@@ -306,14 +309,14 @@ def prove_merged(ctx):
     delivered = {row["identifier"] for row in insights["deliveries"]}
     check(delivered == {history, landed}, f"the insights deliveries are not the issues whose merge run holds a merge commit: {delivered}")
     rework = next(vital["value"] for vital in insights["vitals"] if vital["key"] == "rework")
-    check(rework == 0, f"a merge that goes on to verify counts as a rework in the insights: {rework}")
+    check(rework == 0, f"a merge that goes on to verify, landed or with a moved head, counts as a rework in the insights: {rework}")
 
     story = {ref: [row for row in get_trace(ctx, ref)["story"] if row["kind"] == "attempt"] for ref in (landed, updated)}
     check([row["outcome"] for row in story[landed]] == ["merged"], f"a merge that goes on to verify is not a merge in the story: {story[landed]}")
-    check([row["outcome"] for row in story[updated]] == ["open"], f"a branch update is not an open attempt in the story: {story[updated]}")
-    check(get_trace(ctx, landed)["leaf"]["reworks"] == 0, "a merge that goes on to verify counts as a send-back")
+    check([row["outcome"] for row in story[updated]] == ["open"] and story[updated][0]["verified"] is None, f"a branch update is not an open, unchecked attempt in the story: {story[updated]}")
+    check([get_trace(ctx, ref)["leaf"]["reworks"] for ref in (landed, updated)] == [0, 0], "a merge that goes on to verify, landed or updated, counts as a send-back")
     views = [run["view"]["label"] for run in get_trace(ctx, landed)["runs"] if run["stage"] == "merge"]
-    check(views == ["Merged"], f"a merge that goes on to verify is not labelled merged: {views}")
+    check("Merged" in views, f"a merge that goes on to verify is not labelled merged: {views}")
 
     def pushed(ref, stage):
         """The push for the newest run at `stage`, as the tick that held its claim would send it."""
@@ -326,6 +329,27 @@ def prove_merged(ctx):
           f"an issue done by its live check sent no push: {pushed(history, 'verify')}")
     check(pushed(landed, "merge") is None, f"a merge that goes on to its live check sent a push: {pushed(landed, 'merge')}")
     check(pushed(updated, "merge") is None, f"a branch update sent a push: {pushed(updated, 'merge')}")
+    require(not failures, "\n".join(failures))
+
+
+def prove_moved_head(ctx):
+    """A verify that sends to verify (the PR head moved forward) is a moved head: not a proof, a verified attempt or a send-back."""
+    failures = []
+
+    def check(condition, label):
+        if not condition:
+            failures.append(label)
+
+    create_project(ctx, {"name": "Trace", "key": "LAT"})
+    again = file(ctx, "head moved at verify")
+    step(ctx, "plan", "build", {"scope": {"goal": "Do it"}})
+    step(ctx, "build", "verify", {"pr": 9})
+    step(ctx, "verify", "verify", {"pr": 9, "head": "b" * 40})  # verify -> verify: the PR head moved forward
+    trace = get_trace(ctx, again)
+    views = [run["view"]["label"] for run in trace["runs"] if run["stage"] == "verify"]
+    check(views == ["Head moved, verifying again"], f"a verify that sent to verify is not labelled as a moved head: {views}")
+    check(trace["proof"] is None and trace["leaf"]["reworks"] == 0, f"a moved head's verify is a proof or a send-back: {trace['proof']} {trace['leaf']['reworks']}")
+    check(all(row["outcome"] != "verified" for row in trace["story"] if row["kind"] == "attempt"), "a moved head's verify reads as a verified attempt")
     require(not failures, "\n".join(failures))
 
 
@@ -1196,6 +1220,8 @@ if __name__ == "__main__":
         prove_chunk_id(Context(db, lambda: next(clock), "owner"))
     with TemporaryDirectory(prefix="lattice-merged-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
         prove_merged(Context(db, lambda: next(clock), "owner"))
+    with TemporaryDirectory(prefix="lattice-moved-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
+        prove_moved_head(Context(db, lambda: next(clock), "owner"))
     with TemporaryDirectory(prefix="lattice-live-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
         prove_live_check(Context(db, lambda: next(clock), "owner"))
     with TemporaryDirectory(prefix="lattice-order-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:

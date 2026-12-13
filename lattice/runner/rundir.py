@@ -193,7 +193,7 @@ def _git(
         raise RunDirError(f"git {verb} could not run: {error}") from error
     if result.timed_out or result.status != 0:
         full = os.strerror(errno.ENOSPC)  # or in git's own words; git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
-        told = result.stderr.strip().splitlines()
+        told = sorted(result.stderr.strip().splitlines(), key=lambda line: not line.startswith("remote: "))  # the side that read the repository says why, and either side may be heard first
         if any(line.rstrip(" .").endswith((full, "Out of diskspace")) for line in told):  # the reason ends a line; a folder's own name is quoted in one
             raise ControllerGitError(f"git {verb} failed: {full}")
         reason = "\n".join(line for line in told if not line.removeprefix("remote: ").startswith("warning: "))  # a partial clone's failure starts with one

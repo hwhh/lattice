@@ -64,7 +64,6 @@ ORACLE_SECOND = {"oracleVerdict": "answered", "result": {"answeredBy": "oracle",
 OWNER = {"stage": "build", "state": "released", "kind": "owner", "code": "needs-input", **ANSWERED}
 SECOND_OWNER = {**OWNER, **SECOND_ANSWERED}
 RUN_CAP_ANSWERED = {**OWNER, "code": "run-cap"}
-HEAD_MOVED_ANSWERED = {**OWNER, "code": "head-moved"}
 LEGACY_REWORK_CAP_ANSWERED = {**OWNER, "code": "rework-cap"}
 CI_WAIT = {"stage": "verify", "state": "released", "kind": "owner", "code": PREVERIFY_CI}
 ORACLE_ANSWERED = {
@@ -188,8 +187,6 @@ ROWS = [
      lambda: len(failure_window(history(retry(), retry(), {**SECOND_OWNER, **ORACLE_SECOND}), CLAIM)), 2),
     ("an answered park of the stored code run-cap (no longer emitted) resets the window", lambda: failure_window(history(retry(), retry(), RUN_CAP_ANSWERED), CLAIM), []),
     ("an answered legacy rework-cap park resets the window", lambda: failure_window(history(retry(), LEGACY_REWORK_CAP_ANSWERED), CLAIM), []),
-    ("an answered head-moved park does not reset the window",
-     lambda: len(failure_window(history(retry(), retry(), HEAD_MOVED_ANSWERED), CLAIM)), 2),
     ("a stored rework-cap code has no row, so it lists as an owner park to answer",
      lambda: ("rework-cap" in PARKS, park_kind("rework-cap").cls, park_kind("rework-cap").remedy), (False, "owner", "Answer")),
     ("an unanswered park does not reset", lambda: len(failure_window(history(retry(), UNANSWERED, retry()), CLAIM)), 2),

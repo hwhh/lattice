@@ -194,7 +194,7 @@ def prove_autopilot(scratch):
     (root.path / "host.json").write_text(json.dumps({**host, "autopilot": {"maxDifficulty": "high", "maxTurns": 400}}))
     result = root.worker()
     require_exit(result, 0, "autopilot")
-    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "park merge")
+    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "closed merge")
     require(result.stdout == printed(root, *ticks), f"autopilot: the worker printed {result.stdout!r}")
     lines = [json.loads(line) for line in (root.state / "autopilot.jsonl").read_text().splitlines()]
     require([(line["laws"], line["outcome"], line["to"]["difficulty"]) for line in lines] == [(["difficulty"], "applied", "high")],

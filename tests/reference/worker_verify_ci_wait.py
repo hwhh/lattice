@@ -16,7 +16,7 @@ from support.park import set_gh
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import git, project_file, require_exit
 from worker_build import BRANCH, BUNDLE, branch_head, stage
-from worker_merge import drop_ci
+from worker_merge import descend, drop_ci, rewrite
 from worker_scope import query
 from worker_verify import HONEST, TWO, built, case, completed
 
@@ -134,28 +134,27 @@ def prove_unwitnessed_head(scratch):
     require(handoff["head"] == expected and "push" not in handoff, f"a no-op push recorded a controller witness: {handoff}")
     claims = root.claims()
     taken = Path(f"{world.claude}.taken")
-    require(claims[-1][:3] == ("released", "owner", "head-moved") and taken.read_text() == "2",
+    require(claims[-1][:3] == ("released", "owner", "closed") and taken.read_text() == "2" and "older head" in root.show(),
             f"the unwitnessed predecessor kept automatic eligibility: {claims}")
     set_gh(world, view_head=expected)
     later = root.worker()
     require_exit(later, 0, "exact head after unwitnessed push")
-    require(later.stdout == "idle\n" and root.claims() == claims and taken.read_text() == "2", "the owner park requeued")
+    require(later.stdout == "idle\n" and root.claims() == claims and taken.read_text() == "2", "the closed ask was claimed again")
     root.require_clean("unwitnessed head")
-    print(f"PASS the separate writer alone updated {update.strip()}. The no-op build advanced to verify without a push witness, "
-          "parked owner/head-moved with 2 sessions, and stayed idle at the exact head.")
+    print(f"PASS the separate writer alone updated {update.strip()}. The no-op build advanced to verify without a push witness; GitHub still "
+          "reporting the older head launched no verifier (2 sessions) and, retried twice, closed the ask, which then stayed idle at the exact head.")
 
 
 def age_convergence(root, wait, receipt):
-    # Age the durable history as a whole, preserving relative times and any existing admission.
+    # Age the durable history as a whole, preserving relative times.
     elapsed = receipt["push"]["deadline"] - int(time()) + 1
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute(
             """UPDATE claims SET result = json_replace(result,
                         '$.push.pushedAt', json_extract(result, '$.push.pushedAt') - ?,
-                        '$.push.deadline', json_extract(result, '$.push.deadline') - ?,
-                        '$.admission.at', json_extract(result, '$.admission.at') - ?)
+                        '$.push.deadline', json_extract(result, '$.push.deadline') - ?)
                WHERE id IN (?, ?)""",
-            (elapsed, elapsed, elapsed, wait, receipt["handoff"]),
+            (elapsed, elapsed, wait, receipt["handoff"]),
         )
 
 
@@ -198,18 +197,20 @@ def prove_convergence_retry(scratch):
     set_gh(world, checks=[CI_GATE])
     require_exit(root.worker(), 0, "retry with the exact green gate")
     (_, _, verified), = [run for run in completed(root) if run[:2] == ("verify", "merge")]
-    require(verified["head"] == receipt["head"] and taken.read_text() == "4", "the timely admission did not survive retry")
+    require(verified["head"] == receipt["head"] and taken.read_text() == "4", "the retry past the push window did not verify the exact head")
     root.require_clean("convergence retry")
-    print("PASS the timely convergence admission survived a verifier retry past expiry, which independently checked the exact gate")
+    print("PASS a verifier retried past the push window, with the PR at the exact head, independently checks the exact gate and verifies it")
 
 
 def prove_head_convergence_blocks(scratch):
-    cases = (("persistent", "head-moved"), ("expired-exact", "head-moved"), ("foreign-pr", "pr-identity"),
-             ("changed-after-probe", "head-moved"), ("no-push-receipt", "head-moved"))
-    for name, code in cases:
+    """Past the push window every head is judged by the one rule for a moved PR: the exact head verifies normally; GitHub still
+    reporting an older head, or a head that is not a descendant, or a foreign PR, launches no verifier and closes the ask."""
+    cases = ("persistent", "expired-exact", "foreign-pr", "changed-after-probe", "no-push-receipt")
+    for name in cases:
         world, root = predecessor_case(scratch, name, branch=name != "no-push-receipt")
         first = root.worker()
         require_exit(first, 0, name)
+        taken = Path(f"{world.claude}.taken")
         if name != "no-push-receipt":
             wait, receipt = verify_wait(root, "preverify-head")
             if name in ("persistent", "expired-exact"):
@@ -222,23 +223,22 @@ def prove_head_convergence_blocks(scratch):
                 state["prs"][0]["fork"] = True
                 path.write_text(json.dumps(state))
             else:
-                set_gh(world, view_head_once=receipt["head"], view_head="f" * 40)
+                other = git(world.home, world.origin, "commit-tree", f"{world.head}^{{tree}}", "-p", world.head, "-m", "unrelated")
+                set_gh(world, view_head_once=receipt["head"], view_head=other)
             require_exit(root.worker(), 0, name)
-        require(root.claims()[-1][:3] == ("released", "owner", code) and Path(f"{world.claude}.taken").read_text() == "2",
-                f"{name} launched verification or stayed eligible: {root.claims()}")
-        set_gh(world, view_head=branch_head(world))
-        later = root.worker()
-        require_exit(later, 0, name)
-        require(later.stdout == "idle\n" and root.claims()[-1][:3] == ("released", "owner", code),
-                f"{name}: an owner-only park was requeued")
-        if name == "expired-exact":
-            require(not list(root.path.glob("eval/evidence/parks/probe-*")), "an expired probe recorded success")
-            require_exit(root.run("answer", root.identifier, "Verify the built head."), 0, "owner answer after expiry")
-            require_exit(root.worker(), 0, "verify after owner answer")
-            require(Path(f"{world.claude}.taken").read_text() == "3", "the owner's answer did not admit verification")
+        if name == "expired-exact":  # the window is over and the PR is at the exact head: verified like any other
+            require([run[:2] for run in completed(root)][-2:] == [("build", "verify"), ("verify", "merge")] and taken.read_text() == "3"
+                    and len(list(root.path.glob("eval/evidence/parks/probe-*"))) == 1, f"{name}: the exact head was not verified: {root.claims()}")
+        else:
+            require(root.claims()[-1][:3] == ("released", "owner", "closed") and taken.read_text() == "2" and "merges" not in json.loads(Path(f"{world.gh}.json").read_text()),
+                    f"{name} launched verification or stayed open: {root.claims()}")
+            set_gh(world, view_head=branch_head(world))
+            later = root.worker()
+            require_exit(later, 0, name)
+            require(later.stdout == "idle\n" and root.claims()[-1][:3] == ("released", "owner", "closed"), f"{name}: a closed ask was claimed again")
         root.require_clean(name)
-    print("PASS expiry at predecessor or expected head, foreign PR, unrelated head at fresh preflight and predecessor without a push "
-          "receipt all require the owner. An owner answer after expiry admits verification at the exact head.")
+    print("PASS past the push window the exact head is verified normally, and an older head, a head that is not a descendant, a foreign PR "
+          "and a predecessor without a push receipt launch no verifier and close the ask with no merge call")
 
 
 def prove_ci_wait(scratch):
@@ -330,7 +330,8 @@ def prove_ci_after_wait(scratch):
             git(world.home, world.origin, "update-ref", f"refs/heads/{BRANCH}", world.head)
             set_gh(world, checks=[CI_GATE])
             require_exit(root.worker(), 0, name)
-            require(root.claims()[-1][:3] == ("released", "owner", "head-moved") and taken.read_text() == "2", "a replacement head launched verify")
+            require(root.claims()[-1][:3] == ("released", "owner", "closed") and taken.read_text() == "2" and "older head" in root.show(),
+                    "a replacement head launched verify or did not close the ask")
             continue
         url = "https://ci.example/runs/42/job/44"
         for count in range(1, 3):
@@ -345,7 +346,62 @@ def prove_ci_after_wait(scratch):
                         "red CI should only launch the builder with the job URL")
         require(root.claims()[-1][:3] == ("released", "owner", "closed") and taken.read_text() == "3",
                 "waiting for CI reset the same-reason cap")
-    print("PASS replacement head parks, red CI sends the builder its job URL, and a second red for the same check after a wait closes the ask as failed before a second builder")
+    print("PASS an older replacement head closes the ask with no verifier, red CI sends the builder its job URL, and a second red for the same check after a wait closes the ask as failed before a second builder")
+
+
+def merge_base_in(world):
+    """The base branch gains a commit, the PR's branch merges it in, then the base moves on again: the new head and the base commit it holds."""
+    def commit(tree, *parents):
+        return git(world.home, world.origin, "commit-tree", f"{tree}^{{tree}}", *(arg for parent in parents for arg in ("-p", parent)), "-m", "later")
+    base, head = git(world.home, world.origin, "rev-parse", "refs/heads/main"), branch_head(world)
+    merged = commit(base, base)
+    new = commit(head, head, merged)
+    git(world.home, world.origin, "update-ref", f"refs/heads/{BRANCH}", new)
+    git(world.home, world.origin, "update-ref", "refs/heads/main", commit(merged, merged))
+    return new, merged
+
+
+def prove_moved_head(scratch):
+    """k12: at verify, a head ahead of the build's head (not the push predecessor) completes verify -> verify as `moved@<head>` whoever
+    pushed it, and the `preverify-ci` wait accepts that handoff, so the new head waits for its own CI before a fresh verifier runs.
+    The move merged the base branch in: the handoff's base is the base commit the head holds, not the branch's later tip. A second move closes the ask, and so does a rewrite during an existing wait."""
+    name = "moved"
+    world, root = case(scratch, name, [built(2), HONEST], scoped=TWO, merge=ABSENT_GATE)
+    lat, taken = root.identifier, Path(f"{world.claude}.taken")
+    require_exit(root.worker(), 0, name)
+    verify_wait(root)
+    new, merged_base = merge_base_in(world)
+    result = root.worker()
+    require_exit(result, 0, name)
+    require(result.stdout == f"requeued {lat} verify\nadvance {lat} verify\npark {lat} verify\nidle\n", f"{name}: the worker printed {result.stdout!r}")
+    ((_, _, built_head),) = [run for run in completed(root) if run[:2] == ("build", "verify")]
+    (_, _, moved), = [run for run in completed(root) if run[:2] == ("verify", "verify")]
+    require(moved == {"pr": 1, "head": new, "base": merged_base, "tree": []} and new != built_head["head"] and taken.read_text() == "2", f"{name}: the moved handoff was {moved}")
+    wait, receipt = verify_wait(root)
+    ((handoff,),) = query(root, "SELECT id FROM claims WHERE stage = 'verify' AND next_stage = 'verify'")
+    require((receipt["handoff"], receipt["head"], receipt["base"]) == (handoff, new, merged_base), f"{name}: the wait is not for the moved head: {receipt}")
+    set_gh(world, checks=[CI_GATE])
+    require_exit(root.worker(), 0, name)
+    (_, _, verified), = [run for run in completed(root) if run[:2] == ("verify", "merge")]
+    require(verified["head"] == new and taken.read_text() == "3", f"{name}: the new head was not verified by its own session: {verified}")
+    root.require_clean(name)
+
+    for name, move, reply in (("moved-twice", descend, "moved a second time"), ("rewritten-wait", rewrite, "was rewritten")):
+        world, root = case(scratch, name, [built(2), HONEST], scoped=TWO, merge=ABSENT_GATE)
+        lat, taken = root.identifier, Path(f"{world.claude}.taken")
+        require_exit(root.worker(), 0, name)
+        if name == "moved-twice":
+            descend(world)
+            require_exit(root.worker(), 0, name)
+            verify_wait(root)
+        move(world)
+        result = root.worker()
+        require_exit(result, 0, name)
+        require(result.stdout.splitlines()[-2:] == [f"closed {lat} verify", "idle"] and root.claims()[-1][:3] == ("released", "owner", "closed") and reply in root.show()
+                and taken.read_text() == "2" and not [run for run in completed(root) if run[:2] == ("verify", "merge")], f"{name}: the worker printed {result.stdout!r}, claims {root.claims()}")
+        root.require_clean(name)
+    print("PASS a head ahead of the build's head completes verify -> verify as moved@<head>, the preverify-ci wait accepts that handoff and the new head is verified "
+          "by its own session after its own CI; a second move and a rewrite during a wait close the ask with no further verifier")
 
 
 def prove_no_ci(scratch):
@@ -413,7 +469,7 @@ def prove_local_redirect(scratch):
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_unwitnessed_head, prove_head_convergence_blocks, prove_head_convergence, prove_convergence_retry,
-                  prove_ci_wait, prove_ci_after_wait, prove_no_ci, prove_local_verify, prove_local_redirect), scratch)
+                  prove_ci_wait, prove_ci_after_wait, prove_moved_head, prove_no_ci, prove_local_verify, prove_local_redirect), scratch)
 
 
 if __name__ == "__main__":
