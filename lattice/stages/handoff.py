@@ -9,6 +9,7 @@ from typing import Any
 
 from lattice.domain.merged import is_merge
 from lattice.domain.scrub import one_line
+from lattice.runner.github import SHIPYARD_EVIDENCE
 from lattice.state.worker_history import decided_pairs, owner_pairs, redirect_of
 from lattice.worker.ladder import failure_window
 
@@ -160,7 +161,9 @@ def pull_text(runs: Sequence[Run], goal: str, title: str, summary: str) -> tuple
     if not directions:
         return title, summary, False
     quoted = "\n\n".join(_block(direction) for direction in directions)
-    return one_line(goal, 256), f"{summary}\n\n## Owner directions\n\nThe owner redirected this ask. Their words, oldest first:\n\n{quoted}", True
+    body = f"{summary}\n\n## Owner directions\n\nThe owner redirected this ask. Their words, oldest first:\n\n{quoted}"
+    # Only `link_evidence` makes the evidence heading, and `retext_pull` keeps what follows the last one: no quoted text may hold one.
+    return one_line(goal, 256), body.replace(SHIPYARD_EVIDENCE, SHIPYARD_EVIDENCE.lstrip("# ")), True
 
 
 def _binds(runs: Sequence[Run], index: int) -> bool:

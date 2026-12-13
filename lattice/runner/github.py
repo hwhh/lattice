@@ -781,11 +781,10 @@ class Titled(Described):
 
 def retext_pull(controller: Controller, github: str, number: int, title: str, body: str) -> None:
     """Give the PR this title and description as the controller, keeping the links under its Shipyard evidence heading; no edit (which
-    would run CI again) when both already read so. The heading in `body` is neutralised: only `link_evidence` makes one."""
+    would run CI again) when both already read so. `body` holds no such heading of its own (see `pull_text`)."""
     current = _parse(Titled, _gh(controller, "pr", "view", str(number), "--repo", github, "--json", "title,body"), "pr view")
     start = current.body.rfind(SHIPYARD_EVIDENCE)
-    text = body.replace(SHIPYARD_EVIDENCE, SHIPYARD_EVIDENCE.lstrip("# "))
-    text = f"{text}\n\n{current.body[start:]}" if start >= 0 else text
+    text = f"{body}\n\n{current.body[start:]}" if start >= 0 else body
     if (title, text) != (current.title, current.body):
         _gh(controller, "pr", "edit", str(number), "--repo", github, "--title", title, "--body", text)
 
