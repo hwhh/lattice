@@ -105,13 +105,13 @@ REPAIR_BYTES = 16_384  # of the admitted findings a failed live check's repair k
 SHOWN_FINDINGS = 3  # of them, the reply of a closed ask quotes this many
 
 
-def _kept_findings(findings: Sequence[Finding]) -> dict[str, Any]:
+def _kept_findings(findings: Sequence[Finding], repo: str = "") -> dict[str, Any]:
     """The admitted findings with the lines they cite and their evidence, each cut, the blocking ones first, while they fit
-    `REPAIR_BYTES` and `MAX_LISTED_FINDINGS`, and how many did not."""
+    `REPAIR_BYTES` and `MAX_LISTED_FINDINGS`, and how many did not. `repo` is where the lines are, "" when each path names its member."""
     listed, size = [], 0
     for item in sorted(findings, key=lambda item: item.severity == "P2")[:MAX_LISTED_FINDINGS]:
-        where = ", ".join(f"{line.path}:{line.line}" for line in item.lines[:MAX_ANCHORS])
-        text = cut(scrub(f"[{item.criterion or 'none'}] {cut(scrub(item.claim), 600)}{f' ({where})' if where else ''}; evidence: {item.evidence}"), 1000)
+        where = ", ".join(f"{line.path}:{line.line}" for line in item.lines[:MAX_ANCHORS]) + (f" in {repo}" if repo else "")
+        text = cut(scrub(f"[{item.criterion or 'none'}] {cut(scrub(item.claim), 600)}{f' ({where})' if item.lines else ''}; evidence: {item.evidence}").replace("\0", ""), 1000)  # a comment refuses a NUL
         size += result_size(text)  # as the queue stores it
         if size > REPAIR_BYTES:
             break
@@ -119,13 +119,13 @@ def _kept_findings(findings: Sequence[Finding]) -> dict[str, Any]:
     return {"listed": listed, "omitted": len(findings) - len(listed)}
 
 
-def _failed_live(attempt: Attempt, findings: Sequence[Finding], head: str, revert: str) -> Repair | Closed:
+def _failed_live(attempt: Attempt, findings: Sequence[Finding], head: str, revert: str, repo: str) -> Repair | Closed:
     """A failed live check: one repair, which the ask then waits on. An ask gets one, whatever its second check finds, and a repair
     gets none, so the queue never files a repair for one. Closed, it tells the owner the change is merged and broken."""
-    kept = _kept_findings(findings)
+    kept = _kept_findings(findings, repo)
     shown = "; ".join(f"{number}) {cut(text, 200)}" for number, text in enumerate(kept["listed"][:SHOWN_FINDINGS], 1))
     more = f", and {len(findings) - SHOWN_FINDINGS} more" if len(findings) > SHOWN_FINDINGS else ""
-    reply = (f"The change is merged and fails its live check at {head}; to undo it, revert {revert}. "
+    reply = (f"The change is merged and fails its live check at {head}{f' of {repo}' if repo else ''}; to undo it, revert {revert}. "
              f"The check found {len(findings)} defect(s): {shown}{more}.")
     if attempt.repair_of is not None:
         return Closed("the repair failed its own live check", f"{reply} This was the repair of {attempt.repair_of}, so Lattice filed no other. Follow up to try again.")
@@ -398,7 +398,7 @@ class VerifyStage(GuardedStage):
             kept, dropped = await asyncio.to_thread(admitted, claim.findings, None, lines_of)
             if not _blocking(kept):
                 return Retry(UNBLOCKED, record={"dropped": dropped})
-            return _failed_live(attempt, kept, head, revert)
+            return _failed_live(attempt, kept, head, revert, "" if isinstance(live, Mapping) else self.profile.origin)
         checked_criteria = criteria(scope)
         if (reason := _unproven(claim, head, [row["id"] for row in checked_criteria])) is not None:
             return Retry(f"verify result not proven: {reason}")

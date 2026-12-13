@@ -190,14 +190,14 @@ class LocalQueue:
     async def ask_spend(self, issue: str) -> tuple[int, int]:
         """The tokens every session of the issue's ask has spent (cache reads not counted), and how many of the ask's
         `over-budget` parks the owner has answered. The ask is the issue's root ancestor and everything under it, a failed live
-        check's repair included. UNION ends the walk if the owner put an ask beneath its own repair."""
+        check's repair included. UNION ends the walk, each issue counted once, if the owner put an ask beneath its own repair."""
         def read(ctx: Context) -> tuple[int, int]:
             rows = ctx.db.execute(
                 f"""WITH RECURSIVE {OWNED}, up(id, parent_id) AS (
                        SELECT id, parent_id FROM owned WHERE id = ?
                        UNION SELECT i.id, i.parent_id FROM owned i JOIN up ON i.id = up.parent_id),
                      ask(id) AS (
-                       SELECT id FROM up WHERE parent_id IS NULL
+                       SELECT id FROM up
                        UNION SELECT i.id FROM owned i JOIN ask ON i.parent_id = ask.id),
                      answered(n) AS (
                        SELECT COUNT(*) FROM claims WHERE issue_id IN ask AND code = 'over-budget'

@@ -883,7 +883,7 @@ def prove_redirect_wait(scratch):
     print("PASS a pre-verify CI wait, which stores no question, is redirected: the direction is kept beside its receipt and given to the planner")
 
 
-FINDINGS = [finding(f"defect {number}: calc.double(2) is 6, not 4. " + "y" * 400, lines=[("calc.py", 1)]) for number in range(1, 16)]
+FINDINGS = [finding(f"defect {number}: calc.double(2)\x00 is 6, not 4. " + "y" * 400, lines=[("calc.py", 1)]) for number in range(1, 16)]  # a comment refuses the NUL
 FAILING = report("rework", findings=FINDINGS)
 UNPROVEN = report("rework", LIVE_ROWS, [finding("a nicety", severity="P2")])  # a live check whose result is not proven: it is retried
 MERGED = {"pr": 2, "head": "e" * 40, "merge": "f" * 40, "files": ["docs/elsewhere.md"]}  # a change that touches no file LAT-1 declares
@@ -919,7 +919,7 @@ def prove_fix_forward(scratch):
     filed = query(root, "SELECT number, stage, status, title, description FROM issues WHERE number > 1")
     require(len(held["listed"]) == 15 and held["omitted"] == 0 and "revert PR #1" in held["reply"] and "defect 1:" in held["reply"] and "defect 4:" not in held["reply"]
             and len(filed) == 1 and filed[0][1:3] == ("plan", "todo") and lat in filed[0][3] and all(f"defect {number}: calc.double(2) is 6" in filed[0][4] for number in range(1, 16))
-            and filed[0][4].count("(calc.py:1); evidence: double(2) returned 6") == 15,
+            and filed[0][4].count(f"(calc.py:1 in {PROFILE['github']}); evidence: double(2) returned 6") == 15,
             f"the record is {held}, the filed changes {filed}")
     require(rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id JOIN issues b ON b.id = d.depends_on_id "
                        "WHERE a.number = 1 AND b.number = 2") == [(1,)], "the ask does not wait on its repair alone")
@@ -944,7 +944,7 @@ def prove_fix_forward(scratch):
     with closing(open_db(root.path / "db/lattice.sqlite")) as db:
         db.execute("UPDATE issues SET parent_id = (SELECT id FROM issues WHERE number = 2) WHERE number = 1")
         db.commit()
-        require(asyncio.run(asyncio.wait_for(queue.ask_spend(lat), 10)) == (0, 0), "a loop of owners has a spend")
+        require(asyncio.run(asyncio.wait_for(queue.ask_spend(lat), 10)) == (spent, 0), "a loop of owners hides the spend")
         db.execute("UPDATE issues SET parent_id = NULL WHERE number = 1")
         db.commit()
 
@@ -1068,14 +1068,14 @@ def prove_many_findings(scratch):
     for name, findings, kept, omitted in (
         ("count", [finding("a nicety", severity="P2"), *(finding(f"defect {number}", lines=[("calc.py", 1)]) for number in range(1, 101))], 100, 1),
         ("bytes", [finding(f"defect {number}: " + "z" * 1500, lines=[("calc.py", 1)]) | {"evidence": "y" * 1500} for number in range(1, 21)], 16, 4),
-        ("escaped", [finding(f"defect {number}", lines=[("calc.py", 1)]) | {"evidence": "\x00" * 900} for number in range(1, 21)], 3, 17),  # six stored bytes each
+        ("escaped", [finding(f"defect {number}", lines=[("calc.py", 1)]) | {"evidence": "\x01" * 900} for number in range(1, 21)], 2, 18),  # six stored bytes each
     ):
         world, root = live_failed(scratch, f"many-{name}", report("rework", findings=findings))
         ((stored,),) = rows(root, "SELECT result FROM claims WHERE end_reason = ?", (LIVE_CHECK_FAILED,))
         held = json.loads(stored)["blocked"]
         (description,) = query(root, "SELECT description FROM issues WHERE number = 2")[0]
         require(len(held["listed"]) == kept and held["omitted"] == omitted and query(root, "SELECT count(*) FROM issues") == [(2,)]
-                and f"{omitted} more finding(s) did not fit" in description and "a nicety" not in description and "(calc.py:1)" in held["listed"][-1], f"{name}: the repair lists {len(held['listed'])} findings, omitting {held['omitted']}")
+                and f"{omitted} more finding(s) did not fit" in description and "a nicety" not in description and "(calc.py:1 in " in held["listed"][-1], f"{name}: the repair lists {len(held['listed'])} findings, omitting {held['omitted']}")
     print("PASS a failed live check with 101 findings, or 20 long ones past the byte cap, files one repair listing the most it takes and counting the rest omitted")
 
 
