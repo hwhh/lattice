@@ -27,14 +27,17 @@ const toEnd = (thread: HTMLElement) => thread.scrollIntoView({ block: "end" });
 const rowsOf = (thread: HTMLElement) => [...thread.querySelectorAll("[data-row]")];
 /** The width the document's scrollbar takes, 0 while the page fits the window or where scrollbars float over it. */
 const scrollbar = () => window.innerWidth - document.documentElement.clientWidth;
-/** Where the reader is: at this width and scrollbar, how far the end is past the window's, and the rows they see. */
+/** How much the conversation says, at any width: it changes with every row, reply and "Replying…". */
+const saidIn = (thread: HTMLElement) => thread.querySelector("[role=log]")!.textContent.length;
+/** Where the reader is: at this width and scrollbar, with this much said, how far the end is past the window's, and the rows they see. */
 const placeOf = (thread: HTMLElement) => ({
   width: thread.clientWidth,
   bar: scrollbar(),
+  said: saidIn(thread),
   past: pastEnd(thread),
   rows: rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight),
 });
-/** A place, and the last one at the width the reader put themselves at (`chose`): another width is settled from that one, so that turning a phone and back returns to it. */
+/** A place, and the one the reader last put themselves at (`chose`): while nothing more is said, another width is settled from that one, so that turning a phone and back returns to it. */
 type Place = ReturnType<typeof placeOf> & { chose: ReturnType<typeof placeOf> };
 const chosen = (place: ReturnType<typeof placeOf>): Place => ({ ...place, chose: place });
 
@@ -44,8 +47,9 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     if (place.current) place.current.width = 0; // so that showing it counts as a change of width
     return;
   }
-  if (place.current) {
-    const { rows, past } = place.current.width === thread.clientWidth ? place.current : place.current.chose;
+  const was = place.current, chose = was?.chose.said === saidIn(thread) ? was.chose : undefined;
+  if (was) {
+    const { rows, past } = was.width === thread.clientWidth ? was : chose ?? was;
     // With the end in view it is what holds still; within 8 px of the window's it is kept there, so that rounded scroll positions never add up.
     // Else the rows do, by the smallest move: one may itself have moved to the end.
     const [moved] = past < 8 ? [pastEnd(thread) - (past > -8 ? 0 : past)] : rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
@@ -57,8 +61,8 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     // A row that fits would leave a gap, or on a stacked page the panel, under the message box.
     if (!target || pastEnd(thread) < 0) toEnd(thread);
   } else return;
-  const now = placeOf(thread), chose = place.current?.chose;
-  place.current = chose && chose.width !== now.width ? { ...now, chose } : chosen(now); // rows that came at this width moved what `chose` saw
+  const now = placeOf(thread);
+  place.current = chose && chose.width !== now.width ? { ...now, chose } : chosen(now);
 }
 
 /**

@@ -205,8 +205,8 @@ def following(tab, world, ask):
 
 
 def turned(tab, world):
-    """k7: a phone turned on its side and back leaves the reader where they were: at the end, following what comes next, or at the row they read, also
-    when a message came while it was on its side. From many places: which row holds still depends on how the text wraps, so one place may pass by luck."""
+    """k7: a phone turned on its side and back leaves the reader where they were: at the end, following what comes next, or at the row they read.
+    From many places: which row holds still depends on how the text wraps, so one place may pass by luck."""
     cinder = world.seed.project("CINDER", "Cinder")
     grown(tab, world, cinder)
     ask = world.seed.ask(cinder, "Keep the invoices", "build")
@@ -225,38 +225,42 @@ def turned(tab, world):
             size(tab, width, height)
             until(tab, "innerWidth", width, "the phone did not turn")
             settled(tab)
-            if up == 330 and width == 812:
-                world.say(ask, "On its side")
-                until(tab, f"({TEXT}).includes('On its side')", True, "the message sent while the phone was on its side never arrived")
-                settled(tab)
         require(abs(tab.evaluate(place) - before) <= 2, f"turning the phone and back took a reader {up} px from the end from {before} to {tab.evaluate(place)}")
     world.say(ask, "After the turn")
     until(tab, shown("After the turn"), True, "a reader at the end did not follow the row after turning the phone")
 
 
 def grown(tab, world, project):
-    """k7: a reply that pushes the card and the question down, then a turn or a wider page: what the reader sees of their message stays where it is."""
+    """k7: a reply that pushes the card and the question down, before a turn or a wider page or between a turn and the turn back: the reader's message stays
+    where it is."""
     ask = world.seed.ask(project, "Move the invoices", "plan")
     parts = world.seed.publish(ask, builds(*(f"Part {number}" for number in range(1, 8))))
     world.seed.park(parts["p1"], "build", "needs-input", "One question", [{"q": QUESTION, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True}])
     for number in range(3):
         world.reply(world.say(ask, f"Earlier {number}"), LONG_REPLY)
-    for (width, height), (wide, high) in (((375, 812), (812, 375)), ((1000, 800), (1440, 800))):
-        size(tab, width, height)
+    phone, side = (375, 812), (812, 375)
+    for first, second, between in ((phone, side, False), ((1000, 800), (1440, 800), False), (side, phone, True)):
+        width = first[0]
+        size(tab, *first)
         opened(tab, ask, QUESTION)
         words = f"How far is it at {width}?"
         typed(tab, words)
         press(tab, "Enter")
         until(tab, shown(words), True, "the owner's message did not come into view")
+        if between:
+            size(tab, *second)
+            until(tab, "innerWidth", second[0], "the page did not take its new width")
+            settled(tab)
         world.reply(next(comment for comment in world.seed.call("GET", f"/api/issues/{ask['id']}")["comments"] if comment["body"] == words), f"At {width}. " + LONG_REPLY * 3)
         until(tab, f"({TEXT}).includes('At {width}. ')", True, "the reply never arrived")
         settled(tab)
         top = f"Math.round([...{THREAD}.querySelectorAll('p')].find((p) => p.innerText === {json.dumps(words)}).getBoundingClientRect().top)"
         before = tab.evaluate(top)
-        size(tab, wide, high)
-        until(tab, "innerWidth", wide, "the page did not take its new width")
+        last = first if between else second
+        size(tab, *last)
+        until(tab, "innerWidth", last[0], "the page did not take its new width")
         settled(tab)
-        require(abs(tab.evaluate(top) - before) <= 2, f"a new width after a reply took the reader's message from {before} to {tab.evaluate(top)}")
+        require(abs(tab.evaluate(top) - before) <= 2, f"a new width ({last[0]}) after a reply took the reader's message from {before} to {tab.evaluate(top)}")
 
 
 def held(tab, world):
