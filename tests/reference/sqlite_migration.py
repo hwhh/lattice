@@ -115,6 +115,29 @@ def verify_provenance_backfill(root):
     print("PASS a version-26 database's published leaf is given its provenance row and its re-scoped and ordinary bindings are not")
 
 
+def verify_old_messages_owe_nothing(root):
+    """Version 30 owes a version-29 database's owner comments no reply, and reopening it changes nothing; one message has one reply."""
+    file = root / "version-29.db"
+    historical(file, 29)
+    with closing(sqlite3.connect(file)) as db:
+        db.executescript(VERSION_NINE_ROWS.split("INSERT INTO claims")[0])
+        db.executescript("INSERT INTO issue_comments (id, issue_id, author_role, author, body, created_at) VALUES ('c', 'i', 'owner', 'owner', 'Hello?', 'now')")
+    for _ in range(2):
+        with closing(open_db(file)) as db:
+            assert rows(db, "PRAGMA user_version") == [[CURRENT]]
+            assert rows(db, "SELECT body, reply_tries, reply_to FROM issue_comments") == [["Hello?", None, None]]
+    reply = "INSERT INTO issue_comments (id, issue_id, author_role, author, body, created_at, reply_to) VALUES (?, 'i', 'pm', 'lattice', 'Hi.', 'now', 'c')"
+    with closing(open_db(file)) as db:
+        db.execute(reply, ("r1",))
+        try:
+            db.execute(reply, ("r2",))
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("stored a second reply to one message")
+    print("PASS a version-29 database's comments are owed no reply after the upgrade or a reopen, and a message takes one reply")
+
+
 def verify_negative_version_refused(root):
     file = root / "negative.db"
     version_nine_with_rows(file)
@@ -243,6 +266,7 @@ def main():
         verify_every_version_upgrades(root, fresh)
         verify_upgrade_keeps_data(root, fresh)
         verify_provenance_backfill(root)
+        verify_old_messages_owe_nothing(root)
         verify_negative_version_refused(root)
         verify_failed_migration_rolls_back(root)
         verify_v25_rollback(root)

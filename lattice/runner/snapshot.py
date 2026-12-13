@@ -3,6 +3,7 @@ special file opened, and what may be private is left out by its name or because 
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+import errno
 import fnmatch
 import os
 from pathlib import Path
@@ -147,7 +148,8 @@ class _Copy:
 
 
 def copy_folder(folder: Path, target: Path, protected: set[tuple[int, int]]) -> list[str]:
-    """Copy the folder's regular files to `target`, but none in `protected`. The paths left out by their names, or not on this Mac."""
+    """Copy the folder's regular files to `target`, but none in `protected`. The paths left out by their names, or not on this Mac. A full
+    disk is an OSError: it is where the copy goes, not the folder."""
     copy = _Copy(protected)
     try:
         source = os.open(folder, _FOLDER)
@@ -157,6 +159,9 @@ def copy_folder(folder: Path, target: Path, protected: set[tuple[int, int]]) -> 
             copy.folder(source, Path(), target)
         finally:
             os.close(source)
-    except OSError as error:  # named without the folders around it: an ask's readers are told no path
+    except OSError as error:
+        if error.errno == errno.ENOSPC:
+            raise
+        # named without the folders around it: an ask's readers are told no path
         raise SnapshotError(f"{os.path.basename(error.filename or folder)!r} cannot be copied: {error.strerror}") from error
     return sorted(copy.left_out)

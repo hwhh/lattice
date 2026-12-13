@@ -366,6 +366,28 @@ def prove_capture_chosen(scratch):
           "a later one kept; a controller not told what is private reads nothing")
 
 
+def prove_copy_kept_nowhere(scratch):
+    """Where the copy cannot be kept, the folder is not blamed: the worker pauses until it can, and the ask is answered then."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder, clones = plain(world, "kept"), root.path / "clones"
+    put(folder, "note.txt", "kept\n")
+    opened(root, "kept", folder)
+    question, issue = ask(root, "kept")
+    script(world, (question, "app/note.txt:1@@HEAD(app)", {}))
+    clones.mkdir(mode=0o700, exist_ok=True)
+    clones.chmod(0o500)
+    try:
+        result = root.run("worker", "--repo", "kept", "--until-idle")
+    finally:
+        clones.chmod(0o700)
+    require(result.returncode == 3 and f"retry {issue} answer" in result.stdout and "park " not in result.stdout and root.journal().get("pauseReason") == "infra-streak",
+            f"{result.returncode} {result.stdout!r} {result.stderr!r} {root.journal()}")
+    result = root.run("worker", "--repo", "kept", "--until-idle")
+    require("resumed\n" in result.stdout and f"done {issue} answer" in result.stdout, f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    print("PASS a copy that cannot be kept pauses the worker until it can, and parks no ask")
+
+
 def main():
     with TemporaryDirectory() as raw:
         scratch = Path(raw).resolve()
@@ -374,6 +396,7 @@ def main():
         prove_deep_folder(scratch / "deep")
         prove_changed_between(scratch / "changed")
         prove_capture_chosen(scratch / "chosen")
+        prove_copy_kept_nowhere(scratch / "kept")
 
 
 if __name__ == "__main__":
