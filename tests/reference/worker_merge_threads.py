@@ -303,9 +303,9 @@ def prove_ready_trusts_maintainers(scratch):
 
 def prove_threads_unpublished(scratch):
     """A rebuild whose reply holds a NUL is malformed: retried with nothing pushed or posted. A rebuild pinned to PR 1 that was closed meanwhile
-    parks pr-closed: no second PR is opened for it, nothing is pushed or posted."""
+    closes the ask: no second PR is opened for it, nothing is pushed or posted."""
     for name, answers, close, reason in (("thread-nul", [RESOLVE_T1, {**REPLY_T2, "reply": "nul\x00here"}], False, "malformed build result"),
-                                         ("pinned-closed", [RESOLVE_T1], True, "pr-closed")):
+                                         ("pinned-closed", [RESOLVE_T1], True, "closed:PR 1 is not open")):
         world, root = threaded(scratch, name, [FINDING, REBUTTED], answers)
         lat = root.identifier
         require(root.ticks(3) == [f"advance {lat} {stage}" for stage in ("plan", "build", "verify")], f"{name}: claims {root.claims()}")
@@ -318,11 +318,11 @@ def prove_threads_unpublished(scratch):
             scratch_file.write_text(json.dumps(closed))
             os.replace(scratch_file, path)
         ended = root.ticks(1)
-        require(ended == [f"{'park' if close else 'retry'} {lat} build"] and reason in root.claims()[-1][2:4], f"{name}: {ended}, claims {root.claims()}")
+        require(ended == [f"{'closed' if close else 'retry'} {lat} build"] and reason in root.claims()[-1][2:4], f"{name}: {ended}, claims {root.claims()}")
         state = gh(world)
         require(branch_head(world) == first and len(state["prs"]) == 1 and "thread_calls" not in state, f"{name}: pushed, opened or posted: {state}")
         root.require_clean(name)
-    print("PASS a rebuild whose thread reply holds a NUL is retried as malformed, and one pinned to a PR closed outside the session parks pr-closed, "
+    print("PASS a rebuild whose thread reply holds a NUL is retried as malformed, and one pinned to a PR closed outside the session closes the ask, "
           "each with nothing pushed, opened or posted")
 
 

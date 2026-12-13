@@ -40,13 +40,13 @@ def landed(runs: Sequence[Run]) -> Mapping[str, Any] | None:
 
 
 def to_verify_claim(runs: Sequence[Run]) -> Run | None:
-    """The latest completed build or branch refresh that sent the issue to verify."""
-    return next((run for run in reversed(runs) if run.get("stage") in ("build", "merge")
+    """The latest completed build, branch refresh or moved head that sent the issue to verify."""
+    return next((run for run in reversed(runs) if run.get("stage") in ("build", "merge", "verify")
                  and run.get("state") == "completed" and run.get("nextStage") == "verify"), None)
 
 
 def to_verify(runs: Sequence[Run]) -> Mapping[str, Any] | None:
-    """The result of the build or branch refresh. An unusable receipt cannot restore an older one."""
+    """The result of the build, branch refresh or moved head. An unusable receipt cannot restore an older one."""
     claim = to_verify_claim(runs)
     result = claim.get("result") if claim is not None else None
     return result if isinstance(result, dict) else None

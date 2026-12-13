@@ -93,7 +93,7 @@ function completed(run: RunInput): RunView {
   if (run.stage === "build") return view("progress", "PR opened");
   if (mergeCommit(run)) return view("progress", "Merged");
   if (run.stage === "answer") return view("progress", "Answered");
-  if (run.stage === "verify") return view("progress", "Verified");
+  if (run.stage === "verify") return view("progress", run.nextStage === "verify" ? "Head moved, verifying again" : "Verified");
   return view("progress", run.nextStage ? `Moved to ${run.nextStage}` : "Done");
 }
 

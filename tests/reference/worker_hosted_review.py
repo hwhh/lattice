@@ -23,7 +23,7 @@ from lattice.gate.merge import MergeStage
 from lattice.runner.hosted_check import HostedCheck
 from lattice.runner.session import Controller
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
-from lattice.stages.outcome import Advance, Attempt, Park
+from lattice.stages.outcome import Advance, Attempt, Closed
 from lattice.cli.host import load_repo
 from lattice.worker.queue_models import Job
 from lattice.worker.skills import require_pinned_skills
@@ -46,6 +46,19 @@ async def refuse_conflict(stage, attempt, path, state):
     require(after["attempts"] == state["attempts"] and "updates" not in after, "the conflicting PR attempted a merge or update")
 
 
+async def move_while_read(world, stage, attempt, path, state):
+    """A head pushed while the merge stage reads the hosted review goes back to verify at that head, and nothing merges."""
+    branch = f"refs/heads/{state['prs'][0]['head']}"
+    before = git(world.home, world.origin, "rev-parse", branch)
+    path.write_text(json.dumps({**state, "attempt": 1, "hosted_fixture": {"moved": True}, "moved_at_view": state["views"] + 2}))
+    outcome = await stage.run(attempt)
+    pushed = git(world.home, world.origin, "rev-parse", branch)
+    require(isinstance(outcome, Advance) and outcome.reason == f"moved@{pushed}" and pushed != before,
+            f"a head pushed while the review was read was not sent back to verify: {outcome}")
+    require(json.loads(path.read_text())["merges"] == state["merges"], "a head pushed while the review was read was merged")
+    git(world.home, world.origin, "update-ref", branch, before)
+
+
 async def refuse(world, root, base):
     require_pinned_skills()  # worker startup checks the installed readiness script before using it
     queue = local_queue(root)
@@ -66,10 +79,11 @@ async def refuse(world, root, base):
     repo = {"id": stage.profile.hosted_review_repo_id}
     other = {"number": 2, "head": {"sha": verified["result"]["head"], "repo": repo}, "base": {"ref": stage.profile.base_branch, "repo": repo}}
     path.write_text(json.dumps({**state, "hosted_fixture": {"run": {"pull_requests": [other]}}}))
-    require(isinstance(await stage.run(attempt), Park), "restart adopted a run associated with a different PR")
+    require(isinstance(await stage.run(attempt), Closed), "restart adopted a run associated with a different PR")
     refused = {"job": {"steps": []}}
     path.write_text(json.dumps({**state, "hosted_fixture": refused}))
-    require(isinstance(await stage.run(attempt), Park), "restart adopted an unreviewed external merge")
+    external = await stage.run(attempt)
+    require(isinstance(external, Closed) and "was merged" in external.reply, f"an unreviewed external merge was adopted, or its reply hides that it merged: {external}")
     state["prs"][0]["state"] = "OPEN"
     git(world.home, world.origin, "update-ref", "refs/heads/main", base)
     digest = verified["result"]["hostedReview"]["digest"]
@@ -90,18 +104,19 @@ async def refuse(world, root, base):
     ):
         path.write_text(json.dumps({**state, "hosted_fixture": bad}))
         outcome = await stage.run(attempt)
-        require(isinstance(outcome, Park), f"bad protected review was not refused: {outcome}")
+        require(isinstance(outcome, Closed), f"bad protected review was not refused: {outcome}")
         after = json.loads(path.read_text())
         require(after["merges"] == state["merges"] and after["woken_jobs"] == [801], "misdirected merge or second rerun")
     await refuse_conflict(stage, attempt, path, state)
     product = {"id": 982, "run_id": 81, "run_attempt": 1, "name": "product CI", "head_sha": verified["result"]["head"],
                "status": "completed", "conclusion": "success", "steps": []}
     path.write_text(json.dumps({**state, "attempt": 1, "hosted_fixture": {"other_jobs": [product]}}))
-    require(isinstance(await stage.run(attempt), Park) and json.loads(path.read_text())["woken_jobs"] == [801],
+    require(isinstance(await stage.run(attempt), Closed) and json.loads(path.read_text())["woken_jobs"] == [801],
             "an early review in a mixed workflow was allowed to wake product CI")
     path.write_text(json.dumps({**state, "attempt": 1, "hosted_fixture": {"moved": True}}))
-    require(isinstance(await stage.run(attempt), Park) and json.loads(path.read_text())["woken_jobs"] == [801],
+    require(isinstance(await stage.run(attempt), Closed) and json.loads(path.read_text())["woken_jobs"] == [801],
             "a PR whose head changed before rerun woke the stale job")
+    await move_while_read(world, stage, attempt, path, state)
     older = [{**run, "result": {k: v for k, v in run["result"].items() if k != "hostedReview"}} if run is verified else run for run in runs]
     redo = await stage.run(replace(attempt, runs=tuple(older)))
     require(isinstance(redo, Advance) and redo.next_stage == "verify" and not redo.result.get("merge"), f"enrollment let a pre-enrollment verify merge: {redo}")

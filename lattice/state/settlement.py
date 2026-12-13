@@ -26,7 +26,7 @@ from .workflow import Context, close_open_spans, emit_issue_updated, end_claim, 
 ADVANCE_EDGES = {
     "plan": ("close", "build", "answer"),
     "build": ("verify", "plan"),
-    "verify": ("merge", "build"),
+    "verify": ("merge", "build", "verify"),
     "merge": ("build", "verify"),
     "answer": (),
 }
@@ -526,7 +526,7 @@ def release_stage_job(
             published = tx.db.execute(
                 """SELECT c.id, a.id, a.github FROM claims c
                    LEFT JOIN leaf_assignments a ON a.id = c.assignment_id AND a.leaf = c.issue_id
-                   WHERE c.issue_id = ? AND c.state = 'completed' AND c.stage IN ('build', 'merge') AND c.next_stage = 'verify'
+                   WHERE c.issue_id = ? AND c.state = 'completed' AND c.stage IN ('build', 'merge', 'verify') AND c.next_stage = 'verify'
                    ORDER BY c.claimed_at DESC, c.rowid DESC LIMIT 1""",
                 (issue_id,),
             ).fetchone()
