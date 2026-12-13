@@ -22,7 +22,7 @@ from lattice.stages import facts, prerequisites
 from lattice.stages.handoff import fix_round_done, latest, to_verify
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Park, Retry
 from lattice.stages.results import github_failed, owner_park, question
-from lattice.state.park import prerequisite_names
+from lattice.state.park import park_priority, prerequisite_names
 from lattice.state.worker_history import owner_pairs
 from lattice.worker.ladder import criteria_signature
 from lattice.worker.profile import RepoProfile
@@ -222,7 +222,7 @@ class MergeStage:
 
     def _main_green(self) -> bool:
         profile = self.profile
-        return main_green(self.controller, profile.github, profile.base_branch, profile.main_workflow, profile.main_job)
+        return isinstance(main_green(self.controller, profile.github, profile.base_branch, profile.main_workflow, profile.main_job), str)
 
     async def _moved_head(self, number: int, head: str) -> str | None:
         """The PR's head once it is no longer `head`, read up to UPDATE_READS times; None when it never moved."""
@@ -252,9 +252,10 @@ class MergeStage:
             return Retry(f"PR {number} was asked to update from {base}, but its head did not move")
         return Advance("verify", f"updated@{moved}", {"pr": number, "head": moved, "base": compared.base})
 
-    async def cleared(self, code: str, runs: Sequence[Mapping], reason: str, stage: str) -> bool:
+    async def cleared(self, code: str, runs: Sequence[Mapping], reason: str, stage: str) -> bool | Park:
         """Whether the cause of a self-clearing park is gone. `prerequisites` re-reads only the facts its reason names (a merge park does not need the ruleset once the base declares no CI; main-green is present then by its own reading) and clears when every one is present (a reason naming none, or one unknown, never clears); otherwise both the verified head and the base are
-        green. A failed read leaves the park in place."""
+        green. A failed read leaves the park in place. A park waiting on a run that has since finished red returns the park that run now earns,
+        once: the probe requeues it with no probe record, and the next claim stores it as failed, which only green clears."""
         verified = latest(runs, "verify", "merge")
         if code == "prerequisites":
             names = prerequisite_names(reason)
@@ -262,7 +263,13 @@ class MergeStage:
                 return False
             if stage == "merge" and verified is not None and await self._mode(verified["pr"], verified["head"]) in ("none", "first"):
                 names = [name for name in names if name != "ruleset"]  # CI's own: with none declared the next claim judges again
-            return all(fact.state == "present" for fact in await facts.read_async(self.controller, self.profile, names))
+            found = await facts.read_async(self.controller, self.profile, names)
+            if all(fact.state == "present" for fact in found):
+                return True
+            failed = [fact for fact in found if fact.state == "failed"]
+            if failed and park_priority(code, stage, reason) == "P3":
+                return prerequisites.park(failed, self.controller, f"{self.profile.github} {self.profile.base_branch}")
+            return False
         if verified is None:
             return False
         mode = await self._mode(verified["pr"], verified["head"])

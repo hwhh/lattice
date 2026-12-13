@@ -399,16 +399,20 @@ async def _loop(
 
 async def _cleared(queue: LocalQueue, merge: MemberRouter, issue: dict, runs: list[dict]) -> Park | bool:
     """Whether the cause of the issue's park is gone on every member it is on, or the park that names a member the project no
-    longer delivers to. A parent is on the members its landed leaves touched, a leaf on its own."""
+    longer delivers to, or the park a waiting main run that has since finished red now earns (a requeue with no probe record, so
+    the next claim parks it as failed). A parent is on the members its landed leaves touched, a leaf on its own."""
     leaf = (await asyncio.to_thread(queue.show, issue["identifier"]))["id"]
     landed = await queue.landed(leaf)
     members = merge.touched(landed) if landed else merge.member(await queue.assignment(leaf, issue["stage"], runs))
     if isinstance(members, Park):
         return members
+    requeue = None
     for stage in members.values() if isinstance(members, dict) else [members]:
-        if not isinstance(stage, MergeStage) or not await stage.cleared(issue["park"]["code"], runs, issue["park"]["endReason"] or "", issue["stage"]):
+        found = await stage.cleared(issue["park"]["code"], runs, issue["park"]["endReason"] or "", issue["stage"]) if isinstance(stage, MergeStage) else False
+        if found is False:
             return False
-    return True
+        requeue = found if isinstance(found, Park) else requeue
+    return requeue or True
 
 
 async def _preverify_cleared(queue: LocalQueue, verify: MemberRouter, issue: dict, runs: list[dict]) -> Park | bool:
