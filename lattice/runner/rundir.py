@@ -278,26 +278,31 @@ def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
         old.rename(clone)
 
 
-def _pointed(file: Path) -> str:
-    """The path a file of git's holds, read no further than one can be: the folder's owner, or a program, may have made it any size. Git reads a
-    path up to a NUL, and Python finds nothing at one that holds it, so it is refused: git would open what was not looked at."""
+def _pointed(file: Path, prefix: str = "") -> Path:
+    """The place a file of git's names, read no further than a path can be: the folder's owner, or a program, may have made it any size.
+    Refused unless it is found, as git may open what Python does not find: it reads a path up to a NUL, and follows one too long to open whole."""
+    if not file.is_file():
+        raise RunDirError(f"its {file.name} is not a regular file")
     with file.open("rb") as opened:
         text = opened.read(_POINTER_BYTES + 1)
     if len(text) > _POINTER_BYTES:
         raise RunDirError(f"its {file.name} is too long to name a git directory")
     if b"\0" in text:
         raise RunDirError(f"its {file.name} holds a NUL, so it names no git directory")
-    return os.fsdecode(text).rstrip("\r\n")
+    try:
+        return (file.parent / os.fsdecode(text).rstrip("\r\n").removeprefix(prefix)).resolve(strict=True)
+    except OSError as error:
+        raise RunDirError(f"its {file.name} names a place that cannot be read: {error.strerror}") from error
 
 
 def _git_dirs(folder: Path) -> list[Path]:
     """Where a folder's `.git` leads: its git directory, which a file there may name, and the one a linked work tree shares. None without one."""
     git_dir = folder / ".git"
-    if git_dir.is_file():
-        git_dir = folder / _pointed(git_dir).removeprefix("gitdir: ")
+    if not os.path.lexists(git_dir):
+        return []
+    git_dir = _pointed(git_dir, "gitdir: ") if git_dir.is_file() else git_dir.resolve(strict=True)
     shared = git_dir / "commondir"
-    found = [git_dir, git_dir / _pointed(shared)] if shared.is_file() else [git_dir]
-    return [place for place in found if place.exists()]
+    return [git_dir, _pointed(shared)] if os.path.lexists(shared) else [git_dir]
 
 
 def _protected(controller: Controller, folder: str) -> set[tuple[int, int]]:
