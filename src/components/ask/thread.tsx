@@ -26,11 +26,10 @@ const toEnd = (thread: HTMLElement) => thread.scrollIntoView({ block: "end" });
 const rowsOf = (thread: HTMLElement) => [...thread.querySelectorAll("[data-row]")];
 /** The width the document's scrollbar takes, 0 while the page fits the window or where scrollbars float over it. */
 const scrollbar = () => window.innerWidth - document.documentElement.clientWidth;
-/** Where the reader is: at this width, scrollbar and scroll position, how far the end is past the window's, and the rows they see. */
+/** Where the reader is: at this width and scrollbar, how far the end is past the window's, and the rows they see. */
 const placeOf = (thread: HTMLElement) => ({
   width: thread.clientWidth,
   bar: scrollbar(),
-  y: window.scrollY,
   past: pastEnd(thread),
   rows: rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight),
 });
@@ -60,8 +59,9 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
 
 /**
  * Keeps the reader's place: where the end of the conversation is while it is in view, else the rows they see. It is noted when they scroll or open a text
- * ("Show more"), and restored after every render and every change of width. The browser's own scroll anchoring cannot do that (Safari has none, Chrome
- * anchors to the sidebar, which never moves), so the thread opts out of it. The returned function takes the reader to the end, as sending does.
+ * ("Show more"), and restored after every render and every change of width (a scroll in that same frame gives way to it). The browser's own scroll
+ * anchoring cannot do that (Safari has none, Chrome anchors to the sidebar, which never moves), so the thread opts out of it. The returned function
+ * takes the reader to the end, as sending does.
  */
 function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
   const place = useRef<Place | null>(null);
@@ -70,8 +70,8 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
     const thread = ref.current!;
     const moved = () => {
       const was = place.current;
-      // Their own doing, even when a new width comes in the same frame: they scrolled, or the text they opened brought the scrollbar.
-      const own = was && (thread.clientWidth === was.width || window.scrollY !== was.y || scrollbar() !== was.bar);
+      // Their own doing: they scrolled, or opened a text, which may bring the scrollbar and with it a new width.
+      const own = was && (thread.clientWidth === was.width || scrollbar() !== was.bar);
       if (own && was.width > 0 && thread.clientWidth > 0) place.current = placeOf(thread);
       else settle(thread, place, ready);
     };

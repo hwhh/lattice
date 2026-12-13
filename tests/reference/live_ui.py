@@ -234,6 +234,10 @@ def docked(tab):
     Opening and closing it leave the page scrolled where it was. Docked, the page keeps at least 420 px and the pane 400; in a row
     too narrow for both the pane takes the whole row."""
     viewport(tab, 1440, 300)
+    # A scroll in the frame the thread changes width in gives way to the reader's place, so wait for two frames of one width.
+    tab.evaluate("""(function frame(before) { const width = document.querySelector('[role=log]').clientWidth;
+  window.__landed = innerHeight === 300 && width === before; if (!window.__landed) requestAnimationFrame(() => frame(width)); })()""")
+    until(tab, "window.__landed", True, "the page did not take the 300 px window")
     scrolled = tab.evaluate("""document.querySelector('a[href*="part="]').scrollIntoView({ block: "end" }); scrollTo(0, 40); Math.round(scrollY)""")
     require(scrolled == 40, "the page did not scroll in a 300 px window")
     press(tab, 'a[href*="part="]')
