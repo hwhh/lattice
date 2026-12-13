@@ -31,17 +31,17 @@ export function askTitle(text: string): string {
 }
 
 /**
- * The open asks as the sidebar shows them. The server marks every parked ask "needs-you", but only a P0 park on the ask or one of its parts needs the owner (`parkWord`);
+ * The open asks as the sidebar shows them. The server marks every parked ask "needs-you", but `parkWord` says which parks, on the ask or one of its parts, need the owner;
  * any other parked ask is shown as blocked, its line reworded to "Waiting" or "Stopped".
  */
 export function openAsks(work: Pick<Work, "asks" | "desk">): (AskRow & { needsOwner: boolean })[] {
-  const items = work.desk.flatMap((group) => group.items.map((item) => ({ id: item.ask?.identifier ?? item.identifier, priority: item.priority })));
+  const items = work.desk.flatMap((group) => group.items.map((item) => ({ id: item.ask?.identifier ?? item.identifier, park: item })));
   return work.asks.open.map((ask) => {
     const own = items.filter((item) => item.id === ask.identifier);
-    if (own.some((item) => item.priority === "P0")) return { ...ask, needsOwner: true };
+    if (own.some((item) => parkWord(item.park) === "Needs you")) return { ...ask, needsOwner: true };
     if (ask.state !== "needs-you") return { ...ask, needsOwner: false };
     // It waits only when every park clears by itself. The server's tally "K need you" is reworded with the leading "Needs you · ".
-    const word = parkWord(own.length > 0 && own.every((item) => item.priority === "P3") ? own[0] : undefined);
+    const word = parkWord(own.length > 0 && own.every((item) => parkWord(item.park) === "Waiting") ? own[0].park : undefined);
     const label = reworded(ask.reason.label, word).replace(/(\d+) need you(?= · |$)/, `$1 ${word.toLowerCase()}`);
     return { ...ask, needsOwner: false, state: "blocked", reason: { ...ask.reason, label } };
   });

@@ -73,16 +73,15 @@ require a browser session.
 **New ask** (`/`, and `/projects/<KEY>` for one project) is one composer with a project chip and pictures. Modes are optional: with no mode an ask runs the normal pipeline with no playbook. Lattice may pick a mode for an ask, or type `/` at the start of the text to force one: Debug (`debug`), Refactor (`refactor`), Tests (`tests`), Answer (`answer`) or Audit (`audit`, a cited read-only review). Arrow keys move, Enter, Tab or a click picks, and Escape closes; the pick shows as a removable pill and is sent as the issue's `executionSettings.skill`. An unmatched `/word` stays text. The ask page names the mode only when there is one, and whether you chose it or Lattice picked it. The sidebar has a project
 switcher and lists asks as Needs you, Running and Done, and opens Settings as a sheet.
 
-Every ask has one page (`/issues/<ref>`): its title, one status line, the owner's words ("You asked"), any card waiting for you,
-and three tabs, **Progress**, **Context** and **Chat** (`?tab=`). Progress lists the parts as plain rows (with a line for the ask's own planner and
-final check, and for a finished ask how we know each part works); Context shows the goal, done-when, out-of-scope and pull requests;
-Chat is the comment thread and a box to add to it. A part opens the same page for itself, and an agent
+Every ask has one page (`/issues/<ref>`), read as one conversation in time order: the owner's words, the plan in one line, one line for
+each thing that happened, questions with their answer buttons where they were asked, messages with the team's replies, and the final
+answer. How the ask stands now and the message box stay pinned under it (a member sees the conversation but no message box or action buttons), and the
+work panel beside it holds the Map, Plan and Evidence. A line opens the part or run it is about in a pane. A part opens the same page for itself, and an agent
 (`?run=<claim>`) shows what it said it did, then its transcript with tool calls folded. The transcript shows what the agent said and
 the names of the tools it used, never a tool's input or output. Only the owner can read it (`GET /api/issues/<ref>/runs/<claim>/transcript`);
 GitHub token shapes are hidden when it is stored, but any other secret an agent quotes in its own words is kept as said, a known
 residual risk. A question ask shows its answer with its sources. The "..." menu edits the words, adds a picture or
-cancels the ask. When a decision is waiting, `?decision=<claimId>` shows its questions as options and one
-**Answer and continue**.
+cancels the ask.
 
 The UI fetches relative `/api/*` paths, which only the Python API serves. `pnpm build` exports it to `out/`, and
 `python -m lattice.api ... --ui-dir "$PWD/out"` serves it with the API and the GitHub sign-in on one origin: a page

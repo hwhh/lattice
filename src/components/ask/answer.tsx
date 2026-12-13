@@ -13,7 +13,8 @@ import { entersSubmit } from "@/lib/enter-submits";
 import { store, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
-const answerRun = (trace: Trace) => trace.runs.findLast((run) => run.stage === "answer" && run.state === "completed");
+/** The run whose answer a question ask came back with; any other ask has none. */
+export const answerRun = (trace: Trace) => trace.runs.findLast((run) => run.stage === "answer" && run.state === "completed");
 
 const quiet = "text-[15px] text-muted-foreground";
 
@@ -84,8 +85,8 @@ function FixIt({ askRef, projectId, question, answers }: { askRef: string; proje
   </div>;
 }
 
-/** An answered question: the answer with its numbered sources, and a way to act on it. */
-function Answered({ askRef, projectId, question, answers }: { askRef: string; projectId: string; question: string; answers: Answers }) {
+/** An answered question: the answer with its numbered sources, and the owner's way to act on it. */
+function Answered({ askRef, projectId, question, answers, owner }: { askRef: string; projectId: string; question: string; answers: Answers; owner: boolean }) {
   const first = answers.map((_, i) => answers.slice(0, i).reduce((sum, { evidence }) => sum + evidence.length, 0) + 1);
   const sources = answers.flatMap(({ evidence }) => evidence);
   return <>
@@ -100,12 +101,12 @@ function Answered({ askRef, projectId, question, answers }: { askRef: string; pr
         {sources.map((cite, i) => <li key={i} className="flex items-baseline gap-4 border-b py-3 text-[15px]"><Chip n={i + 1} /><code className="min-w-0 font-mono text-[13px] [overflow-wrap:anywhere]">{cite}</code></li>)}
       </ol>
     </section>}
-    <FixIt askRef={askRef} projectId={projectId} question={question} answers={answers} />
+    {owner && <FixIt askRef={askRef} projectId={projectId} question={question} answers={answers} />}
   </>;
 }
 
 /** What a question ask came back with: its latest answer. Any other ask has none. */
-export function AskAnswer({ trace }: { trace: Trace }) {
+export function AskAnswer({ trace, owner }: { trace: Trace; owner: boolean }) {
   const answer = answerRun(trace);
   const history = useRuns(answer ? trace.issue.identifier : null);
   if (!answer) return null;
@@ -113,7 +114,7 @@ export function AskAnswer({ trace }: { trace: Trace }) {
   const answers = questionAnswers(history.data?.filter((row) => row.id === answer.id));
   return <section aria-label="Answer" className="grid min-w-0 gap-6">
     {failed && <p role="status" className={quiet}>{history.data ? "Run history could not refresh. Showing the last record." : "Could not load run history."}</p>}
-    {answers ? <Answered askRef={trace.issue.identifier} projectId={trace.issue.projectId} question={trace.words} answers={answers}/>
+    {answers ? <Answered askRef={trace.issue.identifier} projectId={trace.issue.projectId} question={trace.words} answers={answers} owner={owner} />
       : !failed && <p role="status" className={quiet}>{history.data ? "No answer was recorded." : "Loading answer…"}</p>}
   </section>;
 }
