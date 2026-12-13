@@ -90,7 +90,7 @@ def started(root, *argv):
 
 def readable(world):
     """Each shape of folder whose checked-out commit an ask reads: its name, the folder and the citation of that commit."""
-    for name in ("nohead", "plain", "foreign", "detached", "linked"):
+    for name in ("nohead", "plain", "foreign", "detached", "linked", "moving"):
         folder = repository(world, name)
         cited = commit(world, folder, name)
         if name in ("foreign", "nohead"):
@@ -103,6 +103,8 @@ def readable(world):
             tree = world.scratch / "linked-tree/app"
             git(world.home, folder, "worktree", "add", "-q", "-b", "side", str(tree))
             folder, cited = tree, commit(world, tree, "linked side")
+        if name == "moving":  # git cannot link its objects, as when one goes while it does, and can read them
+            (folder / ".git/objects/gone").symlink_to("nowhere")
         yield name, folder, cited
 
 
@@ -265,7 +267,7 @@ def prove_lost_folders(scratch):
 
     prove_after_loss(world, root, *shapes[0][:2])
     print("PASS a folder given by its path alone is answered from its checked-out commit (no remote, a foreign one, no origin/HEAD, detached, "
-          "linked, after a switch); a deleted, broken or damaged one parks its own asks with the reason, with no strike or pause, "
+          "linked, after a switch, with objects that cannot be linked); a deleted, broken or damaged one parks its own asks with the reason, with no strike or pause, "
           "while the rest are answered, a stale run is recovered, the pause probe heals and the API starts")
 
 
