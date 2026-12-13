@@ -67,7 +67,8 @@ from lattice.worker.wire import QueueBusy, QueueTransportError, WorkerQueueError
 SLOT = 0
 # Nothing to do now: no work, or the provider's window is spent (the queue does not hold the issue, so claiming
 # again at once would only hit the limit again). After a retry the cause may be a blip; paused is the probe interval.
-WAIT_SECONDS = {"idle": 5, "usage": 300, "retry": 5, "paused": 10}
+# A reply that finds every executor cooling down (two minutes, after process failures) looks again at the `cooling` interval.
+WAIT_SECONDS = {"idle": 5, "usage": 300, "retry": 5, "paused": 10, "cooling": 30}
 # How often the worker re-runs the check that parked each cause-clearing park (`PARKS`).
 PARK_PROBE_SECONDS = 60
 # Minimum interval between idle PM backlog grooming sweeps per repo when no work just completed.
@@ -340,8 +341,9 @@ class Served(NamedTuple):
 async def _keep_replying(
     state: Path, worker: Worker, served: list[Served], until_idle: bool, idle: asyncio.Event,
 ) -> int | None:
-    """Answer the owner's messages one at a time beside the stages. Ends with a STOP_EXIT: at a usage limit under `until_idle`, or
-    once the stages are `idle` and no message is owed; with None when a reply ran meanwhile or a pause came: the stages look again."""
+    """Answer the owner's messages one at a time beside the stages. Ends with a STOP_EXIT: usage, at a usage limit or with
+    every executor cooling down, under `until_idle`; idle, once the stages are `idle` and no message is owed. Ends with None after a
+    reply or a pause once they are `idle`, or when a reply ran before: the stages look again."""
     sessions = {repo.pm.project: repo.replies for repo in served if repo.pm is not None and repo.replies is not None}
     ran = False
     while True:
@@ -352,11 +354,13 @@ async def _keep_replying(
             continue
         if line is not None:
             print(line, flush=True)
-        if until_idle and word == "usage":
-            return STOP_EXIT[word]
+        if until_idle and word in ("usage", "cooling"):
+            return STOP_EXIT["usage"]
         if word not in STOP_EXIT:
             ran = True
             await asyncio.sleep(WAIT_SECONDS.get(word, 0))
+            if idle.is_set():
+                return None
             continue
         if idle.is_set():
             return None if ran or word == "paused" else STOP_EXIT[word]
