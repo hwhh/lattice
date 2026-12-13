@@ -73,8 +73,9 @@ def _plannable(tx: Context, issue_id: str) -> bool:
 
 
 def redirectable(tx: Context, issue: dict) -> bool:
-    """Whether `redirect` takes the issue, a merge under way aside: that one may still come back."""
-    return (issue["status"] in _OPEN or bool(current_park(tx, issue))) and _plannable(tx, issue["id"])
+    """Whether `redirect` takes the issue now."""
+    return ((issue["status"] in _OPEN or bool(current_park(tx, issue))) and _plannable(tx, issue["id"])
+            and not _may_have_merged(tx.db, issue["id"]))
 
 
 def _redirect_running(tx: Context, issue: dict, text: str) -> dict:

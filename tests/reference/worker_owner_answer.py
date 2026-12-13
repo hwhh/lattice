@@ -621,8 +621,12 @@ def prove_change_clicked(scratch):
         before = stored(root)
         error = owner.click("LAT-1", late, 409)
         require(error["code"] == "merging" and stored(root) == before, f"a click while the ask merges answered {error}, or wrote")
+        pause_stages(root)
+        (dropped,) = offered(world, root, "LAT-1", ("LAT-1", "Export XML."))
+        require(dropped["change"] is None and '"changeable": []' in Path(f"{world.claude}.prompt-0").read_text(),
+                f"a reply written while the ask merges offers {dropped}")
     print("PASS two clicks at once on a change give one 200, one 409 and one redirect; a member, another origin, another ask's comment, a reply "
-          "with no change, an unknown one and an ask that is merging are refused with the reason and nothing written")
+          "with no change, an unknown one and an ask that is merging are refused with the reason and nothing written, and a reply written while it merges offers none")
 
 
 def prove_change_part(scratch):
@@ -637,6 +641,10 @@ def prove_change_part(scratch):
     require([card["change"] and card["change"]["part"] for card in (first, api, whole)] == ["LAT-3", "LAT-2", None], f"the replies offer {first}, {api}, {whole}")
     prompt = Path(f"{world.claude}.prompt-0").read_text()
     require(all(json.dumps(line) in prompt for line in lines), "the prompt lacks a done-when line of the split ask")
+    (own,) = offered(world, root, "LAT-2", ("LAT-2", "Return JSON."))
+    require(own["change"] and own["change"]["part"] == "LAT-2", f"on the part's own page the reply offers {own}")
+    prompt = Path(f"{world.claude}.prompt-0").read_text()
+    require(all(json.dumps(line) in prompt for line in lines), "on a part's page the prompt lacks a done-when line of the ask it is part of")
     with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE stages SET paused = 0")
     # Merged with its live check queued: still open and not parked, so only its merge says it cannot be planned again.
