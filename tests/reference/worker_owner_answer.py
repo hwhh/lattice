@@ -940,6 +940,14 @@ def prove_fix_forward(scratch):
     spent, repairing = (asyncio.run(queue.ask_spend(issue))[0] for issue in (lat, "LAT-2"))
     require(spent == repairing > alone > 0, f"the ask has spent {spent}, its repair {repairing}, of which {alone} its own")
 
+    # the owner puts the ask beneath its own repair: the budget's walk still ends
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        db.execute("UPDATE issues SET parent_id = (SELECT id FROM issues WHERE number = 2) WHERE number = 1")
+        db.commit()
+        require(asyncio.run(asyncio.wait_for(queue.ask_spend(lat), 10)) == (0, 0), "a loop of owners has a spend")
+        db.execute("UPDATE issues SET parent_id = NULL WHERE number = 1")
+        db.commit()
+
     # the repair merges, touching no file the ask declares, then its own live check passes
     settled(root, queue, 2, "merge", MERGED, next_stage="verify")
     require(live_checks(root) == 2 and query(root, "SELECT status FROM issues WHERE number = 2") == [("todo",)], "the ask was checked before its repair was done")
@@ -954,6 +962,26 @@ def prove_fix_forward(scratch):
           "is no decision for the owner, refuses an answer and is not claimed; when the repair is done by its own live check the ask is "
           "checked again and a pass settles it done, though a failure before the repair would have closed it after one more, and the check "
           "after the repair is not told of it")
+
+
+def prove_repair_chain(scratch):
+    """The worker alone repairs a broken merge: the change that lands makes double(2) 6, the live check sees the same command fail that
+    passes once the repair is planned, built, verified and merged, and the repair's live check and then the ask's settle both done."""
+    fails = {"commands": [f"! {DOUBLES} 2>/dev/null"], "output": report("rework", findings=[finding("calc.double(2) is 6, not 4", lines=[("calc.py", 1)])])}
+    world, root = merge_case(scratch, "repair-chain", live=False, build=built(3), verify={"commands": [], "output": HONEST["output"]})
+    lat, path = root.identifier, Path(f"{world.claude}.json")
+    scope, build, verify = json.loads(path.read_text())["sessions"]
+    path.write_text(json.dumps({"sessions": [scope, build, verify, {**verify, **fails}, scope, {**build, **built(2)}, {**verify, **HONEST}]}))
+    with_live(world)  # the repair's
+    with_live(world)  # the ask's
+    ticked = root.ticks(10)
+    require(ticked == [f"advance {lat} {stage}" for stage in ("plan", "build", "verify", "merge")] + [f"repair {lat} verify"]
+            + [f"advance LAT-2 {stage}" for stage in ("plan", "build", "verify", "merge")] + ["done LAT-2 verify"], f"the chain ran {ticked}, claims {root.claims()}")
+    require(root.ticks(1) == [f"done {lat} verify"] and query(root, "SELECT status FROM issues") == [("done",), ("done",)]
+            and [pr["state"] for pr in gh(world)["prs"]] == ["MERGED", "MERGED"], f"the ask was not carried to done: {root.claims()}")
+    root.require_clean("repair-chain")
+    print("PASS the worker alone carries an ask whose merged change is broken: it files the repair, plans, builds, verifies, merges and live-checks it, "
+          "and the command that failed on the base branch passes in the ask's second live check, which settles it done")
 
 
 def prove_repair_done(scratch):
@@ -1040,6 +1068,7 @@ def prove_many_findings(scratch):
     for name, findings, kept, omitted in (
         ("count", [finding("a nicety", severity="P2"), *(finding(f"defect {number}", lines=[("calc.py", 1)]) for number in range(1, 101))], 100, 1),
         ("bytes", [finding(f"defect {number}: " + "z" * 1500, lines=[("calc.py", 1)]) | {"evidence": "y" * 1500} for number in range(1, 21)], 16, 4),
+        ("escaped", [finding(f"defect {number}", lines=[("calc.py", 1)]) | {"evidence": "\x00" * 900} for number in range(1, 21)], 3, 17),  # six stored bytes each
     ):
         world, root = live_failed(scratch, f"many-{name}", report("rework", findings=findings))
         ((stored,),) = rows(root, "SELECT result FROM claims WHERE end_reason = ?", (LIVE_CHECK_FAILED,))
@@ -1099,7 +1128,7 @@ def installed(scratch):
                  prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_redirect, prove_redirect_running, prove_redirect_approved,
                  prove_change_running, prove_change_clicked, prove_change_bound, prove_change_part, prove_change_parked,
                  prove_redirect_split, prove_redirect_split_child,
-                 prove_redirect_wait, prove_fix_forward, prove_repair_done, prove_repair_closes, prove_repair_replay, prove_many_findings,
+                 prove_redirect_wait, prove_fix_forward, prove_repair_chain, prove_repair_done, prove_repair_closes, prove_repair_replay, prove_many_findings,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
 
 

@@ -112,7 +112,7 @@ def _kept_findings(findings: Sequence[Finding]) -> dict[str, Any]:
     for item in sorted(findings, key=lambda item: item.severity == "P2")[:MAX_LISTED_FINDINGS]:
         where = ", ".join(f"{line.path}:{line.line}" for line in item.lines[:MAX_ANCHORS])
         text = cut(scrub(f"[{item.criterion or 'none'}] {cut(item.claim, 600)}{f' ({where})' if where else ''} Evidence: {item.evidence}"), 1000)
-        size += len(text.encode("utf-8"))
+        size += result_size(text)  # as the queue stores it
         if size > REPAIR_BYTES:
             break
         listed.append(text)
