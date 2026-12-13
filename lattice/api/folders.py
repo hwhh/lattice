@@ -164,6 +164,22 @@ def _profile_of(repos_dir: Path, key: str) -> Path | None:
     return None
 
 
+def _retired(repos_dir: Path, folder: Path) -> tuple[set[str], set[str]]:
+    """The keys and file names of the projects removed, but those of this very folder. A worker serves what it loaded until it restarts, so a
+    project of another folder that took one of them would have its asks answered from the removed folder."""
+    keys, stems = set(), set()
+    for path in repos_dir.glob("*.removed"):
+        stem = path.name.split(".")[0]
+        try:
+            project = parse_project(repos_dir / f"{stem}.json", json.loads(path.read_bytes()))
+        except (ProfileError, OSError, ValueError, RecursionError):  # no worker loads it either
+            continue
+        if (list(project.paths) or [member.folder for member in project.members.values()]) != [str(folder)]:
+            keys.add(project.key.upper())
+            stems.add(stem.casefold())
+    return keys, stems
+
+
 def _beside(files: list[Project], opened: Project) -> Project:
     """The project to open as it will stand beside the others, read in the order the next start reads them. Refused when it has no member of its
     own, or when it would take one another project has."""
@@ -214,7 +230,9 @@ class Folders:
                 project = next((project for project in catalogue(files) if any(_same(folder, place) for place in project.folders)), None)
                 data = None
                 if project is None:
-                    project, data = _new(root / "repos", folder, {*rows, *(other.key.upper() for other in files)}, {path.stem.casefold() for path in (root / "repos").iterdir()})
+                    keys, stems = _retired(root / "repos", folder)
+                    project, data = _new(root / "repos", folder, {*rows, *keys, *(other.key.upper() for other in files)},
+                                         {*stems, *(path.stem.casefold() for path in (root / "repos").iterdir())})
                     project = _beside(files, project)
                 # A file with no row is what a kill before the commit leaves: opening the folder again finishes it.
                 row = rows.get(project.key.upper()) or insert_project(tx, {"name": project.title or project.name, "key": project.key})

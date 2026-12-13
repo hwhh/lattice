@@ -249,6 +249,10 @@ def prove_lost_folders(scratch):
     bad["sibling"] = sibling, "it has no git repository"
     (world.scratch / "to-broken").symlink_to(bad["broken"][0].parent)  # opened by a link: git may name the folder either way
     bad["broken"] = world.scratch / "to-broken/app", bad["broken"][1]
+    vault = repository(world, world.host / "controller-gh/vault")  # where no session may read, with a work tree outside it
+    commit(world, vault, "vault")
+    git(world.home, vault, "worktree", "add", "-q", "-b", "side", str(world.scratch / "vaulted/app"))
+    bad["vaulted"] = world.scratch / "vaulted/app", "it is private to Lattice or holds credentials"
     vanished = repository(world, "vanished")
     commit(world, vanished, "vanished")
     for name, folder in [*((name, folder) for name, (folder, _) in bad.items()), ("vanished", vanished)]:

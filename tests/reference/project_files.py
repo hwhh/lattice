@@ -934,11 +934,15 @@ def prove_open_again(world):
         (aside,) = (root.path / "repos").glob("notes.*.removed")
         require(json.loads(aside.read_text())["members"] == {"notes": {"local": str(notes)}}, "the settings of a removed project are lost")
         require_exit(root.run("worker", "--until-idle"), 0, "a cold worker after a removal")
+        # A worker that has not restarted would answer a project of this key from the folder that was removed.
+        (root.path / "repos/old.1.removed").write_text('{"project": "OLD", "members": []}')  # edited by hand since: no reason to open nothing
+        namesake = api.open(repository(world, place / "another/notes"))
+        require((namesake["key"], namesake["repo"]) == ("NOTES2", "notes-2"), f"another folder took a removed project's key or name: {namesake}")
         reopened = api.open(notes)
         require((reopened["key"], reopened["repo"]) == ("NOTES", "notes") and reopened["id"] != finished["id"], f"a removed folder reopened as {reopened}")
         require(sorted(notes.rglob("*")) == tree_before, "the folder was touched")
     print("PASS a folder opened twice, through a link or another spelling, or one a folder of clones has, gives the project that has it; a file with no row starts "
-          "cold and is finished; a removed folder's file is set aside and it opens again; a member and a native session are told no path")
+          "cold and is finished; a removed folder's file is set aside and it opens again, while another of its name does not take its key; a member and a native session are told no path")
 
 
 def main():
