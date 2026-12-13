@@ -18,3 +18,8 @@ export function whereWord({ stage, state }: Pick<WorkLeaf, "stage" | "state">, l
   if (state === "done" || !stage || stage === "close") return word;
   return `${stage.charAt(0).toUpperCase()}${stage.slice(1)} · ${word}`;
 }
+
+/** What a stage is doing while its claim runs. */
+const WORKING = { plan: "planning", answer: "answering", build: "building", verify: "checking", merge: "merging" } as const;
+
+export const working = (stage: string | null): string => (stage && Object.hasOwn(WORKING, stage) ? WORKING[stage as keyof typeof WORKING] : "working");

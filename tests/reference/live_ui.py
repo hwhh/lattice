@@ -274,6 +274,15 @@ def docked(tab):
     until(tab, "[!!document.querySelector('aside'), location.search]", [False, ""], "Close did not remove the pane and its address")
 
 
+def opened_work(tab, url):
+    """The ask page, loaded once, with the work panel (which starts closed) open."""
+    tab.go(url)
+    tab.evaluate(LOADED)
+    button = "[...document.querySelectorAll('button')].find((button) => button.innerText === 'Show the work')"
+    until(tab, f"!!{button}", True, "the ask page has no Show the work button")
+    tab.evaluate(f"{button}.click()")
+
+
 def published_text(tab, wanted, seconds=15):
     require(wait_text(tab, wanted, seconds) is not None, f"the tab never showed {wanted!r}: {tab.text()!r}")
 
@@ -290,8 +299,7 @@ def behind(scratch, binary):
              {**planning(fix), "hold": True}, {**planning(marked(defect(["api"]))), "hold": True}, planning(review("pass")))
     with served(world, root) as proxy, browser.launched(binary) as chrome:
         tab = chrome.open()
-        tab.go(f"http://{proxy.authority}/issues/{root.identifier}")
-        tab.evaluate(LOADED)
+        opened_work(tab, f"http://{proxy.authority}/issues/{root.identifier}")
         published_text(tab, "Waiting for the planner to start.")
         require(tab.evaluate(TRANSCRIPTS) == [], "the page asked for a transcript before there was a plan run")
         worker = start_worker(root)
