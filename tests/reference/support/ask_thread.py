@@ -685,7 +685,7 @@ def stages(tab, world, shoot):
     seed.advance(updated, "verify", "merge", {"pr": 72, "output": PROOF})
     seed.advance(updated, "merge", "verify", {"pr": 72})  # only brought the branch up to date: nothing merged
     seed.claim(updated, "verify")
-    opened(tab, updated, "Check")
+    opened(tab, updated, "Live check")  # the live line says "Checking" before the card is there
     until(tab, LISTED, ["Build · Done", "Check · checking", "Merge · To do", "Live check · To do"], "a merge that only updated the branch ticked Merge, or hid the check that runs")
     shoot(tab, "updated-1440")
     grouped(tab, world)
