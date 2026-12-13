@@ -53,16 +53,19 @@ def prove_unproven(scratch):
     require(claims[-1][:3] == ("released", "owner", "closed") and "merged" in root.show() and "without Lattice's check" in root.show()
             and Path(f"{world.claude}.taken").read_text() == "3", f"merged-after: claims {claims}")
     root.require_clean("merged-after")
-    # A push while the session ran: its rework is about the old head, so the new head is verified and nothing is rebuilt.
-    world, root = case(scratch, "moved-after", [built(2), REWORK, HONEST], scoped=TWO, moved_at_view=2)
-    result = root.worker()
-    require_exit(result, 0, "moved-after")
-    ticks = ("advance plan", "advance build", "advance verify", "advance verify", "closed merge")
-    require(result.stdout == printed(root, *ticks), f"moved-after: the worker printed {result.stdout!r}")
-    (_, _, moved), (_, _, verified) = completed(root)[2:]
-    require([run[:2] for run in completed(root)[2:]] == [("verify", "verify"), ("verify", "merge")] and moved["head"] == verified["head"] != completed(root)[1][2]["head"],
-            f"moved-after: the runs were {completed(root)[1:]}")
-    root.require_clean("moved-after")
+    # A push while the session ran: its rework or its question is about the old head, so the new head is verified, nothing is rebuilt and nothing asked.
+    asks = {"commands": [DOUBLES], "output": {**report("needs-input"), "questions": [
+        {"q": "is this right?", "options": ["yes", "no"], "recommendation": "no", "blocking": True}]}}
+    for name, stale in (("moved-rework", REWORK), ("moved-question", asks)):
+        world, root = case(scratch, name, [built(2), stale, HONEST], scoped=TWO, moved_at_view=2)
+        result = root.worker()
+        require_exit(result, 0, name)
+        ticks = ("advance plan", "advance build", "advance verify", "advance verify", "closed merge")
+        require(result.stdout == printed(root, *ticks), f"{name}: the worker printed {result.stdout!r}")
+        (_, _, moved), (_, _, verified) = completed(root)[2:]
+        require([run[:2] for run in completed(root)[2:]] == [("verify", "verify"), ("verify", "merge")] and moved["head"] == verified["head"] != completed(root)[1][2]["head"],
+                f"{name}: the runs were {completed(root)[1:]}")
+        root.require_clean(name)
     # A rework that reports a blocker is retried too: the blocker is not dropped on the way back to build.
     again = built(2)
     world, root = case(scratch, "rework-blocker", [built(3), {**REWORK, "output": {**REWORK["output"], "discovered": [BLOCKER]}}, REWORK, again, HONEST],
@@ -76,7 +79,7 @@ def prove_unproven(scratch):
     root.require_clean("rework-blocker")
     print("PASS a verified result that leaves a criterion without a row, whose head is not the build head, whose gate, cross-review, findings, "
           "tests or questions do not bear it out, or that reports a blocker, is retried and never reaches merge; a rework that reports a "
-          "blocker is retried too; a PR merged while the session ran closes the ask, and one pushed to meanwhile has its new head verified, the old head's rework never reaching build")
+          "blocker is retried too; a PR merged while the session ran closes the ask, and one pushed to meanwhile has its new head verified, the old head's rework never reaching build nor its question the owner")
 
 
 def prove_parks(scratch):

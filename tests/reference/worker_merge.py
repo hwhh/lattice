@@ -580,7 +580,8 @@ def prove_live_check(scratch):
 
 def prove_failed_checks(scratch):
     """A PR with failing checks goes back to build with pr-ready's reasons and the checks' own lines; the signature it records is of
-    the reasons alone, the same wherever the checks' titles, summaries and links differ."""
+    the reasons alone, the same wherever the checks' titles, summaries and links differ. When a push lands after pr-ready read the
+    head, the failure is the old head's: the new head is verified and nothing is rebuilt."""
     name = "failed-checks"
     red = ("CI — tests", "CI — lint")
     detail = {"conclusion": "failure", "output": {"title": "Unit suite failed", "summary": "3 tests failed in calc"}, "details_url": "https://ci.example/run/1"}
@@ -593,7 +594,14 @@ def prove_failed_checks(scratch):
             f"{name}: the checks' lines were not appended to pr-ready's reasons: {sent['reasons']}")
     require(sent["signature"] == criteria_signature(ready), f"{name}: the send-back recorded {sent.get('signature')} for {sent['reasons']}")
     root.require_clean(name)
-    print("PASS a PR with failing checks goes back to build recording the signature of pr-ready's reasons, not of the checks' lines")
+    name = "failed-then-pushed"
+    world, root = case(scratch, name, merge={"checks": [*GREEN, *red], "check_fields": {check: detail for check in red}, "push_at_ready": 1})
+    require(root.ticks(4)[-1] == f"advance {root.identifier} merge", f"{name}: claims {root.claims()}")
+    then, sent = completed(root)[-1][1:]
+    require(then == "verify" and sent["head"] == branch_head(world) != completed(root)[-2][2]["head"], f"{name}: the old head's failure went on as {then} {sent}")
+    root.require_clean(name)
+    print("PASS a PR with failing checks goes back to build recording the signature of pr-ready's reasons, not of the checks' lines; "
+          "one pushed to after pr-ready read it has its new head verified instead")
 
 
 WORKFLOW = PROFILE["mainWorkflow"]

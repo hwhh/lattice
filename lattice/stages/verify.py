@@ -288,7 +288,7 @@ class VerifyStage(GuardedStage):
             return github_failed(error)
 
     async def _session(
-        self, attempt: Attempt, scope: Scope, pr: int | None, base: str, head: str,
+        self, attempt: Attempt, scope: Scope, published: PreverifyReceipt | None, base: str, head: str,
         launched: tuple[Sequence[str], str | None], run_url: str | None = None, checks: Sequence[MemberCheck] = (),
         design: Design | None = None, gated: bool = True, runs: Sequence[CheckRun] = (), profiles: Sequence[RepoProfile] = (),
     ) -> tuple[VerifyResult, Any, object] | Outcome:
@@ -304,7 +304,7 @@ class VerifyStage(GuardedStage):
         if checks:
             run, prompt = await asyncio.to_thread(self._prepare_members, attempt, scope, head, checks, profiles)
         else:
-            run, prompt = await asyncio.to_thread(self._prepare, attempt, scope, pr, base, head, run_url, design, gated, runs)
+            run, prompt = await asyncio.to_thread(self._prepare, attempt, scope, published["pr"] if published else None, base, head, run_url, design, gated, runs)
         choice = self._choice(attempt, _verify_choice(scope, difficulty))
         artifact = await self._converse(attempt, run, choice, prompt, writer)
         try:
@@ -313,6 +313,8 @@ class VerifyStage(GuardedStage):
             return Retry("malformed verify result")
         if claim.verdict == "infra-block":
             return Retry(VERIFY_INFRA_BLOCK, INFRA_STREAK, claim.reason or "", provider_of(artifact.model) or UNKNOWN)
+        if (stopped := await self._overtaken(attempt.job.issue.identifier, published)) is not None:
+            return stopped
         if claim.verdict not in ("verified", "rework"):
             return await self._consulted(attempt, park(claim), scope)
         changed = await asyncio.to_thread(self._changes, run, head, checks)
@@ -434,8 +436,8 @@ class VerifyStage(GuardedStage):
         return runs, stopped
 
     async def _overtaken(self, identifier: str, published: PreverifyReceipt | None) -> Outcome | None:
-        """Read again once the session ends: either verdict is about its head alone, so one on a PR that moved, closed or merged
-        meanwhile is not acted on. A local folder's change has no PR to move."""
+        """Read again once the session ends: a verdict or a question is about its head alone, so one on a PR that moved, closed or
+        merged meanwhile is not acted on. A local folder's change has no PR to move."""
         return (await self._observe(identifier, published, check_ci=False))[1] if published is not None else None
 
     def _gate(self, runs: Sequence[CheckRun]) -> CheckRun | None:
@@ -519,11 +521,9 @@ class VerifyStage(GuardedStage):
             return Retry(f"design check failed: {cut(str(error), 300)}")
         receipt = (await asyncio.to_thread(publish_handoff, self.root, self.controller, self.profile, attempt.assignment, number, head)
                    if number is not None else None)
-        checked = await self._session(attempt, scope, number, base, head, _launched(attempt.runs), design=design, gated=mode != "none", runs=runs)
+        checked = await self._session(attempt, scope, published, base, head, _launched(attempt.runs), design=design, gated=mode != "none", runs=runs)
         if not isinstance(checked, tuple):
             return checked
-        if (stopped := await self._overtaken(attempt.job.issue.identifier, published)) is not None:
-            return stopped
         claim, output, said = checked
         proof, output = _promoted(claim, output)
         output = summarized(output, said)

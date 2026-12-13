@@ -1,5 +1,5 @@
 """The merge stage: no model. The controller merges the verified head, and only that head, once `pr-ready` is ready and the
-gate check passed on it; whatever else it meets, it parks."""
+gate check passed on it; whatever else it meets sends the change back, waits or closes the ask."""
 
 import asyncio
 import re
@@ -182,13 +182,13 @@ class MergeStage:
 
     async def _until_ready(self, number: int, head: str, fixed: bool, reviewer: str, approved_head: str | None, hosted: HostedCheck | None) -> Outcome | None:
         """None once pr-ready says ready; a wait is part of this claim and counts nothing. Before anything else, a PR that
-        pr-ready judged at another head, or calls closed or not eligible, is read again and parked as at the first step. A
+        pr-ready judged at another head, or sends back, or calls closed or not eligible, is read again and judged as at the first step. A
         report made at another head is never acted on, whatever it says: if the PR still stands at the verified head, wait."""
         deadline = monotonic() + self.deadline_seconds
         while (left := deadline - monotonic()) > 0:
             answer = await asyncio.to_thread(readiness, self.controller, self.profile, number, left, reviewer, approved_head)
             elsewhere = answer.head not in ("", head)
-            if (answer.kind == "park" or elsewhere) and (settled := await self._standing(number, head)) is not None:
+            if (answer.kind in ("park", "rework") or elsewhere) and (settled := await self._standing(number, head)) is not None:
                 return settled
             kind = "wait" if elsewhere else answer.kind
             if (kind == "rework" and "merge-state-behind" in answer.codes
@@ -231,14 +231,11 @@ class MergeStage:
         return None
 
     async def _update_behind(self, number: int, head: str) -> Outcome | None:
-        """Confirm an explicitly behind PR still needs an update. Update it only while it remains open at the verified head
-        and targets the expected base, then send it back to verify at the new head. The update is no move to count against the
+        """Confirm an explicitly behind PR, just read open at the verified head and base, still needs an update. Update it, then send it back to verify at the new head. The update is no move to count against the
         PR (`once`); a branch rewritten or a PR closed while it ran is decided as anywhere else."""
         controller, github, base = self.controller, self.profile.github, self.profile.base_branch
         if await asyncio.to_thread(contains, controller, github, base, head):
             return None
-        if (settled := await self._standing(number, head)) is not None:  # the update merges the PR's live base: it must still be the PR read at the start
-            return settled
         try:
             await asyncio.to_thread(update_branch, controller, github, number)
         except BranchConflict:

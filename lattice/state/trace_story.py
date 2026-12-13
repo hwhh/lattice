@@ -251,7 +251,8 @@ def source_story(issue, part, children, runs, cut, now) -> list[dict]:
                 join(attempt, run, at)
                 if merged:
                     attempt["outcome"] = "merged"
-                elif destination == "verify":  # the branch was brought up to date: the same attempt is verified again
+                elif destination == "verify":  # the branch was brought up to date or pushed to: the same attempt is verified again, its new head not yet checked
+                    attempt["verified"] = None
                     continue
                 else:
                     send_back(attempt, "merge", _first(result.get("reasons")), "sent back by the merge step")

@@ -310,7 +310,7 @@ def prove_merged(ctx):
 
     story = {ref: [row for row in get_trace(ctx, ref)["story"] if row["kind"] == "attempt"] for ref in (landed, updated)}
     check([row["outcome"] for row in story[landed]] == ["merged"], f"a merge that goes on to verify is not a merge in the story: {story[landed]}")
-    check([row["outcome"] for row in story[updated]] == ["open"], f"a branch update is not an open attempt in the story: {story[updated]}")
+    check([row["outcome"] for row in story[updated]] == ["open"] and story[updated][0]["verified"] is None, f"a branch update is not an open, unchecked attempt in the story: {story[updated]}")
     check(get_trace(ctx, landed)["leaf"]["reworks"] == 0, "a merge that goes on to verify counts as a send-back")
     views = [run["view"]["label"] for run in get_trace(ctx, landed)["runs"] if run["stage"] == "merge"]
     check(views == ["Merged"], f"a merge that goes on to verify is not labelled merged: {views}")
