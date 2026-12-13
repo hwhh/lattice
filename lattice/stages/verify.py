@@ -33,7 +33,7 @@ from . import facts
 from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
 from .guarded import GuardedStage
 from .handoff import landed, latest, to_verify, to_verify_claim
-from .moved import ELSEWHERE, closed, mismatched, once, standing
+from .moved import ELSEWHERE, closed, once, standing
 from .outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Park, Retry
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .prerequisites import Fact, park as park_prerequisites
@@ -46,11 +46,11 @@ def _discoveries_ok(claim: VerifyResult) -> bool:
     return len(claim.discovered) <= 3 and all(item.kind == "follow-up" for item in claim.discovered)
 
 
-def _unproven(claim: VerifyResult, head: str, pr: PullRequest | None, ids: Sequence[str]) -> str | None:
-    """The first thing a `verified` claim does not bear out, else None. Beyond the head and the pull request, it checks only
+def _unproven(claim: VerifyResult, head: str, ids: Sequence[str]) -> str | None:
+    """The first thing a `verified` claim does not bear out, else None. Beyond the head, it checks only
     the schema's `verified` rules, the controller's own check whichever provider answered: a row per criterion and at least one,
-    the gate, cross-review, no findings, tests that failed without the fix, no blocking question, and the discoveries. A parent has no pull request."""
-    checks = (("head", claim.head == head), ("pull request", pr is None or pr.state == "OPEN" and pr.headRefOid == head),
+    the gate, cross-review, no findings, tests that failed without the fix, no blocking question, and the discoveries."""
+    checks = (("head", claim.head == head),
               ("evidence criteria", bool(claim.evidence) and {row.criterion for row in claim.evidence} == set(ids)),
               ("gate", claim.gate.exit == 0 and claim.gate.tree_clean_before and claim.gate.tree_clean_after),
               ("cross-review", (claim.tier, claim.xreview) in (("T1", "not-run"), ("T2", "passed"))),
@@ -389,7 +389,7 @@ class VerifyStage(GuardedStage):
                 return Retry(UNBLOCKED, record={"dropped": dropped})
             return _live_failed(kept, dropped, head, revert)
         checked_criteria = criteria(scope)
-        if (reason := _unproven(claim, head, None, [row["id"] for row in checked_criteria])) is not None:
+        if (reason := _unproven(claim, head, [row["id"] for row in checked_criteria])) is not None:
             return Retry(f"verify result not proven: {reason}")
         return Done(f"verified@{head}", _with_done_when({"output": summarized(output, said), "head": head, **merged, "live": live}, checked_criteria))
 
@@ -408,11 +408,6 @@ class VerifyStage(GuardedStage):
             return Retry("the issue has no scope")
         merged = {key: merge[key] for key in ("pr", "merge") if key in merge}
         return await self._live(attempt, scope, merged, f"PR #{merge['pr']}" if "pr" in merge else f"commit {merge['merge']}")
-
-    async def _pull(self, number: int | None) -> PullRequest | None:
-        if number is None:
-            return None
-        return await asyncio.to_thread(pull_request, self.controller, self.profile.github, number)
 
     def _matches_pr(self, identifier: str, receipt: PreverifyReceipt, pr: PullRequest) -> bool:
         push = receipt.get("push")
@@ -437,6 +432,11 @@ class VerifyStage(GuardedStage):
         stopped = await asyncio.to_thread(standing, self.controller, self.profile.github, pr, number=number, head=head,
                                           base=self.profile.base_branch, identity=identity)
         return runs, stopped
+
+    async def _overtaken(self, identifier: str, published: PreverifyReceipt | None) -> Outcome | None:
+        """Read again once the session ends: either verdict is about its head alone, so one on a PR that moved, closed or merged
+        meanwhile is not acted on. A local folder's change has no PR to move."""
+        return (await self._observe(identifier, published, check_ci=False))[1] if published is not None else None
 
     def _gate(self, runs: Sequence[CheckRun]) -> CheckRun | None:
         """The gate check's one completed run, when it finished green or red."""
@@ -522,6 +522,8 @@ class VerifyStage(GuardedStage):
         checked = await self._session(attempt, scope, number, base, head, _launched(attempt.runs), design=design, gated=mode != "none", runs=runs)
         if not isinstance(checked, tuple):
             return checked
+        if (stopped := await self._overtaken(attempt.job.issue.identifier, published)) is not None:
+            return stopped
         claim, output, said = checked
         proof, output = _promoted(claim, output)
         output = summarized(output, said)
@@ -533,10 +535,7 @@ class VerifyStage(GuardedStage):
             if claim.head != head:
                 return Retry("verify result not proven: head")
             return await self._rework(claim, ids, {row["id"]: row["text"] for row in criteria(scope)}, base, head, result)
-        now = await self._pull(number)
-        if published is not None and now is not None and not self._matches_pr(attempt.job.issue.identifier, published, now):
-            return mismatched(now, published["pr"], self.profile.base_branch)
-        if (reason := _unproven(proof, head, now, ids)) is not None:
+        if (reason := _unproven(proof, head, ids)) is not None:
             return Retry(f"verify result not proven: {reason}")
         if receipt is not None:
             result["hostedReview"] = {"digest": receipt.digest, "submitted_at": receipt.submitted_at}

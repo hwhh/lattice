@@ -349,7 +349,8 @@ def prove_loose(scratch):
 
 
 def prove_strict_behind(scratch):
-    """An explicitly BEHIND PR is updated, verified again and merged at the new head without rework."""
+    """An explicitly BEHIND PR is updated, verified again and merged at the new head without rework. One rewritten while the update
+    ran closes the ask: its new head is not the verified one updated."""
     name = "strict-behind"
     world, root = verified(scratch, name, [built(2), HONEST, HONEST], scoped=TWO,
                            merge={"checks": GREEN, "base_moves_at_view": 3, "merge_states": ["BEHIND", "CLEAN"]})
@@ -381,7 +382,15 @@ def prove_strict_behind(scratch):
     require({old, final} == {status["sha"] for status in state["statuses"] if status["context"] == "evidence/verified"}, f"{name}: no evidence for the new head")
     root.require_clean(name)
 
-    print("PASS an explicitly BEHIND strict PR is updated, then merged at its newly verified head without rework")
+    name = "rewritten-update"
+    world, root = case(scratch, name, merge={"base_moves_at_view": 3, "merge_states": ["BEHIND", "CLEAN"], "rewrite_at_update": True})
+    result = root.worker()
+    require_exit(result, 0, name)
+    require(result.stdout.splitlines()[-2:] == [f"closed {root.identifier} merge", "idle"] and "was rewritten" in root.show() and len(gh(world)["updates"]) == 1
+            and "merges" not in gh(world) and Path(f"{world.claude}.taken").read_text() == "3", f"{name}: the worker printed {result.stdout!r}, claims {root.claims()}")
+    root.require_clean(name)
+
+    print("PASS an explicitly BEHIND strict PR is updated, then merged at its newly verified head without rework; one rewritten while the update ran closes the ask")
 
 
 def prove_refused_merge(scratch):

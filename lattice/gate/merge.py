@@ -4,7 +4,7 @@ gate check passed on it; whatever else it meets, it parks."""
 import asyncio
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 from pathlib import Path
 from time import monotonic
@@ -12,7 +12,7 @@ from time import monotonic
 from pydantic import ValidationError
 
 from lattice.runner.github import (
-    BranchConflict, GithubError, PullRequest, Mode, changed_files, compare, check_detail, check_runs, close_threads,
+    BranchConflict, GithubError, PullRequest, Mode, changed_files, check_detail, check_runs, close_threads, contains,
     declared_mode, evidenced, main_green, merge, open_threads, post_comment, post_status, pull_request, update_branch,
 )
 from lattice.runner.hosted_check import HostedCheck, ReviewMismatch
@@ -221,22 +221,21 @@ class MergeStage:
         profile = self.profile
         return main_green(self.controller, profile.github, profile.base_branch, profile.main_workflow, profile.main_job)
 
-    async def _moved_head(self, number: int, head: str) -> str | None:
-        """The PR's head once it is no longer `head`, read up to UPDATE_READS times; None when it never moved."""
+    async def _updated(self, number: int, head: str) -> Outcome | None:
+        """Where the PR stands once it is no longer open at `head`, read up to UPDATE_READS times; None when it never moved."""
         for read in range(UPDATE_READS):
             if read:
                 await asyncio.sleep(self.pause_seconds)
-            pr = await asyncio.to_thread(pull_request, self.controller, self.profile.github, number)
-            if pr.headRefOid != head:
-                return pr.headRefOid
+            if (settled := await self._standing(number, head)) is not None:
+                return settled
         return None
 
     async def _update_behind(self, number: int, head: str) -> Outcome | None:
         """Confirm an explicitly behind PR still needs an update. Update it only while it remains open at the verified head
-        and targets the expected base, then send it back to verify at the new head."""
+        and targets the expected base, then send it back to verify at the new head. The update is no move to count against the
+        PR (`once`); a branch rewritten or a PR closed while it ran is decided as anywhere else."""
         controller, github, base = self.controller, self.profile.github, self.profile.base_branch
-        compared = await asyncio.to_thread(compare, controller, github, base, head)
-        if compared.contains:
+        if await asyncio.to_thread(contains, controller, github, base, head):
             return None
         if (settled := await self._standing(number, head)) is not None:  # the update merges the PR's live base: it must still be the PR read at the start
             return settled
@@ -245,9 +244,9 @@ class MergeStage:
         except BranchConflict:
             reasons = [f"{base} has moved and cannot be merged into this branch without a conflict: merge {base} into it and resolve the conflict"]
             return Advance("build", f"rework@{head}:{reasons[0]}", {"reasons": reasons, "signature": criteria_signature(reasons), "threads": [], "pr": number, "head": head})
-        if (moved := await self._moved_head(number, head)) is None:
+        if (settled := await self._updated(number, head)) is None:
             return Retry(f"PR {number} was asked to update from {base}, but its head did not move")
-        return Advance("verify", f"updated@{moved}", {"pr": number, "head": moved, "base": compared.base})
+        return replace(settled, reason=f"updated@{settled.result['head']}") if isinstance(settled, Advance) else settled
 
     async def cleared(self, code: str, runs: Sequence[Mapping], reason: str, stage: str) -> bool | Literal["elsewhere"]:
         """Whether the cause of a self-clearing park is gone, or the PR it waits on is no longer open at the verified head and base (a stage `merge` park only). `prerequisites` re-reads only the facts its reason names (a merge park does not need the ruleset once the base declares no CI; main-green is present then by its own reading) and clears when every one is present (a reason naming none, or one unknown, never clears); otherwise both the verified head and the base are

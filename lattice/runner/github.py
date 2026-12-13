@@ -260,7 +260,6 @@ def workflow_run_commit(controller: Controller, github: str, run_id: int) -> str
 
 class Comparison(NamedTuple):
     status: Literal["ahead", "identical", "behind", "diverged"]  # of `head` against `base`
-    base: str  # the commit the base named
     merge_base: str  # the newest commit both histories hold
 
     @property
@@ -272,10 +271,10 @@ class Comparison(NamedTuple):
 def compare(controller: Controller, github: str, base: str, head: str) -> Comparison:
     """GitHub's own compare of `base` with `head`: no git runs in a session's clone. A status that is not one of its four is an error."""
     reply = _gh(controller, "api", f"repos/{github}/compare/{base}...{head}", "--jq",
-                 '.status + " " + .base_commit.sha + " " + .merge_base_commit.sha').split()
-    if len(reply) != 3 or reply[0] not in ("ahead", "identical", "behind", "diverged"):
+                 '.status + " " + .merge_base_commit.sha').split()
+    if len(reply) != 2 or reply[0] not in ("ahead", "identical", "behind", "diverged"):
         raise GithubError("gh api compare answered with an unexpected shape")
-    return Comparison(reply[0], _sha(reply[1]), _sha(reply[2]))
+    return Comparison(reply[0], _sha(reply[1]))
 
 
 def requires_status_checks(controller: Controller, github: str, base: str) -> bool:

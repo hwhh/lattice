@@ -58,4 +58,4 @@ def once(outcome: Outcome, runs: Sequence[Mapping[str, Any]]) -> Outcome:
     if not (isinstance(outcome, Advance) and outcome.reason.startswith(MOVED) and claim is not None
             and str(claim.get("endReason") or "").startswith(MOVED)):
         return outcome
-    return closed(outcome.result["pr"], "moved twice", f"moved a second time, to {outcome.result['head']}, after Lattice had already verified a moved head")
+    return closed(outcome.result["pr"], "moved twice", f"moved a second time, to {outcome.result['head']}, after Lattice had already gone back to check a moved head")
