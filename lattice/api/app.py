@@ -254,7 +254,12 @@ def create_app(
         require_origin(request)
         await run_in_threadpool(owner, request)
         path, after = finder_input(await read_json(request))
-        return JSONResponse(await run_in_threadpool(lambda: browse(folders.root(), path, after)), headers=_HEADERS)
+
+        def listing() -> dict:
+            owner(request)  # again: the session can end while the client streams the body
+            return browse(folders.root(), path, after)
+
+        return JSONResponse(await run_in_threadpool(listing), headers=_HEADERS)
 
     @app.patch(PROJECT_PATH + "{ref:path}")
     async def project_patch(request: Request, ref: str) -> Response:
