@@ -808,8 +808,8 @@ def folding(tab, world, proxy, shoot):
     # A new part reopens the ask in this same page, folded until now; it finishes again under the reader.
     late = seed.ask(quiet, "Name the zip file", "build", parentId=ask["id"])
     until(tab, f"({TEXT}).includes('Question 4')", True, "a reopened ask stayed folded")
-    tab.evaluate(f"{reading}.scrollIntoView({{ block: 'center' }})")
-    settled(tab)
+    # A jump in the very frame the reopened rows render is put back, as no scroll event has told the page of it: jump until it was seen.
+    until(tab, f"{place} > 0 || void {reading}.scrollIntoView({{ block: 'center' }})", True, "the page did not scroll to the message")
     before = tab.evaluate(place)
     seed.ship(late, 82)
     seed.call("PATCH", f"/api/issues/{ask['id']}", body={"status": "done"})
