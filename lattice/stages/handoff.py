@@ -147,6 +147,22 @@ def redirected(runs: Sequence[Run]) -> bool:
     return any(redirect_of(run) is not None for run in runs)
 
 
+def _block(text: str) -> str:
+    fence = _fence(text)
+    return f"{fence}\n{text}\n{fence}"
+
+
+def pull_text(runs: Sequence[Run], goal: str, title: str, summary: str) -> tuple[str, str, bool]:
+    """The PR's title, description and whether the owner redirected the issue. A redirected issue's PR says what the work is now:
+    the plan's goal on one line (GitHub's title limit is 256), then the build's summary and the owner's directions, oldest first,
+    each in a fenced block nothing inside it can close, so neither can forge a heading or leave its section. Else `title`, `summary`."""
+    directions = [direction for run in runs if (direction := redirect_of(run)) is not None]
+    if not directions:
+        return title, summary, False
+    quoted = "\n\n".join(_block(direction) for direction in directions)
+    return one_line(goal, 256), f"{summary}\n\n## Owner directions\n\nThe owner redirected this ask. Their words, oldest first:\n\n{quoted}", True
+
+
 def _binds(runs: Sequence[Run], index: int) -> bool:
     """Whether the decision of runs[index] still binds: nothing after it completed its stage or redirected the issue."""
     run = runs[index]

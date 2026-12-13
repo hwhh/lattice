@@ -775,6 +775,21 @@ def link_evidence(controller: Controller, github: str, number: int, urls: list[s
     _gh(controller, "pr", "edit", str(number), "--repo", github, "--body", "\n".join([body, *missing]))
 
 
+class Titled(Described):
+    title: str
+
+
+def retext_pull(controller: Controller, github: str, number: int, title: str, body: str) -> None:
+    """Give the PR this title and description as the controller, keeping the links under its Shipyard evidence heading; no edit (which
+    would run CI again) when both already read so. The heading in `body` is neutralised: only `link_evidence` makes one."""
+    current = _parse(Titled, _gh(controller, "pr", "view", str(number), "--repo", github, "--json", "title,body"), "pr view")
+    start = current.body.rfind(SHIPYARD_EVIDENCE)
+    text = body.replace(SHIPYARD_EVIDENCE, SHIPYARD_EVIDENCE.lstrip("# "))
+    text = f"{text}\n\n{current.body[start:]}" if start >= 0 else text
+    if (title, text) != (current.title, current.body):
+        _gh(controller, "pr", "edit", str(number), "--repo", github, "--title", title, "--body", text)
+
+
 def close_threads(controller: Controller, github: str, ids: list[str], body: str | None) -> None:
     """Resolve each review thread, then add an optional reply; the first call that fails stops the rest. Resolving comes first,
     so a failed resolve leaves no reply for a retry to repeat."""
