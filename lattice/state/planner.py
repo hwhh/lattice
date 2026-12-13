@@ -14,7 +14,7 @@ from .park import (
 )
 from .result_json import MAX_RESULT_BYTES
 from .rows import get_issue, load_graph
-from .workflow import Context, emit_issue_updated, has_pending_publication, revoke_claim, write
+from .workflow import Context, claim_stamp, emit_issue_updated, has_pending_publication, revoke_claim, write
 
 
 def _park_details(tx: Context, claim_id: str) -> tuple[str | None, bool]:
@@ -76,11 +76,12 @@ def _redirect_running(tx: Context, issue: dict, text: str) -> dict:
     reason = "Redirected by the owner"
     revoke_claim(tx, issue_id, reason)
     now = iso_timestamp(tx.now())
+    stamp = claim_stamp(tx, issue_id)  # after the revoked claim, whatever the clock says
     tx.db.execute(
         """INSERT INTO claims (id, issue_id, agent, token, state, end_reason, claimed_at, lease_seconds, lease_expires_at, ended_at,
                                stage, kind, code, result)
            VALUES (?, ?, 'owner', ?, 'released', ?, ?, 0, ?, ?, 'plan', 'owner', ?, ?)""",
-        (str(uuid4()), issue_id, secrets.token_urlsafe(24), reason, now, now, now, REDIRECTED, json.dumps({"redirect": text})),
+        (str(uuid4()), issue_id, secrets.token_urlsafe(24), reason, stamp, now, stamp, REDIRECTED, json.dumps({"redirect": text})),
     )
     tx.db.execute("UPDATE issues SET stage = 'plan', status = 'todo', updated_at = ? WHERE id = ?", (now, issue_id))
     emit_issue_updated(tx, issue_id, ["stage", "status"])

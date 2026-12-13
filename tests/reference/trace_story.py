@@ -21,14 +21,15 @@ from lattice.runner.guarded import TOOLS
 from lattice.stages.publication import published
 from lattice.stages.bounds import QUESTION_CHARS
 from lattice.stages.results import Finding, VerifyResult, displayed, park
-from lattice.stages.verify import FIX_FORWARD, REVERT, _live_failed
+from lattice.stages.verify import FIX_FORWARD, REVERT, _already_verified, _live_failed
 from lattice.state.completion_inputs import completion_input
 from lattice.state.database import open_db
 from lattice.state.dependencies import add_dependency
 from lattice.state.errors import DomainError
 from lattice.state.insights import get_insights
 from lattice.state.issues import create_issue, delete_issue, update_issue
-from lattice.state.park import answer_current_park
+from lattice.state.park import answer_current_park, requeue_cleared
+from lattice.state.issue_runs import list_runs
 from lattice.state.planner import send_to_planner
 from lattice.state.projects import create_project
 from lattice.state.release_inputs import release_input
@@ -403,7 +404,7 @@ def prove_live_check_order(ctx):
     stepped = merged_leaf(ctx, "clock steps back")
     earlier = Context(ctx.db, lambda: datetime(2000, 1, 1, tzinfo=UTC), ctx.actor)
     step(earlier, "verify", None, {"pr": 9, "merge": MERGE, "live": LIVE})
-    check(lives(stepped)[0] == ("verify", True), f"a live check whose clock stepped back before its merge is not marked live: {lives(stepped)}")
+    check(lives(stepped)[-1] == ("verify", True), f"a live check whose clock stepped back before its merge is not marked live: {lives(stepped)}")
     resolved = merged_leaf(ctx, "build after the park")
     asked = claim(ctx, "verify")
     release_stage_job(ctx, asked[0], release_input({"token": asked[1], "reason": "live check failed", "kind": "owner", "code": "needs-input",
@@ -1216,8 +1217,10 @@ def prove_redirected_running(ctx):
 
 
 def prove_redirect_after_clock_steps_back(ctx):
-    """The clock steps back, as a host's can: a redirect during an active merge is still refused with nothing written (its claim is the
-    latest run by insertion, not by time)."""
+    """The clock steps back, as a host's can; a claim is still stamped after the issue's latest, so history stays in insertion order:
+    (a) a redirect of a queued approved leaf clears the trace's proof at once; (b) a merge parked, requeued, claimed with the clock
+    behind and moved to the backlog by hand is a revoked merge, not the old park: the redirect is refused and writes nothing, as it is
+    during an active merge; (c) the plan after a redirect is after the old verify, so its approval is not reused at the same head."""
     now = [datetime(2026, 11, 16, 10, tzinfo=UTC)]
     ctx = replace(ctx, now=lambda: now[0])
     create_project(ctx, {"name": "Trace", "key": "LAT"})
@@ -1227,20 +1230,49 @@ def prove_redirect_after_clock_steps_back(ctx):
         step(ctx, "plan", "build", {"scope": LEAF_SCOPE})
         step(ctx, "build", "verify", {"pr": 9})
         now[0] += timedelta(seconds=10)
-        return step(ctx, "verify", "merge", {"pr": 9, **verified("d1", "d2")})
+        return step(ctx, "verify", "merge", {"pr": 9, "head": "h1", **verified("d1", "d2")})
+
+    def refused(ref, why):
+        before = ctx.db.execute("SELECT count(*), group_concat(state) FROM claims").fetchone()
+        try:
+            send_to_planner(ctx, ref, None, "Plan it again.")
+        except DomainError as refusal:
+            require(why in str(refusal), f"the refusal was {refusal}")
+        else:
+            raise AssertionError(f"{ref}: a redirect was accepted after the clock stepped back")
+        require(ctx.db.execute("SELECT count(*), group_concat(state) FROM claims").fetchone() == before, f"{ref}: the refused redirect wrote")
+
+    queued = approved("queued")
+    require(get_trace(ctx, queued)["proof"] is not None, "the approved leaf had no proof")
+    now[0] -= timedelta(seconds=60)
+    send_to_planner(ctx, queued, None, "Plan it again.")
+    require(get_trace(ctx, queued)["proof"] is None, "a redirect after the clock stepped back left the old proof")
+    # (c) its replan is after the old verify in its history, so the approval is not reused at its head.
+    require(claim(ctx, "plan")[0] == queued, "the redirected leaf was not planned")
+    step_done = [row for row in ctx.db.execute("SELECT token FROM claims WHERE state = 'active'")]
+    complete_stage_job(ctx, queued, completion_input({"token": step_done[0][0], "outcome": "advanced", "nextStage": "build", "reason": "proof",
+                                                      "result": {"scope": LEAF_SCOPE}}), machine=MACHINE)
+    require(_already_verified(list_runs(ctx, queued, refresh_leases=False), 9, "h1", False) is None, "the old approval is reused after the replan")
 
     merging = approved("merging")
     now[0] -= timedelta(seconds=60)
-    held = claim(ctx, "merge")
-    require(held[0] == merging, f"claimed {held}")
-    before = ctx.db.execute("SELECT count(*), group_concat(state) FROM claims").fetchone()
-    try:
-        send_to_planner(ctx, merging, None, "Plan it again.")
-    except DomainError as refusal:
-        require("merging" in str(refusal), f"the refusal was {refusal}")
-    else:
-        raise AssertionError("a redirect during an active merge was accepted after the clock stepped back")
-    require(ctx.db.execute("SELECT count(*), group_concat(state) FROM claims").fetchone() == before, "the refused redirect wrote")
+    require(claim(ctx, "merge")[0] == merging, "the merge was not claimed")
+    refused(merging, "merging")
+    update_issue(ctx, merging, {"status": "canceled"})  # frees the merge slot
+
+    parked = approved("parked")
+    identifier, token = claim(ctx, "merge")
+    require(identifier == parked, f"claimed {identifier}")
+    question = [{"q": "CI is not green.", "options": [], "recommendation": "", "blocking": True}]
+    release_stage_job(ctx, identifier, release_input({"token": token, "reason": "parked:full-ci-not-green", "kind": "owner", "code": "full-ci-not-green",
+                                                      "questions": question}), machine=MACHINE)
+    ((park,),) = ctx.db.execute("SELECT id FROM claims WHERE issue_id = (SELECT id FROM issues WHERE number = ?) AND state = 'released'",
+                                (int(parked.rsplit("-", 1)[1]),)).fetchall()
+    require(requeue_cleared(ctx, parked, park), "the park was not requeued")
+    now[0] -= timedelta(seconds=60)
+    require(claim(ctx, "merge")[0] == parked, "the requeued merge was not claimed")
+    update_issue(ctx, parked, {"status": "backlog"})  # revokes the claim: the latest run is a revoked merge, not the old park
+    refused(parked, "cannot be sent")  # not a park: an ask in the backlog with no park
 
 
 def prove_edges(ctx):
