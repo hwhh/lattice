@@ -3,6 +3,7 @@ special file opened, and what may be private is left out by its name or because 
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+import errno
 import fnmatch
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ MAX_FILES, MAX_BYTES, MAX_ENTRIES = 20_000, 200_000_000, 100_000
 MAX_DEPTH = 100  # each level holds a file open while it is read, of the 256 a macOS service may have
 _FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _CHUNK = 1 << 20
+_REPOSITORY = {"head", "objects", "refs"}  # together, git's own storage, as a bare repository is: its config may hold a login, its objects what was deleted
 # Names in lower case, matched whatever the case on disk: of a file or a folder, and of a folder alone.
 _PRIVATE = re.compile("|".join(map(fnmatch.translate, (
     ".git", ".hg", ".svn",
@@ -89,7 +91,13 @@ class _Copy:
         """Copy what is in the open folder, which is at `place` in the one that is copied."""
         if len(place.parts) > MAX_DEPTH:
             raise SnapshotError("its folders are nested too deep to copy")
-        for entry in self._listed(source):
+        entries = self._listed(source)
+        if _REPOSITORY <= {entry.name.casefold() for entry in entries}:
+            if not place.parts:
+                raise SnapshotError("it is a bare git repository, with no files of its own: open a clone of it instead")
+            self.left_out.append(str(place))
+            return
+        for entry in entries:
             try:
                 info = entry.stat(follow_symlinks=False)
             except FileNotFoundError:  # a program's temporary one, gone since it was listed
@@ -140,7 +148,8 @@ class _Copy:
 
 
 def copy_folder(folder: Path, target: Path, protected: set[tuple[int, int]]) -> list[str]:
-    """Copy the folder's regular files to `target`, but none in `protected`. The paths left out by their names, or not on this Mac."""
+    """Copy the folder's regular files to `target`, but none in `protected`. The paths left out by their names, or not on this Mac. A full
+    disk is an OSError: it is where the copy goes, not the folder."""
     copy = _Copy(protected)
     try:
         source = os.open(folder, _FOLDER)
@@ -150,6 +159,9 @@ def copy_folder(folder: Path, target: Path, protected: set[tuple[int, int]]) -> 
             copy.folder(source, Path(), target)
         finally:
             os.close(source)
-    except OSError as error:  # named without the folders around it: an ask's readers are told no path
+    except OSError as error:
+        if error.errno == errno.ENOSPC:
+            raise
+        # named without the folders around it: an ask's readers are told no path
         raise SnapshotError(f"{os.path.basename(error.filename or folder)!r} cannot be copied: {error.strerror}") from error
     return sorted(copy.left_out)

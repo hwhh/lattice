@@ -1,16 +1,18 @@
-"""Issue comments, PM notification queue, and SWE-team backlog triage mutations."""
+"""Issue comments and the replies owed to them, PM notification queue, and SWE-team backlog triage mutations."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
+import json
 import sqlite3
 from typing import Literal
 from uuid import uuid4
 
 from lattice.domain.graph import RESOLVED_STATUSES
+from lattice.domain.scrub import scrub
 
 from .board import history_by_issue, parked_at
 from .errors import invalid_request
-from .events import ISSUES_TOPIC, emit, iso_timestamp
+from .events import ISSUES_TOPIC, emit, iso_timestamp, sqlite_text
 from .issues import update_issue_in_transaction
 from .rows import get_issue, load_graph
 from .workflow import Context, write
@@ -20,48 +22,56 @@ COMMENT_KINDS = ("comment", "triage", "closure", "rebuttal")
 TRIAGE_ACTIONS = ("promote", "comment", "defer", "close")
 RESOLUTIONS = ("completed", "duplicate", "superseded", "stale", "wontfix")
 MAX_COMMENT_CHARS = 16_000
+# The comment `c` is an owner message that has no reply yet.
+_OWED = "c.reply_tries IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = c.id)"
 
 
 def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
     """Return all comments on `issue_id_or_ref`, oldest first."""
     issue = get_issue(db, issue_id_or_ref)
     rows = db.execute(
-        """SELECT id, issue_id, author_role, author, kind, body, notify_pm, pm_reviewed_at, created_at
-           FROM issue_comments WHERE issue_id = ? ORDER BY created_at ASC, rowid ASC""",
+        f"""SELECT id, issue_id, author_role, author, kind, body, notify_pm, pm_reviewed_at, created_at, reply_to, {_OWED}
+            FROM issue_comments c WHERE issue_id = ? ORDER BY created_at ASC, rowid ASC""",
         (issue["id"],),
     ).fetchall()
     return [
         {
             "id": cid, "issueId": iid, "authorRole": role, "author": author, "kind": kind, "body": body,
             "notifyPm": bool(notify), "pmReviewedAt": reviewed, "createdAt": created,
+            "replyTo": reply_to, "replyOwed": bool(owed),
         }
-        for cid, iid, role, author, kind, body, notify, reviewed, created in rows
+        for cid, iid, role, author, kind, body, notify, reviewed, created, reply_to, owed in rows
     ]
 
 
 def insert_comment(
     tx: Context, ref: str, *, author_role: str, author: str, body: str, kind: str = "comment", notify_pm: bool = True,
+    reply_to: str | None = None,
 ) -> dict:
+    """Store and emit one comment, its body scrubbed. The owner's plain comment is a message: it is owed one reply."""
     if author_role not in AUTHOR_ROLES:
         raise invalid_request("Invalid authorRole")
     if kind not in COMMENT_KINDS:
         raise invalid_request("Invalid comment kind")
-    clean_body = body.strip() if isinstance(body, str) else ""
+    clean_body = scrub(sqlite_text(body)).strip() if isinstance(body, str) else ""
     if not 1 <= len(clean_body) <= MAX_COMMENT_CHARS:
         raise invalid_request(f"Expected comment body of 1 to {MAX_COMMENT_CHARS} characters")
+    if "\0" in clean_body:  # SQLite's length() ends at it, so the table's own check would fail
+        raise invalid_request("Expected comment body without a NUL character")
     clean_author = (author.strip() if isinstance(author, str) else "")[:64] or author_role
     issue = get_issue(tx.db, ref)
     comment_id = str(uuid4())
     now = iso_timestamp(tx.now())
+    owed = (author_role, kind) == ("owner", "comment")
     tx.db.execute(
-        """INSERT INTO issue_comments (id, issue_id, author_role, author, kind, body, notify_pm, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (comment_id, issue["id"], author_role, clean_author, kind, clean_body, 1 if notify_pm else 0, now),
+        """INSERT INTO issue_comments (id, issue_id, author_role, author, kind, body, notify_pm, created_at, reply_tries, reply_to)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (comment_id, issue["id"], author_role, clean_author, kind, clean_body, 1 if notify_pm else 0, now, 0 if owed else None, reply_to),
     )
     record = {
         "id": comment_id, "issueId": issue["id"], "identifier": issue["identifier"], "authorRole": author_role,
         "author": clean_author, "kind": kind, "body": clean_body, "notifyPm": notify_pm, "pmReviewedAt": None,
-        "createdAt": now,
+        "createdAt": now, "replyTo": reply_to, "replyOwed": owed,
     }
     emit(tx, ISSUES_TOPIC, issue["id"], "issue.commented", {"comment": record})
     return record
@@ -76,8 +86,38 @@ def add_comment(
     )
 
 
+def owed_message(db: sqlite3.Connection, project_keys: Collection[str]) -> dict | None:
+    """The oldest message in these projects still owed a reply, with the tries already spent on it."""
+    row = db.execute(
+        f"""SELECT c.id, c.issue_id, p.key || '-' || i.number, UPPER(p.key), c.body, c.reply_tries
+            FROM issue_comments c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id
+            WHERE UPPER(p.key) IN (SELECT value FROM json_each(?)) AND {_OWED}
+            ORDER BY c.created_at, c.rowid LIMIT 1""",
+        (json.dumps([key.upper() for key in project_keys]),),
+    ).fetchone()
+    return None if row is None else dict(zip(("id", "issueId", "identifier", "project", "body", "tries"), row, strict=True))
+
+
+def count_reply_try(ctx: Context, message_id: str, by: Literal[1, -1]) -> None:
+    """Count a try at an owed message before its session starts, or give it back."""
+    write(ctx, lambda tx: tx.db.execute(
+        f"UPDATE issue_comments AS c SET reply_tries = MAX(0, reply_tries + ?) WHERE id = ? AND {_OWED}", (by, message_id)))
+
+
+def reply_to_message(ctx: Context, message_id: str, body: str, *, author_role: str) -> dict | None:
+    """Write the message's one reply; None when it is already answered or gone."""
+    def mutate(tx: Context) -> dict | None:
+        row = tx.db.execute(f"SELECT issue_id FROM issue_comments c WHERE id = ? AND {_OWED}", (message_id,)).fetchone()
+        if row is None:
+            return None
+        return insert_comment(tx, row[0], author_role=author_role, author="lattice", body=body, notify_pm=False, reply_to=message_id)
+
+    return write(ctx, mutate)
+
+
 def backlog_due_for_pm(db: sqlite3.Connection, now: datetime, *, project_key: str | None = None, limit: int = 8) -> list[dict]:
-    """Open unparked backlog issues (or commented backlog issues) due for PM review: notified comments first, then stale/due."""
+    """Open backlog issues due for PM review, for a notified comment or their age. A parked one is due only for a
+    notice that is not the owner's, and shown without the owner's messages and the replies to them: its question stays the owner's."""
     now_iso = iso_timestamp(now)
     stale_cutoff = iso_timestamp(now - timedelta(hours=12))
     _, rows = load_graph(db)
@@ -91,11 +131,13 @@ def backlog_due_for_pm(db: sqlite3.Connection, now: datetime, *, project_key: st
     due: list[dict] = []
     for issue_id in candidates:
         row = rows[issue_id]
-        unreviewed = db.execute(
-            "SELECT COUNT(*) FROM issue_comments WHERE issue_id = ? AND notify_pm = 1 AND pm_reviewed_at IS NULL",
+        unreviewed, notices = db.execute(
+            """SELECT COUNT(*), COUNT(*) FILTER (WHERE author_role <> 'owner') FROM issue_comments
+               WHERE issue_id = ? AND notify_pm = 1 AND pm_reviewed_at IS NULL""",
             (issue_id,),
-        ).fetchone()[0]
-        if parked_at(row, next(iter(histories.get(issue_id, ())), None)) and not unreviewed:
+        ).fetchone()
+        parked = parked_at(row, next(iter(histories.get(issue_id, ())), None))
+        if parked and not notices:
             continue
         meta = db.execute(
             "SELECT title, description, priority, created_at, updated_at, review_after FROM issues WHERE id = ?",
@@ -113,7 +155,9 @@ def backlog_due_for_pm(db: sqlite3.Connection, now: datetime, *, project_key: st
         if not review_ready:
             continue
         identifier = f"{row['project_key']}-{row['number']}"
-        comments = list_comments(db, issue_id)[-5:]
+        comments = list_comments(db, issue_id)
+        if parked:
+            comments = [c for c in comments if not c["replyTo"] and (c["authorRole"], c["kind"]) != ("owner", "comment")]
         due.append({
             "identifier": identifier,
             "title": title,
@@ -122,7 +166,7 @@ def backlog_due_for_pm(db: sqlite3.Connection, now: datetime, *, project_key: st
             "createdAt": created_at,
             "updatedAt": updated_at,
             "unreviewedComments": unreviewed,
-            "comments": [{"authorRole": c["authorRole"], "kind": c["kind"], "body": c["body"][:400]} for c in comments],
+            "comments": [{"authorRole": c["authorRole"], "kind": c["kind"], "body": c["body"][:400]} for c in comments[-5:]],
         })
         if len(due) >= limit:
             break

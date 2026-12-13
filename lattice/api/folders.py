@@ -2,12 +2,13 @@
 and a row: both or neither, and never a file whose row is gone."""
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
+from threading import Lock
 import unicodedata
 from uuid import uuid4
 
@@ -180,6 +181,8 @@ class Folders:
     host_config: Path | None
     repos: dict[str, str]
     paths: dict[str, str]
+    # Held through the commit, the undoing of a failed one and the two maps: SQLite's lock ends at the commit or the rollback.
+    _turn: Lock = field(default_factory=Lock)
 
     def root(self) -> Path:
         if self.repos_dir is None or self.host_config is None or self.repos_dir.resolve() != self.host_config.resolve().with_name("repos"):
@@ -192,6 +195,10 @@ class Folders:
         root = self.root()
         folder = Path(located(path))
         _allow(root, folder)
+        with self._turn:
+            return self._open(ctx, root, folder)
+
+    def _open(self, ctx: Context, root: Path, folder: Path) -> dict:
         written = None
         try:
             with writer_transaction(ctx) as tx:  # held first, so opens take turns and a busy database fails before any file shows; committed last
@@ -201,7 +208,9 @@ class Folders:
                 data = None
                 if project is None:
                     project, data = _new(root / "repos", folder, {*rows, *(other.key.upper() for other in files)}, {path.stem.casefold() for path in (root / "repos").iterdir()})
-                    catalogue([*files, project])
+                    (project,) = (found for found in catalogue([*files, project]) if found.path == project.path)
+                    if project.fault is not None:
+                        raise ProfileError(project.fault)
                 # A file with no row is what a kill before the commit leaves: opening the folder again finishes it.
                 row = rows.get(project.key.upper()) or insert_project(tx, {"name": project.title or project.name, "key": project.key})
                 if data is not None:
@@ -220,6 +229,10 @@ class Folders:
     def remove(self, ctx: Context, ref: str) -> None:
         """Delete the project and set its file aside, where no loader looks: it may hold settings written by hand. The file goes
         first, so a kill in between leaves a project nobody serves, which can be removed again, and never a file without its project."""
+        with self._turn:
+            self._remove(ctx, ref)
+
+    def _remove(self, ctx: Context, ref: str) -> None:
         keys: list[str] = []
         moved: list[tuple[Path, Path]] = []
 

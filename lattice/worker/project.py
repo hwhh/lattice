@@ -237,8 +237,10 @@ def load_projects(repos_dir: str | Path) -> list[Project]:
 
 def catalogue(projects: list[Project]) -> list[Project]:
     """The projects as they stand beside each other; one whose folders give it no member has a `fault`, which is not the others'. A
-    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk). A repeat names both
-    files before their directory: a message is cut at 300 characters, and the cut must leave the cause."""
+    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk). Folders are
+    compared by path, not by what the disk holds there: two paths of one folder do no harm, as a delivery only ever moves a branch forward,
+    while a link made later must not stop the worker. A repeat names both files before their directory: a message is cut at 300 characters,
+    and the cut must leave the cause."""
     named = {member.origin.casefold() for project in projects if not project.paths for member in project.members.values()}
     projects = [_without_named(project, named) for project in projects]
     keys: dict[str, Project] = {}

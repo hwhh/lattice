@@ -32,7 +32,7 @@ def _undeliverable(base: ReadOnlyBase) -> Closed | Park:
     """The remedy comes first and the members last, so the reply's clip only ever loses the tail of the member list."""
     if base.captured:
         return owner_park("blocked", f"This asks for a change, and Lattice only reads a folder that has no git. In {', '.join(base.captured)} run "
-                          "`git init` and commit the files, then answer.")
+                          "`git init` and commit the files, add the missing settings to it in the project file (init --repo <key> lists them) and restart the worker, then answer.")
     return Closed("no member can deliver a change", "Closed as failed: this asks for a change, and no member of this project can deliver one yet. "
                   "Add the missing settings to each member in the project file (init --repo <key> lists them), restart the worker so it reads them "
                   "(pause, then resume once it has stopped; a worker started by hand: run its command again), then file the ask again, or file it "
