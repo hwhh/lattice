@@ -261,7 +261,7 @@ class MergeStage:
             found = await facts.read_async(self.controller, self.profile, names)
             if all(fact.state == "present" for fact in found):
                 return True
-            if any(fact.state == "failed" for fact in found) and f"/{self.profile.github}/actions/runs/" not in asked:
+            if any(fact.state == "failed" and f"{fact.run.rpartition('/')[0]}/" not in asked for fact in found):  # GitHub's own spelling on both sides, not the profile's
                 return ELSEWHERE
             return False
         if verified is None:
