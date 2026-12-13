@@ -243,13 +243,16 @@ def prove_moved_head(scratch):
         set_gh(world, checks=[PROFILE["reviewerCheck"]])
         require(root.worker().stdout == f"park {lat} merge\nidle\n" and root.claims()[-1][2] == "full-ci-not-green", f"{name}: no wait: {root.claims()}")
         verified_head, moved = completed(root)[-1][2]["head"], move(world)
-        set_gh(world, checks=GREEN)
-        result = root.worker()
+        result = root.worker()  # the gate check is still missing: only the PR's new head can end the wait
         require_exit(result, 0, name)
         lines = result.stdout.splitlines()
         require(lines[0] == f"requeued {lat} merge", f"{name}: the wait was not requeued: {result.stdout!r}")
         if name == "moved-wait":
-            require(lines[1:] == [f"advance {lat} merge", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle"]
+            require(lines[1:] == [f"advance {lat} merge", f"park {lat} verify", "idle"], f"{name}: the new head did not wait for its CI: {result.stdout!r}")
+            set_gh(world, checks=GREEN)
+            result = root.worker()
+            require_exit(result, 0, name)
+            require(result.stdout.splitlines() == [f"requeued {lat} verify", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle"]
                     and branch_head(world) == moved != verified_head, f"{name}: the worker printed {result.stdout!r}")
             (call,) = gh(world)["merges"]
             require(call[call.index("--match-head-commit") + 1] == moved, f"{name}: the merge call was {call}")

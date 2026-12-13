@@ -349,25 +349,37 @@ def prove_ci_after_wait(scratch):
     print("PASS an older replacement head closes the ask with no verifier, red CI sends the builder its job URL, and a second red for the same check after a wait closes the ask as failed before a second builder")
 
 
+def merge_base_in(world):
+    """The base branch gains a commit, the PR's branch merges it in, then the base moves on again: the new head and the base commit it holds."""
+    def commit(tree, *parents):
+        return git(world.home, world.origin, "commit-tree", f"{tree}^{{tree}}", *(arg for parent in parents for arg in ("-p", parent)), "-m", "later")
+    base, head = git(world.home, world.origin, "rev-parse", "refs/heads/main"), branch_head(world)
+    merged = commit(base, base)
+    new = commit(head, head, merged)
+    git(world.home, world.origin, "update-ref", f"refs/heads/{BRANCH}", new)
+    git(world.home, world.origin, "update-ref", "refs/heads/main", commit(merged, merged))
+    return new, merged
+
+
 def prove_moved_head(scratch):
     """k12: at verify, a head ahead of the build's head (not the push predecessor) completes verify -> verify as `moved@<head>` whoever
     pushed it, and the `preverify-ci` wait accepts that handoff, so the new head waits for its own CI before a fresh verifier runs.
-    A second move closes the ask, and so does a rewrite during an existing wait."""
+    The move merged the base branch in: the handoff's base is the base commit the head holds, not the branch's later tip. A second move closes the ask, and so does a rewrite during an existing wait."""
     name = "moved"
     world, root = case(scratch, name, [built(2), HONEST], scoped=TWO, merge=ABSENT_GATE)
     lat, taken = root.identifier, Path(f"{world.claude}.taken")
     require_exit(root.worker(), 0, name)
     verify_wait(root)
-    new = descend(world)
+    new, merged_base = merge_base_in(world)
     result = root.worker()
     require_exit(result, 0, name)
     require(result.stdout == f"requeued {lat} verify\nadvance {lat} verify\npark {lat} verify\nidle\n", f"{name}: the worker printed {result.stdout!r}")
     ((_, _, built_head),) = [run for run in completed(root) if run[:2] == ("build", "verify")]
     (_, _, moved), = [run for run in completed(root) if run[:2] == ("verify", "verify")]
-    require(moved == {"pr": 1, "head": new, "base": world.head, "tree": []} and new != built_head["head"] and taken.read_text() == "2", f"{name}: the moved handoff was {moved}")
+    require(moved == {"pr": 1, "head": new, "base": merged_base, "tree": []} and new != built_head["head"] and taken.read_text() == "2", f"{name}: the moved handoff was {moved}")
     wait, receipt = verify_wait(root)
     ((handoff,),) = query(root, "SELECT id FROM claims WHERE stage = 'verify' AND next_stage = 'verify'")
-    require((receipt["handoff"], receipt["head"], receipt["base"]) == (handoff, new, world.head), f"{name}: the wait is not for the moved head: {receipt}")
+    require((receipt["handoff"], receipt["head"], receipt["base"]) == (handoff, new, merged_base), f"{name}: the wait is not for the moved head: {receipt}")
     set_gh(world, checks=[CI_GATE])
     require_exit(root.worker(), 0, name)
     (_, _, verified), = [run for run in completed(root) if run[:2] == ("verify", "merge")]

@@ -20,7 +20,7 @@ from lattice.runner.review_handoff import review_target
 from lattice.runner.session import Controller
 from lattice.stages import facts, prerequisites
 from lattice.stages.handoff import fix_round_done, latest, to_verify
-from lattice.stages.moved import ELSEWHERE, closed, once, standing
+from lattice.stages.moved import ELSEWHERE, closed, merged_unverified, once, standing
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Retry
 from lattice.stages.results import github_failed, owner_park, question
 from lattice.state.park import prerequisite_names
@@ -373,6 +373,8 @@ class MergeStage:
             stands = await self._standing(number, head)
         except GithubError as error:
             return github_failed(error)
-        if stands is None or isinstance(stands, Done):
+        if isinstance(stands, Done):
+            return merged_unverified(number, f"at {head} without the hosted review it needs ({refusal}): the change is on {self.profile.base_branch}")
+        if stands is None:
             return closed(number, "cannot clear the hosted review", f"at {head} cannot clear the merge: the hosted review failed ({refusal})")
         return stands

@@ -82,7 +82,8 @@ async def refuse(world, root, base):
     require(isinstance(await stage.run(attempt), Closed), "restart adopted a run associated with a different PR")
     refused = {"job": {"steps": []}}
     path.write_text(json.dumps({**state, "hosted_fixture": refused}))
-    require(isinstance(await stage.run(attempt), Closed), "restart adopted an unreviewed external merge")
+    external = await stage.run(attempt)
+    require(isinstance(external, Closed) and "was merged" in external.reply, f"an unreviewed external merge was adopted, or its reply hides that it merged: {external}")
     state["prs"][0]["state"] = "OPEN"
     git(world.home, world.origin, "update-ref", "refs/heads/main", base)
     digest = verified["result"]["hostedReview"]["digest"]

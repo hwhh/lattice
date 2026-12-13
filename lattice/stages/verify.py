@@ -33,7 +33,7 @@ from . import facts
 from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
 from .guarded import GuardedStage
 from .handoff import landed, latest, to_verify, to_verify_claim
-from .moved import ELSEWHERE, closed, once, standing
+from .moved import ELSEWHERE, closed, mismatched, once, standing
 from .outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Park, Retry
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .prerequisites import Fact, park as park_prerequisites
@@ -535,7 +535,7 @@ class VerifyStage(GuardedStage):
             return await self._rework(claim, ids, {row["id"]: row["text"] for row in criteria(scope)}, base, head, result)
         now = await self._pull(number)
         if published is not None and now is not None and not self._matches_pr(attempt.job.issue.identifier, published, now):
-            return closed(number, "no longer matches", f"no longer matches the published PR for {attempt.job.issue.identifier}")  # ty: ignore[invalid-argument-type]
+            return mismatched(now, published["pr"], self.profile.base_branch)
         if (reason := _unproven(proof, head, now, ids)) is not None:
             return Retry(f"verify result not proven: {reason}")
         if receipt is not None:

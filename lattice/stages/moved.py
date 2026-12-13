@@ -20,18 +20,26 @@ def closed(number: int, why: str, state: str, way_out: str = "Follow up to try a
     return Closed(f"PR {number} {why}", f"Closed as failed: PR {number} {state}, so Lattice stopped. {way_out}")
 
 
+def mismatched(pr: PullRequest, number: int, base: str) -> Closed:
+    """The ask closes on a PR that is no longer the one Lattice built, naming the new target when that is what changed."""
+    if pr.baseRefName != base:
+        return closed(number, "was retargeted", f"targets {pr.baseRefName}, not {base}, the branch it was built for")
+    return closed(number, "no longer matches", "no longer has the branch, repository or author Lattice published it with")
+
+
+def merged_unverified(number: int, where: str) -> Closed:
+    return closed(number, "was merged unverified", f"was merged {where}", "Review the change there, and follow up only if it needs more work.")
+
+
 def standing(
     controller: Controller, github: str, pr: PullRequest, *, number: int, head: str, base: str, identity: bool,
 ) -> Outcome | None:
     """None while the open PR is at `head`. Otherwise what its state decides: a PR that cannot be merged closes the ask, one whose
     head moved forward verifies that head (`once` stops a second move), one that reports an older head is retried. `identity` is the caller's check that it is still the PR it built: its base branch, head branch and repository."""
-    if pr.baseRefName != base:
-        return closed(number, "was retargeted", f"targets {pr.baseRefName}, not {base}, the branch it was built for")
     if not identity:
-        return closed(number, "no longer matches", "no longer has the branch, repository or author Lattice published it with")
+        return mismatched(pr, number, base)
     if pr.state == "MERGED":
-        return closed(number, "was merged unverified", f"was merged at {pr.headRefOid}, but Lattice judged {head}: the change is on {base} without Lattice's check",
-                      "Review the change there, and follow up only if it needs more work.")
+        return merged_unverified(number, f"at {pr.headRefOid}, which Lattice had not verified: the change is on {base} without Lattice's check")
     if pr.state != "OPEN":
         return closed(number, "is not open", f"is {pr.state}, not open")
     if pr.headRefOid == head:
