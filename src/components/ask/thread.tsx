@@ -1,19 +1,20 @@
 "use client";
 
-import Link from "next/link";
+import { ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { answerRun, AskAnswer } from "@/components/ask/answer";
+import { Checklist } from "@/components/ask/checklist";
 import { Composer } from "@/components/ask/composer";
 import { EventLine } from "@/components/ask/event-line";
+import { LiveLine } from "@/components/ask/live-line";
 import { ParkAnswer } from "@/components/ask/park-answer";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { StationGlyph } from "@/components/workspace/route";
 import { WaitingCard } from "@/components/workspace/waiting-card";
 import { useIssue, useLayoutWork, useRuns, useSession, useUpdateIssue, type IssueComment, type Trace } from "@/lib/api";
 import type { TracePark } from "@/lib/api-types";
-import { partView, runHref } from "@/lib/domain/route";
-import { askStatus, firstSentence, outcome, parkWord } from "@/lib/domain/story";
+import { checklist, type Checklist as Card } from "@/lib/domain/checklist";
+import { outcome, parkWord } from "@/lib/domain/story";
 import { threadRows, type ThreadRow } from "@/lib/domain/thread";
 import { teamHalted } from "@/lib/domain/work-view";
 import { cn } from "@/lib/utils";
@@ -90,7 +91,7 @@ function Words({ text, className }: { text: string; className?: string }) {
   const long = text.length > 900 || text.split("\n").length > 12;
   return <div className={cn("min-w-0 [overflow-wrap:anywhere]", className)}>
     <p className={cn("whitespace-pre-wrap", long && !open && "line-clamp-8")}>{text}</p>
-    {long && <button type="button" onClick={() => setOpen(!open)} className="mt-1 text-sm underline underline-offset-4">{open ? "Show less" : "Show more"}</button>}
+    {long && <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="mt-1 text-sm underline underline-offset-4">{open ? "Show less" : "Show more"}</button>}
   </div>;
 }
 
@@ -110,7 +111,32 @@ function Message({ comment, owed }: { comment: IssueComment; owed: string | null
   </div>;
 }
 
-function Answered({ items, by }: { items: { q: string; answer: string }[]; by: string }) {
+type Given = { q: string; answer: string }[];
+
+/** One line that opens to what is under it: a button, so it is reached by keyboard and says whether it is open. */
+function FoldLine({ label, open, onToggle }: { label: string; open: boolean; onToggle: () => void }) {
+  return <button type="button" aria-expanded={open} onClick={onToggle} className="group flex min-h-8 max-w-full items-center gap-2 text-[15px] text-muted-foreground hover:text-foreground">
+    <span className="min-w-0 truncate">{label}</span>
+    <ChevronRight aria-hidden className="size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-90" />
+  </button>;
+}
+
+/** What the owner chose, or Lattice decided, as one line: the answer itself when it is one short one. */
+const answeredLabel = (items: Given, by: "You" | "Lattice") => {
+  if (items.length === 1 && items[0].answer.length <= 40) return `${by} chose ${items[0].answer}`;
+  return `${by === "You" ? "You answered" : "Lattice decided"} ${items.length} ${items.length === 1 ? "question" : "questions"}`;
+};
+
+/** An answered question is one line until it is opened. */
+function Answered({ items, by }: { items: Given; by: "You" | "Lattice" }) {
+  const [open, setOpen] = useState(false);
+  return <div className="flex flex-col gap-3">
+    <FoldLine label={answeredLabel(items, by)} open={open} onToggle={() => setOpen(!open)} />
+    {open && <AnsweredCard items={items} by={by === "You" ? "You answered" : "Lattice decided"} />}
+  </div>;
+}
+
+function AnsweredCard({ items, by }: { items: Given; by: string }) {
   return <section aria-label="Answered" className="flex flex-col gap-3 rounded-[20px] bg-muted/40 px-5 py-4">
     <p className="text-[13px] font-medium text-muted-foreground">{by}</p>
     <dl className="flex flex-col gap-3">
@@ -129,12 +155,12 @@ function parkCard(park: TracePark) {
   return { label: word === "Needs you" ? "Waiting for you" : word };
 }
 
-type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void; follow: () => void; owed: string | null };
+type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void; follow: () => void; owed: string | null; card: Card | null; fold: { open: boolean; toggle: () => void } };
 
 /** One open park, answered here against its own issue and claim. Once answered it shows the answer, until the trace carries it as a decision. */
 function Question({ park, trace, stale, owner, report, follow }: View & { park: TracePark }) {
   const [given, setGiven] = useState<{ index: number; answer: string }[] | null>(null);
-  if (given) return <Answered by="You answered" items={park.questions.map(({ q }, index) => ({ q, answer: given.find((answer) => answer.index === index)?.answer ?? "" }))} />;
+  if (given) return <Answered by="You" items={park.questions.map(({ q }, index) => ({ q, answer: given.find((answer) => answer.index === index)?.answer ?? "" }))} />;
   const card = parkCard(park);
   const running = !stale && trace.liveness === "live" && trace.leaves.some((leaf) => leaf.state === "running");
   return <div className="scroll-mt-20" data-asks={park.questions.length > 0 && !card.passive ? "" : undefined}>
@@ -163,15 +189,10 @@ function Row({ row, ...view }: View & { row: ThreadRow }) {
   switch (row.kind) {
     case "message": return <Message comment={row.comment} owed={view.owed} />;
     case "question": return <Question park={row.park} {...view} />;
-    case "answered": return <Answered items={row.decision.items} by={row.decision.answeredBy === "owner" ? "You answered" : "Lattice decided"} />;
+    case "answered": return <Answered items={row.decision.items} by={row.decision.answeredBy === "owner" ? "You" : "Lattice"} />;
     case "answer": return <AskAnswer trace={trace} owner={view.owner} />;
-    case "plan": {
-      const parts = row.event.parts.length;
-      return <p className="[overflow-wrap:anywhere]">
-        {row.event.said ? firstSentence(outcome(row.event.said)) : parts > 1 ? `I split this into ${parts} parts.` : "I planned this as one piece of work."}{" "}
-        <Link href={runHref(page, page, row.event.runId)} scroll={false} className="text-sm text-muted-foreground underline underline-offset-4">See the plan</Link>
-      </p>;
-    }
+    case "checklist": return view.card && <Checklist card={view.card} />;
+    case "fold": return <FoldLine label={row.label} open={view.fold.open} onToggle={view.fold.toggle} />;
     case "end": return <Words text={trace.said ? outcome(trace.said) : "All done."} />;
     case "event": return <EventLine event={row.event} page={page} live={trace.liveness === "live"} />;
   }
@@ -189,7 +210,10 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   // Read here, not under each message: a line that came without a render of the thread would push the end out of view.
   const work = useLayoutWork();
   const owed = work.data ? teamHalted(work.data, work.dataUpdatedAt) ?? "Replying…" : null;
-  const rows = detail.data || failed ? threadRows(trace, detail.data?.comments ?? []) : null;
+  const card = checklist(trace);
+  // A done ask opens folded, but one that finishes while it is read keeps its rows where they are: the fold is a line before them, never a parent of them.
+  const [folded, setFolded] = useState(() => trace.issue.status === "done");
+  const rows = detail.data || failed ? threadRows(trace, detail.data?.comments ?? [], !!card) : null;
   const triage = owner && trace.issue.status === "backlog" && !trace.parks.some((park) => park.identifier === trace.issue.identifier);
   // A finished question's answer is a request of its own: the page takes its place once the answer has its full length.
   const runs = useRuns(answerRun(trace) ? trace.issue.identifier : null);
@@ -200,18 +224,15 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
     <div role="log" className="flex flex-col pb-8">
       {trace.words && <Bubble><Words text={trace.words} /></Bubble>}
       {!rows && <Skeleton aria-label="Loading" className="mt-6 h-16" />}
-      {rows?.map((row, index) => <div key={row.key} data-row={row.kind} className={cn("min-w-0 scroll-mt-20", row.kind === "event" && rows[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
-        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} owed={owed} />
+      {rows?.filter((row) => !(folded && row.folded)).map((row, index, shown) => <div key={row.key} data-row={row.kind} className={cn("min-w-0 scroll-mt-20", row.kind === "event" && shown[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
+        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} owed={owed} card={card} fold={{ open: !folded, toggle: () => setFolded(!folded) }} />
       </div>)}
       {failed && <p role="alert" className="mt-6 text-sm text-destructive">Couldn’t load the messages.</p>}
       {triage && <div className="mt-6"><BacklogTriage trace={trace} /></div>}
     </div>
     <div className="sticky bottom-0 mt-auto flex flex-col gap-2 bg-background pt-3 pb-4">
       {notice && <p role="alert" className="px-2 text-sm text-destructive [overflow-wrap:anywhere]">{notice}</p>}
-      <p role="status" aria-label="Now" className="flex items-start gap-2.5 px-2 text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
-        <StationGlyph state={partView(trace, trace.leaf, trace.liveness === "live", (id) => id).glyph} className="mt-1 size-3" />
-        {askStatus(trace)}
-      </p>
+      <LiveLine trace={trace} owner={owner} />
       {owner && <Composer issueRef={trace.issue.identifier} onSent={follow} />}
     </div>
   </section>;

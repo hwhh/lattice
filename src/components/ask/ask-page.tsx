@@ -56,7 +56,7 @@ export function AskPage({ issueRef }: { issueRef: string }) {
 /** The conversation on the left, the work panel on the right. Below 56rem of page width they stack. */
 function Page({ trace, stale }: { trace: Trace; stale: boolean }) {
   const { issue, project } = trace;
-  const [panel, setPanel] = useState(true);
+  const [panel, setPanel] = useState(false);
   const trail = trace.ancestors.map((above) => ({ label: above.title, href: issueHref(above.identifier) }));
 
   return <DetailPane page={issue.identifier}>

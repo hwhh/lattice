@@ -1,11 +1,14 @@
 import type { IssueComment, Trace, TracePark } from "@/lib/api-types";
+import { formatDuration } from "./runs";
 import type { StoryEvent } from "./story";
 
 export type TraceDecision = Trace["decisions"][number];
 
-/** One row of an ask's conversation, after the request itself. `at` is an ISO time. */
-export type ThreadRow = { key: string; at: string } & (
-  | { kind: "plan"; event: Extract<StoryEvent, { kind: "planned" }> }
+/** One row of an ask's conversation, after the request itself. `at` is an ISO time; `folded` is a row that a done ask's fold hides. */
+export type ThreadRow = { key: string; at: string; folded?: boolean } & (
+  | { kind: "checklist" }
+  /** A done ask's line over everything between its request and its result. */
+  | { kind: "fold"; label: string }
   | { kind: "event"; event: StoryEvent }
   /** A question ask's latest answer; the answer itself is read from the run history. */
   | { kind: "answer" }
@@ -25,25 +28,51 @@ function eventRow(event: StoryEvent, answer: StoryEvent | undefined): ThreadRow 
   const row = { key: `${event.kind}:${runOf(event) ?? event.part?.identifier ?? "ask"}`, at: event.at };
   if (event === answer) return { ...row, kind: "answer" };
   if (event.kind === "done" && !event.part) return { ...row, kind: "end" };
-  return event.kind === "planned" && !event.part ? { ...row, kind: "plan", event } : { ...row, kind: "event", event };
+  return { ...row, kind: "event", event };
+}
+
+/** What a checklist row already shows: attempts, merges, a part's plan and finish, the ask's newest plan and any live check that did not fail. */
+const shown = (event: StoryEvent, plan: StoryEvent | undefined) =>
+  event.kind === "attempt" || event.kind === "merged" || event === plan || (!!event.part && (event.kind === "planned" || event.kind === "done")) || (event.kind === "live-check" && event.outcome !== "failed");
+
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** A done ask's one line: the time its runs took (the parts' too), its parts and the answers the owner gave. */
+function foldLabel({ effort, children, decisions }: Pick<Trace, "effort" | "children" | "decisions">): string {
+  const parts = children.filter((part) => !part.canceled).length;
+  const answers = decisions.filter((decision) => decision.answeredBy === "owner").length;
+  return [effort.runMs > 0 && `${formatDuration(effort.runMs)} of work`, parts > 0 && count(parts, "part", "parts"), answers > 0 && `${count(answers, "answer", "answers")} from you`]
+    .filter(Boolean).join(" · ") || "What came before";
 }
 
 /**
  * Everything that happened on an ask in one time order; rows of the same moment keep the order event, answered question, open question, comment.
- * Each question has one row: an answered park's story event gives way to its decision (which keeps every question whole and unfolded),
- * an open park's to the card that answers it.
+ * Each question has one row: an answered park's story event gives way to its decision, an open park's to the card that answers it.
+ * With a checklist (`card`), it comes last before the result and the events it shows go; open questions come after it, so the last row is what waits for the owner.
+ * A done ask folds everything before its result under one line.
  */
-export function threadRows({ story, decisions, parks, now }: Pick<Trace, "story" | "decisions" | "parks" | "now">, comments: readonly IssueComment[]): ThreadRow[] {
+export function threadRows(trace: Pick<Trace, "story" | "decisions" | "parks" | "now" | "issue" | "effort" | "children">, comments: readonly IssueComment[], card: boolean): ThreadRow[] {
+  const { story, decisions, parks, now } = trace;
   const open = new Set(parks.map((park) => park.claimId));
   const asked = (claimId: string) => story.find((event) => runOf(event) === claimId)?.at;
   const answer = story.findLast((event) => event.kind === "answered-question" && !event.part);
+  const plan = story.findLast((event) => event.kind === "planned" && !event.part);
   // A question ask ends with its answer, so being done as well says nothing new.
-  const events = story.filter((event) => !answered(event) && !open.has(runOf(event) ?? "") && !(answer && event.kind === "done" && !event.part));
+  const events = story.filter((event) => !answered(event) && !open.has(runOf(event) ?? "") && !(answer && event.kind === "done" && !event.part) && !(card && shown(event, plan)));
   const rows: ThreadRow[] = [
     ...events.map((event) => eventRow(event, answer)),
     ...decisions.map((decision): ThreadRow => ({ key: `answered:${decision.identifier}:${decision.stage}:${decision.answeredAt}`, at: decision.answeredAt, kind: "answered", decision })),
-    ...parks.map((park): ThreadRow => ({ key: `question:${park.claimId}`, at: asked(park.claimId) ?? now, kind: "question", park })),
     ...comments.map((comment): ThreadRow => ({ key: `message:${comment.id}`, at: comment.createdAt, kind: "message", comment })),
+  ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const questions = parks.map((park): ThreadRow => ({ key: `question:${park.claimId}`, at: asked(park.claimId) ?? now, kind: "question", park }))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const result = rows.findIndex((row) => row.kind === "end" || row.kind === "answer");
+  const before = result < 0 ? rows : rows.slice(0, result);
+  const inside: ThreadRow[] = card ? [...before, { key: "checklist", at: now, kind: "checklist" }] : before;
+  const fold = trace.issue.status === "done" && result >= 0 && inside.length > 0;
+  return [
+    ...(fold ? [{ key: "fold", at: now, kind: "fold" as const, label: foldLabel(trace) }, ...inside.map((row) => ({ ...row, folded: true }))] : inside),
+    ...(result < 0 ? [] : rows.slice(result)),
+    ...questions,
   ];
-  return rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
