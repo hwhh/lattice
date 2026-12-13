@@ -15,7 +15,7 @@ from lattice.cli.host import HostConfig, Refused, agent_user, hidden_paths, sess
 from lattice.cli.printable import ERROR_CHARS, printable_line
 from lattice.cli.push import Outbox, digest, message
 from lattice.dispatch.probe import PROVIDER_PAUSE, ProviderDown, ProviderProbe
-from lattice.dispatch.tick import Tick, may_claim, recover, step
+from lattice.dispatch.tick import CLAIM_ORDER, Tick, may_claim, recover, step
 from lattice.dispatch.worker import Worker, command
 from lattice.eval.evidence import TIME_FORMAT, write_evidence
 from lattice.eval.uptime import Uptime
@@ -26,7 +26,7 @@ from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
 from lattice.runner.app_token import AppTokenError
 from lattice.runner.confined import Unconfined, check_confinement
 from lattice.runner.github import GithubError, open_pull_requests
-from lattice.runner.rundir import RunDirError, base_head, clone_path, is_folder, refresh_clone, sweep_pm
+from lattice.runner.rundir import ControllerGitError, GitLoginError, RunDirError, clone_path, is_folder, refreshed_base, require_git, sweep_pm, takes_files
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.runner.session import Controller, controller_gh_config
 from lattice.state.model_tiers import TierError
@@ -36,6 +36,7 @@ from lattice.stages.build import BuildStage
 from lattice.stages.members import MemberRouter
 from lattice.stages.critic import critic_rules
 from lattice.stages.design import DesignCheckError
+from lattice.stages.fault import FaultStage
 from lattice.stages.moved import ELSEWHERE
 from lattice.stages.outcome import INFRA_STREAK_GITHUB, Closed, Stage
 from lattice.stages.plan import PlanStage, plan_schema
@@ -176,6 +177,9 @@ def _replies(root: Path, host: HostConfig, project: Project, controller: Control
 def _stages(
     root: Path, host: HostConfig, project: Project, controller: Controller, health: dict[str, Any] | None = None,
 ) -> list[Stage]:
+    if project.fault is not None:
+        _warn(f"project {project.name}: {project.fault}")
+        return [FaultStage(name, project.fault, root, controller.runs, controller.agent) for name in CLAIM_ORDER]  # ty: ignore[invalid-explicit-return]
     if host.impeccableBin is None:
         raise Refused("host.json: impeccableBin: required to run the design check of a verify")
     try:  # the guarded sessions quote and run the pinned skills: refuse now if they differ from PIN.json
@@ -210,8 +214,13 @@ def _stages(
     return stages  # ty: ignore[invalid-explicit-return]
 
 
+def _warn(problem: str) -> None:
+    """What is wrong with one project's folder, which does not stop the worker: that project's own asks park."""
+    print(f"error: {printable_line(problem, ERROR_CHARS)}", file=sys.stderr, flush=True)
+
+
 def _checked(stages: Sequence[Any]) -> None:
-    """Each stage's own start check, refused with the owner's input it names."""
+    """Each stage's own start check, refused with the owner's input it names. A local folder's is only said: its merge parks on it."""
     for stage in stages:
         try:  # the settings builder holds the path rule; ask it now rather than at the first claim
             stage.check()
@@ -223,12 +232,14 @@ def _checked(stages: Sequence[Any]) -> None:
         except ToolMissing as error:
             raise Refused(f"ghBin: {error}") from None
         except LocalRefused as error:
-            raise Refused(str(error)) from None
+            _warn(str(error))
+        except GitLoginError as error:
+            raise Refused(f"host.json: githubApp: {error}") from None
         except DesignCheckError as error:
             raise Refused(f"host.json: impeccableBin: {error}") from None
         except PinError as error:  # the owner's user settings, which the sessions load, grant more than the sandbox allows
             raise Refused(f"the agent config directory: {error}") from None
-        except TierError as error:
+        except (ControllerGitError, TierError) as error:
             raise Refused(str(error)) from None
 
 
@@ -236,13 +247,23 @@ def resume_command(root: Path) -> str:
     return command(root, "resume")
 
 
-def _git_probe(root: Path, controller: Controller, members: Sequence[tuple[str, str]], delivering: Sequence[str], reason: str) -> None:
+def _git_probe(root: Path, controller: Controller, members: Sequence[tuple[str, str | None]], delivering: Sequence[str], reason: str) -> None:
     """Ask what failed: GitHub for the pause that names it, of each repo the worker delivers to (a folder has none to ask), else the
     git origin of every member (origin, base branch), read only ones too, and that the base branch is still there, as a claim needs it.
-    The pause is the worker's, so it clears only when all of them answer."""
+    The pause is the worker's, so it clears only when all of them answer, git starts and has its login and the places it writes to take files; a
+    folder never causes one, so it is not asked."""
     if reason != INFRA_STREAK_GITHUB:
+        try:
+            controller_gh_config(controller)
+        except AppTokenError as error:
+            raise GitLoginError(str(error)) from error
+        require_git(root, controller)
+        for place in (root / "clones", controller.runs):
+            if place.exists() and not takes_files(place):
+                raise RunDirError(f"{place} takes no files")
         for origin, branch in members:
-            base_head(refresh_clone(root, controller, origin), controller, branch)
+            if not is_folder(origin):
+                refreshed_base(root, controller, origin, branch)
         return
     for origin in delivering:
         if not is_folder(origin):
@@ -250,7 +271,7 @@ def _git_probe(root: Path, controller: Controller, members: Sequence[tuple[str, 
 
 
 async def _probe(
-    root: Path, controller: Controller, members: Sequence[tuple[str, str]], delivering: Sequence[str], provider: ProviderProbe | None, state: Path, reason: str,
+    root: Path, controller: Controller, members: Sequence[tuple[str, str | None]], delivering: Sequence[str], provider: ProviderProbe | None, state: Path, reason: str,
 ) -> None:
     """Ask what failed: the provider for the pause that names it (when the host runs a provider probe), else git or GitHub."""
     if reason == PROVIDER_PAUSE and provider is not None:
@@ -762,7 +783,7 @@ async def _ticks(
             replies.result()
 
 
-def drive(root: Path, state: Path, controller: Controller, served: list[Served], members: list[tuple[str, str]], delivering: list[str], until_idle: bool,
+def drive(root: Path, state: Path, controller: Controller, served: list[Served], members: Sequence[tuple[str, str | None]], delivering: list[str], until_idle: bool,
           push_url: str | None, service: bool, stranded: Sequence[tuple[int, Path]] = (),
           lanes: Sequence[tuple[int, Path]] = (), provider: ProviderProbe | None = None) -> int:
     """The worker loop for the slot whose lock the caller holds and for each of `lanes` (a higher slot's number and state

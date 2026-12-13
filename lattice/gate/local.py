@@ -12,11 +12,11 @@ from lattice.domain.scrub import from_cut, tail
 from lattice.eval.accept import ACCEPT_MS
 from lattice.runner.confined import Hidden, confined_argv, confined_env
 from lattice.runner.phase import cleanup_phase
-from lattice.runner.rundir import RunDirError, base_head, checked_out, in_history, prepare, push_fast_forward, refresh_clone, run_at
+from lattice.runner.rundir import ControllerGitError, RunDirError, base_head, checked_out, in_history, prepare, push_fast_forward, refreshed_base, run_at
 from lattice.runner.session import Controller
 from lattice.stages.handoff import latest
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Retry
-from lattice.stages.results import owner_park
+from lattice.stages.results import folder_park, owner_park
 from lattice.worker.oracle_process import OracleProcessError, OracleProcessSession, supervised_process
 from lattice.worker.profile import RepoProfile
 
@@ -41,8 +41,11 @@ async def _tail(session: OracleProcessSession) -> str:
 
 def _is_or_holds(outer: Path, inner: Path) -> bool:
     """Whether `outer` is `inner` or one of its parents, by file identity: on a case-insensitive volume a path spelled in another
-    letter case reaches the same folder, and a string comparison misses it."""
-    return outer.exists() and inner.exists() and any(os.path.samefile(outer, path) for path in (inner, *inner.parents))
+    letter case reaches the same folder, and a string comparison misses it. Not when either is gone, or goes meanwhile."""
+    try:
+        return any(os.path.samefile(outer, path) for path in (inner, *inner.parents))
+    except OSError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -63,7 +66,9 @@ class LocalMergeStage:
         if not (folder / ".git").is_dir():
             raise LocalRefused(f"local: {folder} is not a git work tree")
         try:
-            base_head(folder / ".git", self.controller, self.profile.base_branch)
+            base_head(folder / ".git", self.controller, self.profile.base_branch, cwd=root)
+        except ControllerGitError:
+            raise
         except RunDirError:
             raise LocalRefused(f"local: {folder} has no branch {self.profile.base_branch}") from None
 
@@ -77,8 +82,7 @@ class LocalMergeStage:
     def _where(self, head: str) -> tuple[Path, str, Literal["merged", "diverged", "ahead"]]:
         """The controller's fresh clone of the folder, its base head, and how the verified head stands to it: already in it,
         beside it (neither holds the other), or ahead of it, so a fast-forward."""
-        clone = refresh_clone(self.root, self.controller, self.profile.origin)
-        target = base_head(clone, self.controller, self.profile.base_branch)
+        clone, target = refreshed_base(self.root, self.controller, self.profile.origin, self.profile.base_branch)
         if in_history(clone, self.controller, target, head):
             return clone, target, "merged"
         return clone, target, "ahead" if in_history(clone, self.controller, head, target) else "diverged"
@@ -135,6 +139,10 @@ class LocalMergeStage:
         verified = latest(attempt.runs, "verify", "merge")
         if verified is None:
             return Retry("the issue has no verified run")
+        try:
+            await asyncio.to_thread(self.check)
+        except LocalRefused as error:
+            return folder_park(str(error))
         head = verified["head"]
         _, target, where = await asyncio.to_thread(self._where, head)
         if where == "diverged":

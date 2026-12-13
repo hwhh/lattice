@@ -1,19 +1,20 @@
 "use client";
 
-import Link from "next/link";
+import { ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { answerRun, AskAnswer } from "@/components/ask/answer";
+import { Checklist } from "@/components/ask/checklist";
 import { Composer } from "@/components/ask/composer";
 import { EventLine } from "@/components/ask/event-line";
+import { LiveLine } from "@/components/ask/live-line";
 import { ParkAnswer } from "@/components/ask/park-answer";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { StationGlyph } from "@/components/workspace/route";
 import { WaitingCard } from "@/components/workspace/waiting-card";
 import { useIssue, useLayoutWork, useRuns, useSession, useUpdateIssue, type IssueComment, type Trace } from "@/lib/api";
 import type { TracePark } from "@/lib/api-types";
-import { partView, runHref } from "@/lib/domain/route";
-import { askStatus, firstSentence, outcome, parkWord } from "@/lib/domain/story";
+import { checklist, type Checklist as Card } from "@/lib/domain/checklist";
+import { outcome, parkWord } from "@/lib/domain/story";
 import { threadRows, type ThreadRow } from "@/lib/domain/thread";
 import { teamHalted } from "@/lib/domain/work-view";
 import { cn } from "@/lib/utils";
@@ -26,14 +27,19 @@ const toEnd = (thread: HTMLElement) => thread.scrollIntoView({ block: "end" });
 const rowsOf = (thread: HTMLElement) => [...thread.querySelectorAll("[data-row]")];
 /** The width the document's scrollbar takes, 0 while the page fits the window or where scrollbars float over it. */
 const scrollbar = () => window.innerWidth - document.documentElement.clientWidth;
-/** Where the reader is: at this width and scrollbar, how far the end is past the window's, and the rows they see. */
+/** How much the conversation says, at any width: it changes with every row, reply and "Replying…". */
+const saidIn = (thread: HTMLElement) => thread.querySelector("[role=log]")!.textContent.length;
+/** Where the reader is: at this width and scrollbar, with this much said, how far the end is past the window's, and the rows they see. */
 const placeOf = (thread: HTMLElement) => ({
   width: thread.clientWidth,
   bar: scrollbar(),
+  said: saidIn(thread),
   past: pastEnd(thread),
   rows: rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight),
 });
-type Place = ReturnType<typeof placeOf>;
+/** A place, and the one the reader last put themselves at (`chose`): while nothing more is said, another width is settled from that one, so that turning a phone and back returns to it. */
+type Place = ReturnType<typeof placeOf> & { chose: ReturnType<typeof placeOf> };
+const chosen = (place: ReturnType<typeof placeOf>): Place => ({ ...place, chose: place });
 
 /** Puts the reader back at their place, or opens the conversation when they have none yet. A thread hidden behind a pane waits until it shows. */
 function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: boolean) {
@@ -41,8 +47,9 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     if (place.current) place.current.width = 0; // so that showing it counts as a change of width
     return;
   }
-  if (place.current) {
-    const { rows, past } = place.current;
+  const was = place.current, chose = was?.chose.said === saidIn(thread) ? was.chose : undefined;
+  if (was) {
+    const { rows, past } = was.width === thread.clientWidth ? was : chose ?? was;
     // With the end in view it is what holds still; within 8 px of the window's it is kept there, so that rounded scroll positions never add up.
     // Else the rows do, by the smallest move: one may itself have moved to the end.
     const [moved] = past < 8 ? [pastEnd(thread) - (past > -8 ? 0 : past)] : rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
@@ -54,26 +61,47 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     // A row that fits would leave a gap, or on a stacked page the panel, under the message box.
     if (!target || pastEnd(thread) < 0) toEnd(thread);
   } else return;
-  place.current = placeOf(thread);
+  const now = placeOf(thread);
+  place.current = chose && chose.width !== now.width ? { ...now, chose } : chosen(now);
 }
 
 /**
  * Keeps the reader's place: where the end of the conversation is while it is in view, else the rows they see. It is noted when they scroll or open a text
  * ("Show more"), and restored after every render and every change of width (a scroll in that same frame gives way to it). The browser's own scroll
- * anchoring cannot do that (Safari has none, Chrome anchors to the sidebar, which never moves), so the thread opts out of it. The returned function
- * takes the reader to the end, as sending does.
+ * anchoring cannot do that (Safari has none, Chrome anchors to the sidebar, which never moves), so the thread opts out of it. `follow` takes the reader to
+ * the end, as answering does; `hold` keeps a line they click where it is while rows come or go around it; `sent` brings their message into view once it has
+ * arrived, with what is under it, clear of the header.
  */
 function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
   const place = useRef<Place | null>(null);
+  const sending = useRef<string | null>(null);
+  // The owner's message, once it is a row: it may show before or after the send resolves, which waits for every view to be read again.
+  const reveal = () => {
+    const thread = ref.current, row = thread && [...thread.querySelectorAll<HTMLElement>("[data-mine]")].find((message) => message.dataset.mine === sending.current);
+    if (!thread || !row || thread.clientWidth === 0) return; // a thread behind a pane is not placed; it is, once it shows and renders
+    sending.current = null;
+    row.closest("[data-row]")!.scrollIntoView({ block: "start" });
+    place.current = chosen(placeOf(thread));
+  };
   useLayoutEffect(() => settle(ref.current!, place, ready));
+  useLayoutEffect(() => { if (sending.current) reveal(); });
+  // The thread's own opt-out only keeps its rows from being the browser's anchor; the page that scrolls it must opt out too, or a line that grows
+  // below the reader's (an opened answer) is followed to the end by the browser itself.
+  useEffect(() => {
+    const page = document.documentElement;
+    page.style.overflowAnchor = "none";
+    return () => { page.style.overflowAnchor = ""; };
+  }, []);
   useEffect(() => {
     const thread = ref.current!;
     const moved = () => {
       const was = place.current;
       // Their own doing: they scrolled, or opened a text, which may bring the scrollbar and with it a new width.
       const own = was && (thread.clientWidth === was.width || scrollbar() !== was.bar);
-      if (own && was.width > 0 && thread.clientWidth > 0) place.current = placeOf(thread);
-      else settle(thread, place, ready);
+      if (!own || was.width === 0 || thread.clientWidth === 0) return settle(thread, place, ready);
+      // Nothing is elsewhere than noted: the scroll was the one that settled them there.
+      if (pastEnd(thread) === was.past && was.rows.every(({ row, at }) => row.getBoundingClientRect().top === at.top)) return;
+      place.current = chosen(placeOf(thread));
     };
     // The log is as tall as its rows, where the thread is stretched to the page and may keep its size.
     const resized = new ResizeObserver(moved);
@@ -84,10 +112,26 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
       window.removeEventListener("scroll", moved);
     };
   }, [ref, ready]);
-  return () => {
-    if (!ref.current) return;
-    toEnd(ref.current);
-    place.current = placeOf(ref.current); // a render before the scroll event would otherwise put them back
+  // A thread behind a pane shows again with no render of its own: its message, if one waits, is brought into view then.
+  useEffect(() => {
+    const shown = new ResizeObserver(() => { if (sending.current) reveal(); });
+    shown.observe(ref.current!);
+    return () => shown.disconnect();
+  });
+  return {
+    follow: () => {
+      if (!ref.current) return;
+      toEnd(ref.current);
+      place.current = chosen(placeOf(ref.current)); // a render before the scroll event would otherwise put them back
+    },
+    // Only this line is kept: with the end in view, the end would be, and an opened fold would carry the line away from it.
+    hold: (line: Element) => {
+      if (ref.current) place.current = chosen({ ...placeOf(ref.current), past: Infinity, rows: [{ row: line, at: line.getBoundingClientRect() }] });
+    },
+    sent: ({ id }: IssueComment) => {
+      sending.current = id;
+      reveal();
+    },
   };
 }
 
@@ -97,7 +141,7 @@ function Words({ text, className }: { text: string; className?: string }) {
   const long = text.length > 900 || text.split("\n").length > 12;
   return <div className={cn("min-w-0 [overflow-wrap:anywhere]", className)}>
     <p className={cn("whitespace-pre-wrap", long && !open && "line-clamp-8")}>{text}</p>
-    {long && <button type="button" onClick={() => setOpen(!open)} className="mt-1 text-sm underline underline-offset-4">{open ? "Show less" : "Show more"}</button>}
+    {long && <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="mt-1 text-sm underline underline-offset-4">{open ? "Show less" : "Show more"}</button>}
   </div>;
 }
 
@@ -106,7 +150,7 @@ const Bubble = ({ children }: { children: ReactNode }) => <div className="ml-aut
 /** The owner's message, the reply to one, or a quiet note from anyone else. `owed` stands under a message still owed its reply. */
 function Message({ comment, owed }: { comment: IssueComment; owed: string | null }) {
   const when = new Date(comment.createdAt).toLocaleString();
-  if (comment.authorRole === "owner") return <div title={when}>
+  if (comment.authorRole === "owner") return <div title={when} data-mine={comment.id}>
     <Bubble><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{comment.body}</p></Bubble>
     {comment.replyOwed && owed && <p role="status" className="mt-1.5 text-right text-[13px] text-muted-foreground">{owed}</p>}
   </div>;
@@ -117,7 +161,32 @@ function Message({ comment, owed }: { comment: IssueComment; owed: string | null
   </div>;
 }
 
-function Answered({ items, by }: { items: { q: string; answer: string }[]; by: string }) {
+type Given = { q: string; answer: string }[];
+
+/** One line that opens to what is under it: a button, so it is reached by keyboard and says whether it is open. */
+function FoldLine({ label, open, onToggle }: { label: string; open: boolean; onToggle: (line: HTMLButtonElement) => void }) {
+  return <button type="button" aria-expanded={open} onClick={(event) => onToggle(event.currentTarget)} className="group flex min-h-8 max-w-full items-center gap-2 text-[15px] text-muted-foreground hover:text-foreground">
+    <span className="min-w-0 truncate">{label}</span>
+    <ChevronRight aria-hidden className="size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-90" />
+  </button>;
+}
+
+/** What the owner chose, or Lattice decided, as one line: the answer itself when it is one short one. */
+const answeredLabel = (items: Given, by: "You" | "Lattice") => {
+  if (items.length === 1 && items[0].answer.length <= 40) return `${by} chose ${items[0].answer}`;
+  return `${by === "You" ? "You answered" : "Lattice decided"} ${items.length} ${items.length === 1 ? "question" : "questions"}`;
+};
+
+/** An answered question is one line until it is opened. */
+function Answered({ items, by }: { items: Given; by: "You" | "Lattice" }) {
+  const [open, setOpen] = useState(false);
+  return <div className="flex flex-col gap-3">
+    <FoldLine label={answeredLabel(items, by)} open={open} onToggle={() => setOpen(!open)} />
+    {open && <AnsweredCard items={items} by={by === "You" ? "You answered" : "Lattice decided"} />}
+  </div>;
+}
+
+function AnsweredCard({ items, by }: { items: Given; by: string }) {
   return <section aria-label="Answered" className="flex flex-col gap-3 rounded-[20px] bg-muted/40 px-5 py-4">
     <p className="text-[13px] font-medium text-muted-foreground">{by}</p>
     <dl className="flex flex-col gap-3">
@@ -136,12 +205,12 @@ function parkCard(park: TracePark) {
   return { label: word === "Needs you" ? "Waiting for you" : word };
 }
 
-type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void; follow: () => void; owed: string | null };
+type View = { trace: Trace; stale: boolean; owner: boolean; report: (notice: string | null) => void; follow: () => void; owed: string | null; card: Card | null; fold: { open: boolean; toggle: (line: HTMLButtonElement) => void } };
 
 /** One open park, answered here against its own issue and claim. Once answered it shows the answer, until the trace carries it as a decision. */
 function Question({ park, trace, stale, owner, report, follow }: View & { park: TracePark }) {
   const [given, setGiven] = useState<{ index: number; answer: string }[] | null>(null);
-  if (given) return <Answered by="You answered" items={park.questions.map(({ q }, index) => ({ q, answer: given.find((answer) => answer.index === index)?.answer ?? "" }))} />;
+  if (given) return <Answered by="You" items={park.questions.map(({ q }, index) => ({ q, answer: given.find((answer) => answer.index === index)?.answer ?? "" }))} />;
   const card = parkCard(park);
   const running = !stale && trace.liveness === "live" && trace.leaves.some((leaf) => leaf.state === "running");
   return <div className="scroll-mt-20" data-asks={park.questions.length > 0 && !card.passive ? "" : undefined}>
@@ -170,15 +239,10 @@ function Row({ row, ...view }: View & { row: ThreadRow }) {
   switch (row.kind) {
     case "message": return <Message comment={row.comment} owed={view.owed} />;
     case "question": return <Question park={row.park} {...view} />;
-    case "answered": return <Answered items={row.decision.items} by={row.decision.answeredBy === "owner" ? "You answered" : "Lattice decided"} />;
+    case "answered": return <Answered items={row.decision.items} by={row.decision.answeredBy === "owner" ? "You" : "Lattice"} />;
     case "answer": return <AskAnswer trace={trace} owner={view.owner} />;
-    case "plan": {
-      const parts = row.event.parts.length;
-      return <p className="[overflow-wrap:anywhere]">
-        {row.event.said ? firstSentence(outcome(row.event.said)) : parts > 1 ? `I split this into ${parts} parts.` : "I planned this as one piece of work."}{" "}
-        <Link href={runHref(page, page, row.event.runId)} scroll={false} className="text-sm text-muted-foreground underline underline-offset-4">See the plan</Link>
-      </p>;
-    }
+    case "checklist": return view.card && <Checklist card={view.card} />;
+    case "fold": return <FoldLine label={row.label} open={view.fold.open} onToggle={view.fold.toggle} />;
     case "end": return <Words text={trace.said ? outcome(trace.said) : "All done."} />;
     case "event": return <EventLine event={row.event} page={page} live={trace.liveness === "live"} />;
   }
@@ -197,30 +261,31 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   // Read here, not under each message: a line that came without a render of the thread would push the end out of view.
   const work = useLayoutWork();
   const owed = work.data ? teamHalted(work.data, work.dataUpdatedAt) ?? "Replying…" : null;
-  const rows = detail.data || failed ? threadRows(trace, detail.data?.comments ?? []) : null;
+  const card = checklist(trace);
+  // A done ask opens folded, but one that finishes while it is read keeps its rows where they are: the fold is a line before them, never a parent of them.
+  const [folded, setFolded] = useState(() => trace.issue.status === "done");
+  if (folded && trace.issue.status !== "done") setFolded(false); // reopened: it may finish again under the reader
+  const rows = detail.data || failed ? threadRows(trace, detail.data?.comments ?? [], !!card) : null;
   const triage = owner && trace.issue.status === "backlog" && !trace.parks.some((park) => park.identifier === trace.issue.identifier);
   // A finished question's answer is a request of its own: the page takes its place once the answer has its full length.
   const runs = useRuns(answerRun(trace) ? trace.issue.identifier : null);
   const loading = !!answerRun(trace) && !runs.data && !runs.isError && runs.failureCount === 0;
-  const follow = useFollow(thread, !!rows && !loading);
+  const { follow, hold, sent } = useFollow(thread, !!rows && !loading);
 
   return <section ref={thread} aria-label="Conversation" className="flex flex-1 flex-col [overflow-anchor:none]">
     <div role="log" className="flex flex-col pb-8">
       {trace.words && <Bubble><Words text={trace.words} /></Bubble>}
       {!rows && <Skeleton aria-label="Loading" className="mt-6 h-16" />}
-      {rows?.map((row, index) => <div key={row.key} data-row={row.kind} className={cn("min-w-0 scroll-mt-20", row.kind === "event" && rows[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
-        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} owed={owed} />
+      {rows?.filter((row) => !(folded && row.folded)).map((row, index, shown) => <div key={row.key} data-row={row.kind} className={cn("min-w-0 scroll-mt-20", row.kind === "event" && shown[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
+        <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} owed={owed} card={card} fold={{ open: !folded, toggle: (line) => { hold(line); setFolded(!folded); } }} />
       </div>)}
       {triage && <div className="mt-6"><BacklogTriage trace={trace} /></div>}
     </div>
     <div className="sticky bottom-0 mt-auto flex flex-col gap-2 bg-background pt-3 pb-4">
       {failed && <p role="alert" className="px-2 text-sm text-destructive">Couldn’t load the messages.</p>}
       {notice && <p role="alert" className="px-2 text-sm text-destructive [overflow-wrap:anywhere]">{notice}</p>}
-      <p role="status" aria-label="Now" className="flex items-start gap-2.5 px-2 text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
-        <StationGlyph state={partView(trace, trace.leaf, trace.liveness === "live", (id) => id).glyph} className="mt-1 size-3" />
-        {askStatus(trace)}
-      </p>
-      {owner && <Composer issueRef={trace.issue.identifier} onSent={follow} />}
+      <LiveLine trace={trace} owner={owner} />
+      {owner && <Composer issueRef={trace.issue.identifier} onSent={sent} />}
     </div>
   </section>;
 }

@@ -5,6 +5,7 @@ each, keyed by the folder's key."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+import hashlib
 import json
 from pathlib import Path
 import posixpath
@@ -23,15 +24,15 @@ _IDENTITY = {"github", "baseBranch", "local"}
 # What a member needs for the worker to deliver a change to it: every setting the worker uses, which a local folder takes from
 # `gateCmd` where a GitHub repo takes the checks and workflow. `reviewerCheck` is not one: a repo with no CI review has none.
 _HUB_DELIVERY = ("installCmd", "gateCheck", "mainWorkflow", "mainJob", "pathPrepend")
-_LOCAL_DELIVERY = ("installCmd", "gateCmd", "pathPrepend")
+_LOCAL_DELIVERY = ("baseBranch", "installCmd", "gateCmd", "pathPrepend")
 
 
 @dataclass(frozen=True)
 class Member:
-    """What every member has: its repo (owner/name, or a local folder's path) and base branch."""
+    """What every member has: its repo (owner/name, or a local folder's path) and what is read of it."""
 
     origin: str
-    base_branch: str
+    base_branch: str | None  # none for a local folder that states none: the commit it has checked out is read
     local: bool
     undeliverable: str | None  # why the worker cannot deliver to it; none for a member it can
     profile: RepoProfile | None  # what delivering to it uses; none exactly when it is undeliverable
@@ -49,6 +50,7 @@ class Project:
     discovered: bool  # its members come from `paths`
     skipped: tuple[str, ...]  # what was left out of the members, each with its reason
     ask_token_budget: int | None  # the file's top-level askTokenBudget, which a project with no member that can deliver has no profile to carry
+    fault: str | None = None  # why its folders give it no member, so its asks park; only a project with no member has one
 
     @property
     def served(self) -> RepoProfile | None:
@@ -97,7 +99,7 @@ def _member(member: dict, many: bool, profile: Callable[[dict], RepoProfile]) ->
     local = "local" in member
     missing = [field for field in (_LOCAL_DELIVERY if local else _HUB_DELIVERY) if field not in member]
     why = f"missing {', '.join(missing)}" if missing else "local member in a multi-member project" if local and many else None
-    return Member(member.get("local") or member["github"], member["baseBranch"], local, why, None if why else profile(member), member.get("goalFile"),
+    return Member(member.get("local") or member["github"], member.get("baseBranch"), local, why, None if why else profile(member), member.get("goalFile"),
                   None if local else profile({**_UNSET, **member}))
 
 
@@ -144,18 +146,18 @@ def _problems(data: dict) -> list[str]:
     return problems
 
 
-def _discovered(paths: list[str], overrides: dict[str, dict], label: str) -> tuple[dict[str, dict], list[str]]:
+def _discovered(paths: list[str], overrides: dict[str, dict], label: str) -> tuple[dict[str, dict], list[str], str | None]:
     """The members found under `paths` with their overrides on, each as valid as a member the file gives (one the worker cannot
-    serve), and what was left out."""
+    serve), what was left out, and why the folders themselves cannot be read as members: a fault of this project alone."""
     try:
         found, skipped = discover(paths)
     except ProfileError as error:
-        raise ProfileError(f"{label}: {error}") from None
+        return {}, [], str(error)
     skipped += [f"members.{key}: no member with this key was found under paths" for key in sorted(overrides.keys() - found.keys())]
     merged = {key: {**member, **overrides.get(key, {})} for key, member in found.items()}
     if problems := [problem for key, member in merged.items() for problem in _member_problems(key, member)]:
         raise ProfileError(f"{label}: {'; '.join(problems)}")
-    return merged, skipped
+    return merged, skipped, None
 
 
 def _load(path: Path) -> Project:
@@ -177,43 +179,42 @@ def _load(path: Path) -> Project:
     if problems := _problems(data):
         raise ProfileError(f"{label}: {'; '.join(problems)}")
     discovered = "paths" in data
-    raw, skipped = _discovered(data["paths"], data.get("members", {}), label) if discovered else (data["members"], [])
+    raw, skipped, fault = _discovered(data["paths"], data.get("members", {}), label) if discovered else (data["members"], [], None)
 
     def profile(member: dict) -> RepoProfile:
         return member_profile(member, name, data["project"], data["branchPrefix"], data.get("askTokenBudget"))
 
     members = {key: _member(member, len(raw) > 1, profile) for key, member in raw.items()}
     title = data["name"].strip(TRIM) if "name" in data else None
-    return Project(name, title, data["project"], path, members, discovered, tuple(skipped), data.get("askTokenBudget"))
+    return Project(name, title, data["project"], path, members, discovered, tuple(skipped), data.get("askTokenBudget"), fault)
 
 
 def clone_name(origin: str) -> str:
-    """The folder under `clones/` that holds the controller's bare clone of an origin: a local folder's by its name alone."""
+    """The folder under `clones/` that holds the controller's bare clone of an origin: a local folder's by the start of its
+    name, which the disk lets be as long as a whole clone name, and a hash of its path."""
     if origin.startswith("/"):
-        return f"local-{posixpath.basename(origin)}"
+        return f"local-{posixpath.basename(origin)[:48]}-{hashlib.sha256(origin.encode()).hexdigest()[:12]}"
     return origin.replace("/", "@", 1)
 
 
 def _without_named(project: Project, named: set[str]) -> Project:
-    """A discovered project without the members another file names itself: that file's membership wins."""
-    taken = {key: member for key, member in project.members.items() if project.discovered and clone_name(member.origin).casefold() in named}
-    if not taken:
+    """A discovered project without the members another file names itself: that file's membership wins. One left with no member has a fault."""
+    if not project.discovered or project.fault is not None:
         return project
+    taken = {key: member for key, member in project.members.items() if member.origin.casefold() in named}
     members = {key: member for key, member in project.members.items() if key not in taken}
-    skipped = [f"members.{key}: {member.origin} is a member of another project file" for key, member in taken.items()]
-    return replace(project, members=members, skipped=(*project.skipped, *skipped))
+    skipped = (*project.skipped, *(f"members.{key}: {member.origin} is a member of another project file" for key, member in taken.items()))
+    return replace(project, members=members, skipped=skipped, fault=None if members else f"paths: no member is left ({'; '.join(skipped)})")
 
 
 def load_projects(repos_dir: str | Path) -> list[Project]:
-    """Every project file in the directory, each valid. A project key may belong to one file, and a clone to one member, so one repo
-    is in one member and two folders of one name are not mixed in one clone (letter case aside, as on the Mac's disk). A repeat
-    names both files before their directory: a message is cut at 300 characters, and the cut must leave the cause."""
+    """Every project file in the directory, each valid; one whose folders give it no member has a `fault`, which is not the others'. A
+    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk). Folders are compared by path, not
+    by what the disk holds there: two paths of one folder do no harm, as a delivery only ever moves a branch forward, while a link made later
+    must not stop the worker. A repeat names both files before their directory: a message is cut at 300 characters, and the cut must leave the cause."""
     projects = [_load(path) for path in sorted(Path(repos_dir).glob("*.json"))]
-    named = {clone_name(member.origin).casefold() for project in projects if not project.discovered for member in project.members.values()}
+    named = {member.origin.casefold() for project in projects if not project.discovered for member in project.members.values()}
     projects = [_without_named(project, named) for project in projects]
-    for project in projects:
-        if not project.members:
-            raise ProfileError(f"{project.path.name}: paths: no member is left (each was left out or is a member of another project file), at {project.path.parent}")
     keys: dict[str, Project] = {}
     repos: dict[str, tuple[Project, str]] = {}
     for project in projects:
@@ -221,17 +222,18 @@ def load_projects(repos_dir: str | Path) -> list[Project]:
         if (other := keys.setdefault(project.key.upper(), project)) is not project:
             raise ProfileError(f"{file}: project: the key is also in {other.path.name}, at {project.path.parent}")
         for key, member in project.members.items():
-            clone = clone_name(member.origin)
-            first_project, first_key = repos.setdefault(clone.casefold(), (project, key))
+            first_project, first_key = repos.setdefault(member.origin.casefold(), (project, key))
             if (first_project, first_key) != (project, key):
-                raise ProfileError(f"{file}: members.{key}: {member.origin} shares the clone {clone} with members.{first_key} in "
+                raise ProfileError(f"{file}: members.{key}: {member.origin} is also members.{first_key} in "
                                    f"{first_project.path.name}, at {project.path.parent}")
     return projects
 
 
 def project_named(name: str, repos_dir: str | Path) -> Project:
-    """The named project of a directory whose every project file is valid."""
+    """The named project of a directory whose every project file is valid, refused when it has a fault."""
     found = next((project for project in load_projects(repos_dir) if project.name == name), None)
     if found is None:
         raise ProfileError(f"project {name} is missing at {Path(repos_dir) / f'{name}.json'}")
+    if found.fault is not None:
+        raise ProfileError(f"{found.path.name}: {found.fault}, at {found.path.parent}")
     return found

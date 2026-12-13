@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from lattice.runner.github import GithubError, pull_request, workflow_run_commit
-from lattice.runner.rundir import clone_path, history, in_history, is_folder
+from lattice.runner.rundir import clone_path, folder_failures, history, in_history, is_folder
 from lattice.runner.session import Controller
 from lattice.worker.oracle import OracleProtocolError
 from lattice.worker.oracle import (
@@ -76,17 +76,22 @@ class ReadOnlyAnswerActor:
 
     def _history(self, base: ReadOnlyBase) -> tuple[str, ...]:
         """Each member's latest commits at its own head, a project of several labelled by key."""
-        session = self.session
-        return tuple(
-            line if member.target.key is None else f"{member.target.key}: {line}" for member in base.members
-            for line in history(clone_path(session.root, member.target.origin), session.controller, member.head)
-        )
+        session, lines = self.session, []
+        for member in base.members:
+            with folder_failures(member.target.origin):
+                commits = history(clone_path(session.root, member.target.origin), session.controller, member.head)
+            lines += commits if member.target.key is None else [f"{member.target.key}: {line}" for line in commits]
+        return tuple(lines)
 
     def _checkout(self, member: MemberBase, repo: Path, runs: frozenset[str]) -> Checkout:
         session, origin = self.session, member.target.origin
-        clone = clone_path(session.root, origin)
+
+        def reaches(commit: str) -> bool:
+            with folder_failures(origin):
+                return in_history(clone_path(session.root, origin), session.controller, member.head, commit)
+
         records = Records(
-            in_history=partial(in_history, clone, session.controller, member.head),
+            in_history=reaches,
             pull_exists=partial(_pull_exists, session.controller, origin),
             run_commit=partial(_run_commit, session.controller, origin),
             runs=runs,

@@ -4,13 +4,13 @@ import { ArrowUp } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { inlineError, useAddComment } from "@/lib/api";
+import { inlineError, useAddComment, type IssueComment } from "@/lib/api";
 import { entersSubmit } from "@/lib/enter-submits";
 import { readStored, store, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
 /** The owner's message box. The draft is kept per ask in this browser until its message is saved. */
-export function Composer({ issueRef, onSent }: { issueRef: string; onSent: () => void }) {
+export function Composer({ issueRef, onSent }: { issueRef: string; onSent: (comment: IssueComment) => void }) {
   const key = `lattice.draft.${issueRef}`;
   const draft = useStored(key) ?? "";
   const box = useRef<HTMLTextAreaElement>(null);
@@ -28,11 +28,12 @@ export function Composer({ issueRef, onSent }: { issueRef: string; onSent: () =>
       setSending(true);
       const free = () => { setSending(false); done(); };
       // Cleared and free again as the message is saved, also after the owner left the page; what they wrote since stays.
-      const onSaved = () => {
+      const onSaved = (comment: IssueComment) => {
         if (readStored(key) === draft) store(key, "");
         free();
+        onSent(comment);
       };
-      add.mutateAsync({ ref: issueRef, body: draft.trim(), onSaved }).then(onSent, free);
+      add.mutateAsync({ ref: issueRef, body: draft.trim(), onSaved }).catch(free);
     });
   };
 

@@ -15,7 +15,7 @@ from lattice.domain.scrub import cut, scrub
 from lattice.runner.github import CheckRun, GithubError, Mode, PullRequest, check_detail, check_runs_paginated, declared_mode, main_run, pull_request, same_login
 from lattice.runner.review_handoff import publish_handoff
 from lattice.runner.rundir import (
-    Run, base_head, blob_lines, clone_path, composite_head, diff_text, prepare, prepare_members, refresh_clone, regular_file, tree_changes,
+    Run, blob_lines, clone_path, composite_head, diff_text, prepare, prepare_members, refresh_clone, refreshed_base, regular_file, tree_changes,
 )
 from lattice.state.assignments import LeafAssignment
 from lattice.state.model_tiers import is_top_model
@@ -329,8 +329,7 @@ class VerifyStage(GuardedStage):
         has no pull request and no CI of its own; None when the base holds no main workflow, or the repo is local), or the outcome
         that ends the run."""
         profile = self.profile
-        clone = await asyncio.to_thread(refresh_clone, self.root, self.controller, profile.origin)
-        head = await asyncio.to_thread(base_head, clone, self.controller, profile.base_branch)
+        clone, head = await asyncio.to_thread(refreshed_base, self.root, self.controller, profile.origin, profile.base_branch)
         if profile.local:
             return head, None
         # Read from the fetched commit itself (no API call): the mode and the checked tree cannot differ.
@@ -463,8 +462,8 @@ class VerifyStage(GuardedStage):
 
     def _design(self, head: str) -> Design:
         """The design check of `head` against the base branch's fresh tip."""
-        clone = refresh_clone(self.root, self.controller, self.profile.origin)
-        return design_check(self.impeccable, self.controller, clone, base_head(clone, self.controller, self.profile.base_branch), head)
+        clone, base = refreshed_base(self.root, self.controller, self.profile.origin, self.profile.base_branch)
+        return design_check(self.impeccable, self.controller, clone, base, head)
 
     async def _preflight(self, attempt: Attempt, receipt: PreverifyReceipt | None, mode: Mode) -> Outcome | list[CheckRun]:
         """The wait for the gate check at the head, unless the base declares no CI; past it, every check run at the head. A local
