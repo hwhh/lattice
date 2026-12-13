@@ -78,7 +78,7 @@ def prove_runs(world, root, controller):
     runs = controller.runs
     rundir.refresh_clone(root.path, controller, GITHUB)
     build = rundir.prepare_branch(root.path, controller, GITHUB, "build-1", BRANCH, world.head)
-    readonly = rundir.prepare_members(root.path, controller, "readonly-1", [(None, GITHUB, world.head)])
+    readonly = rundir.prepare_members(root.path, controller, "readonly-1", [(None, GITHUB, rundir.clone_path(root.path, GITHUB), world.head)])
     for run in (build, readonly):
         require(run.path.parent == runs and not run.path.is_relative_to(root.path), f"{run.path} is not directly under runsDir")
         git_dir = run.repo / ".git"
@@ -214,7 +214,7 @@ def prove_unopenable_directory(world, root, controller):
 def prove_linked_member_repo(world, root, controller, scratch):
     """A session replaces `run.repo` of a member run with a link to a folder outside the run: the tree check refuses it and
     the owner changes no mode below the link."""
-    run = rundir.prepare_members(root.path, controller, "linked-1", [("api", GITHUB, world.head)])
+    run = rundir.prepare_members(root.path, controller, "linked-1", [("api", GITHUB, rundir.clone_path(root.path, GITHUB), world.head)])
     outside = scratch / "outside-repo"
     (outside / "api/sub").mkdir(parents=True)
     for folder in (outside / "api", outside / "api/sub"):

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from lattice.runner.github import GithubError, pull_request, workflow_run_commit
-from lattice.runner.rundir import clone_path, folder_failures, history, in_history, is_folder
+from lattice.runner.rundir import folder_failures, history, in_history, is_folder
 from lattice.runner.session import Controller
 from lattice.worker.oracle import OracleProtocolError
 from lattice.worker.oracle import (
@@ -79,7 +79,7 @@ class ReadOnlyAnswerActor:
         session, lines = self.session, []
         for member in base.members:
             with folder_failures(member.target.origin):
-                commits = history(clone_path(session.root, member.target.origin), session.controller, member.head)
+                commits = history(member.clone, session.controller, member.head)
             lines += commits if member.target.key is None else [f"{member.target.key}: {line}" for line in commits]
         return tuple(lines)
 
@@ -88,7 +88,7 @@ class ReadOnlyAnswerActor:
 
         def reaches(commit: str) -> bool:
             with folder_failures(origin):
-                return in_history(clone_path(session.root, origin), session.controller, member.head, commit)
+                return in_history(member.clone, session.controller, member.head, commit)
 
         records = Records(
             in_history=reaches,

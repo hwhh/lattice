@@ -257,7 +257,8 @@ class VerifyStage(GuardedStage):
     def _prepare_members(
         self, attempt: Attempt, scope: Scope, head: str, checks: Sequence[MemberCheck], profiles: Sequence[RepoProfile],
     ) -> tuple[Run, str]:
-        run = prepare_members(self.root, self.controller, attempt.request_id, [(check.key, check.origin, check.head) for check in checks])
+        checkouts = [(check.key, check.origin, clone_path(self.root, check.origin), check.head) for check in checks]
+        run = prepare_members(self.root, self.controller, attempt.request_id, checkouts)
         issue = attempt.job.issue
         return run, members_verify_prompt(protocol=self.protocol, title=issue.title, description=issue.description, scope=scope,
                                           head=head, members=checks, context=attempt.context, facts=facts.block(self.controller, profiles))
