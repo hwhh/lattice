@@ -766,7 +766,7 @@ def seed_replan(seed, encore):
     queue, claim = seed.claim(f53, "plan")
     asyncio.run(queue.telemetry(f53["id"], claim.token, {"spans": plan_sessions([("planner", "claude-opus-5-5", False, ["I am planning the encore again."])])}))
     seed.record("F53", f53, "planned once, then sent back to the planner, which is planning again: the panel shows Behind the scenes with the new run's "
-                "planner and its line, not the old plan's Map, and Progress's Plan reads the live planning line, not Planned")
+                "planner and its line, not the old plan's Map")
 
 
 def seed_queued_replan(seed, reprise):

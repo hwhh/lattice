@@ -33,6 +33,9 @@ export function ParkAnswer({ park, stale, onAnswered }: { park: TracePark; stale
   </div>;
 }
 
+/** Brings a form that opened under the pinned message box above it (`scroll-mb-32`). */
+const reveal = (form: HTMLFormElement | null) => form?.scrollIntoView({ block: "nearest" });
+
 /** A single question with options: one click answers. "Something else" opens a box for the owner's own words. */
 function Choices({ question, locked, onSend }: { question: OpenQuestion; locked: boolean; onSend: (text: string) => void }) {
   const [other, setOther] = useState<string | null>(null);
@@ -47,7 +50,7 @@ function Choices({ question, locked, onSend }: { question: OpenQuestion; locked:
       <Button variant="outline" disabled={locked} aria-expanded={other !== null} onClick={() => setOther(other === null ? "" : null)} className={pill}>Something else</Button>
     </div>
     {recommended && !question.options.includes(recommended) && <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">Recommended: {recommended}</p>}
-    {other !== null && <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (!locked && other.trim()) onSend(other.trim()); }}>
+    {other !== null && <form ref={reveal} className="flex scroll-mb-32 flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (!locked && other.trim()) onSend(other.trim()); }}>
       <Textarea aria-label="Your own answer" rows={3} value={other} disabled={locked} placeholder="Describe what should happen" onChange={(event) => setOther(event.target.value)} />
       <Button type="submit" disabled={locked || !other.trim()} className="self-end">Send</Button>
     </form>}
