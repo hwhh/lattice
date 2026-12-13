@@ -33,10 +33,12 @@ function partItem(trace: Trace, part: Leaf): Item {
   const { glyph } = partView(trace, part, trace.liveness === "live", (id) => id);
   const why = glyph === "done" ? undefined : sentBack(trace, part.identifier);
   const waiting = glyph === "blocked" && part.reason.class === "status";
-  // A group whose parts are open ("Waiting on 2 sub-issues") with nothing else to wait for is work under way; the trace does not say which of its parts run.
+  // A group whose parts are open ("Waiting on 2 sub-issues") with nothing else to wait for. The trace does not say whose a part further down is, so any
+  // that runs there counts as this group's.
   const group = waiting && part.blockedBy.length === 0;
+  const running = trace.liveness === "live" && trace.leaves.some((leaf) => leaf.state === "running" && !trace.children.some((child) => child.identifier === leaf.identifier));
   const href = partHref(trace.issue.identifier, part.identifier);
-  if (group) return trace.liveness === "live" ? { key: part.identifier, title: part.title, glyph: "running", word: "in progress", href, why, open: true } : { key: part.identifier, title: part.title, glyph: "queued", word: "", href, why, open: true };
+  if (group) return running ? { key: part.identifier, title: part.title, glyph: "running", word: "in progress", href, why, open: true } : { key: part.identifier, title: part.title, glyph: "queued", word: "", href, why, open: true };
   return { key: part.identifier, title: part.title, glyph, word: wordOf(trace, part, glyph), href, why, todo: glyph === "queued" || waiting };
 }
 

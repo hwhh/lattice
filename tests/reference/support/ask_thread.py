@@ -590,6 +590,7 @@ def unreadable(tab, world, proxy, ask):
     opened(tab, ask, "Building for")
     require(not tab.evaluate(f"{LINE}.innerText.includes('Editing')"), "a step showed although its transcript failed")
     proxy.options.failing = None
+    until(tab, f"{LINE}.innerText.includes('Editing')", True, "the step did not come back by itself once the transcript loaded again")
     owner = proxy.session
     proxy.session = proxy.member
     opened(tab, ask, "Building for")
@@ -656,10 +657,28 @@ def stages(tab, world, shoot):
     opened(tab, updated, "Check")
     until(tab, LISTED, ["Build · Done", "Check · checking", "Merge · To do", "Live check · To do"], "a merge that only updated the branch ticked Merge, or hid the check that runs")
     shoot(tab, "updated-1440")
+    waits = seed.ask(seed.project("SEXTANT", "Sextant"), "Chart the coast", "plan")
+    parts = seed.publish(waits, {"a": ("Draw the coast", "build"), "b": ("Name the bays", "build")})
+    for key, code, questions in (("a", "needs-input", [{"q": QUESTION, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True}]), ("b", "full-ci-not-green", None)):
+        seed.park(parts[key], "build", code, "One question" if questions else "CI is not green", questions)
+    world.say(waits, "How far are you?")
+    opened(tab, waits, "How far are you?")
+    until(tab, KINDS, ["question", "message", "checklist", "question"], "a park that clears by itself is not in its time order, or stands under the question")
+    require(QUESTION in tab.evaluate(f"[...{THREAD}.querySelectorAll('[data-row]')].at(-1).innerText"), "the owner's question is not the last row")
     ledger = seed.project("LEDGER", "Ledger")
     parent = seed.ask(ledger, "Move the invoices to the new ledger", "plan")
     group = seed.publish(parent, {"g": ("Switch the ledger", "plan")})["g"]
-    seed.ship(seed.publish(group, builds("Write the new ledger"))["p1"], 61)
+    inner = seed.publish(group, builds("Write the new ledger"))["p1"]
+    opened(tab, parent, "Switch the ledger")
+    require(lines(tab)[0] == "Switch the ledger · To do", f"a group with nothing running reads {lines(tab)}")
+    queue, claim = seed.claim(inner, "build")
+    until(tab, f"{LISTED}[0]", "Switch the ledger · in progress", "the group did not read in progress once its part ran")
+    edit(seed, "UPDATE dispatcher_status SET seen_at = ?", ago(3600))
+    until(tab, f"{LISTED}[0]", "Switch the ledger · To do", "a group under way still said so while the team was not reporting", 30)
+    world.team("running")
+    asyncio.run(queue.complete(inner["id"], claim.token, "advanced", "advanced", {"pr": 61}, next_stage="verify"))
+    seed.advance(inner, "verify", "merge", {"pr": 61, "output": PROOF})
+    seed.finish(inner, "merge", {"pr": 61, "merge": "m61"})
     seed.claim(group, "verify")
     opened(tab, parent, "Live check for")
     tab.evaluate(f"{LINE}.click()")
@@ -678,12 +697,12 @@ def many(tab, world, shoot):
         {"q": QUESTION, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True}])
     for index in (33, 34):
         seed.claim(seed.call("GET", f"/api/issues/{ask['id']}")["children"][index], "build")
-    group = seed.ask(quiet, "Reconcile the totals", "plan", parentId=ask["id"])  # a part with parts of its own, not yet built: work under way, whatever the count
+    group = seed.ask(quiet, "Reconcile the totals", "plan", parentId=ask["id"])  # a part with a part of its own that has not run: not under way, yet not counted as to come
     seed.ask(quiet, "Check the totals", "build", parentId=group["id"])
     for width, height in ((1440, 900), (375, 812)):
         size(tab, width, height)
         opened(tab, ask, "31 done")
-        require(lines(tab) == ["31 done", "Screen 32 · needs you", "Screen 33 · building", "Screen 34 · building", "Reconcile the totals · in progress", "27 to go"],
+        require(lines(tab) == ["31 done", "Screen 32 · needs you", "Screen 33 · building", "Screen 34 · building", "Reconcile the totals · To do", "27 to go"],
                 f"60 parts read {lines(tab)}")
         require(tab.evaluate("document.documentElement.scrollWidth") <= width, f"60 parts overflow sideways at {width} px")
         tab.evaluate(f"[...{CARD}.querySelectorAll('button')].find((button) => button.innerText === '31 done').click()")
@@ -692,12 +711,6 @@ def many(tab, world, shoot):
             seed.call("PATCH", f"/api/issues/{seed.call('GET', f'/api/issues/{ask['id']}')['children'][40]['id']}", body={"status": "done"})
             until(tab, f"{CARD}.querySelectorAll('li li').length", 32, "the open group did not take the part that finished")
         shoot(tab, f"sixty-{width}")
-        if width == 1440:  # a team that stopped reporting is not working on the group, which is still not to come
-            edit(world.seed, "UPDATE dispatcher_status SET seen_at = ?", ago(3600))
-            until(tab, f"{LISTED}.includes('Reconcile the totals · To do')", True, "a group under way still said so while the team was not reporting", 30)
-            require(lines(tab)[-1] == "27 to go", f"a group not worked on was counted as to come: {lines(tab)}")
-            world.team("running")
-            until(tab, f"{LISTED}.includes('Reconcile the totals · in progress')", True, "the group did not read in progress once the team reported")
         asked(tab, width, shoot)
 
 
@@ -758,25 +771,37 @@ def folding(tab, world, proxy, shoot):
     until(tab, f"({TEXT}).includes('Question 4')", False, "the fold did not close")
     settled(tab)
     require(abs(tab.evaluate(line) - before) <= 1, f"closing the fold took its line from {before} to {tab.evaluate(line)}")
+    # A new part reopens the ask in this same page, folded until now; it finishes again under the reader.
+    late = seed.ask(quiet, "Name the zip file", "build", parentId=ask["id"])
+    until(tab, f"({TEXT}).includes('Question 4')", True, "a reopened ask stayed folded")
+    tab.evaluate(f"{reading}.scrollIntoView({{ block: 'center' }})")
+    settled(tab)
+    before = tab.evaluate(place)
+    seed.ship(late, 82)
+    seed.call("PATCH", f"/api/issues/{ask['id']}", body={"status": "done"})
+    until(tab, f"({TEXT}).includes('of work')", True, "the ask did not finish again")
+    settled(tab)
+    require("Question 4" in tab.evaluate(TEXT) and abs(tab.evaluate(place) - before) <= 1, f"an ask that finished a second time took its reader's message from {before}")
     counted(tab, world, shoot, fold)
 
 
 def counted(tab, world, shoot, fold):
-    """The parts' runs count: a done ask with two parts and an answer, every run ten minutes long; and a done question has no fold."""
+    """The parts' runs count: a done ask with two parts and two answers given at once, every run ten minutes long; and a done question has no fold."""
     seed = world.seed
     ledger = seed.project("REPRISE", "Reprise")
     done = seed.ask(ledger, "Add the export filter", "plan")
     parts = seed.publish(done, builds("Filter the rows", "Filter the columns"))
     seed.ship(parts["p1"], 91)
-    parked = seed.park(parts["p2"], "build", "needs-input", "One question", [{"q": QUESTION, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True}])
-    seed.call("POST", f"/api/issues/{parts['p2']['id']}/answers", body={"claimId": parked, "answers": [{"index": 0, "answer": "7 days"}]})
+    parked = seed.park(parts["p2"], "build", "needs-input", "Two questions", [
+        {"q": question, "options": ["7 days", "24 hours"], "recommendation": "7 days", "blocking": True} for question in (QUESTION, "How long should a file stay?")])
+    seed.call("POST", f"/api/issues/{parts['p2']['id']}/answers", body={"claimId": parked, "answers": [{"index": 0, "answer": "7 days"}, {"index": 1, "answer": "24 hours"}]})
     seed.ship(parts["p2"], 92)
     seed.finish(done, "verify", {"output": PROOF})
     edit(seed, "UPDATE claims SET claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ', julianday(ended_at) - 600 / 86400.0) WHERE ended_at IS NOT NULL")
     runs = seed.call("GET", f"/api/issues/{done['id']}/trace")["effort"]["runs"]
     work = f"{runs * 10 // 60}h {runs * 10 % 60}m"
     opened(tab, done, "of work")
-    require(tab.evaluate(f"{fold}.innerText") == f"{work} of work · 2 parts · 1 answer from you", f"the done ask's line reads {tab.evaluate(f'{fold}.innerText')!r}, not {work} (every run, the parts' too)")
+    require(tab.evaluate(f"{fold}.innerText") == f"{work} of work · 2 parts · 2 answers from you", f"the done ask's line reads {tab.evaluate(f'{fold}.innerText')!r}, not {work} (every run, the parts' too)")
     shoot(tab, "split-done-1440")
     size(tab, 375, 812)
     opened(tab, done, "of work")

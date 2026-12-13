@@ -259,6 +259,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   const card = checklist(trace);
   // A done ask opens folded, but one that finishes while it is read keeps its rows where they are: the fold is a line before them, never a parent of them.
   const [folded, setFolded] = useState(() => trace.issue.status === "done");
+  if (folded && trace.issue.status !== "done") setFolded(false); // reopened: it may finish again under the reader
   const rows = detail.data || failed ? threadRows(trace, detail.data?.comments ?? [], !!card) : null;
   const triage = owner && trace.issue.status === "backlog" && !trace.parks.some((park) => park.identifier === trace.issue.identifier);
   // A finished question's answer is a request of its own: the page takes its place once the answer has its full length.
