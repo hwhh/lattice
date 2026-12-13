@@ -60,11 +60,12 @@ def captures(root):
 def answered(root, name, line, **more):
     """Ask about the folder; its answer cites `line` of note.txt in the checkout the session got. What the session's clone holds."""
     world = root.world
-    held = world.scratch / "held"
+    held, told = world.scratch / "held", world.scratch / "told"
     question, issue = ask(root, name)
-    script(world, (question, f"app/note.txt:{line}@@HEAD(app)", {"observe": f"({OBJECTS}; git -C app ls-files) > '{held}'", **more}))
+    script(world, (question, f"app/note.txt:{line}@@HEAD(app)", {"observe": f"({OBJECTS}; git -C app ls-files) > '{held}'; grep -rl '{root.path}' app/.git > '{told}' || true", **more}))
     result = root.run("worker", "--repo", name, "--until-idle")
     require(result.stdout == f"done {issue} answer\nidle\n", f"{result.stdout!r} {result.stderr!r} {root.claims()}")
+    require(not told.read_text(), f"the session's copy says where Lattice keeps its own: {told.read_text()}")
     return held.read_bytes()
 
 
@@ -142,7 +143,10 @@ def prove_plain_folder(scratch):
     require(git(world.home, folder, "rev-parse", "HEAD").encode() in held, f"after a commit the session did not read it: {held!r}")
     require(b"EARLIER" not in held and b"sub/page.md" not in held and len(captures(root)) == 2, f"the first git session held {held!r}")
     for capture in captures(root):
-        os.utime(capture, (time() - 2 * DAY,) * 2)
+        twin = root.path / "clones/captured/twin" / capture.name  # of another folder that held the same files
+        shutil.copytree(capture, twin)
+        for old in (capture, twin):
+            os.utime(old, (time() - 2 * DAY,) * 2)
     answered(root, "app", 3)
     require(not captures(root), "the copies of a folder that has a commit by now were kept for good")
     require(profiles(root) == files, "the folder was opened again")

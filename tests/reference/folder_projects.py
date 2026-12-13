@@ -257,6 +257,10 @@ def misplaced(world, broken):
         shutil.rmtree(linked / ".git" / name, ignore_errors=True)
         (linked / ".git" / name).symlink_to(vault / ".git" / name)
         bad[f"by{name[:6]}"] = linked, bad["vaulted"][1]
+    nested = repository(world, "nested")  # healthy to git, which a clone of the folder would pass over for this one
+    commit(world, nested, "nested")
+    (nested / ".git/.git").write_text(f"gitdir: {vault}/.git\n")
+    bad["nested"] = nested, "holds another .git"
     return bad
 
 

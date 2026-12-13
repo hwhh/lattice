@@ -310,6 +310,8 @@ def _git_dirs(folder: Path) -> list[Path]:
     if not os.path.lexists(git_dir):
         return []
     git_dir = _pointed(git_dir, "gitdir: ") if git_dir.is_file() else git_dir.resolve(strict=True)
+    if os.path.lexists(git_dir / ".git"):
+        raise RunDirError("its git directory holds another .git, which git would read instead")
     shared = git_dir / "commondir"
     common = _pointed(shared) if os.path.lexists(shared) else git_dir
     return [git_dir, common, *(entry for place in {git_dir, common} for entry in place.iterdir() if entry.is_symlink() and entry.exists())]
@@ -356,7 +358,8 @@ def _drop_old_captures(root: Path) -> None:
     captured = root / "clones" / _CAPTURED
     for capture in captured.glob("*/*"):
         if is_capture(capture) and capture.stat().st_mtime < time() - _CAPTURE_KEPT_S:
-            capture.rename(captured / f"{_STAGING}{capture.name}")  # whole or not there: a kill leaves no half of one to be returned later
+            # Whole or not there: a kill leaves no half of one to be returned later. Each to its own place: folders of the same files have captures of one name.
+            capture.rename(Path(tempfile.mkdtemp(dir=captured, prefix=_STAGING)) / capture.name)
     for left in captured.glob(f"{_STAGING}*"):  # one that cannot be deleted is in nobody's way
         shutil.rmtree(left, ignore_errors=True)
 
@@ -616,14 +619,15 @@ def _run_dir(root: Path, controller: Controller, request_id: str) -> Run:
 
 
 def _clone_to(root: Path, controller: Controller, origin: str, clone: Path, where: Path, commit: str) -> None:
-    """The session's own clone of `clone`, the controller's, holding `commit`, origin set to GitHub, nothing checked out. One of a folder takes
-    only what is committed: the controller's, made by an earlier build, may also hold what its owner staged and never committed."""
+    """The session's own clone of `clone`, the controller's, holding `commit`, origin set to GitHub, nothing checked out and
+    no word of where it came from, as members read what a session says. One of a folder takes only what is committed: the controller's, made
+    by an earlier build, may also hold what its owner staged and never committed."""
     url, _ = _location(root, origin)
     copied = "--no-local" if is_folder(origin) else "--no-hardlinks"
     with _clones_locked(root / "clones"), folder_failures(origin, where.parent):
-        _git(controller, where.parent, "clone", "--quiet", copied, "--no-checkout", str(clone), where.name)
+        _git(controller, where.parent, "clone", "--quiet", copied, "--no-checkout", str(clone), where.name, config=("core.logAllRefUpdates=false",))
         if is_folder(origin):  # which no branch need hold
-            _git(controller, where, "fetch", "--quiet", "--no-tags", "origin", commit, git_dir=where / ".git")
+            _git(controller, where, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit, git_dir=where / ".git")
             url = f"./{shown_origin(origin)}"
     _git(controller, where, "remote", "set-url", "origin", url, git_dir=where / ".git")
 
