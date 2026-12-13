@@ -216,6 +216,14 @@ def held(tab, world):
     settled(tab)
     after = tab.evaluate(f"{line}.getBoundingClientRect().top")
     require(abs(after - before) <= 2, f"opening and closing a line's pane at 375 px took the reader from {before} to {after}")
+    tab.evaluate("scrollTo(0, document.body.scrollHeight)")  # on to the panel under the thread
+    settled(tab)
+    panel = "Math.round(document.querySelector('[role=tablist]').getBoundingClientRect().top)"
+    before = tab.evaluate(panel)
+    world.say(ask, "While they read the panel")
+    until(tab, f"({TEXT}).includes('While they read the panel')", True, "the row never arrived")
+    settled(tab)
+    require(abs(tab.evaluate(panel) - before) <= 2, f"a new row moved the panel a reader had in view from {before} to {tab.evaluate(panel)}")
 
 
 def arriving(tab, world):
@@ -243,12 +251,21 @@ def arriving(tab, world):
 def opened_up(tab, world):
     """k7: a long request opened with Show more stays where the reader opened it, through the next polls."""
     ask = world.seed.ask(world.folder, "Keep the totals", "build", description="Every step of the billing page keeps the same totals. " * 40)
+    more = f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Show more').click()"
+    opened(tab, ask, "Show more")
+    tab.evaluate(browser.CLASSIC)
+    settled(tab)
+    require(tab.evaluate("document.documentElement.scrollHeight <= innerHeight"), "the closed request does not fit the window")
+    tab.evaluate(more)
+    sleep(0.5)
+    require(tab.evaluate("[document.documentElement.scrollHeight > innerHeight, scrollY]") == [True, 0],
+            f"opening a request that outgrows the window took the reader to {tab.evaluate('scrollY')} as the scrollbar came")
     for number in range(3):
         world.reply(world.say(ask, f"Question {number}"), LONG_REPLY)
     opened(tab, ask, "Question 2")
     tab.evaluate("scrollTo(0, 0)")
     settled(tab)
-    tab.evaluate(f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Show more').click()")
+    tab.evaluate(more)
     sleep(5)  # the page polls every 4 s
     require(tab.evaluate("scrollY") == 0, f"opening a long request took the reader to {tab.evaluate('scrollY')} at the next poll")
 
@@ -286,12 +303,33 @@ def sending(tab, world, ask, proxy):
     typed(tab, "By the button")
     tab.evaluate("(() => { const send = document.querySelector('[aria-label=Send]'); send.focus(); send.click(); })()")
     until(tab, f"[{box}, document.activeElement === {BOX}]", ["", True], "Send took the focus from the box, or a saved message waited for the next read to leave it")
+    typed(tab, "Typed right after")
+    require(tab.evaluate(box) == "Typed right after", "what the owner typed once the message was saved was dropped")
+    press(tab, "Enter")
+    until(tab, box, "", "the second message waited for the next read")
+    require(world.sent(ask)[-2:] == ["By the button", "Typed right after"], f"two messages in a row sent {world.sent(ask)[-2:]!r}")
     tab.evaluate("window.__go()")
     until(tab, f"({TEXT}).includes('By the button')", True, "the message sent with the button never arrived")
     proxy.options.failing = ("GET", re.compile(r"/api/issues/[^/]+$"))
     until(tab, f"({TEXT}).includes('Couldn’t load the messages.') && ({TEXT}).includes('By the button')", True, "a failed refresh of the messages said nothing", 30)
     proxy.options.failing = None
     until(tab, f"({TEXT}).includes('Couldn’t load the messages.')", False, "the failure stayed after the messages were read again")
+
+
+def unread(tab, world, proxy):
+    """Bad input for k6: the messages never load. The rest of the thread stays through the polls, with what the owner is typing in it."""
+    ask = world.seed.ask(world.folder, "Pick a colour", "build")
+    world.seed.park(ask, "build", "needs-input", "One question", [{"q": "Blue or red?", "options": ["Blue", "Red"], "recommendation": "Blue", "blocking": True}])
+    proxy.options.failing = ("GET", re.compile(r"/api/issues/[^/]+$"))
+    opened(tab, ask, "Blue or red?")
+    tab.evaluate(f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Something else').click()")
+    own = "document.querySelector('textarea[aria-label=\"Your own answer\"]')"
+    tab.evaluate(f"{own}.focus()")
+    tab.call("Input.insertText", text="Green, please")
+    sleep(14)  # the read's own retries take 7 s, and the next poll comes 4 s later
+    require(tab.evaluate(f"[{own}?.value, ({TEXT}).includes('Couldn’t load the messages.')]") == ["Green, please", True],
+            f"a poll of messages that never loaded took the thread away: {tab.evaluate(TEXT)!r}")
+    proxy.options.failing = None
 
 
 def slow_send(tab):
@@ -386,6 +424,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 readable_reply(tab, world, ask, shoot)
                 held(tab, world)
                 arriving(tab, world)
+                unread(tab, world, proxy)
                 opened_up(tab, world)
                 following(tab, world, ask)
                 sending(tab, world, ask, proxy)

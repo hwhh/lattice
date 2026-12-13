@@ -212,10 +212,6 @@ WIDTHS = """(() => { const pane = document.querySelector('aside'), row = pane.pa
   return [row, page, pane].map((node) => Math.round(node.getBoundingClientRect().width)); })()"""
 
 
-# A layout-taking scrollbar on the document, as on Windows, Linux or a Mac with a mouse: the app's thin scrollbars overlay in
-# headless Chrome on a Mac, and the standard properties outrank ::-webkit-scrollbar, so both are reset on the document.
-CLASSIC = """document.head.insertAdjacentHTML('beforeend', `<style id="classic">html { scrollbar-width: auto !important;
-  scrollbar-color: auto !important } ::-webkit-scrollbar { width: 15px }</style>`)"""
 # The open pane's widths and the document's scrollbar every animation frame for half a second.
 FRAMES = f"""new Promise((done) => {{ const frames = [], end = performance.now() + 500; (function tick() {{
   frames.push([...{WIDTHS}, innerWidth - document.documentElement.clientWidth]);
@@ -259,7 +255,7 @@ def docked(tab):
     require(page >= 420 and side >= 400 and page + side == row, f"docked at 1440 px the page and pane were {page} and {side} of {row}")
     # Docked, the page is taller than the window and shows the scrollbar; filled, it is not. With the row 826 px wide without
     # the scrollbar (1090 px less the 264 px sidebar) and 811 px with it, the layout must hold still, not flip every frame.
-    tab.evaluate(CLASSIC)
+    tab.evaluate(browser.CLASSIC)
     viewport(tab, 1090, 300)
     sleep(0.3)
     frames = tab.call("Runtime.evaluate", expression=FRAMES, awaitPromise=True, returnByValue=True)["result"]["value"]

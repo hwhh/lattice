@@ -18,6 +18,12 @@ MAC = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
 
 
+# A layout-taking scrollbar on the document, as on Windows, Linux or a Mac with a mouse: the app's thin scrollbars overlay in
+# headless Chrome on a Mac, and the standard properties outrank ::-webkit-scrollbar, so both are reset on the document.
+CLASSIC = """document.head.insertAdjacentHTML('beforeend', `<style id="classic">html { scrollbar-width: auto !important;
+  scrollbar-color: auto !important } ::-webkit-scrollbar { width: 15px }</style>`)"""
+
+
 def find():
     """The browser binary, or SystemExit (exit 1) naming what was looked for."""
     named = os.environ.get("LATTICE_BROWSER")
