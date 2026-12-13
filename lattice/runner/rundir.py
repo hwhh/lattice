@@ -278,26 +278,31 @@ def _adopt_old_clone(controller: Controller, clone: Path, folder: str) -> None:
         old.rename(clone)
 
 
-def _pointed(file: Path) -> str:
-    """The path a file of git's holds, read no further than one can be: the folder's owner, or a program, may have made it any size. Git reads a
-    path up to a NUL, and Python finds nothing at one that holds it, so it is refused: git would open what was not looked at."""
+def _pointed(file: Path, prefix: str = "") -> Path:
+    """The place a file of git's names, read no further than a path can be: the folder's owner, or a program, may have made it any size.
+    Refused unless it is found, as git may open what Python does not find: it reads a path up to a NUL, and follows one too long to open whole."""
+    if not file.is_file():
+        raise RunDirError(f"its {file.name} is not a regular file")
     with file.open("rb") as opened:
         text = opened.read(_POINTER_BYTES + 1)
     if len(text) > _POINTER_BYTES:
         raise RunDirError(f"its {file.name} is too long to name a git directory")
     if b"\0" in text:
         raise RunDirError(f"its {file.name} holds a NUL, so it names no git directory")
-    return os.fsdecode(text).rstrip("\r\n")
+    try:
+        return (file.parent / os.fsdecode(text).rstrip("\r\n").removeprefix(prefix)).resolve(strict=True)
+    except OSError as error:
+        raise RunDirError(f"its {file.name} names a place that cannot be read: {error.strerror}") from error
 
 
 def _git_dirs(folder: Path) -> list[Path]:
     """Where a folder's `.git` leads: its git directory, which a file there may name, and the one a linked work tree shares. None without one."""
     git_dir = folder / ".git"
-    if git_dir.is_file():
-        git_dir = folder / _pointed(git_dir).removeprefix("gitdir: ")
+    if not os.path.lexists(git_dir):
+        return []
+    git_dir = _pointed(git_dir, "gitdir: ") if git_dir.is_file() else git_dir.resolve(strict=True)
     shared = git_dir / "commondir"
-    found = [git_dir, git_dir / _pointed(shared)] if shared.is_file() else [git_dir]
-    return [place for place in found if place.exists()]
+    return [git_dir, _pointed(shared)] if os.path.lexists(shared) else [git_dir]
 
 
 def _protected(controller: Controller, folder: str) -> set[tuple[int, int]]:
@@ -387,7 +392,18 @@ def is_capture(clone: Path) -> bool:
 
 def _fetch(controller: Controller, url: str, clone: Path) -> None:
     if not clone.exists():
-        _git(controller, clone.parent, "clone", "--bare", url, clone.name)
+        copy = ("clone", "--quiet", "--bare", url, clone.name)  # quiet, so the first line of a failure is its reason
+        try:
+            _git(controller, clone.parent, *copy)
+        except ControllerGitError:
+            raise
+        except RunDirError:
+            if not is_folder(url):
+                raise
+            # Git links a folder's loose objects one by one, and fails on one the folder's own maintenance packs away meanwhile, as it does
+            # after a large commit. Read as a remote is, they are found wherever they are. Not so at first: a folder cloned without its old
+            # files can only be linked.
+            _git(controller, clone.parent, *copy, "--no-local")
         return
     remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
     if remote != url:
