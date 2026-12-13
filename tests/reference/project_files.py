@@ -359,7 +359,7 @@ def prove_left_out(world, root, fixture, duo_file, result):
     reasons = {line.split(": ")[1].removeprefix(f"{fixture}/"): line for line in result.stderr.splitlines()}
     require(sorted(reasons) == ["My_Repo", "badhead", "elsewhere", "line forged", "members.ghost", "members.owned", "noorigin", "plain", "selfhead"],
             f"init left out {result.stderr!r}")
-    require("another project file" in result.stderr and "gitlab" not in result.stderr, f"the reasons are wrong: {result.stderr!r}")
+    require("is already members." in result.stderr and "gitlab" not in result.stderr, f"the reasons are wrong: {result.stderr!r}")
     require("no origin remote" in reasons["noorigin"] and "github.com URL" in reasons["elsewhere"], f"noorigin and elsewhere read alike: {result.stderr!r}")
     require("member key" in reasons["My_Repo"] and "a..b" not in reasons["badhead"] and "origin/HEAD" in reasons["badhead"] and "baseBranch" in reasons["selfhead"], f"the reasons are wrong: {result.stderr!r}")
     # A checkout with a bad identity found after a valid one of the same key is left out; two valid ones are still refused.
@@ -449,7 +449,7 @@ def prove_taken_member(world):
     write(root, "mine", project_file({**PROFILE, "github": "example-owner/alpha"}, key="MINE", name="alpha"))
     result = root.run("init", "--repo", "disc")
     require_exit(result, 0, "init of the paths project that lost its member")
-    require("another project file" in result.stderr and result.stdout.splitlines() == ["beta  example-owner/beta  main  can deliver: no (missing installCmd, gateCheck, mainWorkflow, mainJob, pathPrepend)"],
+    require("is already members." in result.stderr and result.stdout.splitlines() == ["beta  example-owner/beta  main  can deliver: no (missing installCmd, gateCheck, mainWorkflow, mainJob, pathPrepend)"],
             f"init printed {result.stdout!r} and {result.stderr!r}")
     for argv in (("worker", "--until-idle"), ("worker", "--repo", "disc", "--until-idle")):
         result = root.run(*argv)
@@ -466,23 +466,34 @@ def prove_taken_member(world):
 
 
 def prove_second_clone(world):
-    """A repo cloned twice in one opened folder and again in another is one member, of the first: neither folder stops the worker or the other."""
+    """A repo cloned twice in one opened folder and again in others is one member, the clone that can deliver: no folder stops the worker or
+    another, and one that would take a repo from an open folder is not opened."""
     root = Root(world, "second-clone", kind=None)
-    for place, name in (("x", "alpha"), ("x", "alpha-again"), ("y", "alpha"), ("y", "beta"), ("z", "alpha")):
-        folder = world.scratch / "second-clone-fixture" / place / name
-        git(world.home, world.scratch, "clone", "-q", str(world.origin), str(folder))
-        git(world.home, folder, "config", "remote.origin.url", f"https://github.com/example-owner/{name.removesuffix('-again')}.git")
-    for place in ("y", "x", "z"):
-        write(root, place, {"project": place.upper() * 3, "paths": [str(world.scratch / "second-clone-fixture" / place)], "branchPrefix": "work/"})
-    for place, kept, left in (("x", "alpha", "members.alpha-again"), ("y", "beta", "members.alpha")):
-        result = root.run("init", "--repo", place)
-        require_exit(result, 0, f"init of {place}")
-        require([line.split()[0] for line in result.stdout.splitlines()] == [kept] and f"{left}: example-owner/alpha is already a member" in result.stderr,
-                f"init of {place} printed {result.stdout!r} and {result.stderr!r}")
+    place = world.scratch / "second-clone-fixture"
+    for folder, names in (("w", ("alpha", "gamma")), ("x", ("alpha", "alpha-again")), ("y", ("Alpha", "beta")), ("z", ("alpha",)), ("early", ("gamma", "delta")), ("zz", ("gamma", "delta"))):
+        for name in names:
+            git(world.home, world.scratch, "clone", "-q", str(world.origin), str(place / folder / name))
+            git(world.home, place / folder / name, "config", "remote.origin.url", f"https://github.com/example-owner/{name.removesuffix('-again')}.git")
+    delivery = {field: value for field, value in PROFILE.items() if field not in ("github", "baseBranch")}
+    for folder in "wxyz":
+        members = {"members": {"alpha-again": delivery}} if folder == "x" else {}
+        write(root, folder, {"project": folder.upper() * 3, "paths": [str(place / folder)], "branchPrefix": "work/", **members})
+    for folder, kept in (("w", "gamma"), ("x", "alpha-again"), ("y", "beta")):
+        result = root.run("init", "--repo", folder)
+        require_exit(result, 0, f"init of {folder}")
+        require([line.split()[0] for line in result.stdout.splitlines()] == [kept] and "lpha is already members.alpha-again in x.json" in result.stderr,
+                f"init of {folder} printed {result.stdout!r} and {result.stderr!r}")
     result = root.run("worker", "--until-idle")
     require_exit(result, 0, "the worker over folders with one repo")
     require("project z" in result.stderr and "no member is left" in result.stderr, f"the folder left with nothing was not said: {result.stderr!r}")
-    print("PASS a repo cloned twice in one opened folder and again in two others is a member of the first alone, and the worker serves the rest")
+    api, before = FolderApi(root), profiles(root)
+    with api.running():
+        said = api.open(place / "early", 422)
+        require("example-owner/gamma is already in w, which is open" in said and profiles(root) == before, f"a folder that takes a repo: {said!r} {profiles(root)}")
+        api.open(place / "zz")
+    require(root.run("init", "--repo", "w").stdout.startswith("gamma "), "the folder opened last took the repo")
+    print("PASS a repo cloned twice in one opened folder and again in others is a member once, as the clone that can deliver, and the worker serves the rest; "
+          "a folder that would take a repo from one already open is refused")
 
 
 def prove_taken_member_left_one(world):
@@ -733,7 +744,7 @@ def prove_open_refusals(world):
     # A path through a missing folder or a file names no folder, though the folder around it is a good one.
     refused += [(f"{place}/to-ssh/../good", "no folder")]  # `..` after a link is the parent of where the link leads
     refused += [(place / "missing", "no folder"), (good / "missing/..", "no folder"), (good / "notes.txt", "not a folder"), (good / ".git/config/../..", "not a folder"),
-                (place / "owned", "another project file"), (locked, "permission"), (good / "src/deep", f"repository {good}:")]
+                (place / "owned", "is already members."), (locked, "permission"), (good / "src/deep", f"repository {good}:")]
     shouted = Path(str(root.path).upper())
     if shouted.exists():  # a volume that ignores case spells the root another way
         refused += [(shouted, ""), (shouted / "REPOS", "")]
