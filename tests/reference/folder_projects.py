@@ -3,21 +3,27 @@ with the stand-in model CLI. Every folder here is named `app`, so their clones a
 
 import json
 from pathlib import Path
+from resource import RLIM_INFINITY, RLIMIT_NPROC, getrlimit, setrlimit
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
-from http_oracle import require
+from http_oracle import OracleFailure, require
 from project_files import write
 from support import stand_in_session
+from support.agent_host import agent_in
 from support.api_server import api_start, available_port, get, serve
 from support.worker_world import Root, World, git, require_exit
 from worker_scope import query
 from worker_verify import completed
 from worker_verify_ci_wait import local_case
 
+from lattice.cli.host import load_repo
+from lattice.gate.local import LocalMergeStage
+from lattice.runner.rundir import ControllerGitError
+from lattice.runner.session import Controller
 from lattice.worker.journal import update
 from lattice.worker.oracle import ORACLE_TOOLS
 from lattice.worker.project import load_projects
@@ -253,6 +259,23 @@ def prove_after_loss(world, root, name, folder):
     require({"lost", "vanished", "plain"} <= repos, f"the API named {repos}")
 
 
+def require_git_blamed(root):
+    """With no process left to start, the check before a merge says git could not run, and nothing of the folder."""
+    controller = Controller(root.state / "controller-home", root.world.gh, root.world.host / "controller-gh", root.runs, agent_in(root.world.host))
+    stage = LocalMergeStage(root.path, controller, load_repo(root.path, "lattice"), "", ())
+    soft, hard = getrlimit(RLIMIT_NPROC)
+    setrlimit(RLIMIT_NPROC, (0, hard))
+    try:
+        stage.check()
+    except ControllerGitError as error:
+        require("could not run: helper spawn failed" in str(error), str(error))
+    else:
+        raise OracleFailure("the check passed with no process to start")
+    finally:
+        _, hard = getrlimit(RLIMIT_NPROC)  # macOS lowers it to its own most as one is set
+        setrlimit(RLIMIT_NPROC, (min(soft, hard), hard) if hard != RLIM_INFINITY else (soft, hard))
+
+
 def prove_gated_folder(scratch):
     """A change built under an earlier build's clone name goes on through verify and merge; a folder lost before the merge parks only that merge."""
     world, root = local_case(scratch, "gated")
@@ -269,6 +292,11 @@ def prove_gated_folder(scratch):
     require(result.stdout == f"park {lat} merge\nidle\n" and f"{folder} is not a git work tree" in result.stderr, f"{result.stdout!r} {result.stderr!r}")
     require_parked(root, lat, f"{folder} is not a git work tree")
     away.rename(folder)
+    (folder / ".git").chmod(0)  # git cannot be started in there: still the folder's trouble, and the worker starts
+    result = root.worker()
+    (folder / ".git").chmod(0o700)
+    require(result.stdout == "idle\n" and f"{folder} has no branch main" in result.stderr, f"{result.stdout!r} {result.stderr!r}")
+    require_git_blamed(root)
     git(world.home, folder, "checkout", "-q", "-b", "elsewhere")
     require_exit(root.run("answer", lat, "It is back."), 0, "answer")
     require(root.ticks(1) == [f"advance {lat} merge"], f"the merge did not go on: {root.claims()}")

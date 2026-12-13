@@ -306,11 +306,13 @@ def require_git(root: Path, controller: Controller) -> None:
     _git(controller, root, "version")
 
 
-def base_head(clone: Path, controller: Controller, branch: str) -> str:
+def base_head(clone: Path, controller: Controller, branch: str, *, cwd: Path | None = None) -> str:
+    """The head of `branch` in a repository. `cwd` is where git starts: not in a folder of the owner's, so that one it may not enter is the
+    folder's failure, not git's."""
     ref = f"refs/heads/{branch}"
-    if not _git(controller, clone, "for-each-ref", f"--format=%(if:equals={ref})%(refname)%(then)x%(end)", ref, git_dir=clone):
+    if not _git(controller, cwd or clone, "for-each-ref", f"--format=%(if:equals={ref})%(refname)%(then)x%(end)", ref, git_dir=clone):
         raise RunDirError(f"base branch {branch} not found")
-    head = _git(controller, clone, "rev-parse", "--verify", f"{ref}^{{commit}}", git_dir=clone)
+    head = _git(controller, cwd or clone, "rev-parse", "--verify", f"{ref}^{{commit}}", git_dir=clone)
     if not _COMMIT.fullmatch(head):
         raise RunDirError("base branch head is not a commit")
     return head

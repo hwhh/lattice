@@ -175,7 +175,7 @@ def _line(error: Exception) -> str:
 def _git_failed(error: RunDirError) -> Outcome:
     """A local folder git cannot read is its own ask's trouble; any other git failure may be the worker's, so it strikes."""
     if isinstance(error, FolderError):
-        return folder_park(_line(error))
+        return folder_park(str(error))
     return Retry(f"controller git failed: {_line(error)}", INFRA_STREAK)
 
 

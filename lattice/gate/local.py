@@ -12,7 +12,7 @@ from lattice.domain.scrub import from_cut, tail
 from lattice.eval.accept import ACCEPT_MS
 from lattice.runner.confined import Hidden, confined_argv, confined_env
 from lattice.runner.phase import cleanup_phase
-from lattice.runner.rundir import GitLoginError, RunDirError, base_head, checked_out, in_history, prepare, push_fast_forward, refreshed_base, run_at
+from lattice.runner.rundir import ControllerGitError, RunDirError, base_head, checked_out, in_history, prepare, push_fast_forward, refreshed_base, run_at
 from lattice.runner.session import Controller
 from lattice.stages.handoff import latest
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Retry
@@ -66,8 +66,8 @@ class LocalMergeStage:
         if not (folder / ".git").is_dir():
             raise LocalRefused(f"local: {folder} is not a git work tree")
         try:
-            base_head(folder / ".git", self.controller, self.profile.base_branch)
-        except GitLoginError:
+            base_head(folder / ".git", self.controller, self.profile.base_branch, cwd=root)
+        except ControllerGitError:
             raise
         except RunDirError:
             raise LocalRefused(f"local: {folder} has no branch {self.profile.base_branch}") from None
