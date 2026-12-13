@@ -92,7 +92,7 @@ def repo_facts(facts: Mapping[str, Mapping[str, str]]) -> tuple[str, ...]:
     if not facts:
         return ()
     return ("Repo facts, read by the controller at this session's start: `ci` is `ci` when the base branch holds the main workflow, "
-            "`none` when it declares no CI; `ruleset` and `main-green` are each present or missing; `unknown` "
+            "`none` when it declares no CI; `ruleset` and `main-green` are each present, missing or (main-green only) failed, its run finished red; `unknown` "
             f"means the read failed and is never a pass: {json.dumps(facts)}",)
 
 
