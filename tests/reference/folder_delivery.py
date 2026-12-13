@@ -51,6 +51,7 @@ def verified(*names):
 
 
 BUILD, CHECK = block("change.txt")[0], verified("change.txt")
+AUTHOR = ("git config user.name agent", "git config user.email agent@example.test")  # a rebuild's merge is a commit, and Linux guesses no author
 
 
 def asked(scratch, name, *entries):
@@ -381,7 +382,7 @@ def prove_killed(scratch):
         checks.append({**check, "match": f'"title": "{title}"'})
     # A launch takes the first entry left whose match its prompt holds, and a build's prompt holds its check's match too, so builds come first. A rebuild and its
     # check run a tier higher.
-    sessions(world, *({**build, "hold": True} for build in builds), *({**build, "model": SCOPE_MODEL, "commands": BUNDLE} for build in builds), *({**check, "hold": True} for check in checks),
+    sessions(world, *({**build, "hold": True} for build in builds), *({**build, "model": SCOPE_MODEL, "commands": [*AUTHOR, *BUNDLE]} for build in builds), *({**check, "hold": True} for check in checks),
              *checks, *({**check, "model": SCOPE_MODEL} for check in checks), {**verified("contract.txt", "api.txt"), "match": "live check of work that is merged"}, {**PM, "match": ""})
     left = as_left(folder, branch)
     killed_after_push(root, folder, world, branch)
