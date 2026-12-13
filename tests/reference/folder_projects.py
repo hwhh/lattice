@@ -240,7 +240,8 @@ def misplaced(world):
     git(world.home, vault, "worktree", "add", "-q", "-b", "side", str(world.scratch / "vaulted/app"))
     bad["vaulted"] = world.scratch / "vaulted/app", "it is private to Lattice or holds credentials"
     git(world.home, vault, "pack-refs", "--all")
-    for name in ("objects", "refs", "packed-refs"):  # git-new-workdir links all three: any one is enough
+    (vault / ".git/shallow").touch()
+    for name in ("objects", "refs", "packed-refs", "shallow"):  # git-new-workdir links the first three, and git quotes the last two: any one is enough
         linked = repository(world, f"by{name[:6]}")
         shutil.rmtree(linked / ".git" / name, ignore_errors=True)
         (linked / ".git" / name).symlink_to(vault / ".git" / name)
