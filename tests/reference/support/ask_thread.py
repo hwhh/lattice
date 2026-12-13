@@ -205,7 +205,8 @@ def following(tab, world, ask):
 
 
 def turned(tab, world):
-    """k7: a phone turned on its side and back leaves the reader where they were: at the end, following what comes next, or at the row they read."""
+    """k7: a phone turned on its side and back leaves the reader where they were: at the end, following what comes next, or at the row they read, also
+    when a message came while it was on its side. From many places: which row holds still depends on how the text wraps, so one place may pass by luck."""
     ask = world.seed.ask(world.seed.project("CINDER", "Cinder"), "Keep the invoices", "build")
     for number in range(16):
         world.reply(world.say(ask, f"Question {number}"), LONG_REPLY)
@@ -214,7 +215,7 @@ def turned(tab, world):
     settled(tab)
     end = f"Math.round({THREAD}.getBoundingClientRect().bottom - innerHeight) || 0"  # -0 is no number to Python
     row = f"Math.round([...{THREAD}.querySelectorAll('[data-row]')].find((row) => row.innerText.includes('Question 14')).getBoundingClientRect().top)"
-    for place, up in ((row, 600), (end, 0)):
+    for place, up in [*((row, up) for up in range(60, 780, 90)), (end, 0)]:
         tab.evaluate(f"{THREAD}.scrollIntoView({{ block: 'end' }}); scrollBy(0, -{up})")
         settled(tab)
         before = tab.evaluate(place)
@@ -222,6 +223,10 @@ def turned(tab, world):
             size(tab, width, height)
             until(tab, "innerWidth", width, "the phone did not turn")
             settled(tab)
+            if up == 330 and width == 812:
+                world.say(ask, "On its side")
+                until(tab, f"({TEXT}).includes('On its side')", True, "the message sent while the phone was on its side never arrived")
+                settled(tab)
         require(abs(tab.evaluate(place) - before) <= 2, f"turning the phone and back took a reader {up} px from the end from {before} to {tab.evaluate(place)}")
     world.say(ask, "After the turn")
     until(tab, shown("After the turn"), True, "a reader at the end did not follow the row after turning the phone")

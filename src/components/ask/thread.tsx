@@ -34,7 +34,9 @@ const placeOf = (thread: HTMLElement) => ({
   past: pastEnd(thread),
   rows: rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight),
 });
-type Place = ReturnType<typeof placeOf>;
+/** A place, and the one the reader last put themselves at (`chose`): a new width is settled from that one, so that turning a phone and back returns to it. */
+type Place = ReturnType<typeof placeOf> & { chose: ReturnType<typeof placeOf> };
+const chosen = (place: ReturnType<typeof placeOf>): Place => ({ ...place, chose: place });
 
 /** Puts the reader back at their place, or opens the conversation when they have none yet. A thread hidden behind a pane waits until it shows. */
 function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: boolean) {
@@ -43,7 +45,7 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     return;
   }
   if (place.current) {
-    const { rows, past } = place.current;
+    const { rows, past } = place.current.width === thread.clientWidth ? place.current : place.current.chose;
     // With the end in view it is what holds still; within 8 px of the window's it is kept there, so that rounded scroll positions never add up.
     // Else the rows do, by the smallest move: one may itself have moved to the end.
     const [moved] = past < 8 ? [pastEnd(thread) - (past > -8 ? 0 : past)] : rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
@@ -55,7 +57,7 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     // A row that fits would leave a gap, or on a stacked page the panel, under the message box.
     if (!target || pastEnd(thread) < 0) toEnd(thread);
   } else return;
-  place.current = placeOf(thread);
+  place.current = place.current ? { ...placeOf(thread), chose: place.current.chose } : chosen(placeOf(thread));
 }
 
 /**
@@ -74,7 +76,7 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
     if (!thread || !row || thread.clientWidth === 0) return; // a thread behind a pane is not placed; it is, once it shows and renders
     sending.current = null;
     row.closest("[data-row]")!.scrollIntoView({ block: "start" });
-    place.current = placeOf(thread);
+    place.current = chosen(placeOf(thread));
   };
   useLayoutEffect(() => settle(ref.current!, place, ready));
   useLayoutEffect(() => { if (sending.current) reveal(); });
@@ -91,8 +93,10 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
       const was = place.current;
       // Their own doing: they scrolled, or opened a text, which may bring the scrollbar and with it a new width.
       const own = was && (thread.clientWidth === was.width || scrollbar() !== was.bar);
-      if (own && was.width > 0 && thread.clientWidth > 0) place.current = placeOf(thread);
-      else settle(thread, place, ready);
+      if (!own || was.width === 0 || thread.clientWidth === 0) return settle(thread, place, ready);
+      // Nothing is elsewhere than noted: the scroll was the one that settled them there.
+      if (pastEnd(thread) === was.past && was.rows.every(({ row, at }) => row.getBoundingClientRect().top === at.top)) return;
+      place.current = chosen(placeOf(thread));
     };
     // The log is as tall as its rows, where the thread is stretched to the page and may keep its size.
     const resized = new ResizeObserver(moved);
@@ -113,11 +117,11 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
     follow: () => {
       if (!ref.current) return;
       toEnd(ref.current);
-      place.current = placeOf(ref.current); // a render before the scroll event would otherwise put them back
+      place.current = chosen(placeOf(ref.current)); // a render before the scroll event would otherwise put them back
     },
     // Only this line is kept: with the end in view, the end would be, and an opened fold would carry the line away from it.
     hold: (line: Element) => {
-      if (ref.current) place.current = { ...placeOf(ref.current), past: Infinity, rows: [{ row: line, at: line.getBoundingClientRect() }] };
+      if (ref.current) place.current = chosen({ ...placeOf(ref.current), past: Infinity, rows: [{ row: line, at: line.getBoundingClientRect() }] });
     },
     sent: ({ id }: IssueComment) => {
       sending.current = id;
