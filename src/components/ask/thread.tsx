@@ -43,8 +43,9 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
   }
   if (place.current) {
     const { rows, past } = place.current;
-    // With the end in view (8: scroll positions are rounded) it is what holds still. Else the rows do, by the smallest move: one may itself have moved to the end.
-    const [moved] = past < 8 ? [pastEnd(thread) - past] : rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
+    // With the end in view it is what holds still; within 8 px of the window's it is kept there, so that rounded scroll positions never add up.
+    // Else the rows do, by the smallest move: one may itself have moved to the end.
+    const [moved] = past < 8 ? [pastEnd(thread) - (past > -8 ? 0 : past)] : rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
     if (moved) window.scrollBy(0, moved);
   } else if (ready) {
     // On a question waiting for the owner, else on the latest row: all of it, or its start when it is too long to fit.
