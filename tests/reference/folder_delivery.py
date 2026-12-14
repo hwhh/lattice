@@ -1,0 +1,612 @@
+"""Prove that a change asked for in an opened git folder with no delivery settings ends as one verified branch there and that nothing else in the folder
+moves, through the real API and worker with the stand-in model CLI: unsplit, split, and against an owner who makes, moves, replaces or checks out that branch."""
+
+import asyncio
+from contextlib import closing
+from dataclasses import replace
+import json
+from pathlib import Path
+import shutil
+import signal
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+from time import monotonic, sleep
+
+from folder_projects import commit, held, repository, require_no_paths, require_parked, session_world, started
+from http_oracle import require
+from parent_verify import block
+from project_files import FolderApi, write
+from support.agent_host import agent_in
+from support.published import PLAN, publish, two
+from support.worker_world import Root, git, project_file, require_exit
+from worker_build import AGAIN, BUNDLE, OPENED
+from worker_scope import BUILD_MODEL, SCOPE, SCOPE_MODEL, query
+from worker_verify import finding, report, row
+from worker_verify_ci_wait import local_case
+
+from lattice.runner import rundir
+from lattice.runner.askbranch import accept, deliver, receiving
+from lattice.runner.guarded import TOOLS
+from lattice.runner.session import Controller
+from lattice.worker.scope import SCOPE_TOOLS
+
+HOOKS = ("pre-receive", "update", "reference-transaction", "post-receive", "post-update", "push-to-checkout")
+SCOPED = {"model": SCOPE_MODEL, "tools": list(SCOPE_TOOLS), "output": SCOPE}
+PM = {"model": SCOPE_MODEL, "tools": [], "output": {"proposals": []}}
+
+
+def sessions(world, *entries):
+    """The sessions to come, in order, or each by its `match`."""
+    for taken in world.host.glob("claude.taken*"):
+        taken.unlink()
+    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [{"model": BUILD_MODEL, "tools": list(TOOLS), **entry} for entry in entries]}))
+
+
+def verified(*names):
+    """A verify session of the one criterion of `SCOPE`, or of a parent."""
+    checks = [f"test -f {name}" for name in names]
+    return {"commands": checks, "output": report("verified", [row("d1", checks[0])])}
+
+
+BUILD, CHECK = block("change.txt")[0], verified("change.txt")
+AUTHOR = ("git config user.name agent", "git config user.email agent@example.test")  # a rebuild's merge is a commit, and Linux guesses no author
+
+
+def asked(scratch, name, *entries):
+    """A world whose project `lattice` is a folder given by its path alone, with uncommitted work, one change filed and its sessions."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder = worked_in(world, name)
+    (root.path / "repos/lattice.json").write_text(json.dumps(project_file({"local": str(folder)})))
+    root.identifier = root.run("change", "--repo", "lattice", "Add the change file").stdout.strip()
+    sessions(world, *entries)
+    return world, root, folder
+
+
+def worked_in(world, name):
+    """A folder mid-work: a staged file, a dirty one, an untracked one, another branch and a tag."""
+    folder = repository(world, name)
+    commit(world, folder, "committed")
+    git(world.home, folder, "branch", "other")
+    git(world.home, folder, "tag", "v1")
+    (folder / "staged.txt").write_text("staged\n")
+    git(world.home, folder, "add", "staged.txt")
+    (folder / "note.txt").write_text("dirty\n")
+    (folder / "untracked.txt").write_text("untracked\n")
+    return folder
+
+
+def hooked(folder, ran):
+    """Give the folder every command its git could run as it takes a push, each saying in `ran` that it ran: hook files, hooks of its config and of one
+    that includes, whose names a shell must never read, and the command that lists the refs of an alternate."""
+    for hook in HOOKS:
+        path = folder / ".git/hooks" / hook
+        path.write_text(f"#!/bin/sh\necho {hook} >> '{ran}'\n")
+        path.chmod(0o755)
+    included = folder / ".git/included"
+    for config, name in ((folder / ".git/config", f"a \"b\" 'c'; echo name >> '{ran}'; $(touch '{ran}') = .d"), (included, "Included")):
+        for hook in HOOKS:
+            subprocess.run(["git", "config", "--file", config, "--add", f"hook.{name}.event", hook], check=True)
+        subprocess.run(["git", "config", "--file", config, f"hook.{name}.command", f"echo config >> '{ran}'; true"], check=True)
+    for key, value in ((f"includeIf.gitdir:{folder}/.path", "included"), ("core.alternateRefsCommand", f"echo alternate >> '{ran}'; true"), ("core.excludesFile", "~/.ignored")):
+        subprocess.run(["git", "config", "--file", folder / ".git/config", key, value], check=True)
+    other = folder.with_name("alternate.git")
+    subprocess.run(["git", "clone", "-q", "--bare", folder, other], check=True)
+    (folder / ".git/objects/info/alternates").write_text(f"{other}/objects\n")
+
+
+def as_left(folder, branch):
+    """Every file of the folder and its git directory, but for the objects and the one branch Lattice may write."""
+    apart = (".git/objects/", f".git/refs/heads/{branch}", f".git/logs/refs/heads/{branch}")
+    return {str(path.relative_to(folder)): (path.lstat().st_mode, path.read_bytes()) for path in folder.rglob("*")
+            if path.is_file() and not str(path.relative_to(folder)).startswith(apart)}
+
+
+def branch_of(root, identifier):
+    """`lattice/<ask>-<4 of its id>`, from the database."""
+    ((name,),) = query(root, f"SELECT 'lattice/' || lower(p.key) || '-' || i.number || '-' || substr(i.id, 1, 4) FROM issues i JOIN projects p ON p.id = i.project_id "
+                             f"WHERE p.key || '-' || i.number = '{identifier}'")
+    return name
+
+
+def tip(world, folder, branch):
+    return git(world.home, folder, "for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}")
+
+
+def names_at(world, folder, branch):
+    return set(git(world.home, folder, "ls-tree", "-r", "--name-only", branch).splitlines())
+
+
+def results(root, identifier):
+    """(stage, next stage, result) of each completed run of the issue, oldest first."""
+    return [(stage, following, json.loads(result)) for stage, following, result in query(
+        root, "SELECT c.stage, c.next_stage, c.result FROM claims c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id "
+              f"WHERE c.state = 'completed' AND p.key || '-' || i.number = '{identifier}' ORDER BY c.rowid")]
+
+
+def answer(root, identifier, *argv):
+    require_exit(root.run("answer", identifier, "Go on.", *argv), 0, "answer")
+
+
+def require_words(result, *words):
+    require(result.returncode == 0 and "Traceback" not in result.stderr and result.stdout == "".join(f"{word}\n" for word in words),
+            f"the worker printed {result.stdout!r} {result.stderr!r}, not {words}")
+
+
+def require_done(world, root, folder, branch, left):
+    """The ask is done with its branch at the verified head, which the result names with no gate run, and nothing else moved."""
+    lat = root.identifier
+    runs = results(root, lat)
+    head = next(result["head"] for stage, following, result in reversed(runs) if (stage, following) == ("verify", "merge"))
+    stage, following, last = runs[-1]
+    require((stage, following, last["head"], last["branch"], last["gate"]) == ("verify", None, head, branch, "none ran"), f"the ask ended {runs[-1]}")
+    said = last["output"]["summary"]
+    require(f"on the branch {branch} in app. No gate ran" in said, f"the owner is told {said!r}")
+    require(tip(world, folder, branch) == head and as_left(folder, branch) == left, "the branch is not at the verified head, or something else moved")
+    root.require_clean("delivered")
+
+
+def prove_unsplit(scratch):
+    """Opened and asked through the API, delivered by a cold worker."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder, ran = worked_in(world, "unsplit"), world.scratch / "hooks-ran"
+    hooked(folder, ran)
+    api = FolderApi(root)
+    with api.running():
+        project = api.open(folder)
+        filed = api.send("POST", "/api/issues", 201, {"projectId": project["id"], "title": "Add it", "description": "Add it", "stage": "plan"})
+    root.identifier = lat = filed["issue"]["identifier"]
+    live = {**CHECK, "output": {**CHECK["output"], "summary": "**I checked it.**"}}
+    sessions(world, SCOPED, BUILD, CHECK, live, PM)
+    branch = branch_of(root, lat)
+    left = as_left(folder, branch)
+    require_words(root.run("worker", "--repo", project["repo"], "--until-idle"), f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge",
+                  f"done {lat} verify", "idle")
+    require(not ran.exists(), f"the folder's hooks ran: {ran.exists() and ran.read_text()}")
+    require_done(world, root, folder, branch, left)
+    require(names_at(world, folder, branch) == {"note.txt", "change.txt"}, "the branch holds uncommitted work")
+    require("**I checked it.**" in results(root, lat)[-1][2]["output"]["summary"], "the agent's own summary was lost")
+    shown = root.run("show", lat).stdout
+    require(f"\nbranch: {branch}\ngate: none ran\n" in shown, f"show said {shown!r}")
+    for number in (1, 2, 3):
+        prompt = Path(f"{world.claude}.prompt-{number}").read_text()
+        require("names no install command, toolchain or gate" in prompt and "run the checks it has" in prompt and "owner's own gate" not in prompt and "\nInstall: \n" not in prompt,
+                f"session {number} was not told plainly that the folder has no settings")
+    require_no_paths(root, [lat])
+    require_words(root.run("worker", "--repo", project["repo"], "--until-idle"), "idle")
+    print("PASS a change in an opened git folder ends done with one branch lattice/<ask> at the verified head, named with no gate run; HEAD, index, "
+          "dirty and untracked files, config and every other ref are byte-identical, no hook ran, and the sessions are told there are no settings")
+
+
+def prove_owner_made_branch(scratch):
+    """The branch is there before Lattice has delivered anything: at a commit of another history, then at one the change stands on."""
+    world, root, folder = asked(scratch, "made", SCOPED, BUILD, CHECK, CHECK)
+    lat, branch = root.identifier, branch_of(root, root.identifier)
+    require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
+    tree = git(world.home, folder, "rev-parse", "HEAD^{tree}")
+    for at in (git(world.home, folder, "commit-tree", "-m", "unrelated", tree), git(world.home, folder, "rev-parse", "HEAD")):
+        git(world.home, folder, "branch", "-f", branch, at)
+        left = as_left(folder, "none")
+        require_words(root.worker(), f"park {lat} merge", "idle")
+        require_parked_last(root, lat, f"app already has a branch {branch}", f"git branch -m {branch}")
+        require(as_left(folder, "none") == left, "a branch the owner made was touched")
+        answer(root, lat)
+    git(world.home, folder, "branch", "-m", branch, "mine")
+    left = as_left(folder, branch)
+    require_words(root.worker(), f"advance {lat} merge", f"done {lat} verify", "idle")
+    require_done(world, root, folder, branch, left)
+    print("PASS a branch the owner made under that name, at an unrelated or a compatible commit, parks the merge and is left as it is; renamed, the answer delivers")
+
+
+def require_parked_last(root, issue, *named):
+    """The issue's latest run parked `blocked` with a question that holds each of `named`."""
+    (code, result), *_ = query(root, "SELECT c.code, c.result FROM claims c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id "
+                                     f"WHERE p.key || '-' || i.number = '{issue}' ORDER BY c.rowid DESC LIMIT 1")
+    said = json.loads(result)["questions"][0]["q"]
+    require(code == "blocked" and all(text in said for text in named), f"{issue} parked {code}: {said!r}, without {named}")
+
+
+def prove_replaced_before_live(scratch):
+    world, root, folder = asked(scratch, "replaced", SCOPED, BUILD, CHECK, CHECK)
+    lat, branch = root.identifier, branch_of(root, root.identifier)
+    left = as_left(folder, branch)
+    require(root.ticks(4)[-1] == f"advance {lat} merge", f"not delivered: {root.claims()}")
+    head = tip(world, folder, branch)
+    for change in (("branch", "-f", branch, "HEAD"), ("branch", "-D", branch)):
+        git(world.home, folder, *change)
+        replaced = tip(world, folder, branch)
+        require_words(root.worker(), f"park {lat} verify", "idle")
+        require_parked_last(root, lat, f"Lattice left it at {head}", "check out another branch", f"git branch -f {branch} {head}")
+        require(tip(world, folder, branch) == replaced and as_left(folder, branch) == left, "the owner's branch was touched")
+        answer(root, lat)
+    require(Path(f"{world.claude}.taken").read_text() == "3", "a session checked a branch that does not hold the change")
+    (clone,) = (root.path / "clones").glob("local-*")
+    shutil.rmtree(clone)  # what the merges recorded is enough to know the branch by
+    require_words(root.worker(), f"park {lat} verify", "idle")
+    require_parked_last(root, lat, f"Lattice left it at {head}")
+    git(world.home, folder, "branch", "-f", branch, head)
+    answer(root, lat)
+    require_words(root.worker(), f"done {lat} verify", "idle")
+    require_done(world, root, folder, branch, left)
+    print("PASS a branch replaced or deleted between delivery and the live check parks with no session, untouched; put back, the answer finishes the ask, though the controller's clone was deleted")
+
+
+def prove_rework_and_failed_check(scratch):
+    """The owner switches to a branch of another history while a verify sends the change back: it is neither compared with that nor rebuilt on it. A live check that finds
+    a defect asks them for a fix on the branch, and checks the branch again with it."""
+    found = {"commands": ["true"], "output": report("rework", findings=[finding("it says one line", lines=[("change.txt", 1)])])}
+    world, root, folder = asked(scratch, "rework", SCOPED, BUILD, found, {"commands": AGAIN, "output": OPENED}, CHECK, found, CHECK)
+    lat, branch = root.identifier, branch_of(root, root.identifier)
+    require(root.ticks(2)[-1] == f"advance {lat} build", f"not built: {root.claims()}")
+    git(world.home, folder, "stash", "-q")
+    git(world.home, folder, "checkout", "-q", "--orphan", "elsewhere")
+    (folder / "elsewhere.txt").write_text("x\n")
+    commit(world, folder, "elsewhere")
+    left = as_left(folder, branch)
+    require_words(root.worker(), f"advance {lat} verify", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"park {lat} verify", "idle")
+    require(names_at(world, folder, branch) == {"note.txt", "change.txt"}, "the rebuilt change took in the branch the owner switched to")
+    ((code, result),) = query(root, "SELECT code, result FROM claims WHERE kind = 'owner'")
+    question = json.loads(result)["questions"][0]["q"]
+    require(code == "needs-input" and f"Commit a fix on {branch}" in question and "it says one line" in question and "fix forward" not in question, f"parked {code}: {question!r}")
+    require(as_left(folder, branch) == left, "something else moved")
+    tree = world.scratch / "fixing"
+    git(world.home, folder, "worktree", "add", "-q", str(tree), branch)
+    fixed = commit(world, tree, "fixed").rpartition("@")[2]
+    answer(root, lat)
+    require_words(root.worker(), f"done {lat} verify", "idle")
+    require(tip(world, folder, branch) == fixed == results(root, lat)[-1][2]["head"], "the owner's fix was not what was checked")
+    print("PASS a change sent back after the owner switched branch stays on the commit it started from; a failed live check names the branch to fix, and checks it with the fix")
+
+
+def prove_redirect(scratch):
+    """The owner switches to a branch with a commit of its own, then redirects a change that is built and not delivered."""
+    world, root, folder = asked(scratch, "redirect", SCOPED, BUILD, SCOPED, {"commands": AGAIN, "output": OPENED}, CHECK, CHECK)
+    lat, branch = root.identifier, branch_of(root, root.identifier)
+    require(root.ticks(2)[-1] == f"advance {lat} build", f"not built: {root.claims()}")
+    git(world.home, folder, "checkout", "-q", "-b", "feature")
+    commit(world, folder, "the owner's own work")
+    left = as_left(folder, branch)
+    require_exit(root.run("redirect", lat, "Say it twice."), 0, "redirect")
+    require_words(root.worker(), f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
+    require_done(world, root, folder, branch, left)
+    require(names_at(world, folder, branch) == {"note.txt", "change.txt"}, "the redirected change took in the branch the owner switched to")
+    print("PASS a built change redirected after the owner switched branch stays on the commit it started from")
+
+
+def split_case(scratch, name, plan, *entries, linked=False):
+    world, root, folder = asked(scratch, name, *entries)
+    if linked:
+        tree = world.scratch / "tree/app"
+        git(world.home, folder, "worktree", "add", "-q", "-b", "side", str(tree))
+        (root.path / "repos/lattice.json").write_text(json.dumps(project_file({"local": str(tree)})))
+    require(asyncio.run(publish(root, plan)) == "advance", f"{name}: the plan was not published")
+    return world, root, folder, branch_of(root, "LAT-1")
+
+
+def prove_split(scratch):
+    """Two dependent leaves in a linked work tree; before the second lands the owner checks the branch out, then adds a commit to it."""
+    (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
+    second["commands"].insert(0, "test -f contract.txt")
+    world, root, folder, branch = split_case(scratch, "split", two(PLAN), first, first_check, second, second_check, verified("contract.txt", "api.txt"), PM, linked=True)
+    left = as_left(folder, branch)
+    require(root.ticks(5) == ["advance LAT-3 build", "advance LAT-3 verify", "done LAT-3 merge", "advance LAT-2 build", "advance LAT-2 verify"], f"{root.claims()}")
+    ours = tip(world, folder, branch)
+    owners = world.scratch / "owners"
+    git(world.home, folder, "worktree", "add", "-q", str(owners), branch)
+    require_words(root.worker(), "park LAT-2 merge", "idle")
+    require_parked_last(root, "LAT-2", f"app has {branch} checked out")
+    require(tip(world, folder, branch) == ours and not git(world.home, owners, "status", "--porcelain"), "a checked-out branch was moved")
+    added = commit(world, owners, "the owner's").rpartition("@")[2]
+    git(world.home, folder, "worktree", "remove", "--force", str(owners))
+    answer(root, "LAT-2")
+    require_words(root.worker(), "park LAT-2 merge", "idle")
+    require_parked_last(root, "LAT-2", f"is at {added}; Lattice left it at {ours}")
+    require(tip(world, folder, branch) == added, "the owner's commit was touched")
+    git(world.home, folder, "branch", "-f", branch, ours)
+    answer(root, "LAT-2")
+    result = root.worker()
+    require_exit(result, 0, "the second leaf")
+    require(result.stdout.startswith("done LAT-2 merge\ndone LAT-1 verify\naudit LAT-1 skipped: "), f"{result.stdout!r} {result.stderr!r}")
+    root.identifier = "LAT-2"
+    head = next(result["head"] for stage, _, result in results(root, "LAT-2") if stage == "verify")
+    last = results(root, "LAT-1")[-1][2]
+    require(tip(world, folder, branch) == head == last["head"] and last["branch"] == branch and "No gate ran" in last["output"]["summary"], f"the parent ended {last}")
+    require({"contract.txt", "api.txt"} <= names_at(world, folder, branch), "a leaf's change is not on the branch")
+    require(as_left(folder, branch) == left, "something else moved")
+    require(git(world.home, folder, "for-each-ref", "--format=%(refname)", "refs/heads/lattice") == f"refs/heads/{branch}", "there is more than one branch")
+    require_no_paths(root, ["LAT-1", "LAT-2", "LAT-3"])
+    print("PASS two dependent leaves stack on one branch of a linked work tree's repository and the parent is verified there; with the branch checked out, or with a "
+          "commit the owner added to it, the second leaf's merge parks and the branch is left as it is")
+
+
+def prove_none_delivered(scratch):
+    """The owner marks both parts done by hand: there is no branch to check, so the parent parks saying how to name one."""
+    world, root, folder, branch = split_case(scratch, "none", two(PLAN), verified("note.txt"), PM)
+    api = FolderApi(root)
+    with api.running():
+        for (part,) in query(root, "SELECT id FROM issues WHERE parent_id IS NOT NULL"):
+            api.send("PATCH", f"/api/issues/{part}", 200, {"status": "done"})
+    require_words(root.worker(), "park LAT-1 verify", "idle")
+    require_parked_last(root, "LAT-1", f"app has no branch {branch}", f"git branch {branch} <commit>")
+    git(world.home, folder, "branch", branch, "HEAD")
+    answer(root, "LAT-1")
+    result = root.worker()
+    require(result.stdout.startswith("done LAT-1 verify\n"), f"{result.stdout!r} {result.stderr!r}")
+    print("PASS a split ask whose parts the owner finished by hand parks naming the branch to make, and is checked there at the answer")
+
+
+def killed_after_push(root, folder, world, branch):
+    """Kill a worker that has pushed and not settled: the proof holds the queue's write lock from the intent, recorded before the push, until the branch is there."""
+    worker = started(root, "--repo", "lattice", "--until-idle")
+    until = monotonic() + 60
+    merging = "SELECT 1 FROM claims WHERE stage = 'merge' AND state = 'active'"
+    try:
+        with closing(sqlite3.connect(root.path / "db/lattice.sqlite", timeout=10, isolation_level=None)) as db:
+            for index in (0, 1):
+                held(worker, Path(f"{world.claude}.held-{index}-0"))
+            for index in (0, 1):  # both leaves are built from one commit, and neither is delivered
+                Path(f"{world.claude}.release-{index}-0").touch()
+            for index in (4, 5):
+                held(worker, Path(f"{world.claude}.held-{index}-0"))
+            Path(f"{world.claude}.release-4-0").touch()
+            while not list((root.path / "clones").glob(f"local-*/refs/lattice-intended/{branch}")):
+                require(worker.poll() is None and monotonic() < until, "no merge recorded its intent")
+                sleep(0.001)
+            db.execute("BEGIN IMMEDIATE")
+            require(db.execute(merging).fetchone() is not None, "the merge settled before it could be held")
+            while not tip(world, folder, branch):
+                require(worker.poll() is None and monotonic() < until, "nothing was pushed")
+                sleep(0.01)
+            worker.send_signal(signal.SIGKILL)
+            worker.communicate()
+            db.execute("ROLLBACK")
+    finally:
+        worker.kill()
+        worker.wait()
+
+
+def prove_killed(scratch):
+    plan = two(PLAN)
+    plan = {**plan, "chunks": [{**chunk, "depends": []} for chunk in plan["chunks"]]}
+    world, root, folder, branch = split_case(scratch, "killed", plan)
+    host = root.path / "host.json"
+    host.write_text(json.dumps({**json.loads(host.read_text()), "slots": 2}))
+    builds, checks = [], []
+    for leaf, name, chunk in (("lat-2", "api.txt", "api"), ("lat-3", "contract.txt", "contract")):
+        build, check = block(name)
+        title = next(one["title"] for one in plan["chunks"] if one["id"] == chunk)
+        builds.append({**build, "match": f"Branch: work/{leaf} "})
+        checks.append({**check, "match": f'"title": "{title}"'})
+    # A launch takes the first entry left whose match its prompt holds, and a build's prompt holds its check's match too, so builds come first. A rebuild and its
+    # check run a tier higher.
+    sessions(world, *({**build, "hold": True} for build in builds), *({**build, "model": SCOPE_MODEL, "commands": [*AUTHOR, *BUNDLE]} for build in builds), *({**check, "hold": True} for check in checks),
+             *checks, *({**check, "model": SCOPE_MODEL} for check in checks), {**verified("contract.txt", "api.txt"), "match": "live check of work that is merged"}, {**PM, "match": ""})
+    left = as_left(folder, branch)
+    killed_after_push(root, folder, world, branch)
+    pushed = tip(world, folder, branch)
+    (clone,) = (root.path / "clones").glob("local-*")
+    # What a kill between the push and its record leaves.
+    git(world.home, clone, "update-ref", "-d", f"refs/lattice-delivered/{branch}")
+    result = root.worker()
+    require_exit(result, 0, "the worker after the kill")
+    said = result.stdout.splitlines()
+    require(sum(line == "done LAT-1 verify" for line in said) == 1 and not any(line.startswith(("park", "retry", "closed")) for line in said), f"{result.stdout!r} {result.stderr!r} {root.claims()}")
+    merges = {leaf: [following for stage, following, _ in results(root, leaf) if stage == "merge"] for leaf in ("LAT-2", "LAT-3")}
+    require(sorted(merges.values(), key=len) == [[None], ["build", None]], f"the leaves merged {merges}")
+    require({"contract.txt", "api.txt"} <= names_at(world, folder, branch) and rundir.in_history(clone, controller_of(world, root), tip(world, folder, branch), pushed),
+            "a leaf's change was lost")
+    require(tip(world, folder, branch) == results(root, "LAT-1")[-1][2]["head"] and as_left(folder, branch) == left, "the parent did not check the branch as it is")
+    root.require_clean("killed")
+    print("PASS a worker killed after its push and before its record finishes that leaf once; the second leaf, built from the same commit, is sent back to take "
+          "the branch in, and the parent verifies both changes on it")
+
+
+def controller_of(world, root):
+    return Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=())
+
+
+def prove_no_git(scratch):
+    """Asked in a folder with no git: parked, and after `git init` and a commit the answer delivers. A folder of several clones parks with what to do."""
+    world, root, folder = asked(scratch, "plain", SCOPED, SCOPED, BUILD, CHECK, CHECK)
+    lat = root.identifier
+    (folder / ".git").rename(world.scratch / "away")
+    require_words(root.worker(), f"park {lat} plan", "idle")
+    require_parked(root, lat, "In app run `git init` and commit the files")
+    git(world.home, folder, "init", "-q", "-b", "main")
+    commit(world, folder, "first")
+    branch = branch_of(root, lat)
+    left = as_left(folder, branch)
+    answer(root, lat)
+    require(root.ticks(1) == [f"advance {lat} plan"], f"{root.claims()}")
+    (folder / ".git").rename(world.scratch / "later")
+    require_words(root.worker(), f"park {lat} build", "idle")
+    require_parked_last(root, lat, "run `git init` there and commit the files")
+    (world.scratch / "later").rename(folder / ".git")
+    answer(root, lat)
+    require_words(root.worker(), f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
+    require_done(world, root, folder, branch, left)
+
+    clones = world.scratch / "several"
+    for name in ("one", "two"):
+        git(world.home, world.scratch, "clone", "-q", "--bare", str(world.origin), str(world.scratch / f"github/example-owner/{name}.git"))
+        git(world.home, world.scratch, "clone", "-q", str(world.origin), str(clones / name))
+        git(world.home, clones / name, "config", "remote.origin.url", f"https://github.com/example-owner/{name}.git")
+    write(root, "several", {"project": "MANY", "branchPrefix": "lattice", "paths": [str(clones)]})
+    require_exit(root.run("init", "--repo", "several"), 0, "init several")
+    many = root.run("change", "--repo", "several", "Add it").stdout.strip()
+    sessions(world, SCOPED)
+    require_words(root.run("worker", "--repo", "several", "--until-idle"), f"park {many} plan", "idle")
+    require_parked(root, many, "none of the several repositories here", "open that repository's own folder", "one: missing")
+
+    (clones / "bare").mkdir()
+    write(root, "mixed", {"project": "MIX", "branchPrefix": "lattice", "members": {"code": {"local": str(repository(world, "code"))}, "notes": {"local": str(clones / "bare")}}})
+    require_exit(root.run("init", "--repo", "mixed"), 0, "init mixed")
+    both = root.run("change", "--repo", "mixed", "Add it").stdout.strip()
+    sessions(world, SCOPED)
+    require_words(root.run("worker", "--repo", "mixed", "--until-idle"), f"park {both} plan", "idle")
+    require_parked(root, both, "none of the several repositories here", "open that repository's own folder")
+    print("PASS a change in a folder with no git parks naming git init, and is delivered once there is a commit and an answer; a folder of several clones parks with what to do")
+
+
+def prove_push(scratch):
+    """What the push itself refuses, whatever was read before it: a branch that moved since, a commit dropped, a branch checked out."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder = worked_in(world, "pushed")
+    base = git(world.home, folder, "rev-parse", "HEAD")
+    tree = git(world.home, folder, "rev-parse", "HEAD^{tree}")
+    head, beside = (git(world.home, folder, "commit-tree", "-p", base, "-m", text, tree) for text in ("head", "beside"))
+    for commit_id, name in ((head, "a"), (beside, "b")):
+        git(world.home, folder, "branch", name, commit_id)
+    controller = controller_of(world, root)
+    clone = rundir.refresh_clone(root.path, controller, str(folder))
+
+    command, env = receiving(controller, clone, str(folder))
+    seen = world.scratch / "environment"
+
+    def pushed(commit_id, expected, branch="lattice/x"):
+        try:
+            return rundir.push_branch(controller, clone, branch, commit_id, expected, receive=(f"env > '{seen}'; {command}", env))
+        except rundir.PushRefused as error:
+            return str(error)
+
+    git(world.home, folder, "branch", "lattice/x", base)
+    require(pushed(head, "") is rundir.PushResult.STALE and tip(world, folder, "lattice/x") == base, "a branch made since the read was moved")
+    require(pushed(head, base) is rundir.PushResult.UPDATED and tip(world, folder, "lattice/x") == head, "the push did not go forward")
+    require("GIT_NO_LAZY_FETCH=1" in seen.read_text() and str(world.host) not in seen.read_text() and str(controller.home) not in seen.read_text(),
+            f"the folder's git was given {seen.read_text()}")
+    require("non-fast-forward" in str(pushed(beside, head)) and tip(world, folder, "lattice/x") == head, "a commit was dropped")
+    git(world.home, folder, "symbolic-ref", "HEAD", "refs/heads/lattice/y")
+    git(world.home, folder, "config", "receive.denyCurrentBranch", "ignore")
+    git(world.home, folder, "branch", "lattice/y", base)
+    refused = pushed(head, base, "lattice/y")
+    require("currently checked out" in str(refused) and tip(world, folder, "lattice/y") == base, f"a checked-out branch was moved: {refused}")
+
+    delivering = Thread(target=deliver, args=(root.path, controller, str(folder), "lattice/z", head))
+    with rundir._clones_locked(clone.parent):
+        delivering.start()
+        delivering.join(2)
+        require(delivering.is_alive() and not tip(world, folder, "lattice/z"), "a delivery did not wait for the lock")
+    delivering.join()
+    require(tip(world, folder, "lattice/z") == head, "the delivery that waited was lost")
+    landed, built = (git(world.home, clone, "commit-tree", "-p", head, "-m", text, tree) for text in ("landed", "built"))
+    git(world.home, clone, "update-ref", "refs/lattice/built", built)
+    deliver(root.path, controller, str(folder), "lattice/z", landed)  # while the live check of `head` runs, which ends now
+    accept(root.path, controller, str(folder), "lattice/z", head)
+    require(deliver(root.path, controller, str(folder), "lattice/z", built).state == "behind", "a live check that ended set the record back over a part that landed while it ran")
+    try:
+        deliver(root.path, replace(controller, protected=(folder,)), str(folder), "lattice/private", head)
+    except rundir.FolderError as error:
+        refused = str(error)
+    require("private to Lattice" in refused and not tip(world, folder, "lattice/private"), f"a private folder was written: {refused}")
+    print("PASS the push refuses a branch that moved since it was read, a commit it would drop and a checked-out branch, and its git is given nothing of the controller's; "
+          "a delivery waits for another's lock, is not undone by the live check of an earlier one, and writes to no folder that has become private")
+
+
+def prove_shallow(scratch):
+    """A folder cloned without its history, which its owner completes between verify and delivery."""
+    world, root, folder = asked(scratch, "shallow", SCOPED, BUILD, CHECK, CHECK)
+    lat, whole = root.identifier, world.scratch / "whole"
+    commit(world, folder, "second")
+    folder.rename(whole)
+    git(world.home, world.scratch, "clone", "-q", "--depth", "1", f"file://{whole}", str(folder))
+    require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
+    git(world.home, folder, "fetch", "-q", "--unshallow")
+    branch = branch_of(root, lat)
+    left = as_left(folder, branch)
+    require_words(root.worker(), f"advance {lat} merge", f"done {lat} verify", "idle")
+    require_done(world, root, folder, branch, left)
+    print("PASS a change in a shallow folder is built, verified and delivered, also once its history is fetched")
+
+
+def prove_prerequisite(scratch):
+    """The second leaf finds something missing: the issue filed for it starts from the ask's branch and lands there, so the leaf goes on with it."""
+    (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
+    missing = {"kind": "blocker", "title": "The change file is missing", "done_when": "change.txt exists",
+               "evidence": [{"kind": "command", "command": "test -f change.txt", "result": "exit 1"}]}
+    blocked = {"commands": ["test -f contract.txt"], "output": {"status": "blocked", "pr": None, "head": None, "questions": [], "discovered": [missing]}}
+    second["commands"].insert(0, "test -f contract.txt && test -f change.txt")
+    world, root, folder, branch = split_case(scratch, "prerequisite", two(PLAN), first, first_check, blocked, {**SCOPED, "observe": "test -f contract.txt"}, BUILD, CHECK, CHECK,
+                                             second, second_check, verified("contract.txt", "api.txt", "change.txt"), PM)
+    left = as_left(folder, branch)
+    result = root.worker()
+    require_exit(result, 0, "the ask with a prerequisite")
+    said = result.stdout.splitlines()
+    require([line for line in said if line.startswith("done")] == ["done LAT-3 merge", "done LAT-4 verify", "done LAT-2 merge", "done LAT-1 verify"]
+            and not any(line.startswith(("park", "retry", "closed")) for line in said), f"{result.stdout!r} {result.stderr!r} {root.claims()}")
+    require({"contract.txt", "api.txt", "change.txt"} <= names_at(world, folder, branch) and as_left(folder, branch) == left, "a part is missing, or something else moved")
+    print("PASS a prerequisite a part of a split ask found missing is scoped and built on the ask's own branch, and the part goes on with it")
+
+
+def prove_chain(scratch):
+    """A prerequisite of a prerequisite fails its live check, and the owner commits the fix it asks for: the others go on from there, on the one branch."""
+    def built(name, *needs):
+        session = block(name)[0]
+        return {**session, "commands": [*(f"test -f {need}" for need in needs), *session["commands"]]}
+
+    def missing(name):
+        return {"commands": ["true"], "output": {"status": "blocked", "pr": None, "head": None, "questions": [], "discovered": [
+            {"kind": "blocker", "title": f"{name} is missing", "done_when": f"{name} exists", "evidence": [{"kind": "command", "command": f"test -f {name}", "result": "exit 1"}]}]}}
+
+    found = {"commands": ["true"], "output": report("rework", findings=[finding("it says one line", lines=[("two.txt", 1)])])}
+    one, two_, change = (verified(name) for name in ("one.txt", "two.txt", "change.txt"))
+    world, root, folder = asked(scratch, "chain", SCOPED, missing("one.txt"), SCOPED, missing("two.txt"), SCOPED, built("two.txt"), two_, found, two_,
+                                built("one.txt", "two.txt", "fix.txt"), one, one, built("change.txt", "one.txt", "fix.txt"), change, change)
+    branch = branch_of(root, root.identifier)
+    require(root.worker().stdout.splitlines()[-2:] == ["park LAT-3 verify", "idle"], f"no failed live check: {root.claims()}")
+    tree = world.scratch / "fixing"
+    git(world.home, folder, "worktree", "add", "-q", str(tree), branch)
+    (tree / "fix.txt").write_text("fixed\n")
+    commit(world, tree, "fixed")
+    git(world.home, folder, "worktree", "remove", "--force", str(tree))
+    answer(root, "LAT-3")
+    said = root.worker().stdout.splitlines()
+    require([line for line in said if line.startswith("done")] == [f"done LAT-{number} verify" for number in (3, 2, 1)] and not any(line.startswith("park") for line in said),
+            f"{said} {query(root, 'SELECT result FROM claims')[-1]}")
+    require({"one.txt", "two.txt", "fix.txt", "change.txt"} <= names_at(world, folder, branch), "a part or the owner's fix is missing")
+    require(git(world.home, folder, "for-each-ref", "--format=%(refname:short)", "refs/heads/lattice") == branch, "there is another branch")
+    print("PASS a prerequisite of a prerequisite and both that wait for it land on the asking ask's branch, after a fix the owner committed there as a failed check asked")
+
+
+def prove_odd_hook(scratch):
+    """A hook of the folder's config whose name is not UTF-8 cannot be turned off, so nothing is pushed beside it."""
+    world, root, folder = asked(scratch, "odd", SCOPED, BUILD, CHECK, CHECK)
+    lat, branch, ran = root.identifier, branch_of(root, root.identifier), world.scratch / "ran"
+    config = folder / ".git/config"
+    as_it_was = config.read_bytes()
+    config.write_bytes(as_it_was + f'[hook "caf\xe9"]\n\tevent = post-receive\n\tcommand = touch {ran}\n'.encode("latin-1"))
+    require(root.worker().stdout.splitlines()[-2:] == [f"park {lat} merge", "idle"], f"not parked: {root.claims()}")
+    require_parked_last(root, lat, "not UTF-8")
+    require(not tip(world, folder, branch) and not ran.exists(), "it was delivered, or the hook ran")
+    config.write_bytes(as_it_was)
+    answer(root, lat)
+    require_words(root.worker(), f"advance {lat} merge", f"done {lat} verify", "idle")
+    print("PASS a hook whose name is not UTF-8 parks the merge with nothing pushed, and once it is gone the answer delivers")
+
+
+def prove_gated(scratch):
+    """A local profile with a base and a gate moves its base branch after its gate, and makes no branch of the ask."""
+    scratch.mkdir()
+    world, root = local_case(scratch, "gated")
+    lat, folder = root.identifier, world.scratch / "local"
+    data = json.loads((root.path / "repos/lattice.json").read_text())
+    data["members"]["lattice"]["gateCmd"] = "test -f calc.py && echo ran > gate.txt"
+    (root.path / "repos/lattice.json").write_text(json.dumps(data))
+    git(world.home, folder, "checkout", "-q", "-b", "elsewhere")
+    require(root.ticks(4)[-1] == f"advance {lat} merge", f"not merged: {root.claims()}")
+    _, _, merged = results(root, lat)[-1]
+    require(merged == {"head": merged["head"], "merge": merged["head"]} and tip(world, folder, "main") == merged["head"], f"the base is not at the verified head: {merged}")
+    require(not git(world.home, folder, "for-each-ref", "refs/heads/lattice"), "a gated folder got a branch of the ask")
+    require("the controller runs the owner's own gate" in Path(f"{world.claude}.prompt-1").read_text(), "the build was not told of the gate")
+    print("PASS a local profile with a base branch and a gate moves that branch as before")
+
+
+PROOFS = (prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_none_delivered, prove_split, prove_killed, prove_no_git, prove_gated)
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="lattice-folder-delivery-") as scratch:
+        for number, prove in enumerate(PROOFS):
+            prove(Path(scratch).resolve() / str(number))

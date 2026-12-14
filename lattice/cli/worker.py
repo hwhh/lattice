@@ -19,6 +19,7 @@ from lattice.dispatch.tick import CLAIM_ORDER, Tick, may_claim, recover, step
 from lattice.dispatch.worker import Worker, command
 from lattice.eval.evidence import TIME_FORMAT, write_evidence
 from lattice.eval.uptime import Uptime
+from lattice.gate.branch import BranchMergeStage
 from lattice.gate.local import LocalMergeStage, LocalRefused
 from lattice.gate.merge import MergeStage
 from lattice.gate.ready import ToolMissing, merge_path
@@ -111,8 +112,14 @@ def _controller(root: Path, host: HostConfig) -> Controller:
                       protected=(*hidden.dirs, *hidden.files))
 
 
+def _merge(root: Path, host: HostConfig, profile: RepoProfile, controller: Controller) -> MergeStage | LocalMergeStage | BranchMergeStage:
+    if profile.by_branch:
+        return BranchMergeStage(root, controller, profile)
+    return _local_merge(root, host, profile, controller) if profile.local else MergeStage(controller, profile)
+
+
 def _local_merge(root: Path, host: HostConfig, profile: RepoProfile, controller: Controller) -> LocalMergeStage:
-    """A folder's delivery runs the owner's gate under seatbelt, so the worker will not start where that cannot be confined."""
+    """A gated folder's delivery runs the owner's gate under seatbelt, so the worker will not start where that cannot be confined."""
     if host.sandboxExecBin is None:
         raise Refused("host.json: sandboxExecBin: required to run a local profile's gate")
     hidden = hidden_paths(root, host)
@@ -154,8 +161,9 @@ def _audit_session(
 def _milestone_audit(
     root: Path, host: HostConfig, project: Project, controller: Controller, health: dict[str, Any] | None = None,
 ) -> MilestoneAudit:
-    """The audit reads one repo, so a project with not exactly one delivering member has none: its audit is a named skip."""
-    if len(project.profiles) != 1:
+    """The audit reads one repo, at its base, so a project with not exactly one delivering member has none, and a folder
+    whose base is each ask's branch neither: its audit is a named skip."""
+    if len(project.profiles) != 1 or project.profiles[0].by_branch:
         return MilestoneAudit(None, controller, None, project.key)
     profile = project.profiles[0]
     return MilestoneAudit(_audit_session(root, host, profile, controller, health), controller, clone_path(root, profile.origin), project.key)
@@ -204,8 +212,7 @@ def _stages(
     members = []
     for profile in profiles:
         guarded = (root, controller, runner, profile, protocol)
-        merge = _local_merge(root, host, profile, controller) if profile.local else MergeStage(controller, profile)
-        members.append((profile.origin, (BuildStage(*guarded, autopilot=autopilot), VerifyStage(*guarded, autopilot=autopilot, impeccable=host.impeccableBin), merge)))
+        members.append((profile.origin, (BuildStage(*guarded, autopilot=autopilot), VerifyStage(*guarded, autopilot=autopilot, impeccable=host.impeccableBin), _merge(root, host, profile, controller))))
     keys = {member.origin: key for key, member in project.members.items()}
     # Each of build, verify and merge runs on the member its leaf is bound to.
     delivery = [MemberRouter(name, {origin: stages[index] for origin, stages in members}, keys,  # ty: ignore[invalid-argument-type]

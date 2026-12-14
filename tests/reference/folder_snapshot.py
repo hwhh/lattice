@@ -29,7 +29,7 @@ from lattice.worker.project import project_named
 from lattice.worker.scope import SCOPE_TOOLS
 
 DAY = 24 * 60 * 60
-OBJECTS = "git -C app cat-file --batch-all-objects --batch"
+OBJECTS = "git cat-file --batch-all-objects --batch"
 
 
 def plain(world, name):
@@ -62,7 +62,7 @@ def answered(root, name, line, **more):
     world = root.world
     held, told = world.scratch / "held", world.scratch / "told"
     question, issue = ask(root, name)
-    script(world, (question, f"app/note.txt:{line}@@HEAD(app)", {"observe": f"({OBJECTS}; git -C app ls-files) > '{held}'; grep -rl '{root.path}' app/.git > '{told}' || true", **more}))
+    script(world, (question, f"note.txt:{line}@@HEAD", {"observe": f"({OBJECTS}; git ls-files) > '{held}'; grep -rl '{root.path}' .git > '{told}' || true", **more}))
     result = root.run("worker", "--repo", name, "--until-idle")
     require(result.stdout == f"done {issue} answer\nidle\n", f"{result.stdout!r} {result.stderr!r} {root.claims()}")
     require(not told.read_text(), f"the session's copy says where Lattice keeps its own: {told.read_text()}")
@@ -142,7 +142,7 @@ def prove_plain_folder(scratch):
     require({path: seen for path, seen in as_it_is(folder).items() if ".git" not in path.parts and path != folder}
             == {path: seen for path, seen in before.items() if path != folder}, "the folder was changed")
     for capture in captures(root):
-        require(b"SECRET" not in subprocess.run(["git", f"--git-dir={capture}", *OBJECTS.split()[3:]], capture_output=True, check=True).stdout, "a capture holds a secret")
+        require(b"SECRET" not in subprocess.run(["git", f"--git-dir={capture}", *OBJECTS.split()[1:]], capture_output=True, check=True).stdout, "a capture holds a secret")
 
     put(folder, "note.txt", "KEPT\nedited\ncommitted\n")
     git(world.home, folder, "add", "note.txt")
@@ -187,7 +187,7 @@ def growing(root, path, stop):
 
 def uncopied(world):
     """Each folder that is not read, by name, with what its park says."""
-    names = ("files", "bytes", "entries", "grows", "shut", "damaged", "branches", "pointed", "shared", "bare", "endless", "nul", "long", "device", "lost")
+    names = ("files", "bytes", "entries", "grows", "shut", "damaged", "branches", "pointed", "shared", "bare", "endless", "nul", "long", "device", "lost", "sha256")
     found = {name: plain(world, name) for name in names}
     many(found["files"], 20_001, touch)
     many(found["entries"], 100_001, os.mkdir)
@@ -199,6 +199,8 @@ def uncopied(world):
         git(world.home, found[name], "init", "-q", "-b", "main")
     (found["damaged"] / ".git/HEAD").write_text("junk\n")
     commit(world, found["branches"], "committed")
+    git(world.home, found["sha256"], "init", "-q", "-b", "main", "--object-format=sha256")
+    commit(world, found["sha256"], "committed")
     secret = world.home / ".ssh"
     put(secret, "plain/app/x.txt", "x\n")
     found["private"] = secret / "plain/app"
@@ -223,7 +225,7 @@ def uncopied(world):
     found["swapped"].parent.mkdir()
     found["swapped"].symlink_to(secret / "app")
     return found, {"files": "20,000 files", "bytes": "200 MB", "entries": "100,000 files and folders", "grows": "200 MB", "shut": "'inner' cannot be copied: Permission denied",
-                   "damaged": "not a git repository", "branches": "HEAD", "bare": "a bare git repository", "endless": "its .git is too long", "nul": "its .git holds a NUL", "device": "its commondir is not a regular file", "lost": "its .git names a place that cannot be read", **dict.fromkeys(("private", "pointed", "shared", "long", "swapped"), "private to Lattice")}
+                   "damaged": "not a git repository", "branches": "HEAD", "bare": "a bare git repository", "endless": "its .git is too long", "nul": "its .git holds a NUL", "device": "its commondir is not a regular file", "lost": "its .git names a place that cannot be read", "sha256": "names objects by SHA-256", **dict.fromkeys(("private", "pointed", "shared", "long", "swapped"), "private to Lattice")}
 
 
 def prove_refused_folders(scratch):
@@ -237,7 +239,7 @@ def prove_refused_folders(scratch):
         opened(root, name, folder)
     parked = {name: ask(root, name)[1] for name in found}
     question, issue = ask(root, "well")
-    script(world, (question, "app/note.txt:1@@HEAD(app)", {}))
+    script(world, (question, "note.txt:1@@HEAD", {}))
     shut = [found["shut"] / "inner", found["branches"] / ".git/refs/heads"]
     stop = Event()
     grower = Thread(target=growing, args=(root, found["grows"] / "log.bin", stop))
@@ -258,7 +260,7 @@ def prove_refused_folders(scratch):
         require_parked(root, parked[name], reason)
     require(len(captures(root)) == 1, f"a refused folder left {captures(root)}")
     print("PASS 20,001 files, 201 MB, 100,001 empty folders, a file that grows while it is copied, an unreadable folder inside, a damaged .git, one whose branches "
-          "cannot be read, a bare repository, a .git file of a terabyte, with a NUL or naming no place, a commondir that is a device, and a folder in a credential folder or whose link, .git file or shared git directory leads into one each park their own ask with the reason and publish nothing")
+          "cannot be read, a bare repository, a .git file of a terabyte, with a NUL or naming no place, a commondir that is a device, one that names objects by SHA-256, and a folder in a credential folder or whose link, .git file or shared git directory leads into one each park their own ask with the reason and publish nothing")
 
 
 def prove_deep_folder(scratch):
@@ -276,7 +278,7 @@ def prove_deep_folder(scratch):
         opened(root, name, folder)
     parked = ask(root, "deep")[1]
     question, issue = ask(root, "well")
-    script(world, (question, "app/note.txt:1@@HEAD(app)", {}))
+    script(world, (question, "note.txt:1@@HEAD", {}))
     limit = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (256, limit[1]))  # the worker inherits it
     try:
@@ -398,7 +400,7 @@ def prove_copy_kept_nowhere(scratch):
     put(folder, "note.txt", "kept\n")
     opened(root, "kept", folder)
     question, issue = ask(root, "kept")
-    script(world, (question, "app/note.txt:1@@HEAD(app)", {}))
+    script(world, (question, "note.txt:1@@HEAD", {}))
     clones.mkdir(mode=0o700, exist_ok=True)
     clones.chmod(0o500)
     try:

@@ -22,8 +22,8 @@ _PRIVATE = re.compile("|".join(map(fnmatch.translate, (
     "*.pem", "*.key", "*.key.*", "*.p8", "*.p12", "*.pfx", "*.ppk", "*.jks", "*.keystore", "*.kdbx", "*.keychain*", "*.tfstate*",
     "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "credentials", "credentials.*", "secret", "secret.*", "secrets", "secrets.*", "client_secret*.json", "service-account*.json",
     ".claude.json", ".boto", ".s3cfg", ".terraformrc", ".gitconfig", ".*_history", "*.tfvars", "auth.json", "kubeconfig", "wallet.dat",
-    "token", "token.json", "token.txt", "token.pickle", "tokens.json", "tokens.txt", "password.txt", "passwords.*", "*firebase-adminsdk*.json",
-    "service_account*.json", "*credentials*.json", "*credentials*.csv", "*.gpg", "*.ovpn",
+    "token", "token.json", "token.txt", "token.pickle", "tokens.json", "tokens.txt", "access_token.json", "api_key.txt", "password.txt", "passwords.*", "*firebase-adminsdk*.json",
+    "service_account*.json", "serviceaccount*.json", "*credentials*.json", "*credentials*.csv", "*.gpg", "*.ovpn",
 ))))
 _BUILT = {"node_modules", "bower_components", "venv", ".venv", "__pycache__", ".tox", ".gradle", ".next", ".cache", "target", "build", "dist"}
 

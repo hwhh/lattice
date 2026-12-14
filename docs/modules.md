@@ -161,33 +161,37 @@ gate scorecard, and a push when the owner is needed.
 ## Optional: local folders (a profile with `local`)
 
 A profile may name a folder on this Mac instead of a GitHub repo. One with no git is read from a copy; to a git one Lattice delivers by moving the folder's base branch
-by fast-forward after its own confined gate (`docs/python-mvp.md`, "The profile"). It is one removable module: no queue,
+by fast-forward after its own confined gate, or, with no delivery settings, by making a branch of the ask there (`docs/python-mvp.md`, "The profile"). It is one removable module: no queue,
 contract or other stage depends on it, and a profile without `local` runs exactly as before. Removal recipe, every site at head:
 
 - First remove the optional `onboard --break` module (`lattice/gate/recon.py`, the section below): it imports `_tail` from `local.py` and uses `profile.gate_cmd`, so the grep matches it until then.
 - `lattice/gate/local.py`: delete the file (`LocalMergeStage`, `LocalRefused`).
+- `lattice/gate/branch.py` (`BranchMergeStage`) and `lattice/runner/askbranch.py`: delete the files, with the `receive` argument of `push_branch` (`rundir.py`), `Landed.merge` (`lattice/state/assignments.py`), and `prerequisiteOf`
+  (`queue_models.py`, `_prerequisite_of` in `lattice/state/queue.py`).
 - `lattice/runner/snapshot.py`: delete the file; `Controller.protected` (`lattice/runner/session.py`) and its value in `_controller`.
-- `lattice/cli/worker.py`: `_local_merge`, the `LocalMergeStage`/`LocalRefused`/`Unconfined`/`check_confinement`/`hidden_paths`
-  imports, the `except LocalRefused` in the start-check loop, and the `profile.local` branch in `_stages` (keep `MergeStage`);
+- `lattice/cli/worker.py`: `_merge`, `_local_merge`, the `BranchMergeStage`/`LocalMergeStage`/`LocalRefused`/`Unconfined`/`check_confinement`/`hidden_paths`
+  imports, the `except LocalRefused` in the start-check loop, (keep `MergeStage` in `_stages`), the `by_branch` test in `_milestone_audit` and its words in `lattice/team/milestone_audit.py`;
   in `_git_probe` the two `is_folder(origin)` tests and the `is_folder` import.
 - `lattice/runner/rundir.py`: `is_folder`, the folder branch of `_location`, `push_fast_forward`, `checked_out`, `FolderError`, `folder_failures`, `without_paths`, `rename_paths`,
   `_adopt_old_clone`, `_git_dirs`, `_protected`, `_has_git`, `_capture`, `_drop_old_captures`, `_capture_message`, `_commit_files`, `is_capture`, `_CAPTURED`, `_CAPTURE_KEPT_S`, `_STAGING`, `_LEFT_OUT_SHOWN`, `_CHECKED_OUT` and the `checked_out` argument of `refresh_clone`
   (`take_bundle` and `refs/lattice/` stay: a GitHub build hands over a bundle too).
 - `lattice/stages/build.py`: the `profile.local` tests (no `gate_check`, a handoff with no PR); `verify.py`: the
   same test and the `number is None` path; `prompts.py`: `_local_checks`, `_LOCAL_VERIFY`, `_LOCAL_LIVE` and
-  their uses; `handoff.py`: the bundle/`merge` rework reading (`result.get("pr")`); `answer.py`: the two `is_folder(github)` guards and the `is_folder` import.
+  their uses, `_NO_INSTALL`, `_install` and the `gated` argument of `build_prompt`; `handoff.py`: the bundle/`merge` rework reading (`result.get("pr")`); `answer.py`: the two `is_folder(github)` guards and the `is_folder` import.
+- The ask's own branch: `_for_ask` in `members.py`, the `by_branch` half of `GuardedStage._base` (`guarded.py`), of `build.py`'s base and of `_design`, `_branch_failed`, `holding` and
+  the `by_branch` tests in `verify.py`, `on_branch`, `placed` and `branch_park` in `results.py`, and the `ask` argument of `capture_base`.
 - `lattice/stages/readonly.py`: `ReadOnlyBase.captured`; `scope.py`: its park in `_undeliverable`.
-- `lattice/cli/listing.py`: `"merge"` in the `result_lines` pick; `lattice/cli/onboard.py` and `lattice/cli/eval.py`: the
+- `lattice/cli/listing.py`: `"merge"` and `"branch"` in the `result_lines` pick, and `branch` and `gate` in `SHOWN`; `lattice/cli/onboard.py` and `lattice/cli/eval.py`: the
   `profile.local` refusals.
 - `lattice/dispatch/tick.py`: `_git_failed` (keep its `Retry`); `lattice/stages/results.py`: `folder_park`; `fault.py`: `without_paths`.
-- `lattice/worker/profile.py`: `local`, `gateCmd`, `_GITHUB_ONLY`, `_local_problems`, `RepoProfile.local`/`gate_cmd`/`hub` being None.
+- `lattice/worker/profile.py`: `local`, `gateCmd`, `_GITHUB_ONLY`, `_local_problems`, `RepoProfile.local`/`by_branch`/`gate_cmd`/`hub` being None; `project.py`: `_LOCAL_DELIVERY`, `_BY_BRANCH`.
 - Harmless leftovers: `RepoProfile.origin` (the GitHub name), `lattice/runner/confined.py` (also used by `eval`), and any
-  `refs/lattice/*`, `clones/local-*` or `clones/captured` already on disk.
+  `refs/lattice/*`, `refs/lattice-delivered/*`, `refs/lattice-intended/*`, `clones/local-*` or `clones/captured` already on disk.
 
 The grep that lists the sites a local-only name marks (empty after removal, apart from the leftovers). It does not print the
 three sites with no such name: `handoff.py` (`result.get("pr")`), `listing.py` (the `"merge"` pick) and `verify.py` (the
 `number is None` path); find those from the list above.
-`git grep -nE 'profile[.]local|[.]local\b|gate_cmd|LocalMergeStage|push_fast_forward|checked_out|is_folder|is_capture|[.]captured|copy_folder|_local_checks|_LOCAL_VERIFY|_LOCAL_LIVE|LocalRefused|FolderError|folder_park|without_paths|rename_paths|_local_merge|_GITHUB_ONLY|_local_problems' -- lattice ':(exclude)lattice/ai_skills'`
+`git grep -nE 'profile[.]local|[.]local\b|by_branch|prerequisiteOf|ask_branch|ask_base|askbranch|branch_park|on_branch|gate_cmd|BranchMergeStage|LocalMergeStage|push_fast_forward|checked_out|is_folder|is_capture|[.]captured|copy_folder|_local_checks|_LOCAL_VERIFY|_LOCAL_LIVE|LocalRefused|FolderError|folder_park|without_paths|rename_paths|_local_merge|_GITHUB_ONLY|_local_problems' -- lattice ':(exclude)lattice/ai_skills'`
 
 ## Optional: `onboard --break` (a local folder's gate shown to go red)
 

@@ -1,0 +1,106 @@
+"""The branch a folder with no delivery settings gets an ask's change on: the only ref Lattice writes there. What Lattice put on it is recorded
+in the controller's own clone, so a branch the owner made or moved is told apart and left as it is."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from lattice.worker.queue_models import Job
+
+from .rundir import (
+    _CHECKED_OUT, PushResult, RunDirError, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, folder_failures, in_history, push_branch,
+    refresh_clone,
+)
+from .session import Controller, config_env
+
+_DELIVERED = "refs/lattice-delivered/"  # in the controller's clone, by branch: where Lattice last left it
+_INTENDED = "refs/lattice-intended/"  # what it was about to push there: a kill after the push leaves only this
+# The folder's own git receives the push, as the owner: it runs no command the folder names and repacks nothing. A leased push is a forced
+# one, so this git is what still refuses to drop a commit.
+_RECEIVE = ("git -c core.hooksPath=/dev/null -c core.alternateRefsCommand=true -c receive.denyCurrentBranch=refuse -c receive.denyNonFastForwards=true "
+            "-c receive.autogc=false receive-pack")
+
+
+@dataclass(frozen=True, slots=True)
+class AskBranch:
+    """How the branch stands: at `tip` in the folder, left at `ours` by Lattice; each "" for none."""
+
+    state: Literal["holds", "behind", "foreign", "checked-out", "moved"]
+    tip: str
+    ours: str
+
+
+def ask_branch(job: Job) -> str:
+    """The branch of the whole ask: every part of a split one builds on it, and so does a prerequisite a part found missing. The id's start keeps it apart from a branch of another queue."""
+    root = job.issue.prerequisiteOf or (job.ancestors[0] if job.ancestors else job.issue)
+    return f"lattice/{root.identifier.lower()}-{root.id[:4]}"
+
+
+def ask_base(root: Path, controller: Controller, folder: str, branch: str) -> tuple[Path, str]:
+    """The folder's clone and the commit the ask's work stands on: its branch, or before there is one what the folder has checked out."""
+    clone = refresh_clone(root, controller, folder, checked_out=True)
+    with folder_failures(folder):
+        return clone, branch_tip(controller, clone, branch) or _tip(controller, clone, _CHECKED_OUT)
+
+
+def holding(root: Path, controller: Controller, folder: str, branch: str, landed: Sequence[str]) -> AskBranch:
+    """Whether the folder's branch still holds `landed`, the heads the ask's merges recorded: they outlive a clone that was deleted."""
+    clone = refresh_clone(root, controller, folder)
+    tip = branch_tip(controller, clone, branch)
+    lost = [head for head in landed if not tip or not in_history(clone, controller, tip, head)]
+    return AskBranch("foreign" if lost or not tip else "holds", tip, _tip(controller, clone, _DELIVERED + branch) or "".join(lost[-1:]))
+
+
+def accept(root: Path, controller: Controller, folder: str, branch: str, head: str) -> None:
+    """Lattice left the branch at `head`, whoever committed it: its live check passed there, so what is delivered next stands on it.
+    Another part may have landed while that check ran: a record that holds `head` already stays."""
+    _, clone = _location(root, folder)
+    with _clones_locked(clone.parent):
+        for kind in (_INTENDED, _DELIVERED):  # the first is read as a push to settle, which would set the second back
+            left = _tip(controller, clone, kind + branch)
+            if not left or not in_history(clone, controller, left, head):
+                _git(controller, clone, "update-ref", kind + branch, head, git_dir=clone)
+
+
+def receiving(controller: Controller, clone: Path, folder: str) -> tuple[str, dict[str, str]]:
+    """The command that receives a push in the folder, and its whole environment: nothing of the controller's. Git also runs hooks a config
+    names, which no one setting stops, so each is disabled. Its name is the folder's text, so it goes as a value the shell never reads:
+    git hands a local receiver every variable but the count. A name that is not UTF-8 is not read whole, so nothing is delivered beside one.
+    The home is empty, for a path in the folder's config that starts there."""
+    listed = _git(controller, clone, "config", "--list", "--name-only", "-z", git_dir=Path(folder) / ".git", strip=False).split("\0")
+    hooks = dict.fromkeys(name.removeprefix("hook.").rpartition(".")[0] for name in listed if name.startswith("hook.") and name.count(".") > 1)
+    if any("\ufffd" in hook for hook in hooks):
+        raise RunDirError("its git config names a hook in letters that are not UTF-8, which Lattice cannot turn off: rename or remove that hook")
+    env = config_env([(f"hook.{hook}.enabled", "false") for hook in hooks])
+    return f"GIT_CONFIG_COUNT={len(hooks)} {_RECEIVE}", {"PATH": "/usr/bin:/bin", "HOME": "/var/empty", "GIT_NO_LAZY_FETCH": "1", **env}
+
+
+def deliver(root: Path, controller: Controller, folder: str, branch: str, head: str) -> AskBranch:
+    """Move the folder's `branch` to the verified `head`, only forward and only from where Lattice left it. One lock holds from the read to
+    the record, so two parts of one ask never overwrite each other's."""
+    url, clone = _location(root, folder)
+
+    def record(kind: str, commit: str) -> None:
+        _git(controller, clone, "update-ref", kind + branch, commit, git_dir=clone)
+
+    with _clones_locked(clone.parent), folder_failures(folder, clone.parent):
+        _protected(controller, folder)
+        _fetch(controller, url, clone)
+        tip, intended = branch_tip(controller, clone, branch), _tip(controller, clone, _INTENDED + branch)
+        if tip and intended and in_history(clone, controller, tip, intended):  # that push landed, whether or not its worker lived to record it
+            record(_DELIVERED, intended)
+        ours = _tip(controller, clone, _DELIVERED + branch)
+        if tip and in_history(clone, controller, tip, head):
+            return AskBranch("holds", tip, ours)
+        if tip != ours:
+            return AskBranch("foreign", tip, ours)
+        if tip and not in_history(clone, controller, head, tip):
+            return AskBranch("behind", tip, ours)
+        if checked_out(controller, clone, folder, branch):
+            return AskBranch("checked-out", tip, ours)
+        record(_INTENDED, head)
+        if push_branch(controller, clone, branch, head, tip, receive=receiving(controller, clone, folder)) is PushResult.STALE:
+            return AskBranch("moved", tip, ours)
+        record(_DELIVERED, head)
+        return AskBranch("holds", head, head)

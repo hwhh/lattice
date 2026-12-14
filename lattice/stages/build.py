@@ -15,7 +15,7 @@ from lattice.runner.github import (
     same_login,
 )
 from lattice.runner.rundir import (
-    PushRefused, PushResult, Run, branch_tip, clone_path, in_history, prepare_branch, push_branch, refreshed_base, take_bundle,
+    PushRefused, PushResult, Run, branch_tip, clone_path, in_history, prepare_branch, push_branch, take_bundle,
 )
 from lattice.state.park import HEAD_CONVERGENCE_SECONDS, PublishedPush
 from lattice.worker.oracle import Continuation
@@ -29,7 +29,7 @@ from lattice.worker.scope import Scope
 from . import facts
 from .guarded import GuardedStage
 from .prerequisites import Fact, park as park_prerequisites, workflow_refusal
-from .handoff import SentBack, sent_back
+from .handoff import SentBack, sent_back, to_verify
 from .moved import closed
 from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Closed, Outcome, Retry
 from .prompts import TIER, build_prompt
@@ -59,7 +59,10 @@ class BuildStage(GuardedStage):
         threads: list[dict[str, object]],
     ) -> tuple[Run, str, str, str]:
         """The run, the base head, the GitHub branch's commit at this fetch ("" when absent: the lease the push is made on) and the prompt."""
-        clone, base = refreshed_base(self.root, self.controller, self.profile.origin, self.profile.base_branch)
+        clone, base = self._base()
+        if (self.profile.by_branch and (built := to_verify(attempt.runs)) is not None
+                and not branch_tip(self.controller, clone, self.profile.base_branch)):
+            base = built["base"]  # the owner may have switched branch since: the change stays on the commit it started from
         captured = "" if self.profile.local else branch_tip(self.controller, clone, branch)
         prior_build = back is not None or any(
             item.get("stage") in ("build", "merge") and item.get("id") != attempt.claim_id for item in attempt.runs
@@ -75,7 +78,7 @@ class BuildStage(GuardedStage):
             protocol=self.protocol, title=title, description=description, scope=scope, brief=brief,
             brief_path=str(brief_path), branch=branch, base=self.profile.base_branch, base_head=base,
             install_cmd=self.profile.install_cmd, gate_check=None if self.profile.local else self.profile.gate_check, back=back,
-            threads=threads, context=attempt.context, facts=facts.block(self.controller, [self.profile]),
+            threads=threads, gated=not self.profile.by_branch, context=attempt.context, facts=facts.block(self.controller, [self.profile]),
         )
         return run, base, captured, prompt
 
