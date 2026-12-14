@@ -86,7 +86,8 @@ function OpenPane({ page, part, run, owner, sessionId, docked, expanded, onExpan
     pane.current?.focus();
     return () => { if (opener instanceof HTMLElement) opener.focus(); };
   }, []);
-  const title = run !== null ? "Agent session" : part!;
+  const opened = useTrace(run === null && isIssueRef(part!) ? part : null);
+  const title = run !== null ? "Agent session" : opened.data?.issue.title ?? "Part";
   const beside = docked && !expanded;
   return <aside ref={pane} tabIndex={-1} aria-label={title} style={beside ? { width: `min(${width}px, 100% - ${ROOM}px)` } : undefined}
     className={cn("sticky top-0 flex h-svh shrink-0 flex-col bg-background outline-none", beside ? "border-l" : "w-full flex-1")}>
@@ -150,29 +151,28 @@ function Gone({ title }: { title: string }) {
 }
 
 /** The pane's body while an ask's trace loads, fails or is missing. */
-function Loaded({ identifier, children }: { identifier: string; children: (trace: Trace) => ReactNode }) {
+function Loaded({ identifier, what, children }: { identifier: string; what: "part" | "agent session"; children: (trace: Trace) => ReactNode }) {
   const query = useTrace(isIssueRef(identifier) ? identifier : null);
   if (!isIssueRef(identifier) || (query.error instanceof ApiError && query.error.status === 404)) return <Gone title="No such ask" />;
   if (query.data) return <>{children(query.data)}</>;
   if (query.isError) return <>
-    <h2 className="sr-only">{identifier}</h2>
+    <h2 className="sr-only capitalize">{what}</h2>
     <p role="alert" className="flex flex-wrap items-center gap-3 p-5 text-[15px]">
-      Couldn’t load {identifier}.
+      Couldn’t load this {what}.
       <Button variant="outline" onClick={() => query.refetch()}>Retry</Button>
     </p>
   </>;
   return <>
-    <h2 className="sr-only">{identifier}</h2>
+    <h2 className="sr-only capitalize">{what}</h2>
     <Skeleton aria-label="Loading" className="m-5 h-32" />
   </>;
 }
 
 function PartBody({ page, identifier }: { page: string; identifier: string }) {
-  return <Loaded identifier={identifier}>{(trace) => {
+  return <Loaded identifier={identifier} what="part">{(trace) => {
     const why = firstSentence(trace.issue.description);
     return <>
       <header className="flex flex-col gap-1 p-5">
-        <span className="font-mono text-xs text-muted-foreground">{trace.issue.identifier}</span>
         <h2 className={HEADING}>{trace.issue.title}</h2>
         {why && <p className="text-[14px] text-muted-foreground [overflow-wrap:anywhere]">{why}</p>}
       </header>
@@ -182,7 +182,7 @@ function PartBody({ page, identifier }: { page: string; identifier: string }) {
           <h2 className="text-[13px] font-medium text-muted-foreground">Evidence</h2>
           <EvidenceTab trace={trace} page={page} />
         </section>
-        <Link href={issueHref(identifier)} className="w-fit text-[14px] font-medium underline underline-offset-4">Open {identifier}</Link>
+        <Link href={issueHref(identifier)} className="w-fit text-[14px] font-medium underline underline-offset-4 [overflow-wrap:anywhere]">Open {trace.issue.title}</Link>
       </div>
     </>;
   }}</Loaded>;
@@ -191,9 +191,9 @@ function PartBody({ page, identifier }: { page: string; identifier: string }) {
 function RunBody({ page, claim, owner, sessionId }: { page: string; claim: string; owner: string; sessionId?: string }) {
   if (!CLAIM.test(claim) || (sessionId !== undefined && !SPAN.test(sessionId))) return <Gone title="No such agent session" />;
   const links = { run: (id: string) => runHref(page, owner, id), session: (id: string, session: string) => runHref(page, owner, id, session) };
-  return <Loaded identifier={owner}>{(trace) => {
+  return <Loaded identifier={owner} what="agent session">{(trace) => {
     const run = trace.runs.find((candidate) => candidate.id === claim);
-    if (!run) return <Gone title={`No run ${claim.slice(0, 8)} on ${owner}`} />;
+    if (!run) return <Gone title="No such agent session" />;
     return <div className="px-5 pt-5 pb-10"><SessionView trace={trace} run={run} sessionId={sessionId} links={links} Heading="h2" /></div>;
   }}</Loaded>;
 }

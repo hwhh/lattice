@@ -7,7 +7,7 @@ import { BehindTheScenes } from "@/components/ask/behind-the-scenes";
 import { EvidenceTab } from "@/components/ask/evidence-tab";
 import { PlanTab } from "@/components/ask/plan-tab";
 import { StationGlyph } from "@/components/workspace/route";
-import type { Trace } from "@/lib/api";
+import { useTitles, type Trace } from "@/lib/api";
 import type { LeafState } from "@/lib/api-types";
 import { approxUsd } from "@/lib/domain/money";
 import { allTogetherState, childColumns, hasLiveCheck, isPlanning, liveCheck, partView, partHref, planParts, planState, runHref, taskOf, workView } from "@/lib/domain/route";
@@ -19,16 +19,15 @@ const TABS = [["map", "Map"], ["plan", "Plan"], ["evidence", "Evidence"]] as con
 const PANEL = "min-h-0 flex-1 overflow-y-auto p-5";
 
 /** One card on the Map; with an `href` it opens that part or run. `demo` is what the plan says this piece will show. */
-function Card({ href, label, title, demo, glyph, line, linked = [] }: { href?: string; label?: string; title: string; demo?: string | null; glyph: LeafState; line: string; linked?: string[] }) {
+function Card({ href, title, demo, glyph, line, linked = [] }: { href?: string; title: string; demo?: string | null; glyph: LeafState; line: string; linked?: string[] }) {
   const className = cn("flex w-36 flex-col gap-1 rounded-xl border bg-card p-2.5 text-left", href && "transition-colors hover:bg-muted/60", glyph === "needs-you" && "border-waiting-halo");
   const body = <>
-    {label && <span className="font-mono text-[11px] text-muted-foreground">{label}</span>}
     <span className="line-clamp-2 text-[12.5px] leading-snug font-medium [overflow-wrap:anywhere]">{title}</span>
     {demo && <span className="line-clamp-2 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{demo}</span>}
     <span className={cn("flex items-start gap-1.5 text-[11px]", glyph === "needs-you" ? "text-waiting-foreground" : "text-muted-foreground")}>
-      <StationGlyph state={glyph} className="mt-[3px]" /><span className="min-w-0 [overflow-wrap:anywhere]">{line}</span>
+      <StationGlyph state={glyph} className="mt-[3px]" /><span className="line-clamp-4 min-w-0 [overflow-wrap:anywhere]">{line}</span>
     </span>
-    {linked.length > 0 && <span className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]">linked with {linked.join(", ")}</span>}
+    {linked.length > 0 && <span className="line-clamp-4 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">linked with {linked.join(", ")}</span>}
   </>;
   return href ? <Link href={href} scroll={false} className={className}>{body}</Link> : <div className={className}>{body}</div>;
 }
@@ -44,6 +43,7 @@ const Joint = () => <span aria-hidden className="h-px w-3 shrink-0 bg-border" />
 /** The direct children in wave columns, blocker before dependent, between the plan and the stops that close the ask. */
 function MapTab({ trace }: { trace: Trace }) {
   const { children, effort, prs } = trace;
+  const titles = useTitles(trace);
   const byId = new Map(children.map((part) => [part.identifier, part]));
   const columns = childColumns(children, trace.edges);
   const live = liveCheck(trace);
@@ -53,7 +53,7 @@ function MapTab({ trace }: { trace: Trace }) {
   const planStop = <Stop state={planState(trace)} label="Plan" href={stopHref(planRun)} />;
   const chunks = planParts(trace.plan)?.chunks ?? [];
   const demoOf = (chunkId: string | null) => chunks.find((chunk) => chunk.id === chunkId)?.demo;
-  const whole = workView(trace);
+  const whole = workView(trace, titles);
   const shape = columns.length === 1 ? "built side by side" : columns.every((column) => column.length === 1) ? "built one after another" : `built in ${columns.length} waves`;
   return <div className="flex flex-col gap-4">
     {children.length > 0 ? <>
@@ -64,8 +64,8 @@ function MapTab({ trace }: { trace: Trace }) {
           {columns.map((column, index) => <div key={index} className="flex items-center"><Joint />
             <div className="flex flex-col gap-2.5">{column.map((id) => {
               const part = byId.get(id)!;
-              const { glyph, line } = partView(trace, part, trace.liveness === "live", (name) => name);
-              return <Card key={id} href={partHref(trace.issue.identifier, id)} label={id} title={part.title} demo={demoOf(part.chunkId)} glyph={glyph} line={line} linked={part.linked} />;
+              const { glyph, line } = partView(trace, part, trace.liveness === "live", titles);
+              return <Card key={id} href={partHref(trace.issue.identifier, id)} title={part.title} demo={demoOf(part.chunkId)} glyph={glyph} line={line} linked={part.linked.map((other) => byId.get(other)!.title)} />;
             })}</div>
           </div>)}
           <Joint /><Stop state={allTogetherState(trace)} label="All together" />

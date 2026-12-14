@@ -5,11 +5,11 @@ import { useEffect, useRef, useState } from "react";
 import { Tool, ToolGroup } from "@/components/ai-elements/tool";
 import { blocks } from "@/components/session/session-view";
 import { StationGlyph } from "@/components/workspace/route";
-import { useTranscript, type Trace } from "@/lib/api";
+import { useTitles, useTranscript, type Trace } from "@/lib/api";
 import { stepWords, workingNow, type Working } from "@/lib/domain/checklist";
 import { formatDuration } from "@/lib/domain/runs";
 import { askStatus, parkWord } from "@/lib/domain/story";
-import { partView } from "@/lib/domain/route";
+import { partGlyph } from "@/lib/domain/route";
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const RECENT = 8;
@@ -74,11 +74,12 @@ function Running({ items, now, owner }: { items: Working[]; now: string; owner: 
 
 /** The line above the message box. With nothing running it says how the ask stands, unless that only repeats what is above it: the ask is done, or a question waits. */
 export function LiveLine({ trace, owner }: { trace: Trace; owner: boolean }) {
+  const titles = useTitles(trace);
   const items = workingNow(trace);
   if (items.length > 0) return <Running items={items} now={trace.now} owner={owner} />;
   if (trace.issue.status === "done" || trace.parks.some((park) => park.questions.length > 0 && parkWord(park) !== "Waiting")) return null;
   return <p role="status" aria-label="Now" className="flex items-start gap-2.5 px-2 text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
-    <StationGlyph state={partView(trace, trace.leaf, trace.liveness === "live", (id) => id).glyph} className="mt-1 size-3" />
-    {askStatus(trace)}
+    <StationGlyph state={partGlyph(trace, trace.leaf)} className="mt-1 size-3" />
+    {askStatus(trace, titles)}
   </p>;
 }

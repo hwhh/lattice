@@ -1,4 +1,15 @@
-import type { WorkLeaf } from "@/lib/api-types";
+import type { Work, WorkLeaf } from "@/lib/api-types";
+
+/** Titles by identifier: an identifier is for addresses, and the page says the title instead. */
+export type Titles = ReadonlyMap<string, string>;
+
+/** The titles of the open asks and their parts, the newest done asks, and `more`. */
+export const titlesOf = (work: Pick<Work, "asks" | "lanes"> | undefined, more: readonly Pick<WorkLeaf, "identifier" | "title">[] = []): Titles =>
+  new Map([...more, ...(work ? [...work.asks.open, ...work.asks.done, ...work.lanes.flatMap((lane) => lane.leaves)] : [])].map(({ identifier, title }) => [identifier, title]));
+
+/** What work waits on, by title; whatever has no known title is "other work". */
+export const blockedBy = (ids: readonly string[], titles: Titles): string =>
+  `Blocked by ${[...new Set(ids.map((id) => titles.get(id) ?? "other work"))].join(", ")}`;
 
 const STATE_WORDS: Record<WorkLeaf["state"], string> = {
   running: "Working",

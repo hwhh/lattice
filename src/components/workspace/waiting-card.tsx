@@ -13,6 +13,7 @@ export const issueHref = (identifier: string) => `/issues/${encodeURIComponent(i
 /** What waits on the owner: one park, in the words of the next-action projection that the work view's desk and an ask's trace both carry. */
 interface Park {
   identifier: string;
+  title: string;
   claimId: string;
   step: Pick<DeskGroup, "kind" | "cause" | "hint"> & { action?: string | null };
   questions: Pick<OpenQuestion, "q">[];
@@ -64,14 +65,14 @@ function ParkAction({ park, report }: { park: Park; report: (notice: string | nu
   const session = useSession(true);
   const once = useSingleFlight();
   const retry = useSendBack();
-  const { identifier, claimId, step } = park;
+  const { identifier, title, claimId, step } = park;
 
   // The promise settles even when the refresh has already removed this card, which a per-call callback would not.
   const send = (write: () => Promise<string | undefined>) => once((done) => {
     report(null);
     write().catch((error: Error) => error.message)
       // Only a refusal writes here: another card's success must not clear this one's notice.
-      .then((refusal) => { if (refusal) report(`${identifier} ${refusal}`); })
+      .then((refusal) => { if (refusal) report(`${title} ${refusal}`); })
       .finally(done);
   });
   const sendBack = () => send(() => retry.mutateAsync([{ id: identifier, claimId }]).then(({ results }) => REFUSED[results[0]?.outcome ?? ""]));
