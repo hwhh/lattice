@@ -967,7 +967,7 @@ def prove_fix_forward(scratch):
 def prove_repair_chain(scratch):
     """The worker alone repairs a broken merge: the change that lands makes double(2) 6, the live check sees the same command fail that
     passes once the repair is planned, built, verified and merged, and the repair's live check and then the ask's settle both done."""
-    fails = {"commands": [f"! {DOUBLES} 2>/dev/null"], "output": report("rework", findings=[finding("calc.double(2) is 6, not 4", lines=[("calc.py", 1)])])}
+    fails = {"commands": [DOUBLES], "output": report("rework", findings=[finding("calc.double(2) is 6, not 4", lines=[("calc.py", 1)])])}
     world, root = merge_case(scratch, "repair-chain", live=False, build=built(3), verify={"commands": [], "output": HONEST["output"]})
     lat, path = root.identifier, Path(f"{world.claude}.json")
     scope, build, verify = json.loads(path.read_text())["sessions"]
@@ -979,6 +979,8 @@ def prove_repair_chain(scratch):
             + [f"advance LAT-2 {stage}" for stage in ("plan", "build", "verify", "merge")] + ["done LAT-2 verify"], f"the chain ran {ticked}, claims {root.claims()}")
     require(root.ticks(1) == [f"done {lat} verify"] and query(root, "SELECT status FROM issues") == [("done",), ("done",)]
             and [pr["state"] for pr in gh(world)["prs"]] == ["MERGED", "MERGED"], f"the ask was not carried to done: {root.claims()}")
+    failed = ["AssertionError" in Path(f"{world.claude}.out-{session}").read_text() for session in (3, 6, 7, 8)]  # the ask's check, the repair's verify and check, the ask's again
+    require(failed == [True, False, False, False], f"double(2) == 4 failed in the sessions {failed}")
     root.require_clean("repair-chain")
     print("PASS the worker alone carries an ask whose merged change is broken: it files the repair, plans, builds, verifies, merges and live-checks it, "
           "and the command that failed on the base branch passes in the ask's second live check, which settles it done")

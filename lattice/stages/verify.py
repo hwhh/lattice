@@ -120,7 +120,7 @@ def _kept_findings(findings: Sequence[Finding], repo: str = "") -> dict[str, Any
 
 
 def _failed_live(attempt: Attempt, findings: Sequence[Finding], head: str, revert: str, repo: str) -> Repair | Closed:
-    """A failed live check: one repair, which the ask then waits on. An ask gets one, whatever its second check finds, and a repair
+    """A failed live check: one repair, which the issue then waits on. An issue gets one, whatever its second check finds, and a repair
     gets none, so the queue never files a repair for one. Closed, it tells the owner the change is merged and broken."""
     kept = _kept_findings(findings, repo)
     shown = "; ".join(f"{number}) {cut(text, 200)}" for number, text in enumerate(kept["listed"][:SHOWN_FINDINGS], 1))
