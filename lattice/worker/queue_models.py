@@ -83,6 +83,7 @@ class Ancestor(RelatedIssue):
 
 
 class Child(RelatedIssue):
+    title: Nonempty
     status: Nonempty
 
 

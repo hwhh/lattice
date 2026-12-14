@@ -5,6 +5,7 @@ import json
 import sqlite3
 
 from lattice.domain.graph import WorkGraph
+from lattice.domain.scrub import named
 
 from .rows import get_issue
 
@@ -58,5 +59,5 @@ def noted(description: str, issues: list[dict]) -> str:
         earlier = data.get("dropped")
         data["dropped"] = [*earlier, *entries] if isinstance(earlier, list) else entries
         return json.dumps(data, indent=2)
-    lines = "\n".join(f'Dropped: {entry["issue"]} ({entry["title"]}) was {entry["note"]}.' for entry in entries)
+    lines = "\n".join(f'Dropped: {named(issue["title"])} was {NOTE}.' for issue in issues)
     return f"{description.rstrip()}\n\n{lines}" if description.strip() else lines

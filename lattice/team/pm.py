@@ -15,7 +15,7 @@ from secrets import token_hex
 from typing import TYPE_CHECKING, Any
 
 from lattice.cli.printable import printable_line
-from lattice.domain.scrub import scrub
+from lattice.domain.scrub import named, scrub
 from lattice.dispatch.budget import over
 from lattice.dispatch.worker import Worker
 from lattice.runner.phase import SessionRunner
@@ -257,11 +257,12 @@ class ProjectManager:
         scope = latest_scope(runs) or carried_scope(parent["description"])
         return goal(scope.as_wire() if scope is not None else None)
 
-    async def _file(self, queue: "LocalQueue", name: str, origin: str, judged: list[Judged], entries: list[dict[str, Any]]) -> None:
-        """File each accepted proposal; its identifier is recorded only once the queue has returned it."""
+    async def _file(self, queue: "LocalQueue", name: str, origin: str, titles: Mapping[str, str], judged: list[Judged],
+                    entries: list[dict[str, Any]]) -> None:
+        """File each accepted proposal, the issues it cites named by `titles`; its identifier is recorded only once the queue has returned it."""
         for item, entry in zip(judged, entries, strict=True):
             if item.refused is None:
-                description = f"{item.why}\n\nEvidence: {', '.join(item.evidence)}\n\nProposed by PM run {name} {origin}."
+                description = f"{item.why}\n\nEvidence: {', '.join(named(titles[cited]) for cited in item.evidence)}\n\nProposed by PM run {name} {origin}."
                 entry["filed"] = await asyncio.to_thread(
                     queue.file, self.project, stage="plan", status="backlog", title=item.title, description=description)
 
@@ -282,9 +283,9 @@ class ProjectManager:
             record["usage"] = counts
         return result
 
-    async def _propose(self, state: Path, queue: "LocalQueue", seed: str, known: Mapping[str, Any], cited: set[str], origin: str,
+    async def _propose(self, state: Path, queue: "LocalQueue", seed: str, known: Mapping[str, Any], titles: Mapping[str, str], origin: str,
                        record: dict[str, Any]) -> None:
-        """One session over `known`, its proposals judged against the identifiers `cited` and filed. A failure of the session,
+        """One session over `known`, its proposals judged against the identifiers that `titles` names and filed. A failure of the session,
         a provider usage limit too, is the record's `failed` outcome; so is a pinned file changed since the worker started,
         which starts no session."""
         try:
@@ -297,13 +298,13 @@ class ProjectManager:
             record.update(outcome="failed", reason=failure)
             return
         record["raw"] = raw.decode("utf-8", "replace")
-        judged = judge(raw, cited)
+        judged = judge(raw, set(titles))
         if judged is None:
             record["outcome"] = "malformed"
             return
         record["outcome"] = "filed" if judged else "empty"
         record["proposals"] = [{"kind": item.kind, "title": item.title, "refused": item.refused, "filed": None} for item in judged]
-        await self._file(queue, record["run"], origin, judged, record["proposals"])
+        await self._file(queue, record["run"], origin, titles, judged, record["proposals"])
 
     async def _done(self, state: Path, worker: Worker, queue: "LocalQueue", run: Mapping[str, Any], record: dict[str, Any]) -> str | None:
         parent = await asyncio.to_thread(queue.show, run["identifier"])
@@ -317,8 +318,8 @@ class ProjectManager:
         if (held := hold(worker)) is not None:
             record.update(outcome="skipped", reason=held)
             return run["identifier"]
-        cited = {parent["identifier"], *(child["identifier"] for child in children)}
-        await self._propose(state, queue, run["issueId"], known, cited, f"after {run['identifier']} was done", record)
+        titles = {issue["identifier"]: issue["title"] for issue in (parent, *children)}
+        await self._propose(state, queue, run["issueId"], known, titles, f"after {named(parent['title'])} was done", record)
         return run["identifier"]
 
     async def _attempt(self, record: dict[str, Any], work: Awaitable[str | None]) -> str | None:

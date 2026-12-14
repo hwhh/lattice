@@ -9,6 +9,7 @@ from typing import Any
 _GITHUB_TOKEN = re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}")
 _WORD = ascii_letters + digits + "_"
 _MARKER = re.compile(r"\[hidden\]")
+NAMED_CHARS = 80
 
 
 def scrub(text: str) -> str:
@@ -39,6 +40,13 @@ def tail(text: str, limit: int) -> str:
 def one_line(text: str, limit: int) -> str:
     """`text` on one line, scrubbed whole, then cut to `limit` characters."""
     return cut(" ".join(text.split()), limit)
+
+
+def named(title: str) -> str:
+    """How text Lattice writes for a person names an ask: its title in quotes, on one printable line and shortened when long, never its
+    identifier. A control character goes, since a comment refuses a NUL."""
+    whole = scrub(" ".join("".join(char if char.isprintable() else " " for char in title).split()))
+    return f'"{whole}"' if len(whole) <= NAMED_CHARS else f'"{whole[:NAMED_CHARS - 1].rstrip()}…"'
 
 
 def scrub_all(value: Any) -> Any:

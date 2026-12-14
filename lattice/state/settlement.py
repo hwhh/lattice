@@ -6,6 +6,7 @@ import sqlite3
 from typing import Literal, NotRequired, TypedDict
 
 from ..domain.planning import MAX_PLAN_DEPTH, plan_depth
+from ..domain.scrub import named
 from ..domain.timeline import assess_plan_timeline
 from .assignments import NativeCompletion, published_origin, record_assignment, record_provenance
 from .closure import close_failed
@@ -367,7 +368,7 @@ def _notify_merge_overlap(tx: Context, stage: str, issue_id: str, result: JSONVa
     issue = get_issue(tx.db, issue_id)
     project_key = issue["identifier"].partition("-")[0]
     pr_num = result.get("pr")
-    label = f"PR #{pr_num} ({issue['identifier']})" if type(pr_num) is int else f"{issue['identifier']}@{merge_sha[:12]}"
+    label = f"PR #{pr_num} ({named(issue['title'])})" if type(pr_num) is int else f"{named(issue['title'])} at {merge_sha[:12]}"
     notify_backlog_overlap_in_tx(tx, project_key, paths, label, merge_key=f"merge:{merge_sha[:40]}")
 
 

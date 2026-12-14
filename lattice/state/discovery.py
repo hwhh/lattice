@@ -4,7 +4,7 @@ import re
 import sqlite3
 from typing import Literal, TypedDict
 
-from ..domain.scrub import scrub_all
+from ..domain.scrub import named, scrub_all
 from ..worker.profile import _JS_SPACE
 from .dependencies import insert_dependency
 from .errors import conflict
@@ -65,13 +65,13 @@ def _duplicate(tx: Context, project_id: str, title: str, keys: list[str]) -> dic
     return None
 
 
-def _describe(item: DiscoveryItem, source: str) -> str:
+def _describe(item: DiscoveryItem, source_title: str) -> str:
     lines = [
         f"{evidence['path']}:{_json(evidence['line'])}: {evidence['observation']}" if evidence["kind"] == "file"
         else f"{evidence['command']}: {evidence['result']}"
         for evidence in item["evidence"]
     ]
-    return f"Done when: {item['done_when']}\n\nEvidence:\n" + "\n".join(lines) + f"\n\nDiscovered from {source}."
+    return f"Done when: {item['done_when']}\n\nEvidence:\n" + "\n".join(lines) + f"\n\nDiscovered from {named(source_title)}."
 
 
 def _source_depth(tx: Context, source: dict) -> int:
@@ -107,7 +107,7 @@ def file_discoveries(tx: Context, source: dict, claim_id: str, items: list[Disco
         if created:
             target = insert_issue(tx, {
                 "projectId": project_id, "title": sqlite_text(item["title"].strip(_JS_SPACE)),
-                "description": sqlite_text(_describe(item, identifier)), "status": "todo" if blocker else "backlog",
+                "description": sqlite_text(_describe(item, source["title"])), "status": "todo" if blocker else "backlog",
                 "stage": "plan" if blocker else None,
             }, "ordinary", depth)
         else:
@@ -149,17 +149,17 @@ def file_repair(tx: Context, source: dict, claim_id: str, repair: dict) -> list[
     """File the one `change` that repairs a failed live check, as `lattice change` files one, at the source's own discovery depth
     (so a chain of blockers and repairs ends at the depth cap), and make the source wait on it: a done repair, by any route, sends
     the source back to its live check. `repair` holds the admitted findings (`listed`) and how many did not fit (`omitted`)."""
-    identifier = source["identifier"]
+    name = named(source["title"])
     listed = "\n".join(f"{number}) {text}" for number, text in enumerate(repair["listed"], 1))
-    omitted = f"\n\n{repair['omitted']} more finding(s) did not fit here: read them on {identifier}'s live check." if repair["omitted"] else ""
-    text = scrub_all(f"Fix forward {identifier}: its live check found defects\n\n{listed}{omitted}")
+    omitted = f"\n\n{repair['omitted']} more finding(s) did not fit here: read them on the live check of {name}." if repair["omitted"] else ""
+    text = scrub_all(f"Fix forward {name}: its live check found defects\n\n{listed}{omitted}")
     filed = insert_issue(tx, {"projectId": source["projectId"], "title": text.splitlines()[0], "description": text, "stage": "plan", "status": "todo"},
                          "ordinary", _source_depth(tx, source))
     tx.db.execute(
         """INSERT INTO discovery_reports
            (source_claim_id, ordinal, source_issue_id, source_identifier, target_issue_id, target_identifier,
             kind, created, evidence, file_keys) VALUES (?, 0, ?, ?, ?, ?, 'follow-up', 1, '[]', '[]')""",
-        (claim_id, source["id"], identifier, filed["id"], filed["identifier"]),
+        (claim_id, source["id"], source["identifier"], filed["id"], filed["identifier"]),
     )
     insert_dependency(tx, source["id"], filed["id"])
     emit_issue_updated(tx, filed["id"], ["discovery"])
@@ -167,13 +167,13 @@ def file_repair(tx: Context, source: dict, claim_id: str, repair: dict) -> list[
 
 
 def repair_of(db: sqlite3.Connection, issue_id: str) -> str | None:
-    """The identifier of the issue whose failed live check filed this issue, or an ancestor of it, as its repair; else None. Only
+    """The title of the issue whose failed live check filed this issue, or an ancestor of it, as its repair; else None. Only
     a failed live check's claim counts: no other follow-up or blocker is a repair."""
     row = db.execute(
         """WITH RECURSIVE up(id, parent_id) AS (
                SELECT id, parent_id FROM issues WHERE id = ?
                UNION ALL SELECT i.id, i.parent_id FROM issues i JOIN up ON i.id = up.parent_id)
-           SELECT d.source_identifier FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id
+           SELECT s.title FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id JOIN issues s ON s.id = d.source_issue_id
             WHERE d.target_issue_id IN (SELECT id FROM up) AND c.kind = 'blocked' AND c.end_reason = ? LIMIT 1""",
         (issue_id, LIVE_CHECK_FAILED),
     ).fetchone()

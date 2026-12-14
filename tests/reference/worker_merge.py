@@ -601,8 +601,9 @@ def prove_live_check(scratch):
     lat = root.identifier
     require(root.ticks(5) == ended(root, "park").replace(f"park {lat} merge\nidle\n", f"advance {lat} merge\nrepair {lat} verify").splitlines(), f"live-rework: claims {root.claims()}")
     shown, stages = root.show(), [row[:2] for row in completed(root)]
+    ((title,),) = query(root, "SELECT title FROM issues WHERE number = 1")
     require(root.claims()[-1] == ("released", "blocked", None, LIVE_CHECK_FAILED) and shown.startswith("status: todo\nstage: verify\n")
-            and query(root, "SELECT stage, status, title FROM issues WHERE number = 2") == [("plan", "todo", f"Fix forward {lat}: its live check found defects")],
+            and query(root, "SELECT stage, status, title FROM issues WHERE number = 2") == [("plan", "todo", f'Fix forward "{title}": its live check found defects')],
             f"live-rework: claims {root.claims()}, show {shown!r}")
     require(stages[-2:] == [("verify", "merge"), ("merge", "verify")] and query(root, "SELECT count(*) FROM claims WHERE stage = 'build'") == [(1,)],
             f"live-rework: the failed live check went back to build or counted: {stages}")

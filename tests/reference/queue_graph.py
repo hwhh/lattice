@@ -21,6 +21,7 @@ from support.project_http import backup, install_wheel
 from lattice.api import app
 from lattice.auth.routes import SESSION_COOKIE
 from lattice.auth.store import AuthStore
+from lattice.domain.scrub import NAMED_CHARS, named
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.cli.printable import TITLE_CHARS, printable_line
 from lattice.gate.local import _tail
@@ -403,7 +404,7 @@ def prove_write_boundary(api, project):
     for chars in (11, 20, 30, 39):
         claim = printable_line(("y" * (TITLE_CHARS - len("audit black-box: ") - chars)) + TOKEN)  # filed_title cuts at the token's `chars`th character
         finding = Finding(part="black-box", correctness=True, claim=claim + " " + TOKEN, evidence=[])
-        description = filed_description(finding, "AL-1")
+        description = filed_description(finding, "y" * (NAMED_CHARS - 1 - chars) + TOKEN)  # and so does the name of the audited ask
         title = filed_title(finding.part, claim, TITLE_CHARS)
         require("[hidden]" in title and TOKEN[:chars] not in title, f"the audit title is {title!r}")
         audit_id = queue.file(project, stage="plan", status="backlog", title=title, description=description)
@@ -569,10 +570,23 @@ def prove_repair_release(api, project):
     seen = api.owner_call("GET", f"/api/issues/{ask['id']}")
     require(seen["issue"]["status"] == "todo" and seen["issue"]["stage"] == "verify" and [item["id"] for item in seen["blockers"]] == [target.targetIssueId]
             and seen["issue"]["readiness"]["state"] == "blocked", f"the ask is not waiting on its repair at verify: {seen['issue']}")
-    require(asyncio.run(api.queue.repair_of(target.targetIssueId)) == ask["identifier"] and asyncio.run(api.queue.repair_of(ask["id"])) is None
+    require(asyncio.run(api.queue.repair_of(target.targetIssueId)) == ask["title"] and asyncio.run(api.queue.repair_of(ask["id"])) is None
             and asyncio.run(api.queue.repair_of(api.issue(project, "An ordinary follow-up", "build", "backlog")["id"])) is None, "repair_of is not the failed ask alone")
     print("PASS a failed live check's release files one repair at the ask's own discovery depth that the ask waits on at verify; another reason, no findings, "
           "an unmerged verify and a build claim are refused and file nothing")
+
+
+def prove_duplicate_names_title(api, project):
+    """The note a duplicate keeps names the original by its title, shortened when long, on one line and with no identifier; a title's
+    NUL, which a comment refuses, is dropped."""
+    original = api.issue(project, "Export the ledger\nas a file " + "y" * NAMED_CHARS, "plan")
+    copy = api.issue(project, "Ledger export", "plan", description="Please.")
+    marked = api.owner_call("POST", f"/api/issues/{copy['id']}/duplicate", body={"duplicateOf": original["identifier"]})["issue"]
+    note = marked["description"].removeprefix("Please.\n\n")
+    require(note.startswith('Duplicate of "Export the ledger as a file yyy') and note.endswith('y…".') and len(note) == len('Duplicate of "".') + NAMED_CHARS
+            and original["identifier"] not in note, f"the duplicate's note is {note!r}")
+    require(named("a\0b") == '"a b"' and named("y" * NAMED_CHARS) == f'"{"y" * NAMED_CHARS}"', "a title is not named on one printable line, whole when it fits")
+    print("PASS a duplicate's note names the original by its shortened title, on one line and with no identifier")
 
 
 def prove_owner_reads(api, alpha, beta):
@@ -758,6 +772,7 @@ def installed(scratch):
         prove_park_priority()
         prove_pull_links(api, api.owner_call("POST", "/api/projects", 201, {"key": "TR", "name": "Pull link fixture"})["project"]["id"])
         prove_decided_trace(api, api.owner_call("POST", "/api/projects", 201, {"key": "TD", "name": "Decided trace fixture"})["project"]["id"])
+        prove_duplicate_names_title(api, api.owner_call("POST", "/api/projects", 201, {"key": "DN", "name": "Duplicate note fixture"})["project"]["id"])
         prove_write_boundary(api, api.owner_call("POST", "/api/projects", 201, {"key": "WB", "name": "Write boundary fixture"})["project"]["id"])
         prove_summary(api, api.owner_call("POST", "/api/projects", 201, {"key": "SM", "name": "Summary fixture"})["project"]["id"])
         # last: it leaves a todo build ask, which every later build claim would take

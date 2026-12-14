@@ -232,7 +232,7 @@ def _triage(args: argparse.Namespace) -> None:
     root = check_root(args.root)
     if not _database(root).is_file():
         raise Refused("--root: no database here; run init first")
-    reason = (args.reason or f"Owner {args.action}d {args.identifier}").strip()
+    reason = (args.reason or f"Owner {args.action}d this ask").strip()
     done = _queue(root, DEFAULT_REPO, {}).triage(
         args.identifier, args.action, reason, author="owner", author_role="owner", resolution=args.resolution,
     )

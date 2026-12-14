@@ -161,6 +161,9 @@ def prove_done(scratch):
     for identifier, expected in (("LAT-1", True), ("LAT-3", False)):  # the parent follows the PM and audit; a block's own live check does not
         tick = Tick("done", {"identifier": identifier, "stage": "verify"})
         require(asyncio.run(cli_worker._parent_done(tick, queue)) is expected, f"done: {identifier}'s verify done was not a parent done: {expected}")
+    ((proposal,),) = rows(root, "SELECT description FROM issues WHERE title = 'follow up'")
+    ((title,),) = rows(root, "SELECT title FROM issues WHERE number = 1")
+    require(f'Evidence: "{title}"' in proposal and f'after "{title}" was done.' in proposal and "LAT-" not in proposal, f"done: the PM's proposal reads {proposal!r}")
     print("PASS the last block's merge sends the parent to verify, which checks the plan's done-when at main's own head, "
           "where both blocks are, and returns done: the parent closes with that head recorded")
 
@@ -224,7 +227,8 @@ def prove_rework(scratch):
             "rework: not released as the controller's failed live check, waiting on its repair")
     ((stored,),) = rows(root, PARENT.format("c.result"))
     held = json.loads(stored)["blocked"]
-    require(all(any(item["claim"] in text for text in held["listed"]) for item in (FINDING, DOCS)) and "LAT-2" in held["reply"] and "LAT-3" in held["reply"],
+    parts = [f'"{title}"' for title, in rows(root, "SELECT title FROM issues WHERE number IN (2, 3)")]
+    require(all(any(item["claim"] in text for text in held["listed"]) for item in (FINDING, DOCS)) and all(part in held["reply"] for part in parts) and "LAT-" not in held["reply"],
             f"rework: the repair does not list every finding and the reply the parts to revert: {held}")
     (repair,) = rows(root, "SELECT i.number, i.stage, i.status FROM issues i WHERE i.number = 4")
     require(repair == (4, "plan", "todo") and rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id WHERE a.number = 1") == [(1,)],

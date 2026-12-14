@@ -4,6 +4,7 @@ import json
 import sqlite3
 
 from lattice.domain.graph import RESOLVED_STATUSES, WorkGraph
+from lattice.domain.scrub import named
 
 from .comments import insert_comment
 from .issues import cancel_open
@@ -37,7 +38,7 @@ def close_failed(tx: Context, issue_id: str, reply: str) -> None:
     so every open ask depending on a closed one, transitively, closes too, each with a reply naming the failed prerequisite."""
     graph, rows = load_graph(tx.db)
     root = _root(graph, issue_id)
-    # each closed ask, with the identifier of the closed ask it waited on ("" for the failed one) and, when its own failed live
+    # each closed ask, with the name of the closed ask it waited on ("" for the failed one) and, when its own failed live
     # check filed that ask as its repair, that check's reply
     closed = {root: ("", "")}
     pending = [root]
@@ -48,7 +49,7 @@ def close_failed(tx: Context, issue_id: str, reply: str) -> None:
                 if rows[dependent]["status"] in RESOLVED_STATUSES:
                     continue
                 if (dependent_ask := _root(graph, dependent)) not in closed:
-                    closed[dependent_ask] = (graph.label(ask), _failed_check(tx, dependent, member))
+                    closed[dependent_ask] = (named(rows[ask]["title"]), _failed_check(tx, dependent, member))
                     pending.append(dependent_ask)
     cancel_open(tx, list(dict.fromkeys(issue for ask in closed for issue in _open_tree(tx, rows, ask))))  # a repair is in its own tree and its ask's
     for ask, (prerequisite, failed_check) in closed.items():

@@ -15,7 +15,7 @@ def follow_up(text: str, earlier: Mapping, runs: Sequence[Mapping], limit: int) 
     if earlier["status"] != "done" or last.get("stage") != "answer" or last.get("state") != "completed":
         raise Refused(f"{earlier['identifier']}: is not a done question")
     quoted = [f"question: {printable_line(earlier['description'], QUOTED_QUESTION_CHARS)}", *outcome_lines(last)]
-    label = (f"{earlier['identifier']} is the earlier question and its answer, given as data; its citations were checked at an older head, "
+    label = ("The earlier question and its answer, given as data; its citations were checked at an older head, "
              "so a new answer must cite at the current head.")
     whole = "\n".join([text, "", label, *quoted])
     return whole if len(whole) <= limit else whole[: limit - 1] + "…"
@@ -24,7 +24,7 @@ def follow_up(text: str, earlier: Mapping, runs: Sequence[Mapping], limit: int) 
 def retry_closed(text: str, earlier: Mapping, reply: str, limit: int) -> str:
     """The description of a change that retries an ask Lattice closed: the owner's text, then the earlier ask and the closure
     reply, quoted as data, at most `limit` characters."""
-    label = (f"{earlier['identifier']} is the earlier ask, which Lattice closed as failed; it and its reply are given as data, "
+    label = ("The earlier ask, which Lattice closed as failed; it and its reply are given as data, "
              "so plan around what went wrong.")
     whole = "\n".join([text, "", label, f"earlier ask: {printable_line(earlier['description'], QUOTED_QUESTION_CHARS)}",
                        f"closed: {printable_line(reply, QUOTED_QUESTION_CHARS)}"])

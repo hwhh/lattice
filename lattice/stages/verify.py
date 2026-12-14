@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from lattice.domain.scrub import cut, scrub
+from lattice.domain.scrub import cut, named, scrub
 from lattice.runner.askbranch import accept, holding
 from lattice.runner.github import CheckRun, GithubError, Mode, PullRequest, RunFailed, check_detail, check_runs, declared_mode, main_run, pull_request, same_login
 from lattice.runner.review_handoff import publish_handoff
@@ -130,7 +130,7 @@ def _failed_live(attempt: Attempt, findings: Sequence[Finding], head: str, rever
     reply = (f"The change is merged and fails its live check at {head}{f' of {repo}' if repo else ''}; to undo it, revert {revert}. "
              f"The check found {len(findings)} defect(s): {shown}{more}.")
     if attempt.repair_of is not None:
-        return Closed("the repair failed its own live check", f"{reply} This was the repair of {attempt.repair_of}, so Lattice filed no other. Follow up to try again.")
+        return Closed("the repair failed its own live check", f"{reply} This was the repair of {named(attempt.repair_of)}, so Lattice filed no other. Follow up to try again.")
     if any(run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED for run in attempt.runs):
         return Closed("the live check failed again after its repair", f"{reply} Lattice already tried one repair of it. Follow up to try again.")
     return Repair(kept["listed"], kept["omitted"], reply)
@@ -431,7 +431,7 @@ class VerifyStage(GuardedStage):
 
     @staticmethod
     def _parts(attempt: Attempt) -> str:
-        return f"the pull requests of its parts ({', '.join(child.identifier for child in attempt.job.children)})"
+        return f"the pull requests of its parts ({', '.join(named(child.title) for child in attempt.job.children)})"
 
     async def _parent(self, attempt: Attempt, plan: Mapping[str, Any]) -> Outcome:
         """A parent's last child has merged: its done-when is checked live."""

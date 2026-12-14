@@ -367,8 +367,9 @@ def prove_recovered_merge_overlap(scratch: Path) -> None:
     require_exit(r_root.worker(), 0, "p2-recovered-restart")
     rec_comments = query(r_root, "SELECT author, body FROM issue_comments WHERE author LIKE 'merge:%'")
     rec_review_after = query(r_root, "SELECT review_after FROM issues WHERE number = 2")[0][0]
-    require(len(rec_comments) == 1 and "PR #1" in rec_comments[0][1] and "calc.py" in rec_comments[0][1],
-            f"recovered merge did not notify the backlog item naming the PR and file: {rec_comments}")
+    ((merged,),) = query(r_root, "SELECT title FROM issues WHERE number = 1")
+    require(len(rec_comments) == 1 and f'PR #1 ("{merged}")' in rec_comments[0][1] and "LAT-" not in rec_comments[0][1] and "calc.py" in rec_comments[0][1],
+            f"recovered merge did not notify the backlog item naming the PR, the ask's title and the file: {rec_comments}")
     pm_log = [json.loads(line) for line in (r_root.state / "pm.jsonl").read_text().splitlines()]
     require(rec_review_after is not None and [(r["event"], r["project"]) for r in pm_log] == [("groom", "LAT")] and pm_log[0]["outcome"] != "failed",
             f"the always-on PM did not groom the notified item: review_after={rec_review_after}, pm.jsonl={pm_log}")

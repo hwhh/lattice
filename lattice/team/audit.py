@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from lattice.cli.printable import TITLE_CHARS, printable_line
-from lattice.domain.scrub import cut, scrub
+from lattice.domain.scrub import cut, named, scrub
 from lattice.runner.app_token import AppTokenError
 from lattice.runner.session import Controller, controller_env
 from lattice.stages.readonly import ReadOnlySession, placeholder_attempt
@@ -127,10 +127,10 @@ def filed_title(part: str, claim: str, limit: int) -> str:
     return cut(f"audit {part}: {claim}", limit)
 
 
-def filed_description(finding: Finding, identifier: str) -> str:
+def filed_description(finding: Finding, title: str) -> str:
     lines = [finding.claim, "", "Evidence:"]
     lines.extend(f"- {item.path}" + (f":{item.line}" if item.line else "") for item in finding.evidence)
-    lines.extend(("", f"correctness: {str(finding.correctness).lower()}", f"found by the audit of {identifier}"))
+    lines.extend(("", f"correctness: {str(finding.correctness).lower()}", f"found by the audit of {named(title)}"))
     return "\n".join(lines)
 
 
@@ -172,14 +172,14 @@ async def audit(
             yield f"refused: {printable_line(scrub(finding.claim), REFUSED_CLAIM_CHARS)}: {printable_line(scrub(why), REFUSED_WHY_CHARS)}"
             continue
         claim = printable_line(finding.claim)
-        desc = filed_description(finding, issue["identifier"])
+        desc = filed_description(finding, issue["title"])
         filed = await asyncio.to_thread(
             queue.file, project, stage="plan", status="backlog", title=filed_title(finding.part, claim, TITLE_CHARS),
             description=desc,
         )
         await asyncio.to_thread(
             queue.comment, filed,
-            f"Filed by milestone audit of {issue['identifier']} ({finding.part}, correctness={str(finding.correctness).lower()}).\n\n{desc}",
+            f"Filed by milestone audit of {named(issue['title'])} ({finding.part}, correctness={str(finding.correctness).lower()}).\n\n{desc}",
             author_role="auditor", author="auditor", kind="comment", notify_pm=True,
         )
         yield f"filed {filed} {finding.part}: {claim}"
