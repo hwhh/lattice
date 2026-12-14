@@ -27,6 +27,7 @@ import type {
   Work,
 } from "@/lib/api-types";
 import type { Project, SkillName } from "@/lib/domain/model";
+import { titlesOf, type Titles } from "@/lib/domain/words";
 import { askTitle } from "@/lib/domain/work-view";
 import { pictureUpload } from "@/lib/picture";
 
@@ -48,6 +49,15 @@ export class ApiError extends Error {
     super(message);
   }
 }
+
+/** The refusals whose own message names an ask or a folder by its identifier, in words that do not. */
+const REFUSED: Record<string, string> = {
+  not_found: "This is no longer here. It may have been deleted.",
+  has_dependents: "Other asks are waiting for work here, so this can’t be deleted yet.",
+  dependent_not_replannable: "Another ask depends on this one and can’t be planned again without it, so this can’t be canceled.",
+  not_replyable: "This can’t be sent back by editing its words.",
+  too_many_attachments: "This ask already has as many pictures as it can hold.",
+};
 
 /** A refused write's message for inline display. */
 export const inlineError = (error: Error | null) => error?.message ?? null;
@@ -85,7 +95,7 @@ export async function request<T>(path: string, init?: { method?: string; body?: 
   if (response.status === 401 && !signedOut) window.location.assign("/auth/login");
   if (response.status === 204) return undefined as T;
   const json = await response.json();
-  if (!response.ok) throw new ApiError(response.status, json.error?.code ?? "error", json.error?.message ?? response.statusText);
+  if (!response.ok) throw new ApiError(response.status, json.error?.code ?? "error", REFUSED[json.error?.code] ?? json.error?.message ?? response.statusText);
   return json as T;
 }
 
@@ -127,6 +137,11 @@ export function useBoard(projectKey: string) {
 /** The rail polls independently of pages so a streamed page never hydrates from the layout’s cache. */
 export function useLayoutWork() {
   return useQuery(workQuery(useHydrated()));
+}
+
+/** The titles the words about `trace` need: its own parts', and those of the work outside it that it may wait on. */
+export function useTitles(trace: Pick<Trace, "children" | "leaves">): Titles {
+  return titlesOf(useLayoutWork().data, [...trace.children, ...trace.leaves]);
 }
 
 export function useIssue(ref: string | null) {

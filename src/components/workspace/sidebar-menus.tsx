@@ -97,7 +97,7 @@ export function AskMenu({ ask, pinned, children }: { ask: Saved; pinned: boolean
     </ContextMenu>
     <Dialog open={dialog === "rename"} onOpenChange={(next) => !next && close()}>
       <DialogContent {...content}>
-        <NameForm title={`Rename ${ask.identifier}`} initial={ask.title} missing="Give the ask a name." error={inlineError(rename.error)} pending={rename.isPending} onClose={close}
+        <NameForm title={`Rename ${ask.title}`} initial={ask.title} missing="Give the ask a name." error={inlineError(rename.error)} pending={rename.isPending} onClose={close}
           onSave={(title) => once((done) => rename.mutateAsync({ ref: ask.identifier, title }).then(close, () => undefined).finally(done))} />
       </DialogContent>
     </Dialog>

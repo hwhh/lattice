@@ -2,7 +2,7 @@ import type { Stage } from "@/contract/dispatch";
 import type { ParkPriority, Trace, WorkLeaf } from "@/lib/api-types";
 import { STATUS_LABELS } from "./model";
 import { truncate, viewOutcome } from "./reasons";
-import { whereWord } from "./words";
+import { blockedBy, whereWord, type Titles } from "./words";
 
 /**
  * A request's story uses one line per state-changing event, composed from stored counts, reasons, PRs and times.
@@ -98,9 +98,9 @@ export const reworded = (label: string, word: string) => label.replace(/^Needs y
  * The ask's status line: its parts counted by where they stand, then how the ask itself stands once they are all done; with no parts, only the latter.
  * A canceled ask says so (its trace leaf still reads as queued). Work counts as in progress only while the team reports in; otherwise it reads as claimed.
  */
-export function askStatus({ issue, leaf, children: all, parks, liveness }: Pick<Trace, "issue" | "leaf" | "children" | "parks" | "liveness">): string {
+export function askStatus({ issue, leaf, children: all, parks, liveness }: Pick<Trace, "issue" | "leaf" | "children" | "parks" | "liveness">, titles: Titles): string {
   if (issue.status === "canceled") return `${STATUS_LABELS.canceled}.`;
-  const own = `${leaf.state === "needs-you" ? reworded(leaf.reason.label, asksOwner({ parks }, leaf) ? "Waiting for you" : parkWord(partPark({ parks }, leaf))) : leaf.state === "running" && liveness !== "live" ? whereWord(leaf, false) : viewOutcome(leaf.reason)}.`;
+  const own = `${leaf.state === "needs-you" ? reworded(leaf.reason.label, asksOwner({ parks }, leaf) ? "Waiting for you" : parkWord(partPark({ parks }, leaf))) : leaf.state === "running" && liveness !== "live" ? whereWord(leaf, false) : leaf.state === "blocked" && leaf.blockedBy.length > 0 ? blockedBy(leaf.blockedBy, titles) : viewOutcome(leaf.reason)}.`;
   const children = all.filter((part) => !part.canceled); // a canceled part is not left to do
   if (children.length === 0) return own;
   const count = (state: WorkLeaf["state"]) => children.filter((part) => part.state === state).length;

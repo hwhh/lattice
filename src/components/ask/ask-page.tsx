@@ -38,11 +38,11 @@ export function AskPage({ issueRef }: { issueRef: string }) {
   }
   const failed = query.isError || query.failureCount > 0 || query.errorUpdateCount > 0;
   return <>
-    <PageHeader>{issueRef}</PageHeader>
+    <PageHeader>Ask</PageHeader>
     <Column>
       {missing ? <>
         <h1 className="text-[28px] leading-[1.15] font-semibold tracking-[-0.025em]">No such ask</h1>
-        <p className="text-[15px] text-muted-foreground [overflow-wrap:anywhere]">Nothing is called {issueRef}.</p>
+        <p className="text-[15px] text-muted-foreground">It may have been deleted, or the link is wrong.</p>
         <Link href="/" className="w-fit text-[15px] font-medium underline underline-offset-4">Back to your asks</Link>
       </> : failed ? (
         <p role="alert" className="flex flex-wrap items-center gap-3 text-[15px]">

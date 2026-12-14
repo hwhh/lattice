@@ -45,7 +45,7 @@ function EditWords({ issue, parkClaimId: livePark, onClose }: { issue: Issue; pa
       .then(onClose, () => undefined) // a refused save is shown inline from `save.error`
       .finally(done));
   }}>
-    <DialogHeader><DialogTitle>Edit words</DialogTitle><DialogDescription>{issue.identifier}</DialogDescription></DialogHeader>
+    <DialogHeader><DialogTitle>Edit words</DialogTitle><DialogDescription className="[overflow-wrap:anywhere]">{issue.title}</DialogDescription></DialogHeader>
     <Textarea autoFocus aria-label="Words" aria-invalid={!!error} value={draft} onChange={(event) => { setDraft(event.target.value); setEmpty(false); }} className="max-h-[50dvh] min-h-32 overflow-y-auto" />
     {error && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{error}</p>}
     <DialogFooter>
@@ -61,7 +61,7 @@ function CancelAsk({ issue, onClose }: { issue: Issue; onClose: () => void }) {
   const error = inlineError(cancel.error);
   return <>
     <DialogHeader>
-      <DialogTitle>Cancel {issue.identifier}?</DialogTitle>
+      <DialogTitle className="[overflow-wrap:anywhere]">Cancel {issue.title}?</DialogTitle>
       <DialogDescription>Lattice stops working on it and the ask is marked canceled.</DialogDescription>
     </DialogHeader>
     {error && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{error}</p>}

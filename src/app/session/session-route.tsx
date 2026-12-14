@@ -24,12 +24,12 @@ export function SessionRoute() {
 
 function SessionLoader({ issue, claim, sessionId }: { issue: string; claim: string; sessionId?: string }) {
   const query = useTrace(issue);
-  if (query.error instanceof ApiError && query.error.status === 404) return <Gone title={`No ask called ${issue}`} />;
-  if (!query.data) return <Pending label={issue} failed={query.isError || query.failureCount > 0} retry={() => void query.refetch()} />;
+  if (query.error instanceof ApiError && query.error.status === 404) return <Gone title="No such ask" />;
+  if (!query.data) return <Pending label="Agent session" failed={query.isError || query.failureCount > 0} retry={() => void query.refetch()} />;
   const trace = query.data;
   const back = { label: `Back to ${trace.issue.title}`, href: issueHref(issue) };
   const run = trace.runs.find((candidate) => candidate.id === claim);
-  if (!run) return <Gone title={`No run ${claim.slice(0, 8)} on ${issue}`} back={back} />;
+  if (!run) return <Gone title="No such agent session" back={back} />;
   const links = { run: (id: string) => sessionHref(issue, id), session: (id: string, session: string) => sessionHref(issue, id, session) };
   return <>
     <PageHeader>

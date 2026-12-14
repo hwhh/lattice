@@ -8,6 +8,7 @@ import { useSingleFlight } from "@/lib/use-single-flight";
 
 /** The server's reasons that speak of its own steps, in the owner's words. */
 const REFUSED: Record<string, string> = {
+  not_a_part: "This part is no longer in the ask, so it can’t be changed.",
   merging: "This work is being merged, so it can’t be changed right now.",
   not_sendable: "This work is already finished or was split up, so it can’t be changed. File a new ask instead.",
 };

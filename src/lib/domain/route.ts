@@ -1,7 +1,7 @@
 import type { LeafState, Trace, WorkLeaf } from "@/lib/api-types";
 import { isResolvedStatus } from "./model";
 import { parkWord, partPark, reworded } from "./story";
-import { whereWord } from "./words";
+import { blockedBy, whereWord, type Titles } from "./words";
 
 /** `via` names the blocker the edge was read from: the part itself, or the group it stands for. */
 export type RouteEdge = { from: string; to: string; via?: string };
@@ -38,19 +38,22 @@ export function routeColumns(ids: readonly string[], edges: readonly RouteEdge[]
   return columns.map((column) => column.sort(byIdentifier));
 }
 
-/** How a part reads: "Merged" or "Done", or its stage and state, then what it still waits on, each blocker by `name` (its identifier unless told otherwise). */
-export function stateText(part: WorkLeaf, live: boolean, name: (identifier: string) => string = (identifier) => identifier): string {
+/** How a part reads: "Merged" or "Done", or its stage and state, then what it still waits on. */
+function stateText(part: WorkLeaf, live: boolean, titles: Titles): string {
   if (part.state === "done" || (part.state === "blocked" && !part.blockedBy.length)) return part.reason.label;
-  if (part.state === "blocked") return `Blocked by ${part.blockedBy.map(name).join(", ")}`;
+  if (part.state === "blocked") return blockedBy(part.blockedBy, titles);
   const where = whereWord(part, live);
-  return part.blockedBy.length ? `${where} · Blocked by ${part.blockedBy.map(name).join(", ")}` : where;
+  return part.blockedBy.length ? `${where} · ${blockedBy(part.blockedBy, titles)}` : where;
 }
 
-/** A part's glyph and words: parked for the owner only when its park needs them, else stopped or waiting. */
-export function partView(parks: Pick<Trace, "parks">, part: WorkLeaf, live: boolean, name: (identifier: string) => string): { glyph: LeafState; line: string } {
-  const word = parkWord(partPark(parks, part));
-  if (part.state === "needs-you" && word !== "Needs you") return { glyph: "blocked", line: reworded(part.reason.label, word) };
-  return { glyph: part.state, line: stateText(part, live, name) };
+/** A part's glyph: parked for the owner only when its park needs them, else stopped or waiting. */
+export const partGlyph = (parks: Pick<Trace, "parks">, part: WorkLeaf): LeafState =>
+  part.state === "needs-you" && parkWord(partPark(parks, part)) !== "Needs you" ? "blocked" : part.state;
+
+/** A part's glyph and the words that go with it. */
+export function partView(parks: Pick<Trace, "parks">, part: WorkLeaf, live: boolean, titles: Titles): { glyph: LeafState; line: string } {
+  const glyph = partGlyph(parks, part);
+  return { glyph, line: glyph === part.state ? stateText(part, live, titles) : reworded(part.reason.label, parkWord(partPark(parks, part))) };
 }
 
 /**
@@ -174,12 +177,12 @@ export function liveCheck(trace: Pick<Trace, "runs" | "proof" | "issue" | "lates
 export const workRuns = (runs: readonly Run[]) => runs.filter((run) => run.stage === "build" || run.stage === "merge" || run.stage === "answer" || (run.stage === "verify" && !run.liveCheck));
 
 /** How the ask's own work reads. With parts, its leaf waits on them while its own runs say how its work ended, so the latest of those speak. */
-export function workView(trace: Pick<Trace, "children" | "runs" | "parks" | "liveness" | "leaf" | "issue">): { glyph: LeafState; line: string } {
+export function workView(trace: Pick<Trace, "children" | "runs" | "parks" | "liveness" | "leaf" | "issue">, titles: Titles): { glyph: LeafState; line: string } {
   if (isPlanning(trace)) return { glyph: "queued", line: "Waiting for the plan" };
   const latest = trace.children.length > 0 ? workRuns(trace.runs).at(-1) : undefined;
   if (latest) {
     const { glyph, label } = runView(trace, latest);
     return { glyph, line: label };
   }
-  return partView(trace, trace.leaf, trace.liveness === "live", (id) => id);
+  return partView(trace, trace.leaf, trace.liveness === "live", titles);
 }

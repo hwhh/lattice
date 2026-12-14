@@ -1,5 +1,5 @@
 import type { LeafState, Trace } from "@/lib/api-types";
-import { childColumns, hasLiveCheck, isPlanning, liveCheck, partHref, partView, runHref } from "./route";
+import { childColumns, hasLiveCheck, isPlanning, liveCheck, partGlyph, partHref, runHref } from "./route";
 import { firstSentence, outcome, parkWord, partPark } from "./story";
 import { working } from "./words";
 
@@ -30,7 +30,7 @@ function sentBack({ story }: Trace, part: string | null): string | undefined {
 }
 
 function partItem(trace: Trace, part: Leaf): Item {
-  const { glyph } = partView(trace, part, trace.liveness === "live", (id) => id);
+  const glyph = partGlyph(trace, part);
   const why = glyph === "done" ? undefined : sentBack(trace, part.identifier);
   const waiting = glyph === "blocked" && part.reason.class === "status";
   // A group whose parts are open ("Waiting on 2 sub-issues") with nothing else to wait for. The trace does not say whose a part further down is, so any
@@ -63,7 +63,7 @@ function stageItems(trace: Trace): Item[] {
   // A merge run that only brought the branch up to date completes too and goes back to verify: the story says which ones landed.
   const merged = story.some((event) => !event.part && (event.kind === "merged" || (event.kind === "attempt" && event.outcome === "merged")));
   const at = issue.status === "done" || merged ? ORDER.length : ORDER.indexOf(leaf.stage ?? "");
-  const { glyph } = partView(trace, leaf, trace.liveness === "live", (id) => id);
+  const glyph = partGlyph(trace, leaf);
   const sentBackWhy = glyph === "done" ? undefined : sentBack(trace, null);
   const items = STAGES.map(([stage, title]): Item => {
     const index = ORDER.indexOf(stage);
@@ -91,7 +91,7 @@ export function checklist(trace: Trace): Checklist | null {
   if ((issue.status === "backlog" && runs.length === 0) || issue.status === "canceled") return null;
   if (isPlanning(trace)) {
     const plan = runs.findLast((run) => run.stage === "plan");
-    const { glyph } = partView(trace, leaf, trace.liveness === "live", (id) => id);
+    const glyph = partGlyph(trace, leaf);
     return { intro: null, items: [{ key: "plan", title: "Plan", glyph, word: wordOf(trace, leaf, glyph), href: runLink(trace, plan) }] };
   }
   const byId = new Map(children.map((part) => [part.identifier, part]));

@@ -2,6 +2,7 @@ import type { AskRow, Board, Work } from "@/lib/api-types";
 import { STAGE_VERBS, truncate } from "./reasons";
 import { formatDuration } from "./runs";
 import { parkWord, reworded } from "./story";
+import { blockedBy, titlesOf } from "./words";
 
 /** The stages with a lane, in pipeline order. */
 const LANE_STAGES = ["plan", "build", "verify", "merge", "answer"] as const;
@@ -32,11 +33,13 @@ export function askTitle(text: string): string {
 
 /**
  * The open asks as the sidebar shows them. The server marks every parked ask "needs-you", but `parkWord` says which parks, on the ask or one of its parts, need the owner;
- * any other parked ask is shown as blocked, its line reworded to "Waiting" or "Stopped".
+ * any other parked ask is shown as blocked, its line reworded to "Waiting" or "Stopped". A line that names what the ask waits on ("Blocked by LAT-1, LAT-2") names it by title.
  */
-export function openAsks(work: Pick<Work, "asks" | "desk">): (AskRow & { needsOwner: boolean })[] {
+export function openAsks(work: Pick<Work, "asks" | "desk" | "lanes">): (AskRow & { needsOwner: boolean })[] {
   const items = work.desk.flatMap((group) => group.items.map((item) => ({ id: item.ask?.identifier ?? item.identifier, park: item })));
-  return work.asks.open.map((ask) => {
+  const titles = titlesOf(work);
+  return work.asks.open.map((row) => {
+    const ask = { ...row, reason: { ...row.reason, label: row.reason.label.replace(/^Blocked by (.+)$/, (_, ids: string) => blockedBy(ids.split(", "), titles)) } };
     const own = items.filter((item) => item.id === ask.identifier);
     if (own.some((item) => parkWord(item.park) === "Needs you")) return { ...ask, needsOwner: true };
     if (ask.state !== "needs-you") return { ...ask, needsOwner: false };

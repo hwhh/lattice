@@ -8,7 +8,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { sessionMeta, sessionNames, sessionsOf } from "@/components/session/session-view";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StationGlyph } from "@/components/workspace/route";
-import { useTrace, type Trace } from "@/lib/api";
+import { useTitles, useTrace, type Trace } from "@/lib/api";
 import type { LeafState } from "@/lib/api-types";
 import { allTogetherState, childColumns, groupRuns, groupTitle, hasLiveCheck, isPlanning, liveCheck, partView, partHref, planState, runHref, runView, taskOf, workRuns, workView, type RunGroup } from "@/lib/domain/route";
 import { firstSentence, outcome } from "@/lib/domain/story";
@@ -72,14 +72,14 @@ function Runs({ page, trace, runs, sessions }: { page: string; trace: RowTrace; 
 }
 
 /** A part's own runs, fetched only once its item is open. */
-function PartRuns({ page, identifier }: { page: string; identifier: string }) {
+function PartRuns({ page, identifier, title }: { page: string; identifier: string; title: string }) {
   const query = useTrace(identifier);
   if (query.data) return <>
     <Runs page={page} trace={query.data} runs={query.data.runs} />
-    <Link href={partHref(page, identifier)} scroll={false} className="mx-2 mt-1 inline-block text-[13px] underline underline-offset-4">Open {identifier}</Link>
+    <Link href={partHref(page, identifier)} scroll={false} className="mx-2 mt-1 inline-block text-[13px] underline underline-offset-4 [overflow-wrap:anywhere]">Open {title}</Link>
   </>;
   if (query.isError) return <p role="alert" className="flex flex-wrap items-center gap-3 px-2 py-2 text-[13px]">
-    Couldn’t load {identifier}.
+    Couldn’t load {title}.
     <Button size="sm" variant="outline" onClick={() => query.refetch()}>Retry</Button>
   </p>;
   return <Skeleton aria-label="Loading" className="mx-2 my-2 h-10" />;
@@ -104,12 +104,13 @@ function Item({ state, title, line, children }: { state: LeafState; title: strin
 /** The ask as a to-do list; `page` is the ask page whose sheet its runs and parts open in: its plan, each part (in the Map's order), the parts together and the live check, each opening onto the agents that did it. */
 export function Progress({ trace, page }: { trace: Trace; page: string }) {
   const { children, runs } = trace;
+  const titles = useTitles(trace);
   const live = liveCheck(trace);
   const planning = isPlanning(trace);
-  const own = partView(trace, trace.leaf, trace.liveness === "live", (id) => id);
+  const own = partView(trace, trace.leaf, trace.liveness === "live", titles);
   const all = allTogetherState(trace);
   const work = workRuns(runs);
-  const view = workView(trace);
+  const view = workView(trace, titles);
   const byId = new Map(children.map((part) => [part.identifier, part]));
   const parts = childColumns(children, trace.edges).flat().map((id) => byId.get(id)!);
   return <section aria-label="Progress">
@@ -118,9 +119,9 @@ export function Progress({ trace, page }: { trace: Trace; page: string }) {
         <Runs page={page} trace={trace} runs={runs.filter((run) => run.stage === "plan")} sessions />
       </Item>
       {parts.map((part) => {
-        const { glyph, line } = partView(trace, part, trace.liveness === "live", (id) => id);
-        return <Item key={part.identifier} state={glyph} title={part.title} line={`${part.identifier} · ${line}`}>
-          <PartRuns page={page} identifier={part.identifier} />
+        const { glyph, line } = partView(trace, part, trace.liveness === "live", titles);
+        return <Item key={part.identifier} state={glyph} title={part.title} line={line}>
+          <PartRuns page={page} identifier={part.identifier} title={part.title} />
         </Item>;
       })}
       {children.length > 0 && <Item state={all} title="All together" line={all === "done" ? "Every part is done" : "Waiting for the parts"}>
