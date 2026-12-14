@@ -57,6 +57,9 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     // Else the rows do, by the smallest move: one may itself have moved to the end.
     const [moved] = past < 8 ? [pastEnd(thread) - (past > -8 ? 0 : past)] : rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
     if (moved) window.scrollBy(0, moved);
+    // A result that lands under a reader at the end is read from its start, when it is too long to fit.
+    const last = rowsOf(thread).at(-1), before = was.rows.find(({ row }) => row === last);
+    if (past < 8 && was.said !== saidIn(thread) && last?.matches("[data-row=answer], [data-row=end]") && last.getBoundingClientRect().top < TOP && !(before && before.at.top < TOP)) last.scrollIntoView({ block: "start" });
   } else if (ready) {
     // On a question waiting for the owner, else on the latest row: all of it, or its start when it is too long to fit.
     const target = thread.querySelector("[data-asks]") ?? rowsOf(thread).at(-1);

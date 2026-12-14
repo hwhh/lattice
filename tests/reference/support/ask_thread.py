@@ -4,10 +4,10 @@ One headless Chrome tab (support/browser.py) through ui_preview's forwarder (the
 through the local queue as the worker writes them.
 k6: the request, messages and replies, then one checklist card (the plan's words, a row per part) and last an open question read top to bottom in
 one thread, which opens on the question with the work panel closed; a click answers it there and the answer stays as one folded line. A finished ask's answer and a backlog ask's Queue work and Close are
-in the thread; the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
+in the thread, the answer's markdown drawn (bad input: its script and image are dropped); the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
 holding a script tag is text; at 375 px a 400-character reply is readable to its end above the box and nothing overflows sideways.
 k7: a draft survives a reload, and an earlier slow send; a reader who scrolled up is not moved by a new row, by rows above them that go or change, nor by a long request or a pane they open, but is taken to their own
-message or answer; one at the end follows. Bad input: a 503 keeps the
+message or answer; one at the end follows, and reads a long answer from its start. Bad input: a 503 keeps the
 draft and says so; a double Enter sends once, Shift+Enter is a new line and an Enter that confirms an IME composition sends nothing.
 k1: a split ask's card lists its parts in the Map's order with their state, a sent-back part's reason and no event line for anything a row shows,
 a part that merges ticks in the open page, a row opens its part, an unsplit change lists its stages and 60 parts fold to "31 done" and "27 to go".
@@ -59,6 +59,8 @@ BOX_SHOWN = f"(({{ top, bottom }}) => top >= 0 && bottom <= innerHeight)({BOX}.g
 SETTLED = "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(Math.round(scrollY)))))"
 MARKUP = "<script>window.__ran = true</script> and <b>bold</b>"
 LONG_REPLY = ("Yes. The check ran twenty thousand invoices in six seconds. " * 7)[:393].rstrip().ljust(393, ".") + " THEEND"
+MARKED = ("### The total\n\nIt is **one sum**, read from `total.ts`:\n\n- the rows\n- the tax\n\n"
+          "<script>window.__ran = 1</script><img src=\"x\" onerror=\"window.__ran = 1\">\n\nThat is all.")
 QUESTION = "How long should an emailed link work?"
 
 
@@ -319,6 +321,9 @@ def held(tab, world):
     require(abs(tab.evaluate(panel) - before) <= 2, f"a new row moved the panel a reader had in view from {before} to {tab.evaluate(panel)}")
 
 
+ANSWER_TOP = "document.querySelector('section[aria-label=Answer]').getBoundingClientRect().top"
+
+
 def arriving(tab, world):
     """k7: a question's answer arrives for a reader at the end of a thread taller than the window: they follow it, and what comes after."""
     seed = world.seed
@@ -339,6 +344,18 @@ def arriving(tab, world):
           "a reader at the end did not follow the answer")
     world.say(ask, "After the answer")
     until(tab, shown("After the answer"), True, "a reader at the end did not follow the row after the answer")
+    long = seed.ask(world.folder, "How do refunds work at year end?", "answer")
+    queue, claim = seed.claim(long, "answer")
+    opened(tab, long, "How do refunds work at year end?")
+    settled(tab)
+    asyncio.run(queue.complete(long["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": LONG_REPLY * 8, "evidence": ["src/refunds.ts:2"]}]}))
+    until(tab, f"({TEXT}).includes('src/refunds.ts:2')", True, "the long answer never arrived")
+    settled(tab)
+    top = tab.evaluate(ANSWER_TOP)
+    require(60 < top < 120, f"a long answer arrived with its start at {top}")
+    tab.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    world.say(long, "After the long answer")
+    until(tab, shown("After the long answer"), True, "a reader who went on to the end of a long answer was taken back to its start")
 
 
 def opened_up(tab, world):
@@ -527,8 +544,15 @@ def other_asks(tab, world, proxy, owner, shoot):
     opened(tab, long, "src/billing.ts:1")
     settled(tab)
     require(tab.evaluate(BUTTONS) == [], f"a member was offered {tab.evaluate(BUTTONS)!r} on a finished question")
-    top = tab.evaluate("document.querySelector('section[aria-label=Answer]').getBoundingClientRect().top")
+    top = tab.evaluate(ANSWER_TOP)
     require(60 < top < 120, f"a long answer opened with its start at {top}")
+    marked = seed.ask(world.folder, "Where does the total come from?", "answer")
+    seed.finish(marked, "answer", {"verdict": "answered", "answers": [{"answer": MARKED, "evidence": ["src/total.ts:1"]}]})
+    opened(tab, marked, "src/total.ts:1")
+    drawn = tab.evaluate("""(() => { const answer = document.querySelector('section[aria-label=Answer]');
+      return [...['h3', 'li', 'code', 'script', 'img'].map((tag) => answer.querySelectorAll(tag).length), /\\*\\*|###/.test(answer.innerText), window.__ran ?? null]; })()""")
+    # The one source is a list item with its own code.
+    require(drawn == [1, 2 + 1, 1 + 1, 0, 0, False, None], f"an answer's markdown was not drawn, or its markup ran: {drawn!r}")
     proxy.session = owner
     finished = seed.ask(world.folder, "Which cache does the sidebar read?", "answer")
     seed.finish(finished, "answer", {"verdict": "answered", "answers": [{
