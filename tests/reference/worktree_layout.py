@@ -115,7 +115,7 @@ def prove_sweep_is_owned(world, root):
     for name, text in foreign.items():
         require((root.runs / name / "file").read_text() == text, f"the sweep touched the foreign folder {name}")
     for name in (*foreign, "theirs-1"):
-        rundir.remove(rundir.run_at(other.path if name == "theirs-1" else root.path, root.runs, name))
+        rundir.remove(rundir.run_at(other.path if name == "theirs-1" else root.path, root.runs, name), agent_in(world.host))
     print("PASS the worker's sweep removes this root's own leftover run and its note, and leaves a foreign folder named like a run "
           "and another root's run in the same runsDir untouched")
 

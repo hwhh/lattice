@@ -69,6 +69,20 @@ def kill_agent_group(agent: AgentUser, pgid: int) -> None:
         pass  # the caller proves the group gone, or keeps its record
 
 
+def open_to_owner(agent: AgentUser, path: Path) -> None:
+    """Have the agent user give the owner access to every folder it owns at and below `path`. runsDir's inherited ACL entry does that
+    for a new folder, but not for one nested in a folder cloned whole (`clonefile`, as uv installs a package): those arrive with no
+    entry, and the owner can neither open them up nor delete from them. Files are left alone: one may be a hard link to a store outside
+    the run. Neither command follows a link, and both have the agent's rights only: a process of the agent that swaps a folder
+    meanwhile gains nothing it could not do to its own files. The exit status is ignored: the caller's own retry is what counts."""
+    entry = (f"user:{pwd.getpwuid(os.geteuid()).pw_name} allow list,add_file,search,add_subdirectory,delete_child,"
+             "readattr,writeattr,readextattr,writeextattr,readsecurity,writesecurity")
+    with suppress(ProcessError):
+        run_bounded((str(agent.sudo), "-n", "-u", agent.name, "/usr/bin/find", str(path), "-type", "d", "-user", agent.name,
+                     "-exec", "/bin/chmod", "-fh", "+a", entry, "{}", "+"), cwd="/", env=_CHECK_ENV,
+                    deadline_ms=10_000, max_output_bytes=4096, also_kill=lambda pgid: kill_agent_group(agent, pgid))
+
+
 def _remove_probe_dir(parent: int, name: str, probe: int) -> None:
     if not os.path.samestat(os.fstat(probe), os.stat(name, dir_fd=parent, follow_symlinks=False)):
         raise OSError("runs probe directory was replaced")

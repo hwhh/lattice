@@ -35,7 +35,7 @@ def accept(root: Path, controller: Controller, hidden: Hidden, profile: RepoProf
     except ProcessError as error:
         return f"no evidence (acceptance could not run: {error})"
     finally:
-        remove(run)
+        remove(run, controller.agent)
     if result.timed_out:
         return "no evidence (acceptance timed out)"
     if result.status is None:

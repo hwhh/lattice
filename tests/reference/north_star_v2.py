@@ -1272,7 +1272,7 @@ async def _check_conversations(root: Path, runner: SessionRunner, template: Agen
             await _refused(service, follow, OracleProtocolError, prompt="wrong identity", launches=1)
     await _check_agy_tool_conversation(root, runner, template)
     await _check_builder_identity(root, runner, template, run)
-    remove(run)
+    remove(run, runner.controller.agent)
     assert not (root / "state/conversations" / run.path.name).exists()
     print("PASS all three executors keep their native session across turns, reject foreign or changed scope and honor quota")
 
@@ -1322,7 +1322,7 @@ async def _check_agy_tool_conversation(root: Path, runner: SessionRunner, templa
         del binding["toolAuthority"]
         record.write_text(json.dumps(binding))
         await _refused(service, follow, NoConfiguredExecutor)
-        remove(run)
+        remove(run, runner.controller.agent)
     print("PASS Antigravity resumes read and write tools on the original ID and refuses changed grants, roots and HOME policy before launch")
 
 

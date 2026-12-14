@@ -20,6 +20,7 @@ from tempfile import TemporaryDirectory
 
 from http_oracle import require
 from support import stand_in_session
+from support.agent_host import lets_owner_in
 from support.plan_world import nominate
 from support.project_http import install_wheel
 from support.worker_world import git, require_exit
@@ -585,6 +586,21 @@ def prove_hidden_edits(scratch):
           "the directory of an edited file unreadable, is retried naming the path, the filter never runs, and the worker keeps running")
 
 
+def prove_agent_made_folder(scratch):
+    """A verify leaves a folder the owner may not open up (one `uv` cloned into place): the agent user opens it and the issue goes on."""
+    if sys.platform != "darwin":
+        print("SKIP a folder the owner may not open: chflags is macOS only")
+        return
+    locked = {**HONEST, "commands": [*HONEST["commands"], "mkdir deep", "chflags uchg deep"]}
+    world, root = case(scratch, "agent-made", [built(2), locked], scoped=TWO)
+    lets_owner_in(root.path)
+    result = root.worker()
+    require_exit(result, 0, "agent-made")
+    require(result.stdout == printed(root, "advance plan", "advance build", "advance verify", "closed merge"), f"agent-made: {result.stdout!r} {root.claims()}")
+    root.require_clean("agent-made")
+    print("PASS a verify that leaves a folder the owner may not open up is accepted once the agent user opens it, and its run is removed")
+
+
 def launched(world, number):
     argv = Path(f"{world.claude}.argv-{number}").read_text().splitlines()
     return stand_in_session.resolve(argv[argv.index("--model") + 1]), argv[argv.index("--effort") + 1]
@@ -592,7 +608,7 @@ def launched(world, number):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_reworked, prove_evidenced, prove_unevidenced, prove_anchor_cap, prove_p2_only, prove_evidence_given, prove_live_anchors, prove_scrubbed_findings, prove_hidden_edits):
+    for prove in (prove_reworked, prove_evidenced, prove_unevidenced, prove_anchor_cap, prove_p2_only, prove_evidence_given, prove_live_anchors, prove_scrubbed_findings, prove_hidden_edits, prove_agent_made_folder):
         prove(scratch)
 
 

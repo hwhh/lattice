@@ -17,7 +17,7 @@ import tempfile
 from time import time
 
 from lattice.domain.scrub import cut
-from lattice.worker.agent_user import AgentUser
+from lattice.worker.agent_user import AgentUser, open_to_owner
 from lattice.worker.journal import REQUEST_ID, request_slot
 from lattice.worker.oracle_process import OracleCleanupError, cleanup_oracle_process
 from lattice.worker.processes import ProcessError, ProcessSpawnError, run_bounded
@@ -815,7 +815,7 @@ def tree_changes(controller: Controller, clone: Path, run: Run, head: str, key: 
     paths: it never opens a diff driver, and `--no-renames` lists a moved file as both paths. A member of a project of
     several (`key`) is the clone at run.repo/<key>, checked through its own fresh git directory, and its paths are named `<key>/path`."""
     tree = run.repo if key is None else run.repo / key
-    _open_work_tree(run, tree)
+    _open_work_tree(run, tree, controller.agent)
     with tempfile.TemporaryDirectory(dir=clone.parent, prefix="check-") as scratch:
         check = Path(scratch) / "check.git"
         _git(controller, clone.parent, "init", "--bare", "--quiet", str(check))
@@ -828,14 +828,29 @@ def tree_changes(controller: Controller, clone: Path, run: Run, head: str, key: 
     return sorted(path if key is None else f"{key}/{path}" for path in changed.split("\0")[1::2])
 
 
-def _open_work_tree(run: Run, tree: Path) -> None:
+def _past_agent(run: Run, agent: AgentUser, act: Callable[[], None]) -> None:
+    """Do `act`, a repeatable one, on the run directory; where the owner is refused, have the agent user open up what it made and do it again."""
+    try:
+        act()
+    except OSError as error:
+        if error.errno not in (errno.EACCES, errno.EPERM):
+            raise
+        open_to_owner(agent, run.path)
+        act()
+
+
+def _open_work_tree(run: Run, tree: Path, agent: AgentUser) -> None:
     """`add -A` skips, without failing, a directory the session made unreadable, so open them first. The session controls
     this directory: one it deleted, replaced by a link or a file (a link above it, `run.repo` of a member, included), or
     nested too deep is a retry, not a worker defect. It is reached from `run.path` through descriptors, so no link is followed."""
-    try:
+
+    def open_up() -> None:
         with open_dir(run.path, tree) as fd:
             os.fchmod(fd, stat.S_IRWXU)
             _open_children(fd)
+
+    try:
+        _past_agent(run, agent, open_up)
     except (OSError, NotImplementedError, RecursionError) as error:
         raise RunDirError(f"the work tree cannot be opened: {type(error).__name__}") from error
 
@@ -914,7 +929,7 @@ def _delete_noted(runs_fd: int, name: str, expected: str) -> None:
     os.rmdir(name, dir_fd=runs_fd)
 
 
-def remove(run: Run) -> None:
+def remove(run: Run, agent: AgentUser) -> None:
     """Delete the run directory only if the root's note holds its identity, so only a directory this root made; anything
     else at that name is left, a leak and never a deletion. A run directory already gone is removed."""
     if REQUEST_ID.fullmatch(run.path.name):
@@ -926,10 +941,10 @@ def remove(run: Run) -> None:
         expected = note.read_text()
         runs_fd = os.open(run.path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            _delete_noted(runs_fd, run.path.name, expected)
+            _past_agent(run, agent, lambda: _delete_noted(runs_fd, run.path.name, expected))
         finally:
             os.close(runs_fd)
-    except PermissionError as error:  # a directory a hostile session made undeletable: reported and kept with its note, never a crash
+    except PermissionError as error:  # something a hostile session locked even against its own user: reported and kept with its note, never a crash
         print(f"run {run.path.name} kept: it cannot be removed ({error.strerror}); remove it by hand", file=sys.stderr)
         return
     except OSError as error:
@@ -959,7 +974,7 @@ async def _remove_owned(root: Path, runs: Path, agent: AgentUser, state_dir: Pat
             await cleanup_oracle_process(state_dir, name, agent)
         except OracleCleanupError as error:
             raise OracleCleanupError(f"leftover run directory {entry} kept: {error}") from error
-        remove(Run(entry, root))
+        remove(Run(entry, root), agent)
 
 
 async def sweep(root: Path, runs: Path, agent: AgentUser, state_dir: Path, keep: str | None, slot: int) -> None:

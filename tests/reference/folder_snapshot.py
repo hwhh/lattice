@@ -371,7 +371,7 @@ def prove_capture_chosen(scratch):
     run = rundir.prepare_members(root.path, asking.controller, "chosen-1", chosen.checkouts())
     require((run.repo / "app/note.txt").read_text() == "one\n" and git(world.home, run.repo / "app", "rev-parse", "HEAD") == chosen.members[0].head, "the ask was given another capture's tree")
     require([asking.line_counts(base)("app/note.txt") for base in (chosen, later)] == [1, 2], "a citation is not checked against the capture its ask chose")
-    rundir.remove(run)
+    rundir.remove(run, asking.controller.agent)
     aged(chosen)
     put(folder, "note.txt", "one\ntwo\nthree\n")
     newest = asking.capture_base()
