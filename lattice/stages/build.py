@@ -94,12 +94,12 @@ class BuildStage(GuardedStage):
         if back is None or self.profile.local:
             return []
         try:
-            state = (await asyncio.to_thread(pull_request, self.controller, self.profile.github, back.pr)).state
+            state = (await asyncio.to_thread(pull_request, self.controller, self.profile.github, back.pr)).state  # ty: ignore[invalid-argument-type]
             if state == "OPEN":
-                return await asyncio.to_thread(open_threads, self.controller, self.profile.github, back.pr)
+                return await asyncio.to_thread(open_threads, self.controller, self.profile.github, back.pr)  # ty: ignore[invalid-argument-type]
         except GithubError as error:
             return github_failed(error)
-        return closed(back.pr, "is not open", f"is {state}, not open")
+        return closed(back.pr, "is not open", f"is {state}, not open")  # ty: ignore[invalid-argument-type]
 
     def _claim(self, output: str | bytes) -> BuildResult | None:
         try:
