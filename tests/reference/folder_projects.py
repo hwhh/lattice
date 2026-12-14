@@ -57,7 +57,7 @@ def commit(world, folder, text):
     (folder / "note.txt").write_text(f"{text}\n")
     git(world.home, folder, "add", ".")
     git(world.home, folder, "commit", "-q", "-m", text)
-    return f"app/note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}"
+    return f"note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}"
 
 
 def repository(world, name):
@@ -110,6 +110,7 @@ def readable(world):
             git(world.home, folder, "worktree", "add", "-q", "-b", "side", str(tree))
             folder, cited = tree, commit(world, tree, "linked side")
         if name == "based":  # a ref the work does not need names nothing
+            cited = f"app/{cited}"  # with a base branch and no gate it delivers nothing, so it is read as one member among others
             (folder / ".git/refs/remotes/origin").mkdir(parents=True)
             (folder / ".git/refs/remotes/origin/gone").write_text(f"{'1' * 40}\n")
         if name == "moving":  # git cannot link its objects, as when one goes while it does, and can read them
@@ -273,7 +274,7 @@ def prove_lost_folders(scratch):
     for name, folder, _ in shapes:
         based = name == "based"
         said = opened(root, name, folder, **({"baseBranch": "main"} if based else {}))
-        require(said == f"app  {folder}  {'main' if based else 'HEAD'}  can deliver: no (missing {'' if based else 'baseBranch, '}installCmd, gateCmd, pathPrepend)\n", f"init said {said!r}")
+        require(said == f"app  {folder}  {'main' if based else 'HEAD'}  can deliver: {'no (missing installCmd, gateCmd, pathPrepend)' if based else 'yes'}\n", f"init said {said!r}")
     bad = {name: (folder, why) for name, folder, why in unreadable(world)}
     bad |= misplaced(world, bad["broken"][0])
     vanished = repository(world, "vanished")
@@ -340,7 +341,7 @@ def prove_opened_folders(scratch):
         for name, folder, cited in shapes:
             project = api.open(folder)
             question = f"What does {name} say?"
-            asked.append((question, cited.replace("app/", f"{project['repo']}/", 1), api_ask(api, project, question)))
+            asked.append((question, cited, api_ask(api, project, question)))
         parked = api_ask(api, api.open(shut), "What does shut say?")
     script(world, *((question, cited, {}) for question, cited, _ in asked))
     shut.chmod(0)  # after it was opened
@@ -359,7 +360,7 @@ def prove_opened_folders(scratch):
     require(len(briefs) == len(shapes) and not told, f"{len(briefs)} sessions were told where {told} are")
     # The next ask fetches into the clone the first one made, of a folder whose name git's output must keep whole.
     blank = next(folder for name, folder, _ in shapes if name == "blank")
-    cited = commit(world, blank, "later").replace("app/", "folder/", 1)
+    cited = commit(world, blank, "later")
     question, issue = ask(root, "folder")
     script(world, (question, cited, {}))
     result = root.run("worker", "--repo", "folder", "--until-idle")
@@ -626,7 +627,8 @@ def prove_rollback(scratch):
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
     folders = {name: repository(world, name) for name in ("one", "two", "bare")}
-    cited = {name: commit(world, folder, name) for name, folder in folders.items()}
+    # A folder that names a base and no gate delivers nothing, so it is read as a member, under its name.
+    cited = {name: ("" if name == "bare" else "app/") + commit(world, folder, name) for name, folder in folders.items()}
     for name, folder in folders.items():
         opened(root, name, folder, **({} if name == "bare" else {"baseBranch": "main"}))
 
@@ -678,7 +680,7 @@ def prove_committed_only(scratch):
 
     def answered(observe):
         asked = {name: ask(root, name) for name in ("staged", "shallow")}
-        script(world, *((question, f"app/note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}", {"observe": observe} if name == "staged" else {})
+        script(world, *((question, f"{'app/' if name == 'shallow' else ''}note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}", {"observe": observe} if name == "staged" else {})
                         for (name, (question, _)), folder in zip(asked.items(), (staged, shallow), strict=True)))
         result = root.run("worker", "--until-idle")
         require(sorted(result.stdout.splitlines()) == sorted([*(f"done {issue} answer" for _, issue in asked.values()), "idle"]), f"{result.stdout!r} {result.stderr!r}")

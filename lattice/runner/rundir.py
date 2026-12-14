@@ -441,6 +441,8 @@ def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_ou
                     return _capture(root, controller, origin, protected)
             except OSError as error:
                 raise ControllerGitError(f"a folder's copy cannot be kept: {error.strerror}") from error
+            if _git(controller, clone.parent, "config", "--default", "sha1", "--get", "extensions.objectFormat", git_dir=Path(origin) / ".git") != "sha1":
+                raise RunDirError("its repository names objects by SHA-256, which Lattice does not read: use a clone or copy of it that uses SHA-1")
             _adopt_old_clone(controller, clone, origin)
         _fetch(controller, url, clone)
         if checked_out:
@@ -690,9 +692,9 @@ def prepare_branch(
         raise RunDirError("branch or commit is not valid")
     clone = clone_path(root, origin)
     ref = f"refs/lattice/{branch}" if is_folder(origin) else f"refs/heads/{branch}"
-    pushed = _tip(controller, clone, ref) if resume_pushed else ""
-    run = _clone(root, controller, origin, request_id, pushed or base)
-    _checkout(controller, origin, run.repo, "-B", branch, pushed or base)
+    start = (_tip(controller, clone, ref) if resume_pushed else "") or base
+    run = _clone(root, controller, origin, request_id, start)
+    _checkout(controller, origin, run.repo, "-B", branch, start)
     return run
 
 
@@ -715,15 +717,17 @@ def refusal_text(outcome: str, stderr: str) -> str:
     return f"{outcome} {remote}".strip()
 
 
-def push_branch(controller: Controller, clone: Path, branch: str, head: str, expected: str) -> PushResult:
-    """Push `head`, which the clone has, to the GitHub branch, leased on `expected` (its `branch_tip` when the build started).
-    Report whether the branch changed, was already current or failed its lease. GitHub's own refusal raises PushRefused."""
+def push_branch(controller: Controller, clone: Path, branch: str, head: str, expected: str, *, receive: tuple[str, dict[str, str]] | None = None) -> PushResult:
+    """Push `head`, which the clone has, to the origin's branch, leased on `expected` (its `branch_tip` when the build started).
+    Report whether the branch changed, was already current or failed its lease. The origin's own refusal raises PushRefused. `receive` is the
+    command that takes the push and the whole environment of both gits, for a folder on this Mac."""
     if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(head) or not (expected == "" or _COMMIT.fullmatch(expected)):
         raise RunDirError("branch or commit is not valid")
     ref = f"refs/heads/{branch}"
-    argv = (*_GIT, f"--git-dir={clone}", "push", "--porcelain", f"--force-with-lease={ref}:{expected}", "origin", f"{head}:{ref}")
+    command, env = ("git-receive-pack", None) if receive is None else receive
+    argv = (*_GIT, f"--git-dir={clone}", "push", "--porcelain", f"--receive-pack={command}", f"--force-with-lease={ref}:{expected}", "origin", f"{head}:{ref}")
     try:
-        result = run_bounded(argv, cwd=clone, env=controller_env(controller), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
+        result = run_bounded(argv, cwd=clone, env=env or controller_env(controller), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
     except (ProcessError, AppTokenError) as error:
         raise RunDirError(f"git push could not run: {error}") from error
     # Porcelain reports `<flag>\t<from>:<to>\t<summary>` for each ref. `=` succeeds even if the lease's old head differs.

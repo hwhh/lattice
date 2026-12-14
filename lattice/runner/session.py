@@ -55,7 +55,7 @@ class Host:
     path_prepend: Sequence[str]
 
 
-def _config_env(entries: Sequence[tuple[str, str]]) -> dict[str, str]:
+def config_env(entries: Sequence[tuple[str, str]]) -> dict[str, str]:
     env = {"GIT_CONFIG_COUNT": str(len(entries))}
     for index, (key, value) in enumerate(entries):
         env[f"GIT_CONFIG_KEY_{index}"] = key
@@ -66,9 +66,9 @@ def _config_env(entries: Sequence[tuple[str, str]]) -> dict[str, str]:
 def git_config_env(helper_gh: Path | None = None) -> dict[str, str]:
     """The reset every git gets; given a `gh` binary, git then authenticates through its `auth git-credential`."""
     if helper_gh is None:
-        return _config_env(_GIT_CONFIG)
+        return config_env(_GIT_CONFIG)
     helper = ("credential.helper", f"!{shlex.quote(str(helper_gh))} auth git-credential")
-    return _config_env((*_GIT_CONFIG, helper))
+    return config_env((*_GIT_CONFIG, helper))
 
 
 APP_GH = "app-gh"  # in the controller's home, one directory per installation: the App's minted login, apart from any login the owner made in `gh_config`

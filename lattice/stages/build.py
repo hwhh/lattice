@@ -12,10 +12,10 @@ from pydantic import ValidationError
 
 from lattice.runner.github import (
     GithubError, branch_pulls, controller_login, create_pull, link_evidence, open_threads, pull_request, reply_thread, resolve_thread,
-    same_login,
+    retext_pull, same_login,
 )
 from lattice.runner.rundir import (
-    PushRefused, PushResult, Run, branch_tip, clone_path, in_history, prepare_branch, push_branch, refreshed_base, take_bundle,
+    PushRefused, PushResult, Run, branch_tip, clone_path, in_history, prepare_branch, push_branch, take_bundle,
 )
 from lattice.state.park import HEAD_CONVERGENCE_SECONDS, PublishedPush
 from lattice.worker.oracle import Continuation
@@ -29,7 +29,7 @@ from lattice.worker.scope import Scope
 from . import facts
 from .guarded import GuardedStage
 from .prerequisites import Fact, park as park_prerequisites, workflow_refusal
-from .handoff import SentBack, sent_back
+from .handoff import SentBack, pull_text, sent_back, to_verify
 from .moved import closed
 from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Closed, Outcome, Retry
 from .prompts import TIER, build_prompt
@@ -59,7 +59,10 @@ class BuildStage(GuardedStage):
         threads: list[dict[str, object]],
     ) -> tuple[Run, str, str, str]:
         """The run, the base head, the GitHub branch's commit at this fetch ("" when absent: the lease the push is made on) and the prompt."""
-        clone, base = refreshed_base(self.root, self.controller, self.profile.origin, self.profile.base_branch)
+        clone, base = self._base()
+        if (self.profile.by_branch and (built := to_verify(attempt.runs)) is not None
+                and not branch_tip(self.controller, clone, self.profile.base_branch)):
+            base = built["base"]  # the owner may have switched branch since: the change stays on the commit it started from
         captured = "" if self.profile.local else branch_tip(self.controller, clone, branch)
         prior_build = back is not None or any(
             item.get("stage") in ("build", "merge") and item.get("id") != attempt.claim_id for item in attempt.runs
@@ -75,7 +78,7 @@ class BuildStage(GuardedStage):
             protocol=self.protocol, title=title, description=description, scope=scope, brief=brief,
             brief_path=str(brief_path), branch=branch, base=self.profile.base_branch, base_head=base,
             install_cmd=self.profile.install_cmd, gate_check=None if self.profile.local else self.profile.gate_check, back=back,
-            threads=threads, context=attempt.context, facts=facts.block(self.controller, [self.profile]),
+            threads=threads, gated=not self.profile.by_branch, context=attempt.context, facts=facts.block(self.controller, [self.profile]),
         )
         return run, base, captured, prompt
 
@@ -102,7 +105,7 @@ class BuildStage(GuardedStage):
 
     async def _bundled(
         self, run: Run, claim: BuildResult, branch: str, base: str, captured: str, threads: list[dict[str, object]],
-        pinned: int | None, title: str, output: dict, difficulty: str,
+        pinned: int | None, text: tuple[str, str, bool], output: dict, difficulty: str,
     ) -> Outcome:
         """The bundle the session wrote is checked against its claim and published, or refused; the thread ids it names must be
         among the open ones it was shown. The handoff records the `difficulty` the session launched at: its verify never runs below it."""
@@ -118,7 +121,7 @@ class BuildStage(GuardedStage):
         if self.profile.local:
             return Advance("verify", f"built@{head}", handoff)
         try:
-            published = await self._published(clone, claim, branch, head, captured, pinned, title, output.get("summary") or title, threads)
+            published = await self._published(clone, claim, branch, head, captured, pinned, text, threads)
         except GithubError as error:
             return github_failed(error)
         if not isinstance(published, tuple):
@@ -138,15 +141,24 @@ class BuildStage(GuardedStage):
         if link and links and number is not None:
             await asyncio.to_thread(link_evidence, self.controller, self.profile.github, number, links)
 
+    async def _retexted(self, number: int | None, text: tuple[str, str, bool], pushing: bool) -> None:
+        """Write a redirected ask's `text` onto its open PR, only when a push follows (see `_published`)."""
+        title, body, redirected = text
+        if number is not None and redirected and pushing:
+            await asyncio.to_thread(retext_pull, self.controller, self.profile.github, number, title, body)
+
     async def _published(
-        self, clone: Path, claim: BuildResult, branch: str, head: str, captured: str, pinned: int | None, title: str, body: str,
+        self, clone: Path, claim: BuildResult, branch: str, head: str, captured: str, pinned: int | None, text: tuple[str, str, bool],
         threads: list[dict[str, object]],
     ) -> Outcome | tuple[int, PublishedPush | None]:
         """Post the session's thread replies as the controller (a Shipyard reply's link goes into the PR description), then push the
         head, leased on the branch's commit when the build started and only on top of it, then open the branch's PR or keep the
         open one (the one a rebuild is `pinned` to) and resolve the threads the session fixed. Return the PR and any witnessed head transition. An open PR another login made, or
         one into another base, is never pushed to. Each GitHub call is
-        its own await, so a run the worker fences between two of them makes none of the later ones."""
+        its own await, so a run the worker fences between two of them makes none of the later ones. A redirected ask's `text` is
+        also written onto the open PR first, and only when a push follows: any edit runs CI again, and a second run on one head
+        leaves verify waiting."""
+        title, body, _ = text
         github, base = self.profile.github, self.profile.base_branch
         if captured and not await asyncio.to_thread(in_history, clone, self.controller, head, captured):
             return Retry("build check failed: branch diverged")
@@ -160,6 +172,7 @@ class BuildStage(GuardedStage):
         if pinned is not None and pull is None:
             return closed(pinned, "is not open", f"is no longer open from {branch}")
         await self._replied(claim, threads, pull.number if pull is not None else None, head == captured)  # before the push, which Shipyard reassesses
+        await self._retexted(pull.number if pull is not None else None, text, head != captured)
         try:
             result = await asyncio.to_thread(push_branch, self.controller, clone, branch, head, captured)
         except PushRefused as error:
@@ -210,4 +223,5 @@ class BuildStage(GuardedStage):
         said = output.pop("summary", None)
         output = summarized(output, said)
         pinned = back.pr if back is not None else None
-        return await self._bundled(run, claim, branch, base, captured, threads, pinned, title, output, choice.difficulty)
+        text = pull_text(attempt.runs, scope.goal, title, output.get("summary") or title)
+        return await self._bundled(run, claim, branch, base, captured, threads, pinned, text, output, choice.difficulty)

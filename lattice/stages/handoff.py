@@ -9,6 +9,7 @@ from typing import Any
 
 from lattice.domain.merged import is_merge
 from lattice.domain.scrub import one_line
+from lattice.runner.github import SHIPYARD_EVIDENCE
 from lattice.state.worker_history import decided_pairs, owner_pairs, redirect_of
 from lattice.worker.ladder import failure_window
 
@@ -145,6 +146,24 @@ def _direction(direction: str) -> str:
 def redirected(runs: Sequence[Run]) -> bool:
     """Whether the owner ever redirected this issue: their direction outranks what the issue was planned to deliver."""
     return any(redirect_of(run) is not None for run in runs)
+
+
+def _block(text: str) -> str:
+    fence = _fence(text)
+    return f"{fence}\n{text}\n{fence}"
+
+
+def pull_text(runs: Sequence[Run], goal: str, title: str, summary: str) -> tuple[str, str, bool]:
+    """The PR's title, description and whether the owner redirected the issue. A redirected issue's PR says what the work is now:
+    the plan's goal on one line (GitHub's title limit is 256), then the build's summary and the owner's directions, oldest first,
+    each in a fenced block nothing inside it can close, so neither can forge a heading or leave its section. Else `title`, `summary`."""
+    directions = [direction for run in runs if (direction := redirect_of(run)) is not None]
+    if not directions:
+        return title, summary, False
+    quoted = "\n\n".join(_block(direction) for direction in directions)
+    body = f"{summary}\n\n## Owner directions\n\nThe owner redirected this ask. Their words, oldest first:\n\n{quoted}"
+    # Only `link_evidence` makes the evidence heading, and `retext_pull` keeps what follows the last one: no quoted text may hold one, and the replacement has no space after its hashes, so what surrounds it cannot rejoin it.
+    return one_line(goal, 256), body.replace(SHIPYARD_EVIDENCE, SHIPYARD_EVIDENCE.replace(" ", "", 1)), True
 
 
 def _binds(runs: Sequence[Run], index: int) -> bool:

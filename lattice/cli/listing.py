@@ -77,12 +77,12 @@ def cost_lines(queue: LocalQueue, identifier: str) -> list[str]:
 
 
 # Build, verify and merge results hold a pr; answer and scope results hold a head of their own that is not a PR's.
-SHOWN = (("pr", "pr"), ("head", "head"), ("merge", "merged"))
+SHOWN = (("pr", "pr"), ("head", "head"), ("merge", "merged"), ("branch", "branch"), ("gate", "gate"))
 
 
 def result_lines(runs: Sequence[Mapping]) -> list[str]:
-    """The pr, head and merge of the latest run whose result holds a pr, or a merge (a local folder's has no pr)."""
-    result = next((run["result"] for run in reversed(runs) if any(key in (run["result"] or {}) for key in ("pr", "merge"))), {})
+    """The pr, head and merge of the latest run whose result holds a pr, or a merge (a local folder's has no pr), and the branch a folder's change is on."""
+    result = next((run["result"] for run in reversed(runs) if any(key in (run["result"] or {}) for key in ("pr", "merge", "branch"))), {})
     return [f"{label}: {printable_line(str(result[key]))}" for key, label in SHOWN if key in result]
 
 

@@ -57,6 +57,7 @@ class Landed:
 
     leaf: str  # its identifier
     origin: str | None
+    merge: str  # the commit its merge recorded
 
 
 def landed_members(db: sqlite3.Connection, issue: str) -> tuple[Landed, ...]:
@@ -73,7 +74,8 @@ def landed_members(db: sqlite3.Connection, issue: str) -> tuple[Landed, ...]:
              FROM below JOIN issues i ON i.id = below.id JOIN projects p ON p.id = i.project_id ORDER BY i.number""",
         (issue,),
     )
-    return tuple(Landed(leaf, origin) for leaf, merged, origin in rows if merged and is_merge("merge", "completed", json.loads(merged)))
+    return tuple(Landed(leaf, origin, result["merge"]) for leaf, merged, origin in rows
+                 if merged and is_merge("merge", "completed", result := json.loads(merged)))
 
 
 def record_assignment(
