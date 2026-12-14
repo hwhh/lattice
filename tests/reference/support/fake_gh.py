@@ -74,7 +74,9 @@ def create(state: dict, argv: list[str]) -> int:
     if any(pr["head"] == head and pr["state"] == "OPEN" for pr in state["prs"]):
         return fail(f"a pull request for branch {head} already exists")
     body = argv[argv.index("--body") + 1] if "--body" in argv else ""
-    state["prs"].append({"number": len(state["prs"]) + 1, "state": "OPEN", "head": head, "base": base, "login": caller(state), "body": body})
+    title = argv[argv.index("--title") + 1] if "--title" in argv else ""
+    state["prs"].append({"number": len(state["prs"]) + 1, "state": "OPEN", "head": head, "base": base, "login": caller(state), "body": body, "title": title})
+    state.setdefault("creates", []).append({"title": title, "body": body})
     print(f"https://github.com/{served(state)}/pull/{len(state['prs'])}")
     return 0
 
@@ -161,7 +163,7 @@ def view(state: dict, argv: list[str]) -> int:
     shown = {**recorded, "number": pr["number"], "state": pr["state"], "mergedAt": None, "headRefName": pr["head"],
              "headRefOid": view_head, "mergeCommit": merge_commit(pr, head),
              "baseRefName": pr["base"], "author": {**recorded["author"], "login": pr["login"]},
-             "body": pr.get("body", recorded.get("body", "")),
+             "body": pr.get("body", recorded.get("body", "")), "title": pr.get("title", recorded.get("title", "")),
              "isCrossRepository": pr.get("fork", False), "mergeable": state["merge"].get("mergeable", "MERGEABLE"),
              "comments": [{"body": comment["body"]} for comment in state.get("comments", []) if comment["issue"] == pr["number"]]}
     fields = argv[argv.index("--json") + 1].split(",")
@@ -380,12 +382,15 @@ def caller(state: dict) -> str:
 
 
 def edit_body(state: dict, argv: list[str]) -> int:
-    """Edit just the PR description and record the author and head at the write."""
+    """Edit the PR description, and with `--title` its title too; each edit is recorded with the author and the branch's head at the write."""
     pr = find(state, argv[2])
-    if pr is None or argv[3:5] != ["--repo", served(state)] or argv[5] != "--body" or len(argv) != 7:
+    flags = dict(zip(argv[5::2], argv[6::2]))
+    if pr is None or argv[3:5] != ["--repo", served(state)] or len(argv) % 2 == 0 or "--body" not in flags or not set(flags) <= {"--body", "--title"}:
         return fail(f"unsupported arguments {argv}")
-    pr["body"] = argv[6]
-    state.setdefault("body_edits", []).append({"body": pr["body"], "by": caller(state), "head": head_of(state, pr)})
+    pr["body"] = flags["--body"]
+    pr["title"] = flags.get("--title", pr.get("title", ""))
+    state.setdefault("body_edits", []).append(
+        {"body": pr["body"], "title": flags.get("--title"), "by": caller(state), "head": head_of(state, pr)})
     return 0
 
 
