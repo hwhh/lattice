@@ -80,7 +80,7 @@ def open_to_owner(agent: AgentUser, path: Path) -> None:
     with suppress(ProcessError):
         run_bounded((str(agent.sudo), "-n", "-u", agent.name, "/usr/bin/find", str(path), "-type", "d", "-user", agent.name,
                      "-exec", "/bin/chmod", "-fh", "+a", entry, "{}", "+"), cwd="/", env=_CHECK_ENV,
-                    deadline_ms=60_000, max_output_bytes=4096, also_kill=lambda pgid: kill_agent_group(agent, pgid))
+                    deadline_ms=10_000, max_output_bytes=4096, also_kill=lambda pgid: kill_agent_group(agent, pgid))
 
 
 def _remove_probe_dir(parent: int, name: str, probe: int) -> None:
