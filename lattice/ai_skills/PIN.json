@@ -22,7 +22,7 @@
     "scripts/plan-check": "c134f0066cb458bd699fcdd382a7a761fe32c0a44310a7567591d7c904565fe5",
     "scripts/agent-wait": "129a7558ff471d6124d6688a75aae4a81d5b63b3fe13d2c28d6b0c99efc24f3c",
     "scripts/ask": "808a68c4cdabb6ebf64b4f4d6fb090a1af04b04940682e19a3cc39ca0afc18b7",
-    "scripts/pr-ready": "322f62a060fc61373ddd489393396ef155596f308b4220b2056f5f13c778b68c",
+    "scripts/pr-ready": "9bc16fdc54f997db1421ff44991680c4449359c73407e0b8e373b7e92b92aff4",
     "scripts/xreview-prompts/rubric.md": "92b6cd6ab36954256d19762ef7829b0db436230ba4d14a50a32d7bd17f1190fe",
     "scripts/xreview-prompts/diff.md": "4dcc82a045600f1b3bc52fa8fe7d3854c005459102575372a2969d82a616cced",
     "skills/debug/SKILL.md": "5b45d68f8d3266d557a07f2be2cab227bcccb0b311753b21023f06df9bb9b2c4",

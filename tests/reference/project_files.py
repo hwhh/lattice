@@ -393,10 +393,13 @@ elif argv[0] == "pr":
     pull = state["pulls"][argv[2]]
     print(json.dumps({{"state": "OPEN", "headRefName": "work", "headRefOid": pull["head"], "baseRefName": "main", "author": {{"login": "worker-bot"}},
                       "isCrossRepository": False, "mergeCommit": None}}))
-elif argv[1].endswith("/check-runs?filter=latest&per_page=100"):
-    head = argv[1].split("/")[4]
+elif argv[-1].endswith("/check-runs?filter=latest&per_page=100"):
+    head = argv[-1].split("/")[4]
     runs = next(pull["runs"] for pull in state["pulls"].values() if pull["head"] == head)
-    print(json.dumps({{"check_runs": [{{"name": name, "status": "completed", "conclusion": conclusion, "head_sha": head}} for name, conclusion in runs.items()]}}))
+    print(json.dumps([{{"check_runs": [{{"id": number, "name": name, "status": "completed", "conclusion": conclusion, "head_sha": head}}
+                                       for number, (name, conclusion) in enumerate(runs.items(), 1)]}}]))
+elif "/actions/runs?head_sha=" in argv[-1]:
+    print(json.dumps([{{"workflow_runs": []}}]))
 elif argv[1].endswith("/statuses?per_page=100"):
     print("[]")
 elif argv[:3] == ["api", argv[1], "--jq"]:
@@ -421,7 +424,7 @@ def prove_onboard_member(world, root):
     result = root.run(*check, "--member", "app")
     require_exit(result, 0, "onboard of a member whose CI is right")
     require(f"{PROFILE['gateCheck']} is green on PR #1 and red on PR #2" in result.stdout, f"onboard said {result.stdout!r}")
-    seen = {part.split("/commits/")[0].removeprefix("repos/") for line in calls.read_text().splitlines() for part in line.split() if part.startswith("repos/")}
+    seen = {part.split("/commits/")[0].split("/actions/")[0].removeprefix("repos/") for line in calls.read_text().splitlines() for part in line.split() if part.startswith("repos/")}
     seen |= {line.split()[line.split().index("--repo") + 1] for line in calls.read_text().splitlines() if "--repo" in line.split()}
     require(seen == {"example-owner/lattice"}, f"the calls went to {seen}")
     pulls["2"]["runs"] = green  # the break PR's gate is green: the planted break is not caught
