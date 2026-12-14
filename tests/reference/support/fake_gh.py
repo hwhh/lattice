@@ -35,7 +35,10 @@ def seed(gh: Path, origin: Path, login: str, prs: list[dict] | None = None, merg
     "mergeable" (what `pr view` reads as `mergeable`; default MERGEABLE), "view_fails_after_attempts" (`pr view` fails once more merge attempts than this were made), "hold" (`pr merge` answers only once `<gh>.release` exists),
     "closed_at_view" / "retarget_at_view" (at that `pr view` every pull request is closed / its target branch becomes another
     one, its head unmoved), "retarget_at_ready" (the same at that `pr-ready` run, between the controller's reads), "controller_runs" ({check name: fields} laid over a check run in the controller's own read of check
-    runs, which is not paginated, and not in `pr-ready`'s), "files" (the pages of the PR's changed files, each a list of a path
+    runs, and not in `pr-ready`'s), "runs" (the check runs whole instead of "checks": each {name, suite (its check suite), id, workflow (the
+    workflow's id; none: another app's run), event, branch, app, status, conclusion, after_edit, after_reads}, an `after_edit` one listed once a PR
+    description was edited and `after_reads` check-run reads followed; the workflow runs are read from them), "runs_page" (the page size of those lists),
+    "workflows_fail" / "workflows_raw" (the workflow runs read fails / answers this), "files" (the pages of the PR's changed files, each a list of a path
     or of a `files` item as GitHub gives it), "main_runs" (the base branch's workflow runs, newest first, each {id, head_sha,
     head_branch, event, status, conclusion, jobs: [{name, conclusion}]}, a head_sha of "@main" being main's head when asked; the default is one finished green push run of the job
     `main` at the base head), "base_moves_at_view" (at that `pr view` the base branch gets a commit the PR's branch lacks),
@@ -504,12 +507,17 @@ def graphql(state: dict, fields: dict, pr: dict) -> dict:
                                                for page in review_pages(state) for review in page["data"]["repository"]["pullRequest"]["latestOpinionatedReviews"]["nodes"]]}}}}}
 
 
-def check_runs(state: dict, head: str, paginated: bool) -> dict:
-    """A seeded name becomes a check run starting from a recorded passing `gh pr checks` row, in the REST shape."""
+def seeded_runs(state: dict, head: str, from_ready: bool) -> list[dict]:
+    """The check runs of the head, each with the `id` and `check_suite` GitHub gives. A seeded name becomes a check run starting from a
+    recorded passing `gh pr checks` row, in the REST shape; "runs" instead lists each run whole (see `seed`), and a run that comes
+    `after_edit` shows only once a PR description was edited and `edit_reads` check-run reads have followed."""
     row = next(row for row in state["recorded"]["pr-checks"] if row["bucket"] == "pass")
-    once = state["merge"].pop("check_overrides_once", {}) if paginated else {}
     merge = state["merge"]
-    laid = once if paginated else merge.get("controller_runs", {})
+    if (specs := merge.get("runs")) is not None:
+        return [{**row, "id": spec["id"], "name": spec["name"], "status": spec.get("status", "completed"), "conclusion": spec.get("conclusion", "success"),
+                 "head_sha": head, "app": {"id": spec.get("app", 15368)}, "check_suite": {"id": spec["suite"]}} for spec in shown(state, specs)]
+    once = merge.pop("check_overrides_once", {})
+    laid = once if from_ready else {**merge.get("controller_runs", {}), **once}
     fields = merge.get("check_fields", {})
     if monotonic() < merge.get("gate_pending_until", 0):
         fields = {**fields, "ci / gate": {"status": "in_progress", "conclusion": None}}
@@ -517,8 +525,44 @@ def check_runs(state: dict, head: str, paginated: bool) -> dict:
              "app": {"id": 15368}, **fields.get(name, {}), **laid.get(name, {})}
             for name in merge.get("checks", ["ci / gate"])]
     runs += [{**row, "name": name, "status": "completed", "conclusion": "failure", "head_sha": head, "app": {"id": 15368}}
-             for name in state["merge"].get("failing", [])]
-    return {"total_count": len(runs), "check_runs": runs}
+             for name in merge.get("failing", [])]
+    return [{**run, "id": 100 + index, "check_suite": {"id": 5000 + index}} for index, run in enumerate(runs)]
+
+
+def shown(state: dict, specs: list[dict]) -> list[dict]:
+    """The seeded `runs` GitHub lists now, in the order given: the ones that come `after_edit` only after an edit and `after_reads` reads of it."""
+    edited = bool(state.get("body_edits"))
+    return [spec for spec in specs if not spec.get("after_edit") or (edited and state.get("edit_reads", 0) > spec.get("after_reads", 0))]
+
+
+def paged(state: dict, items: list[dict], argv: list[str], key: str) -> list[dict]:
+    """The items as pages of "runs_page" (default all in one), `{key: [...]}` each; only the first without `--paginate`, as `gh` answers."""
+    size = state["merge"].get("runs_page") or len(items) or 1
+    pages = [{"total_count": len(items), key: items[start:start + size]} for start in range(0, len(items), size)] or [{"total_count": 0, key: []}]
+    return pages if "--paginate" in argv else pages[:1]
+
+
+def check_runs(state: dict, head: str, argv: list[str], query: str) -> list[dict]:
+    """The pages of check runs; the read by `pr-ready` (its query lists `per_page` first) is told apart from the controller's own."""
+    if state["merge"].get("runs") is not None and state.get("body_edits"):
+        state["edit_reads"] = state.get("edit_reads", 0) + 1
+    return paged(state, seeded_runs(state, head, query.startswith("per_page")), argv, "check_runs")
+
+
+def head_workflows(state: dict, argv: list[str]) -> int:
+    """`actions/runs?head_sha=`: the workflow run of each seeded run that has a `workflow` (its id), with its `event` and `branch`; "workflows_fail"
+    fails the read and "workflows_raw" answers that instead of the pages."""
+    merge = state["merge"]
+    if merge.get("workflows_fail"):
+        return fail("HTTP 502 (actions runs)")
+    if merge.get("workflows_raw") is not None:
+        print(json.dumps(merge["workflows_raw"]))
+        return 0
+    flows = [{"id": 9000 + spec["suite"], "check_suite_id": spec["suite"], "workflow_id": spec["workflow"], "event": spec.get("event", "pull_request"),
+              "head_branch": spec.get("branch", "feature")} for spec in shown(state, merge.get("runs", [])) if spec.get("workflow") is not None]
+    pages = paged(state, flows, argv, "workflow_runs")
+    print(json.dumps(pages if "--slurp" in argv else pages[0]))
+    return 0
 
 
 PATCH = "@@ -1,3 +1,3 @@\n" + "-    old = compute(value)\n+    new = compute(value, mode)\n" * 20  # about what a modest edit weighs in GitHub's reply
@@ -648,6 +692,8 @@ def early(state: dict, path: str, argv: list[str], query: str) -> int | None:
         return compare(state, argv)
     if re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs/\d+", path):
         return run_head(state, argv)
+    if re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs", path) and "head_sha" in query:
+        return head_workflows(state, argv)
     if re.fullmatch(r"repos/[^/]+/[^/]+/(commits/main|actions/.+)", path):
         return branch_read(state, argv, path, query)
     return repo_reads(state, path, argv, query)
@@ -720,7 +766,7 @@ def api(state: dict, argv: list[str]) -> int:
     elif re.fullmatch(r"repos/[^/]+/[^/]+/pulls/\d+/files", path):
         return files(state, argv)
     elif m := re.fullmatch(r"repos/[^/]+/[^/]+/commits/(\w+)/check-runs", path):
-        page = check_runs(state, m[1], "--paginate" in argv)
+        page = check_runs(state, m[1], argv, query)
     elif m := re.fullmatch(r"repos/[^/]+/[^/]+/commits/(\w+)/statuses", path):
         page = [status for status in reversed(statuses) if status["sha"] == m[1]]
     elif m := re.fullmatch(r"repos/[^/]+/[^/]+/statuses/(\w+)", path):
@@ -730,7 +776,7 @@ def api(state: dict, argv: list[str]) -> int:
         page = {**state["comments"][int(m[1]) - 1], "issue_url": f"https://api.github.com/repos/x/y/issues/{state['comments'][int(m[1]) - 1]['issue']}"}
     else:
         return fail(f"unsupported arguments {argv}")
-    pages = page if isinstance(page, list) and path == "graphql" else [page]
+    pages = page if isinstance(page, list) and (path == "graphql" or path.endswith("/check-runs")) else [page]
     print(json.dumps(pages if "--slurp" in argv else pages[0]))
     return 0
 

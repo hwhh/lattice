@@ -39,6 +39,7 @@ from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, 
 
 from lattice.cli import worker as cli_worker
 from lattice.localqueue.queue import LOCAL_AGENT
+from lattice.runner.github import CheckRun, HeadWorkflow, newest_checks
 from lattice.state.database import open_db
 from lattice.state.issues import update_issue
 from lattice.state.workflow import Context, refresh
@@ -986,11 +987,97 @@ def prove_no_reviewer(scratch):
           "full-ci-not-green with no merge call (pr-ready ran with --reviewer none); pr-ready is not ready without evidence/verified and ready with it")
 
 
+GATE, REVIEW = PROFILE["gateCheck"], PROFILE["reviewerCheck"]
+UNFINISHED = {"status": "in_progress", "conclusion": None}
+
+
+def check(number, suite, conclusion="success", name=REVIEW, workflow=7, **fields):
+    """A check run of the fake GitHub's `runs` (see tests/reference/support/fake_gh.py): the review's, unless named."""
+    return {"id": number, "suite": suite, "name": name, "conclusion": conclusion, "workflow": workflow, **fields}
+
+
+# The newest-result rule, once for each of its two writers (`newest_checks` and the jq of pr-ready): the review's runs at one head, and
+# whether pr-ready calls it ready (exit 0) or not (exit 1, with this code). A run that is newer has the higher id.
+NEWEST = (
+    ("a pass after a fail", [check(2, 11, "failure"), check(3, 12)], 0, None, None),
+    ("the same, on the second pages", [check(2, 11, "failure"), check(3, 12)], 0, None, 1),
+    ("a pass after a skip after a fail", [check(2, 11, "failure"), check(3, 12, "skipped"), check(4, 13)], 0, None, None),
+    ("a fail after a pass", [check(2, 11), check(3, 12, "failure")], 1, "check-failed", None),
+    ("a cancelled run after a pass", [check(2, 11), check(3, 12, "cancelled")], 1, "check-failed", None),
+    ("an unfinished run after a pass", [check(2, 11), check(3, 12, **UNFINISHED)], 1, "check-pending", None),
+    ("a skip after a fail", [check(2, 11, "failure"), check(3, 12, "skipped")], 1, "check-failed", None),
+    ("a neutral run and a skip after a fail", [check(2, 11, "failure"), check(3, 12, "neutral"), check(4, 13, "skipped")], 1, "check-failed", None),
+    ("a skip after an unfinished run", [check(2, 11, **UNFINISHED), check(3, 12, "skipped")], 1, "check-pending", None),
+    ("a skip after a pass", [check(2, 11), check(3, 12, "skipped")], 1, "check-failed", None),
+    ("another workflow's pass", [check(2, 11, "failure"), check(3, 12, workflow=8)], 1, "check-failed", None),
+    ("another event's pass", [check(2, 11, "failure", event="push"), check(3, 12)], 1, "check-failed", None),
+    ("another app's pass", [check(2, 11, "failure", app=99), check(3, 12)], 1, "check-failed", None),
+    ("another branch's pass", [check(2, 11, "failure", branch="other"), check(3, 12)], 1, "check-failed", None),
+    ("a pass with no workflow run", [check(2, 11, "failure"), check(3, 12, workflow=None)], 1, "check-failed", None),
+    ("two runs of one suite", [check(2, 11, "failure"), check(3, 11)], 1, "check-failed", None),
+)
+
+
+def stands(runs):
+    """What `newest_checks` leaves of the review's runs: whether they are all green, and there is one."""
+    head = "a" * 40
+    found = [CheckRun(id=run["id"], name=run["name"], status=run.get("status", "completed"), conclusion=run["conclusion"], head_sha=head,
+                      app={"id": run.get("app", 15368)}, check_suite={"id": run["suite"]}) for run in runs]
+    flows = [HeadWorkflow(check_suite_id=run["suite"], workflow_id=run["workflow"], event=run.get("event", "pull_request"), head_branch=run.get("branch", "feature"))
+             for run in runs if run["workflow"] is not None]
+    kept = [run for run in newest_checks(found, flows) if run.name == REVIEW]
+    return bool(kept) and all((run.status, run.conclusion) == ("completed", "success") for run in kept)
+
+
+def prove_newest_check(scratch):
+    """A check's newest run is its result: `pr-ready` reads each case of NEWEST as `newest_checks` does, and a failed or malformed read of the
+    workflow runs is an error (exit 2), never ready. The controller's merge then takes a gate that is one green run after the rule, not two
+    workflows' (park full-ci-not-green), nor a skipped one after a green, and merges on a pass that replaced a fail."""
+    name = "newest-check"
+    world, root = case(scratch, name)
+    require(root.ticks(3)[-1] == f"advance {root.identifier} verify", f"{name}: verify did not finish")
+    head = branch_head(world)
+    state = gh(world)
+    state["statuses"] = [{"sha": head, "context": "evidence/verified", "state": "success", "creator": {"login": CONTROLLER}, "target_url": f"https://github.com/{PROFILE['github']}/pull/1#issuecomment-1"}]
+    state["comments"] = [{"issue": 1, "body": f"verdict: verified @ {head}", "created_at": "2099-01-01T00:00:00Z", "user": {"login": CONTROLLER}}]
+    Path(f"{world.gh}.json").write_text(json.dumps(state))
+
+    def ready(**knobs):
+        set_gh(world, **knobs)
+        env = {"PATH": f"{world.host}:/usr/bin:/bin", "HOME": str(world.home), "GH_REPO": PROFILE["github"]}
+        return subprocess.run(["/bin/bash", str(READY_SCRIPT), f"{PROFILE['github']}#1", "--reviewer", REVIEW, "--verifier", CONTROLLER], env=env, capture_output=True, text=True)
+
+    gate = check(1, 10, name=GATE, workflow=1)
+    for label, runs, exit_code, code, page in NEWEST:
+        done = ready(runs=[gate, *runs], **({"runs_page": page} if page else {}))
+        require(done.returncode == exit_code and (code is None or code in done.stdout), f"{name}: {label}: pr-ready exited {done.returncode}: {done.stdout} {done.stderr}")
+        require(stands(runs) == (exit_code == 0), f"{name}: {label}: newest_checks and pr-ready disagree")
+    older = [gate, check(2, 11, "failure"), check(3, 12)]
+    for label, knobs in (("a failed read", {"workflows_fail": True}), ("no page", {"workflows_raw": []}), ("no list", {"workflows_raw": [{"workflow_runs": "x"}]}),
+                         ("an id that is no number", {"workflows_raw": [{"workflow_runs": [{"check_suite_id": "11", "workflow_id": 7, "event": "push", "head_branch": None}]}]})):
+        done = ready(runs=older, **knobs)
+        require(done.returncode == 2 and json.loads(done.stdout)["ready"] is False, f"{name}: {label}: pr-ready exited {done.returncode}: {done.stdout}")
+    set_gh(world, runs_page=None, workflows_fail=False, workflows_raw=None)
+    stays_parked = (("two workflows' gates", [gate, check(2, 11, name=GATE, workflow=2), check(3, 12)]),
+                    ("a skipped gate after a green one", [gate, check(2, 11, "skipped", name=GATE, workflow=1), check(3, 12)]))
+    for label, runs in stays_parked:
+        set_gh(world, runs=runs)
+        require_exit(root.worker(), 0, f"{name}: {label}")
+        require(root.claims()[-1][:3] == ("released", "owner", "full-ci-not-green") and "merges" not in gh(world), f"{name}: {label}: claims {root.claims()}")
+    set_gh(world, runs=[check(1, 10, "failure", name=GATE, workflow=1), check(2, 11, "failure"), check(3, 12, name=GATE, workflow=1), check(4, 13)])
+    require_exit(root.worker(), 0, f"{name}: a pass after a fail")
+    require(len(gh(world).get("merges", [])) == 1, f"{name}: a pass after a fail did not merge: {gh(world).get('merges')} {root.claims()}")
+    root.require_clean(name)
+    print("PASS pr-ready and newest_checks read the newest run of each check alike (a pass replaces a fail, but a newer fail, cancelled, unfinished or skipped run, "
+          "or another workflow's, event's, app's or branch's, does not), a failed or malformed read of the workflow runs exits 2, and the merge takes only one green "
+          "gate run, merging on a pass that replaced a fail")
+
+
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_redirect_merging, prove_loose, prove_strict_behind, prove_refused_merge, prove_required_checks, prove_stored_prerequisites, prove_merged, prove_live_check, prove_live_blocked,
                   prove_unverified, prove_moved_head, prove_no_gate_run, prove_goal_approval, prove_refused_path, prove_failed_checks,
-                  prove_no_ci, prove_first_ci, prove_ci_kept, prove_stale_branch, prove_retarget_in_mode_read, prove_ready_without_reviewer, prove_impostor_evidence, prove_foreign_evidence_status, prove_stale_evidence, prove_no_reviewer), scratch)
+                  prove_no_ci, prove_first_ci, prove_ci_kept, prove_stale_branch, prove_retarget_in_mode_read, prove_ready_without_reviewer, prove_impostor_evidence, prove_foreign_evidence_status, prove_stale_evidence, prove_no_reviewer, prove_newest_check), scratch)
 
 
 if __name__ == "__main__":

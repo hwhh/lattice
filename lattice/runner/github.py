@@ -172,7 +172,12 @@ class CheckOutput(BaseModel):
     summary: str | None = None
 
 
+class Identified(BaseModel):
+    id: int
+
+
 class CheckRun(BaseModel):
+    id: int  # rises with the run's creation: the newer run of a check has the higher id
     name: str
     status: str
     conclusion: str | None = None
@@ -180,6 +185,8 @@ class CheckRun(BaseModel):
     details_url: str | None = None
     html_url: str | None = None
     output: CheckOutput | None = None
+    app: Identified | None = None
+    check_suite: Identified | None = None
 
 
 def check_head(run: CheckRun) -> str:
@@ -198,10 +205,6 @@ def check_detail(run: CheckRun) -> str:
     if url := run.details_url or run.html_url:
         parts.append(url)
     return scrub(" — ".join(parts))
-
-
-class CheckRuns(BaseModel):
-    check_runs: list[CheckRun]
 
 
 class Actor(BaseModel):
@@ -350,16 +353,74 @@ def update_branch(controller: Controller, github: str, number: int) -> None:
         raise
 
 
+class CheckRuns(BaseModel):
+    check_runs: list[CheckRun]
+
+
+class CheckRunPages(RootModel[list[CheckRuns]]):
+    pass
+
+
+class HeadWorkflow(BaseModel):
+    """A workflow run of one head, as `actions/runs?head_sha=` lists it: what a check run of its check suite belongs to."""
+    check_suite_id: int
+    workflow_id: int
+    event: str
+    head_branch: str | None
+
+
+class HeadWorkflows(BaseModel):
+    workflow_runs: list[HeadWorkflow]
+
+
+class HeadWorkflowPages(RootModel[list[HeadWorkflows]]):
+    pass
+
+
+_QUIET = ("skipped", "neutral")
+
+
+def _quiet(run: CheckRun) -> bool:
+    return run.status == "completed" and run.conclusion in _QUIET
+
+
+def _result(group: list[CheckRun]) -> CheckRun:
+    newest = max(group, key=lambda run: run.id)
+    if not _quiet(newest):
+        return newest
+    decisive = [run for run in group if not _quiet(run)]
+    earlier = max(decisive, key=lambda run: run.id) if decisive else None
+    # A skipped run must not hide a red or unfinished one, so that one stands; an older green does not stand for a skipped run.
+    return earlier if earlier is not None and (earlier.status, earlier.conclusion) != ("completed", "success") else newest
+
+
+def newest_checks(runs: Sequence[CheckRun], workflows: Sequence[HeadWorkflow]) -> list[CheckRun]:
+    """The runs that stand for their checks. Runs of one app, name, workflow, event and head branch are one check (the workflow is
+    that of the run's check suite: a run with none, another app's, is never grouped and always counts); its result is its newest
+    run, but when that was skipped or neutral the newest that was neither if that is red or unfinished. Only the result and the
+    other runs of its check in the same suite are kept. One rule with `newest_checks` in lattice/ai_skills/scripts/pr-ready."""
+    suites = {flow.check_suite_id: flow for flow in workflows}
+    groups: dict[tuple, list[CheckRun]] = {}
+    kept = []
+    for run in runs:
+        flow = suites.get(run.check_suite.id) if run.check_suite else None
+        if flow is None or run.app is None:
+            kept.append(run)
+        else:
+            groups.setdefault((run.app.id, run.name, flow.workflow_id, flow.event, flow.head_branch), []).append(run)
+    for group in groups.values():
+        result = _result(group)
+        kept += [run for run in group if run.check_suite == result.check_suite]
+    return kept
+
+
 def check_runs(controller: Controller, github: str, head: str) -> list[CheckRun]:
-    reply = _gh(controller, "api", f"repos/{github}/commits/{_sha(head)}/check-runs?filter=latest&per_page=100")
-    return _parse(CheckRuns, reply, "api check-runs").check_runs
-
-
-def check_runs_paginated(controller: Controller, github: str, head: str) -> list[CheckRun]:
-    """All latest check runs on `head`, paged with `--paginate --slurp` as `pr-ready` reads them."""
-    reply = _gh(controller, "api", "--paginate", "--slurp", f"repos/{github}/commits/{_sha(head)}/check-runs?filter=latest&per_page=100")
-    pages = TypeAdapter(list[CheckRuns]).validate_json(reply)
-    return [run for page in pages for run in page.check_runs]
+    """Every check run at `head` that stands for its check (see `newest_checks`), all pages of both reads."""
+    runs = _parse(CheckRunPages, _gh(controller, "api", "--paginate", "--slurp",
+                                     f"repos/{github}/commits/{_sha(head)}/check-runs?filter=latest&per_page=100"), "api check-runs")
+    flows = _parse(HeadWorkflowPages, _gh(controller, "api", "--paginate", "--slurp",
+                                          f"repos/{github}/actions/runs?head_sha={_sha(head)}&per_page=100"), "api actions/runs")
+    return newest_checks([run for page in runs.root for run in page.check_runs], [flow for page in flows.root for flow in page.workflow_runs])
 
 
 class WorkflowRun(BaseModel):
@@ -764,15 +825,16 @@ class Described(BaseModel):
     body: str
 
 
-def link_evidence(controller: Controller, github: str, number: int, urls: list[str]) -> None:
-    """Append each address not yet in the PR's description under its Shipyard evidence heading, as the controller."""
+def link_evidence(controller: Controller, github: str, number: int, urls: list[str]) -> bool:
+    """Append each address not yet in the PR's description under its Shipyard evidence heading, as the controller; whether it edited."""
     body = _parse(Described, _gh(controller, "pr", "view", str(number), "--repo", github, "--json", "body"), "pr view").body
     missing = [url for url in urls if url not in body]
     if not missing:
-        return
+        return False
     if SHIPYARD_EVIDENCE not in body:
         body = f"{body}\n\n{SHIPYARD_EVIDENCE}"
     _gh(controller, "pr", "edit", str(number), "--repo", github, "--body", "\n".join([body, *missing]))
+    return True
 
 
 class Titled(Described):

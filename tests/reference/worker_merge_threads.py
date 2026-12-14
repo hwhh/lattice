@@ -8,13 +8,14 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 from http_oracle import require
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import PROFILE, amend_member, require_exit
 from support.park import set_gh
-from worker_build import BUNDLE, COMMIT, branch_head
-from worker_merge import ADDS, CONTROLLER, FIRST_CI, GREEN, READY_SCRIPT, WORKFLOW, approve, case, drop_ci, drop_reviewer, gh, with_live
+from worker_build import BUNDLE, COMMIT, OPENED, branch_head
+from worker_merge import ADDS, CONTROLLER, FIRST_CI, GATE, GREEN, READY_SCRIPT, REVIEW, WORKFLOW, approve, case, check, drop_ci, drop_reviewer, gh, with_live
 from worker_scope import query
 from worker_verify import HONEST, REWORK, TWO, built, case as verified, completed
 
@@ -100,6 +101,62 @@ def prove_threads(scratch):
     print("PASS the rebuild after verify's rework is handed the PR's open review threads, reports the one its commit fixes as "
           "resolved and rebuts the other, the controller posts both as its own login, and the change merges with no send-back from merge; a thread left neither resolved nor "
           "answered sends it back to build naming that thread alone, and that rebuild is handed it alone, with a token in its body or path hidden; a trusted thread whose opening comment lacks its association is a read that is not whole, retried, never merged past, by the controller's read and by pr-ready")
+
+
+SHIPYARD = {**FINDING, "body": "<!-- shipyard-finding:double-result -->\n**[blocking]** A result is wrong"}
+ANSWERED = {"commands": list(BUNDLE), "output": {**OPENED, "threads": [{"id": "T1", "reply": "The assertion holds: no change is needed.", "resolve": False}]}}  # no new commit
+FIRST_RUNS = [check(1, 10, name=GATE, workflow=1), check(2, 11, "failure", workflow=2)]  # the review is red
+
+
+def second_runs(*extra, **fields):
+    """The second run of the gate and of the review, which GitHub starts when the PR's description is edited."""
+    return [check(3, 12, name=GATE, workflow=1, after_edit=True, **fields), check(4, 13, workflow=2, after_edit=True, **fields), *extra]
+
+
+def rerun_case(scratch, name, runs):
+    """A change whose review is red: the merge sends it back to build over a Shipyard finding, and the session answers it with no new
+    code, so the controller edits the PR's description (the second runs of its checks are `runs`' `after_edit` ones)."""
+    world, root = verified(scratch, name, [built(2), HONEST, ANSWERED], scoped=TWO, merge={"runs": runs, "threads": [SHIPYARD]})
+    with_live(world)
+    return world, root
+
+
+def prove_newest_review(scratch):
+    """A review answered with no new code runs again at the same head: the newer, green run of each check replaces the older, and the ask
+    merges once after verify reuses its verdict. A second review that is red again sends the change back to build with no merge."""
+    world, root = rerun_case(scratch, "rerun-green", [*FIRST_RUNS, *second_runs()])
+    result = root.worker()
+    require_exit(result, 0, "rerun-green")
+    stages = ("plan", "build", "verify", "merge", "build", "verify", "merge")
+    require(result.stdout == "".join(f"advance {root.identifier} {stage}\n" for stage in stages) + f"done {root.identifier} verify\nidle\n", f"rerun-green: the worker printed {result.stdout!r}")
+    state = gh(world)
+    require(len(state["merges"]) == 1 and len(state["body_edits"]) == 1 and len(state["thread_replies"]) == 1, f"rerun-green: {state}")
+    root.require_clean("rerun-green")
+    world, root = rerun_case(scratch, "rerun-red", [*FIRST_RUNS, check(3, 12, name=GATE, workflow=1, after_edit=True), check(4, 13, "failure", workflow=2, after_edit=True)])
+    ticks = root.ticks(7)
+    require(ticks == [f"advance {root.identifier} {stage}" for stage in stages], f"rerun-red: the worker printed {ticks}")
+    state = gh(world)
+    stage, next_stage, held = next(run for run in reversed(completed(root)) if run[0] == "merge")
+    require((stage, next_stage) == ("merge", "build") and any(REVIEW in reason for reason in held["reasons"]) and not state.get("merges"), f"rerun-red: {stage} {next_stage} {held} {state.get('merges')}")
+    print("PASS a review answered with no new code and run again at the same head is judged by its newest run: green, the ask verifies on its reused verdict and merges once; red again, it goes back to build with that review's finding and no merge")
+
+
+def prove_newest_review_late(scratch):
+    """The build reads the check runs after its edit until the reviewer check has a newer run than before it: another check's new run alone is not
+    that, and the second runs listed only on the second read still end with a merge, not with the old red review."""
+    runs = [*FIRST_RUNS, check(5, 14, name="lint", workflow=3, after_edit=True), *second_runs(after_reads=1)]
+    world, root = rerun_case(scratch, "rerun-late", runs)
+    started = monotonic()
+    require_exit(root.worker(), 0, "rerun-late")
+    require(monotonic() - started >= 10 and len(gh(world)["merges"]) == 1, f"rerun-late: merges {gh(world).get('merges')}")
+    root.require_clean("rerun-late")
+    world, root = rerun_case(scratch, "rerun-never", FIRST_RUNS)
+    started = monotonic()
+    ticks = root.ticks(7)
+    require(ticks[-1] == f"advance {root.identifier} merge" and monotonic() - started >= 20, f"rerun-never: the build did not read its three times before it went on: {ticks}")
+    stage, next_stage, _ = next(run for run in reversed(completed(root)) if run[0] == "merge")
+    require((stage, next_stage) == ("merge", "build") and not gh(world).get("merges"), f"rerun-never: the old red review merged or was not sent back: {stage} {next_stage}")
+    print("PASS the build waits for the reviewer check's new run after its edit (not for another check's), goes on after three reads when none comes, and never merges on the old red review")
 
 
 def merges_past(scratch, name, merge):
@@ -477,7 +534,7 @@ def prove_bot_note_follows_profile(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    claim_cases((prove_threads, prove_strangers_cannot_block, prove_trusted_reply_in_outsiders_thread, prove_author_lookalike_bot, prove_long_outsider_replies, prove_ready_trusts_maintainers, prove_threads_unpublished, prove_shipyard_blocker, prove_shipyard_author_transport, prove_shipyard_resolve_refused, prove_bot_note_needs_reviewer, prove_bot_note_follows_profile), scratch)
+    claim_cases((prove_threads, prove_strangers_cannot_block, prove_trusted_reply_in_outsiders_thread, prove_author_lookalike_bot, prove_long_outsider_replies, prove_ready_trusts_maintainers, prove_threads_unpublished, prove_shipyard_blocker, prove_shipyard_author_transport, prove_shipyard_resolve_refused, prove_newest_review, prove_newest_review_late, prove_bot_note_needs_reviewer, prove_bot_note_follows_profile), scratch)
 
 
 if __name__ == "__main__":

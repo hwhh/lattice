@@ -37,6 +37,11 @@ ASSOCIATIONS='["OWNER","MEMBER","COLLABORATOR","CONTRIBUTOR","FIRST_TIME_CONTRIB
 # Threads (opened by, or answered by, a trusted non-author) and CHANGES_REQUESTED reviews count only from OWNER/MEMBER/COLLABORATOR authors or a trusted bot (GitHub Actions or the verifier);
 #   a null (deleted) author never counts. Reviews are paged, as are the replies of an unresolved thread;
 #   an incomplete list exits 2. Resolved threads are skipped. In a thread only trusted comments and the PR author's count.
+# Check runs: runs of one app, name, workflow, event and head branch (the workflow, event and branch are those of the run's workflow
+#   run, joined on its check suite) are one check, and only its newest run (the higher id) is read, with any other run of it in the
+#   same suite. When that newest run was skipped or neutral, the newest that was neither stands instead if it is red or unfinished,
+#   so a newer pass replaces an older fail and nothing else loosens. A run with no workflow run is never grouped. Same rule as
+#   `newest_checks` in lattice/runner/github.py. A failed or malformed read of the workflow runs, any page, exits 2.
 # Fail closed: every error, including any unexpected command failure, exits 2.
 die() {
   jq -nc --arg error "$*" '{ready: false, error: $error}'
@@ -183,8 +188,14 @@ done < <(jq -r '[.[].data.repository.pullRequest.reviewThreads.nodes[]
     | select((.isResolved | not) and .comments.pageInfo.hasNextPage) | .id] | .[]' <<<"$threads")
 
 checks=$(gh api --paginate --slurp "repos/$owner/$repo/commits/$sha/check-runs?per_page=100&filter=latest")
-jq -e 'length > 0 and all(.[]; .check_runs | type == "array")' <<<"$checks" >/dev/null ||
+jq -e 'length > 0 and all(.[]; .check_runs | type == "array" and all(.[]; (.id | type == "number")
+  and (.app == null or (.app.id | type == "number")) and (.check_suite == null or (.check_suite.id | type == "number"))))' <<<"$checks" >/dev/null ||
   die "malformed check-runs response"
+
+workflows=$(gh api --paginate --slurp "repos/$owner/$repo/actions/runs?head_sha=$sha&per_page=100")
+jq -e 'length > 0 and all(.[]; .workflow_runs | type == "array" and all(.[]; (.check_suite_id | type == "number") and (.workflow_id | type == "number")
+  and (.event | type == "string") and (.head_branch | . == null or type == "string")))' <<<"$workflows" >/dev/null ||
+  die "malformed workflow runs response"
 
 statuses=$(gh api --paginate --slurp "repos/$owner/$repo/commits/$sha/statuses?per_page=100")
 jq -e 'length > 0 and all(.[]; type == "array")' <<<"$statuses" >/dev/null ||
@@ -219,8 +230,8 @@ if [ "$(jq -r '.data.repository.pullRequest.mergeStateStatus' <<<"$pr")" = BLOCK
   fi
 fi
 
-# Inputs arrive in order: pull request, review pages, thread pages, check-run pages, status pages (newest first).
-result=$(printf '%s\n' "$pr" "$reviews" "$threads" "$checks" "$statuses" | jq -n -c \
+# Inputs arrive in order: pull request, review pages, thread pages, check-run pages, workflow run pages, status pages (newest first).
+result=$(printf '%s\n' "$pr" "$reviews" "$threads" "$checks" "$workflows" "$statuses" | jq -n -c \
   --argjson comment "$comment" --arg me "$verifier" --argjson bots "$ACTIONS_BOTS" --argjson rules "$rules" --argjson protected "$protected" --arg issue "/issues/$number" \
   --arg reviewer "$reviewer" --arg context "$EVIDENCE_CONTEXT" --argjson warn "$SIZE_WARN_LINES" '
   def item(code; class; msg): {code: code, class: class, reason: msg};
@@ -244,6 +255,21 @@ result=$(printf '%s\n' "$pr" "$reviews" "$threads" "$checks" "$statuses" | jq -n
           and all($p.required_status_checks[]; type == "object" and (.context | type == "string" and length > 0)
             and (.integration_id | . == null or (type == "number" and . > 0 and . == floor)) and green(.; $runs; $statuses))
       else false end;
+  # The runs of one check -> the run that stands for it. Same rule as `newest_checks` in lattice/runner/github.py.
+  def quiet: .status == "completed" and (.conclusion | IN("skipped", "neutral"));
+  def result:
+    max_by(.id) as $newest
+    | if ($newest | quiet | not) then $newest
+      else ([.[] | select(quiet | not)] | max_by(.id)) as $earlier
+        | if $earlier != null and ($earlier.status != "completed" or $earlier.conclusion != "success") then $earlier else $newest end
+      end;
+  def newest_checks($flows):
+    (reduce $flows[] as $flow ({}; .[$flow.check_suite_id | tostring] = $flow)) as $suites
+    | map(. as $run | ($suites[$run.check_suite.id | tostring] // null) as $flow
+        | {run: $run, key: (if $flow != null and $run.app != null
+            then [$run.app.id, $run.name, $flow.workflow_id, $flow.event, $flow.head_branch] else null end)}) as $tagged
+    | [$tagged[] | select(.key == null) | .run]
+      + ([$tagged[] | select(.key != null)] | group_by(.key) | map(map(.run) | (result | .check_suite) as $suite | .[] | select(.check_suite == $suite)));
   ($reviewer != "none") as $required
   | input.data.repository.pullRequest as $pr
   | [input[].data.repository.pullRequest.latestOpinionatedReviews.nodes[]] as $reviews
@@ -272,8 +298,8 @@ result=$(printf '%s\n' "$pr" "$reviews" "$threads" "$checks" "$statuses" | jq -n
     | select((.isResolved | not)
         and ((.comments.nodes[0] | trusted_actor)
           or any(.comments.nodes[]; trusted_actor and (is_author | not))))] as $unresolved
-  | # filter=latest makes GitHub drop runs superseded by a re-run; every run it returns must pass.
-    [input[].check_runs[]] as $runs
+  | # Of each check only the run that stands for it must pass (`filter=latest` already drops what a re-run superseded in one suite).
+    ([input[].check_runs[]] | newest_checks([input[].workflow_runs[]])) as $runs
   | input as $status_pages
   | [$status_pages[][] | select(.context == $context and .creator.login == $me)][0] as $evidence
   | ($pr.commits.nodes[0].commit.committedDate) as $committed

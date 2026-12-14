@@ -16,7 +16,7 @@ from support.park import set_gh
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import git, project_file, require_exit
 from worker_build import BRANCH, BUNDLE, branch_head, stage
-from worker_merge import descend, drop_ci, rewrite
+from worker_merge import GATE, check, descend, drop_ci, rewrite
 from worker_scope import query
 from worker_verify import HONEST, TWO, built, case, completed
 
@@ -349,6 +349,36 @@ def prove_ci_after_wait(scratch):
     print("PASS an older replacement head closes the ask with no verifier, red CI sends the builder its job URL, and a second red for the same check after a wait closes the ask as failed before a second builder")
 
 
+def prove_newest_gate(scratch):
+    """The gate check's newest run is its result: an unfinished, skipped or other workflow's run beside a green one keeps verify waiting, and the
+    wait ends when the newer run passes; a newer red run, or a skipped one after a red, goes back to build with no verifier."""
+    gate = check(1, 10, name=GATE, workflow=1)
+    world, root = case(scratch, "newest-gate", [built(2), HONEST], scoped=TWO, merge=ABSENT_GATE)
+    require_exit(root.worker(), 0, "absent gate")
+    original, _ = verify_wait(root)
+    taken = Path(f"{world.claude}.taken")
+    for label, newer in (("an unfinished run", check(2, 11, name=GATE, workflow=1, status="in_progress", conclusion=None)),
+                         ("a skipped run", check(2, 11, "skipped", name=GATE, workflow=1)), ("another workflow's run", check(2, 11, name=GATE, workflow=2))):
+        set_gh(world, runs=[gate, newer])
+        require_exit(root.worker(), 0, label)
+        require(verify_wait(root)[0] == original and taken.read_text() == "2", f"{label} beside a green gate run did not keep verify waiting")
+    set_gh(world, runs=[gate, check(2, 11, name=GATE, workflow=1)])
+    require_exit(root.worker(), 0, "newer green")
+    require(taken.read_text() == "3" and [run[:2] for run in completed(root)].count(("verify", "merge")) == 1, f"a newer green gate run did not clear the wait: {root.claims()}")
+    for name, runs in (("green-then-red", [gate, check(2, 11, "failure", name=GATE, workflow=1)]),
+                       ("red-then-skipped", [check(1, 10, "failure", name=GATE, workflow=1), check(2, 11, "skipped", name=GATE, workflow=1)])):
+        world, root = case(scratch, f"newest-gate-{name}", [built(2), HONEST, built(3)], scoped=TWO, merge=ABSENT_GATE)
+        require_exit(root.worker(), 0, name)
+        verify_wait(root)
+        set_gh(world, runs=runs)
+        require_exit(root.worker(), 0, name)
+        reworks = [value for step, then, value in completed(root) if (step, then) == ("verify", "build")]
+        require(reworks and GATE in reworks[0]["output"]["findings"][0]["claim"], f"{name}: the red gate run did not send the change back to build: {root.claims()}")
+        require(("verify", "merge") not in [run[:2] for run in completed(root)], f"{name}: a verifier ran at the red gate")
+    print("PASS the gate check's newest run decides verify: an unfinished, skipped or other workflow's run beside a green one keeps it waiting, a pass ends the wait, "
+          "and a newer red run (or a skip after a red) sends the change back to build")
+
+
 def merge_base_in(world):
     """The base branch gains a commit, the PR's branch merges it in, then the base moves on again: the new head and the base commit it holds."""
     def commit(tree, *parents):
@@ -469,7 +499,7 @@ def prove_local_redirect(scratch):
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_unwitnessed_head, prove_head_convergence_blocks, prove_head_convergence, prove_convergence_retry,
-                  prove_ci_wait, prove_ci_after_wait, prove_moved_head, prove_no_ci, prove_local_verify, prove_local_redirect), scratch)
+                  prove_ci_wait, prove_ci_after_wait, prove_newest_gate, prove_moved_head, prove_no_ci, prove_local_verify, prove_local_redirect), scratch)
 
 
 if __name__ == "__main__":

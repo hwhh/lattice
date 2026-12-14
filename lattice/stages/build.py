@@ -11,7 +11,7 @@ from time import time
 from pydantic import ValidationError
 
 from lattice.runner.github import (
-    GithubError, branch_pulls, controller_login, create_pull, link_evidence, open_threads, pull_request, reply_thread, resolve_thread,
+    GithubError, branch_pulls, check_runs, controller_login, create_pull, link_evidence, open_threads, pull_request, reply_thread, resolve_thread,
     retext_pull, same_login,
 )
 from lattice.runner.rundir import (
@@ -36,6 +36,9 @@ from .prompts import TIER, build_prompt
 from .results import BuildResult, github_failed, park, summarized
 
 
+RERUN_READS = 3  # GitHub starts the checks a PR's edit makes about 3 s later; as `UPDATE_READS` in lattice/gate/merge.py
+
+
 def _no_progress(runs: tuple, stall: Stall) -> Closed:
     back = sent_back(runs)
     blocker = next((item for item in back.findings if item.get("severity") != "P2"), None) if back else None
@@ -49,6 +52,7 @@ def _no_progress(runs: tuple, stall: Stall) -> Closed:
 
 @dataclass(frozen=True)
 class BuildStage(GuardedStage):
+    pause_seconds: float = 10
     stage = "build"
 
     def _add_dirs(self, run: Run) -> list[Path]:
@@ -129,17 +133,33 @@ class BuildStage(GuardedStage):
         pr, push = published
         return Advance("verify", f"built@{head}", {**handoff, "pr": pr, **({"push": push} if push else {})})
 
-    async def _replied(self, claim: BuildResult, threads: list[dict[str, object]], number: int | None, link: bool) -> None:
+    def _newest_review(self, head: str) -> int:
+        """The id of the newest run of the reviewer check at `head` (the gate check when the profile names no reviewer), 0 when none."""
+        name = self.profile.reviewer_check or self.profile.gate_check
+        return max((run.id for run in check_runs(self.controller, self.profile.github, head) if run.name == name), default=0)
+
+    async def _replied(self, claim: BuildResult, threads: list[dict[str, object]], number: int | None, link: bool, head: str) -> None:
         """Post the session's replies on their threads; when `link`, the ones on Shipyard's findings go into the PR's description.
-        Only with no push to follow: that edit is what makes Shipyard reassess the head, and a push does it anyway."""
+        Only with no push to follow: that edit is what makes Shipyard reassess the head, and a push does it anyway. An edit
+        is followed by up to RERUN_READS reads of the head's check runs for the reviewer check's new run (finished or not): verify
+        may reuse its last verdict, so until that run is listed it would be the old red run that the merge judged. None that
+        shows up, as in a repository whose workflows do not run on an edit, is no failure."""
         shipyard = {thread["id"] for thread in threads if thread["shipyard"]}
         links = []
         for action in claim.threads:
             if action.reply is not None:
                 url = await asyncio.to_thread(reply_thread, self.controller, action.id, action.reply)
                 links += [url] if action.id in shipyard else []
-        if link and links and number is not None:
-            await asyncio.to_thread(link_evidence, self.controller, self.profile.github, number, links)
+        if not (link and links and number is not None):
+            return
+        seen = await asyncio.to_thread(self._newest_review, head)
+        if not await asyncio.to_thread(link_evidence, self.controller, self.profile.github, number, links):
+            return
+        for read in range(RERUN_READS):
+            if read:
+                await asyncio.sleep(self.pause_seconds)
+            if await asyncio.to_thread(self._newest_review, head) > seen:
+                return
 
     async def _retexted(self, number: int | None, text: tuple[str, str, bool], pushing: bool) -> None:
         """Write a redirected ask's `text` onto its open PR, only when a push follows (see `_published`)."""
@@ -171,7 +191,7 @@ class BuildStage(GuardedStage):
         pull = next((pull for pull in pulls if pinned in (None, pull.number)), None)
         if pinned is not None and pull is None:
             return closed(pinned, "is not open", f"is no longer open from {branch}")
-        await self._replied(claim, threads, pull.number if pull is not None else None, head == captured)  # before the push, which Shipyard reassesses
+        await self._replied(claim, threads, pull.number if pull is not None else None, head == captured, head)  # before the push, which Shipyard reassesses
         await self._retexted(pull.number if pull is not None else None, text, head != captured)
         try:
             result = await asyncio.to_thread(push_branch, self.controller, clone, branch, head, captured)

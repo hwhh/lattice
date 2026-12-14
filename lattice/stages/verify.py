@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from lattice.domain.scrub import cut, scrub
 from lattice.runner.askbranch import accept, holding
-from lattice.runner.github import CheckRun, GithubError, Mode, PullRequest, RunFailed, check_detail, check_runs_paginated, declared_mode, main_run, pull_request, same_login
+from lattice.runner.github import CheckRun, GithubError, Mode, PullRequest, RunFailed, check_detail, check_runs, declared_mode, main_run, pull_request, same_login
 from lattice.runner.review_handoff import publish_handoff
 from lattice.runner.rundir import (
     Run, blob_lines, clone_path, composite_head, diff_text, prepare, prepare_members, refresh_clone, regular_file, tree_changes,
@@ -445,7 +445,7 @@ class VerifyStage(GuardedStage):
         any other head, the one rule for a moved PR decides (see `standing`)."""
         number, head = receipt["pr"], receipt["head"]
         push = receipt.get("push")
-        runs = await asyncio.to_thread(check_runs_paginated, self.controller, self.profile.github, head) if check_ci else []
+        runs = await asyncio.to_thread(check_runs, self.controller, self.profile.github, head) if check_ci else []
         runs = [run for run in runs if run.head_sha == head]
         pr = await asyncio.to_thread(pull_request, self.controller, self.profile.github, number)
         identity = self._matches_pr(identifier, receipt, pr)
