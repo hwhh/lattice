@@ -830,7 +830,7 @@ def folding(tab, world, proxy, shoot):
             f"an ask that finished under a reader took their message from {before} to {tab.evaluate(place)}")
     opened(tab, ask, "of work")
     require("Question 4" not in tab.evaluate(TEXT) and tab.evaluate(CARD) is None, "a done ask was not folded at the next visit")
-    require(lines(tab, ENDING) == ["Not proven: no item-by-item check result is on record.", "Merged in #81"], f"a done ask with no checked Done when ends with {lines(tab, ENDING)}")
+    require(lines(tab, ENDING) == ["Not proven: no current item-by-item check result is on record.", "Merged in #81"], f"a done ask with no checked Done when ends with {lines(tab, ENDING)}")
     fold = f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText.includes('of work'))"
     shoot(tab, "done-1440")
     line = f"Math.round({fold}.getBoundingClientRect().top)"

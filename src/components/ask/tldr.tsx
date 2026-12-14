@@ -8,7 +8,7 @@ import { mergedPrs } from "@/lib/domain/story";
 /** What the check's records prove: how many Done-when rows were met, each with the result the verifier recorded. Work with no current check of its items says so. */
 function Proof({ trace }: { trace: Trace }) {
   const { proof, issue } = trace;
-  if (!proof) return <p className="text-muted-foreground">Not proven: no item-by-item check result is on record.</p>;
+  if (!proof) return <p className="text-muted-foreground">Not proven: no current item-by-item check result is on record.</p>;
   const met = proof.criteria.filter((row) => row.state === "met").length;
   return <>
     <p className="flex flex-wrap gap-x-2">
