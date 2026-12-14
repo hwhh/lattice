@@ -22,11 +22,11 @@ def install_sudo(folder: Path) -> Path:
 
 def lets_owner_in(host: Path) -> None:
     """Have the host's stand-in `sudo` lift every `uchg` flag when the agent user is asked to open its files to the owner. One user runs
-    the proofs, so that flag stands for what the owner is refused in another user's folder."""
+    the proofs, so that flag stands for what the owner is refused in another user's folder. An ACL entry macOS does not take lifts nothing."""
     host_file = host / "host.json"
     keys = json.loads(host_file.read_text())
     sudo = host_file.with_name("opening-sudo")
-    sudo.write_text(f'#!/bin/sh\n[ "$4 $5 $6" = "/bin/chmod -R +a" ] && /usr/bin/chflags -R nouchg "$8"\nexec {quote(keys["sudoBin"])} "$@"\n')
+    sudo.write_text(f'#!/bin/sh\n[ "$4 $5 $6" = "/bin/chmod -R +a" ] && : > "$0.probe" && /bin/chmod +a "$7" "$0.probe" && /usr/bin/chflags -R nouchg "$8"\nexec {quote(keys["sudoBin"])} "$@"\n')
     sudo.chmod(0o700)
     host_file.write_text(json.dumps({**keys, "sudoBin": str(sudo)}))
 
