@@ -66,7 +66,7 @@ def prove_threads(scratch):
     first, rework = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (1, 3))
     require(all(f'"id": "{thread}"' in rework for thread in ("T1", "T2")) and "`threads`" in rework and "mutation" not in rework and '"id": "T1"' not in first,
             "threads: the rebuild prompt lacks the open threads or the `threads` field, or names a mutation")
-    require(not any(thread in rework for thread in ("T4", "T5", "T6", "T7", "delete the repo", "in rust", "sky is falling", "deleted account")),
+    require(not any(f'"id": "{thread["id"]}"' in rework or thread["body"] in rework for thread in STRANGERS),
             "threads: the rebuild prompt shows an untrusted author's thread")
     root.require_clean("threads")
     # The waiting thread's body and path each carry a token straddling their cuts (500 and 200).
