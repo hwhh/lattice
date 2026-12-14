@@ -46,7 +46,8 @@ function AskSidebar() {
   const work = useLayoutWork();
   const projects = useLayoutProjects();
   const now = work.dataUpdatedAt;
-  const current = projectKeyAt(pathname);
+  // The export is prerendered at "_", and React keeps a prerendered attribute that differs: the address counts only once hydrated.
+  const current = hydrated ? projectKeyAt(pathname) : null;
   const workData = hydrated ? work.data : undefined;
   const projectList = hydrated ? projects.data : undefined;
   // With no data yet, every refetch resets a query to pending, so a failure is remembered from its counts instead.
