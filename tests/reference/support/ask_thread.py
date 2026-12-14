@@ -425,6 +425,16 @@ def unread(tab, world, proxy):
     proxy.options.failing = None
 
 
+def new_ask_link(tab, ask):
+    """New ask opened in a new tab (its address, not a click) starts in the folder the page is about, on a page loaded by its own address.
+    Bad input: an address that is not a readable folder key gives the plain home page."""
+    size(tab, 1440, 700)
+    for path, wanted in ((f"/issues/{ask['identifier']}", "/projects/BEACON"), ("/projects/BEACON", "/projects/BEACON"), ("/projects/%E0%A4%A", "/")):
+        tab.go(f"http://{tab.authority}{path}")
+        until(tab, "document.querySelector('nav[aria-label=Workspace]')?.innerText.includes('Billing app')", True, f"the sidebar never loaded at {path}")
+        until(tab, "[...document.querySelectorAll('a')].find((link) => link.innerText === 'New ask').getAttribute('href')", wanted, f"New ask's address at {path}", 5)
+
+
 def sent_late(tab, ask):
     """k7: a message is brought into view as it shows, not when the slowest view has been read again (the owner may have scrolled away by then),
     and one that shows while the thread is behind a pane is brought into view once the pane closes."""
@@ -981,6 +991,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 opened_up(tab, world)
                 following(tab, world, ask)
                 sending(tab, world, ask, proxy)
+                new_ask_link(tab, ask)
                 sent_late(tab, ask)
                 slow_send(tab)
                 owner = owed(tab, world, ask, proxy, shoot)
