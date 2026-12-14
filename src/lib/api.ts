@@ -1,6 +1,6 @@
 "use client";
 
-import { useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InvalidateQueryFilters, type MutationKey } from "@tanstack/react-query";
+import { useInfiniteQuery, useIsMutating, useMutation, useQueries, useQuery, useQueryClient, type InvalidateQueryFilters, type MutationKey } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import type { Attachment, AttachmentCreate } from "@/contract/attachments";
@@ -45,6 +45,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** The asks that keep a delete from going ahead (`has_dependents`), by identifier. */
+    readonly dependents: string[] = [],
   ) {
     super(message);
   }
@@ -53,7 +55,6 @@ export class ApiError extends Error {
 /** The refusals whose own message names an ask or a folder by its identifier, in words that do not. */
 const REFUSED: Record<string, string> = {
   not_found: "This is no longer here. It may have been deleted.",
-  has_dependents: "Other asks are waiting for work here, so this can’t be deleted yet.",
   dependent_not_replannable: "Another ask depends on this one and can’t be planned again without it, so this can’t be canceled.",
   not_replyable: "This can’t be sent back by editing its words.",
   too_many_attachments: "This ask already has as many pictures as it can hold.",
@@ -95,7 +96,7 @@ export async function request<T>(path: string, init?: { method?: string; body?: 
   if (response.status === 401 && !signedOut) window.location.assign("/auth/login");
   if (response.status === 204) return undefined as T;
   const json = await response.json();
-  if (!response.ok) throw new ApiError(response.status, json.error?.code ?? "error", REFUSED[json.error?.code] ?? json.error?.message ?? response.statusText);
+  if (!response.ok) throw new ApiError(response.status, json.error?.code ?? "error", REFUSED[json.error?.code] ?? json.error?.message ?? response.statusText, json.error?.dependents);
   return json as T;
 }
 
@@ -139,18 +140,19 @@ export function useLayoutWork() {
   return useQuery(workQuery(useHydrated()));
 }
 
-/** The titles the words about `trace` need: its own parts', and those of the work outside it that it may wait on. */
-export function useTitles(trace: Pick<Trace, "children" | "leaves">): Titles {
-  return titlesOf(useLayoutWork().data, [...trace.children, ...trace.leaves]);
-}
+const issueQuery = (ref: string | null) => ({ queryKey: ["issue", ref], queryFn: () => request<IssueDetail>(`/issues/${ref}`) });
 
 export function useIssue(ref: string | null) {
-  return useQuery({
-    queryKey: ["issue", ref],
-    queryFn: () => request<IssueDetail>(`/issues/${ref}`),
-    enabled: !!ref,
-    refetchInterval: LIVE_INTERVAL_MS,
-  });
+  return useQuery({ ...issueQuery(ref), enabled: !!ref, refetchInterval: LIVE_INTERVAL_MS });
+}
+
+/** The titles the words about `trace` need: its own parts', and those of the work outside it that it waits on. The work view has most of the latter; the rest (a part that was split up, say) are read one by one. */
+export function useTitles(trace: Pick<Trace, "leaf" | "children" | "leaves">): Titles {
+  const work = useLayoutWork();
+  const known = titlesOf(work.data, [...trace.children, ...trace.leaves]);
+  const unknown = work.isPending ? [] : [...new Set([trace.leaf, ...trace.children].flatMap((part) => part.blockedBy))].filter((id) => !known.has(id));
+  const read = useQueries({ queries: unknown.map(issueQuery) }).flatMap(({ data }) => (data ? [data.issue] : []));
+  return new Map([...known, ...read.map(({ identifier, title }) => [identifier, title] as const)]);
 }
 
 /** An issue's whole life. The issue page reads only this key, so it never shares `["issue", ref]` data. A 404 is not retried (see src/components/providers.tsx). */
@@ -257,10 +259,21 @@ export const useUpdateProject = () =>
     true,
   );
 
+/** Deletes what is at `path`. Refused while other open asks wait for work there: the refusal names them by title. */
+async function remove(path: string): Promise<void> {
+  try {
+    await request<void>(path, { method: "DELETE" });
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== "has_dependents") throw error;
+    const waiting = await Promise.all(error.dependents.map((ref) => issueQuery(ref).queryFn()));
+    throw new ApiError(error.status, error.code, `This can’t be deleted while other asks wait for work in it: ${waiting.map(({ issue }) => issue.title).join(", ")}. Let the work finish, or cancel those asks first.`);
+  }
+}
+
 /** Deletes a project. Its board is left alone, so a page still showing it is not refetched into a 404. */
 export const useDeleteProject = () =>
   useApiMutation(
-    (key: string) => request<void>(`/projects/${encodeURIComponent(key)}`, { method: "DELETE" }),
+    (key: string) => remove(`/projects/${encodeURIComponent(key)}`),
     undefined,
     true,
     (key) => ({ predicate: (query) => !(query.queryKey[0] === "board" && query.queryKey[1] === key) }),
@@ -269,7 +282,7 @@ export const useDeleteProject = () =>
 /** Deletes an ask and its parts. Refused (409) while other unresolved asks depend on it. Its own queries are left alone, so a page still showing it is not refetched into a 404. */
 export const useDeleteIssue = () =>
   useApiMutation(
-    (ref: string) => request<void>(`/issues/${encodeURIComponent(ref)}`, { method: "DELETE" }),
+    (ref: string) => remove(`/issues/${encodeURIComponent(ref)}`),
     undefined,
     true,
     (ref) => ({ predicate: (query) => String(query.queryKey[1]).toLowerCase() !== ref.toLowerCase() }),
