@@ -5,10 +5,10 @@ import type { Trace } from "@/lib/api";
 import { runHref } from "@/lib/domain/route";
 import { mergedPrs } from "@/lib/domain/story";
 
-/** What the check's records prove: how many Done-when rows were met, each with the result the verifier recorded. Work with no current check says so. */
+/** What the check's records prove: how many Done-when rows were met, each with the result the verifier recorded. Work with no current check of its items says so. */
 function Proof({ trace }: { trace: Trace }) {
   const { proof, issue } = trace;
-  if (!proof) return <p className="text-muted-foreground">Not proven: no current check result is on record.</p>;
+  if (!proof) return <p className="text-muted-foreground">Not proven: no item-by-item check result is on record.</p>;
   const met = proof.criteria.filter((row) => row.state === "met").length;
   return <>
     <p className="flex flex-wrap gap-x-2">
@@ -33,7 +33,7 @@ export function Tldr({ trace }: { trace: Trace }) {
   const merged = mergedPrs(trace);
   return <section aria-label="TL;DR" className="flex flex-col gap-4">
     {/* One paragraph per line: a single newline is only a soft break in markdown. */}
-    <MessageResponse>{trace.said?.replaceAll("\n", "\n\n") ?? "All done."}</MessageResponse>
+    <MessageResponse>{trace.said?.replaceAll("\n", "\n\n") ?? "No summary was written."}</MessageResponse>
     <section aria-label="Proof" className="flex flex-col gap-2.5 text-[14px]">
       <Proof trace={trace} />
       {merged.length > 0 && <p className="text-muted-foreground">Merged in {merged.map(({ number, url }, index) => <span key={number}>
