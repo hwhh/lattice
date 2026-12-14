@@ -87,5 +87,5 @@ These are known and accepted, in plain words:
 - The launch is plain `sudo -u`, not `launchctl asuser`, so your GUI login session's bootstrap namespace stays
   reachable to `agent`: things served there, such as the clipboard, may be readable.
 - Folders nested in one an agent cloned whole (`clonefile`, as `uv` installs packages) do not inherit your entry. Where you are
-  refused, the worker has `agent` add the entry to its own files and tries again. A hostile agent can still lock a file
+  refused, the worker has `agent` add the entry to its own folders and tries again. A hostile agent can still lock a file
   (`chflags uchg`): the sweep keeps that run and reports it; remove it by hand.
