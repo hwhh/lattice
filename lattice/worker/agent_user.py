@@ -14,7 +14,6 @@ from uuid import uuid4
 from .processes import ProcessError, run_bounded
 
 _KILL_SECONDS = 5
-_OPEN_SECONDS = 60
 _CHECK_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 # Claude keeps its login in the agent user's keychain, which no one logs in to unlock: unlocked here, as every restart locks it.
 # Its password is empty because the agent's file permissions are its guard. It is not `login`: macOS ties that keychain to the account
@@ -77,9 +76,9 @@ def open_to_owner(agent: AgentUser, path: Path) -> None:
     only. Its exit status is ignored: it fails for each entry the owner made, and the caller's own retry is what counts."""
     entry = (f"user:{pwd.getpwuid(os.geteuid()).pw_name} allow list,add_file,search,add_subdirectory,delete_child,"
              "readattr,writeattr,readextattr,writeextattr,readsecurity,writesecurity")
-    with suppress(OSError, subprocess.SubprocessError):
-        subprocess.run((str(agent.sudo), "-n", "-u", agent.name, "/bin/chmod", "-R", "+a", entry, str(path)), cwd="/", env=_CHECK_ENV,
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=_OPEN_SECONDS, check=False)
+    with suppress(ProcessError):
+        run_bounded((str(agent.sudo), "-n", "-u", agent.name, "/bin/chmod", "-fR", "+a", entry, str(path)), cwd="/", env=_CHECK_ENV,
+                    deadline_ms=60_000, max_output_bytes=4096, also_kill=lambda pgid: kill_agent_group(agent, pgid))
 
 
 def _remove_probe_dir(parent: int, name: str, probe: int) -> None:
