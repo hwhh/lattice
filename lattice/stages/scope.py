@@ -5,6 +5,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 
+from lattice.runner.askbranch import ask_branch
 from lattice.state.completion_inputs import MAX_ASSUMPTION, MAX_DESCRIPTION
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.team.decide import Decider
@@ -23,15 +24,22 @@ from .plan import Parent, Planned, PlanStage, resumable, split_parent
 from .publication import published
 from .readonly import ReadOnlyBase, ReadOnlySession
 from .resume import Kept
-from .results import displayed, routed, summarized
+from .results import displayed, owner_park, routed, summarized
 
 RESUME_HEADROOM = 16_384  # the owner's answers are stored beside the kept candidate
 
 
-def _undeliverable(base: ReadOnlyBase) -> Closed:
+def _undeliverable(base: ReadOnlyBase) -> Closed | Park:
     """The remedy comes first and the members last, so the reply's clip only ever loses the tail of the member list."""
+    if len(base.members) > 1:
+        return owner_park("blocked", "This asks for a change, and none of the several repositories here is set up for one. In the project file add the missing "
+                          "settings to the one to change (init --repo <key> lists them) and restart the worker, then answer. Or remove this folder from "
+                          f"Lattice, open that repository's own folder and ask there. Repositories: {'; '.join(base.read_only)}.")
+    if base.captured:
+        return owner_park("blocked", f"This asks for a change, and Lattice only reads a folder that has no git. In {base.captured[0]} run "
+                          "`git init` and commit the files, then answer.")
     return Closed("no member can deliver a change", "Closed as failed: this asks for a change, and no member of this project can deliver one yet. "
-                  "Add the missing settings to each member in the project file (init --repo <key> lists them), restart the worker so it reads them "
+                  "Add the missing settings to it in the project file (init --repo <key> lists them), restart the worker so it reads them "
                   "(pause, then resume once it has stopped; a worker started by hand: run its command again), then file the ask again, or file it "
                   f"as a question. Members: {'; '.join(base.read_only)}.")
 
@@ -144,7 +152,7 @@ class ScopeStage:
         forced = issue.skill or ""
         if forced in READ_ONLY:
             return _forced_answer(issue, forced)
-        base = await asyncio.to_thread(self._session.capture_base)
+        base = await asyncio.to_thread(self._session.capture_base, ask_branch(attempt.job))
         if (parent := split_parent(issue.description)) is not None:
             return await self._planned(attempt, base, forced or _fitting("change", issue.inheritedSkill or ""), bool(forced),
                                        replace(parent, redirected=redirected(attempt.runs)))

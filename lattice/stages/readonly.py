@@ -6,10 +6,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from lattice.runner.askbranch import ask_base
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
 from lattice.runner.rundir import (
-    Run, blob_lines, clone_path, composite_head, picture_paths, prepare_members, refreshed_base, regular_file, run_at, shown_origin,
-    write_pictures,
+    Run, blob_lines, composite_head, is_capture, picture_paths, prepare_members, refreshed_base, regular_file, run_at, shown_origin, write_pictures,
 )
 from lattice.runner.service import AgentCall, AgentService
 from lattice.runner.session import Controller
@@ -48,7 +48,7 @@ class Target:
 
 def solo(profile: RepoProfile, *, goal: bool = False) -> tuple[Target, ...]:
     """The one member of a one-member project; `goal` carries the project's nominated direction file."""
-    return (Target(None, profile.origin, profile.base_branch, profile.goal_file if goal else None),)
+    return (Target(None, profile.origin, profile.base_branch or None, profile.goal_file if goal else None),)
 
 
 def member_targets(project: Project, *, goal: bool = False) -> tuple[tuple[Target, ...], tuple[str, ...]]:
@@ -61,6 +61,7 @@ def member_targets(project: Project, *, goal: bool = False) -> tuple[tuple[Targe
 @dataclass(frozen=True)
 class MemberBase:
     target: Target
+    clone: Path  # the controller's clone that `head` was read from: another ask may capture the folder again meanwhile
     head: str
     available: bool  # the goal file is a regular file at `head`
 
@@ -80,7 +81,12 @@ class ReadOnlyBase:
 
     @property
     def can_deliver(self) -> bool:
-        return len(self.read_only) < len(self.members)
+        return len(self.read_only) < len(self.members) and not (self.solo and self.captured)
+
+    @property
+    def captured(self) -> list[str]:
+        """The name of each folder that has no git."""
+        return [Path(member.target.origin).name for member in self.members if is_capture(member.clone)]
 
     @property
     def solo(self) -> bool:
@@ -93,8 +99,8 @@ class ReadOnlyBase:
             return self.members[0].head
         return composite_head({member.target.key: member.head for member in self.members})
 
-    def checkouts(self) -> list[tuple[str | None, str, str]]:
-        return [(member.target.key, member.target.origin, member.head) for member in self.members]
+    def checkouts(self) -> list[tuple[str | None, str, Path, str]]:
+        return [(member.target.key, member.target.origin, member.clone, member.head) for member in self.members]
 
     def with_record(self, result: dict) -> dict:
         """Only the controller can supply projectGoal, and unenrolled runs keep their original result shape. A project of
@@ -157,11 +163,13 @@ class ReadOnlySession:
         """Raise OracleProtocolError now if the root or host paths are ones every run would be refused."""
         AgentService(self.runner).check(self._call(run_at(self.root, self.controller.runs, "check"), "", "check"))
 
-    def capture_base(self) -> ReadOnlyBase:
+    def capture_base(self, ask: str | None = None) -> ReadOnlyBase:
+        """Each member's commit now. A folder's is what it has checked out, or with `ask`, that ask's branch, once it has one there."""
         members = []
         for target in self.targets:
-            clone, head = refreshed_base(self.root, self.controller, target.origin, target.branch)
-            members.append(MemberBase(target, head, target.goal_file is not None and regular_file(clone, self.controller, head, target.goal_file)))
+            clone, head = (ask_base(self.root, self.controller, target.origin, ask) if ask and target.branch is None
+                           else refreshed_base(self.root, self.controller, target.origin, target.branch))
+            members.append(MemberBase(target, clone, head, target.goal_file is not None and regular_file(clone, self.controller, head, target.goal_file)))
         return ReadOnlyBase(tuple(members), self.read_only)
 
     def line_counts(self, base: ReadOnlyBase) -> Callable[[str], int | None]:
@@ -174,7 +182,7 @@ class ReadOnlySession:
             member = heads.get(key)
             if member is None or not plain(rest):
                 return None
-            return blob_lines(clone_path(self.root, member.target.origin), self.controller, member.head, rest)
+            return blob_lines(member.clone, self.controller, member.head, rest)
         return count
 
     async def run(

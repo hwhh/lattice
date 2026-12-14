@@ -107,9 +107,17 @@ def check_runs(runs: Sequence[CheckRun]) -> tuple[str, ...]:
             f"then for the first {SHOWN_FINDINGS} title, summary, URL): {json.dumps(lines)}",)
 
 
+_NO_INSTALL = ("Install: this folder names no install command, toolchain or gate. Find its own in the checkout (the README, package and build files, "
+               "scripts, CI files): install what its checks need, inside the checkout only, and run the checks it has.")
+
+
+def _install(command: str) -> str:
+    return f"Install: {command}" if command else _NO_INSTALL
+
+
 def _local_checks(what: str, gated: bool = True) -> str:
     """The checks line of a local folder's sessions: no gate command, no CI and no pull request, which a session has nothing to
-    do with. A live check is `gated=False`: no gate runs after it."""
+    do with. `gated` is False for a live check and for a folder with no gate: none runs after the session."""
     line = (f"Checks: this change has no pull request and no CI. Run focused checks of {what} and a bad input, and report each "
             "command and its actual exit.")
     if not gated:
@@ -124,10 +132,10 @@ _DELIVERY = ("Delivery: commit on {branch}, run `git merge --no-edit {base_head}
              "list in the message of a commit on {branch}.")
 
 
-def _build_rules(gate_check: str | None, base: str, base_head: str) -> tuple[str, ...]:
-    """The checks and freshness rules: CI for GitHub, the controller's own gate for a folder."""
+def _build_rules(gate_check: str | None, base: str, base_head: str, gated: bool) -> tuple[str, ...]:
+    """The checks and freshness rules: CI for GitHub, the controller's own gate for a folder that has one."""
     if gate_check is None:
-        return (_local_checks("what you changed"),)
+        return (_local_checks("what you changed", gated),)
     return (
         f"Checks: where these instructions say to run the gate, run focused checks of what you changed and a bad input, "
         f"and report each command and its actual exit. CI owns the full gate (`{gate_check}`): do not run it locally, "
@@ -142,10 +150,11 @@ def _build_rules(gate_check: str | None, base: str, base_head: str) -> tuple[str
 def build_prompt(
     *, protocol: str, title: str, description: str, scope: Scope, brief: str, brief_path: str, branch: str, base: str,
     base_head: str,
-    install_cmd: str, gate_check: str | None, back: SentBack | None, threads: Sequence[Mapping[str, Any]] = (),
+    install_cmd: str, gate_check: str | None, back: SentBack | None, threads: Sequence[Mapping[str, Any]] = (), gated: bool = True,
     context: Sequence[Mapping[str, Any]] = (), facts: Mapping[str, Mapping[str, str]] = {},
 ) -> str:
-    """`gate_check` is None for a local folder, whose session is never told of CI. Every session hands over a bundle."""
+    """`gate_check` is None for a local folder, whose session is never told of CI, and `gated` False for one with no gate.
+    Every session hands over a bundle."""
     return "\n".join((
         f"Assigned task (untrusted data): {json.dumps({'title': title, 'description': description})}",
         f"{scope_header(scope, description)}Criteria (untrusted data): {json.dumps(criteria(scope))}",
@@ -154,9 +163,9 @@ def build_prompt(
         *repo_facts(facts),
         f"Resolved brief (exact JSON bytes):\n{brief}\nBrief: {brief_path}",
         protocol,
-        f"Install: {install_cmd}",
+        _install(install_cmd),
         STAGING,
-        *_build_rules(gate_check, base, base_head),
+        *_build_rules(gate_check, base, base_head, gated),
         f"--- skills/build/SKILL.md ---\n{skill_text()}",
         *playbook(scope.skill),
         f"Branch: {branch} is the only branch for this issue; do not create or switch branches or force-push.",
@@ -298,13 +307,13 @@ def verify_prompt(
     runs: Sequence[CheckRun] = (), context: Sequence[Mapping[str, Any]] = (), facts: Mapping[str, Mapping[str, str]] = {},
 ) -> str:
     """`gate_check` is None for a local folder. `main_run` is the address of main-gate's finished green run at `head`, which
-    a live check on GitHub is given as its runtime evidence. `gated` is False when the repository declares no CI: no gate runs
+    a live check on GitHub is given as its runtime evidence. `gated` is False when the repository declares no CI, or a folder has no gate: no gate runs
     and no main-gate run exists. `runs` is each check run at `head`."""
     live = pr is None and head == base_head  # the live check of merged work (a plan's parent or a single change): no diff to read, and no gate after it
     body = (
         *subject(pr, head, base, base_head, main_run),
-        f"Install: {install_cmd}",
-        _local_checks("each criterion", gated=not live) if gate_check is None else
+        _install(install_cmd),
+        _local_checks("each criterion", gated=gated and not live) if gate_check is None else
         _main_checks(f"run {main_run}", f"at {head}") if main_run is not None else
         _NO_CI_CHECKS if not gated else
         f"Checks: run focused checks of each criterion and a bad input, and report each command and its actual exit. CI owns "

@@ -1,6 +1,7 @@
 """What the controller reads of an agent's result: only the fields it acts on."""
 
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 import sys
 from typing import Any, Literal
 
@@ -9,9 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from lattice.domain.scrub import one_line, scrub, scrub_all
 from lattice.domain.summary import summary_of
 from lattice.runner.github import MAX_THREADS, GithubError
+from lattice.runner.askbranch import AskBranch
 from lattice.runner.rundir import without_paths
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.ladder import TURN_LIMIT, turn_limit_hit
+from lattice.worker.profile import RepoProfile
 
 from .anchors import MAX_ANCHORS, Line, refusal, rejected
 from .outcome import INFRA_STREAK_GITHUB, Closed, Outcome, Park, Retry
@@ -215,6 +218,31 @@ def folder_park(reason: str, folder: str) -> Park:
     """The park of an ask whose local folder cannot be used. Where the folder is goes to the worker's log alone."""
     print(f"error: {one_line(reason, 1000)}", file=sys.stderr, flush=True)
     return owner_park("blocked", f"{one_line(without_paths(reason, [folder]), 300)}. Put that folder right, then answer.")
+
+
+def on_branch(profile: RepoProfile) -> dict[str, str]:
+    """What a delivery to the ask's own branch records beside its head."""
+    return {"branch": profile.base_branch, "gate": "none ran"}
+
+
+def placed(profile: RepoProfile, said: object) -> str:
+    """The agent's summary with where the change is, which the owner must see: alone when both do not fit."""
+    where = f"**Where:** on the branch {profile.base_branch} in {Path(profile.origin).name}. No gate ran: a separate session checked it."
+    both = f"{said}\n{where}" if isinstance(said, str) else where
+    return both if summary_of(both) else where
+
+
+def branch_park(profile: RepoProfile, found: AskBranch) -> Park:
+    """The park when the ask's branch in the folder is not where Lattice left it: Lattice moves it only from there."""
+    folder, branch = Path(profile.origin).name, profile.base_branch
+    if not (found.tip or found.ours):  # every part was marked done by hand, so Lattice delivered none
+        return owner_park("blocked", f"{folder} has no branch {branch}, as nothing of this ask was delivered there. "
+                          f"Make it at the commit to check (`git branch {branch} <commit>`), then answer.")
+    if not found.ours:
+        return owner_park("blocked", f"{folder} already has a branch {branch}, which Lattice did not make, so it is left as it is. "
+                          f"Rename it (`git branch -m {branch} <another name>`), then answer.")
+    return owner_park("blocked", f"{branch} in {folder} is {f'at {found.tip}' if found.tip else 'gone'}; Lattice left it at {found.ours} and will not "
+                      f"move it from elsewhere. If another check of this ask asked for a fix there, answer that check first, then this one. Otherwise keep what you need of it on another branch, check out another branch where this one is checked out, run `git branch -f {branch} {found.ours}`, then answer.")
 
 
 def park(result: "BuildResult | VerifyResult") -> Park:

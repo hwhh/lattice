@@ -275,7 +275,7 @@ def load_repos(root: Path) -> list[Project]:
 
 def hidden_paths(root: Path, host: HostConfig) -> Hidden:
     """The root (the controller's home is in it), the runs folder (a run is re-allowed inside it), the controller's GitHub config, and what
-    no agent session may read. The API opens no folder in one of these either."""
+    no agent session may read. The API opens no folder in one of these, and a copy of a folder leaves them out."""
     dirs, files = home_credentials(Path.home(), Path(host.claudeConfigDir))
     return Hidden([root, Path(host.runsDir), Path(host.controllerGithubConfigDir), *dirs], files)
 

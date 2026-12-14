@@ -22,7 +22,8 @@ _TOP = {"project", "name", "branchPrefix", "askTokenBudget", "members", "paths"}
 # What discovery decides for a member under `paths`, so an override may not set it.
 _IDENTITY = {"github", "baseBranch", "local"}
 # What a member needs for the worker to deliver a change to it: every setting the worker uses, which a local folder takes from
-# `gateCmd` where a GitHub repo takes the checks and workflow. `reviewerCheck` is not one: a repo with no CI review has none.
+# `gateCmd` where a GitHub repo takes the checks and workflow. `reviewerCheck` is not one: a repo with no CI review has none. A local
+# folder that sets none of its own is delivered to on a branch of each ask (`RepoProfile.by_branch`).
 _HUB_DELIVERY = ("installCmd", "gateCheck", "mainWorkflow", "mainJob", "pathPrepend")
 _LOCAL_DELIVERY = ("baseBranch", "installCmd", "gateCmd", "pathPrepend")
 
@@ -99,13 +100,15 @@ def _member_problems(key: str, member: object) -> list[str]:
 
 
 _UNSET = {"installCmd": "", "gateCheck": "", "mainWorkflow": "", "mainJob": "", "pathPrepend": []}
+_BY_BRANCH = {"baseBranch": "", "installCmd": "", "pathPrepend": []}
 
 
 def _member(member: dict, folder: str | None, many: bool, profile: Callable[[dict], RepoProfile]) -> Member:
     local = "local" in member
-    missing = [field for field in (_LOCAL_DELIVERY if local else _HUB_DELIVERY) if field not in member]
+    by_branch = local and member.keys().isdisjoint(_LOCAL_DELIVERY)
+    missing = [] if by_branch else [field for field in (_LOCAL_DELIVERY if local else _HUB_DELIVERY) if field not in member]
     why = f"missing {', '.join(missing)}" if missing else "local member in a multi-member project" if local and many else None
-    return Member(member.get("local") or member["github"], member.get("baseBranch"), local, why, None if why else profile(member), member.get("goalFile"),
+    return Member(member.get("local") or member["github"], member.get("baseBranch"), local, why, None if why else profile({**(_BY_BRANCH if by_branch else {}), **member}), member.get("goalFile"),
                   folder, None if local else profile({**_UNSET, **member}))
 
 
@@ -203,11 +206,15 @@ def parse_project(path: Path, data: object) -> Project:
     return Project(name, title, data["project"], path, members, tuple(paths), tuple(skipped), data.get("askTokenBudget"), fault)
 
 
+def folder_hash(folder: str) -> str:
+    return hashlib.sha256(folder.encode()).hexdigest()[:12]
+
+
 def clone_name(origin: str) -> str:
     """The folder under `clones/` that holds the controller's bare clone of an origin: a local folder's by the start of its
     name, which the disk lets be as long as a whole clone name, and a hash of its path."""
     if origin.startswith("/"):
-        return f"local-{posixpath.basename(origin)[:48]}-{hashlib.sha256(origin.encode()).hexdigest()[:12]}"
+        return f"local-{posixpath.basename(origin)[:48]}-{folder_hash(origin)}"
     return origin.replace("/", "@", 1)
 
 

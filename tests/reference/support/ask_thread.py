@@ -412,7 +412,9 @@ def unread(tab, world, proxy):
     world.seed.park(ask, "build", "needs-input", "One question", [{"q": "Blue or red?", "options": ["Blue", "Red"], "recommendation": "Blue", "blocking": True}])
     proxy.options.failing = ("GET", re.compile(r"/api/issues/[^/]+$"))
     opened(tab, ask, "Blue or red?")
-    tab.evaluate(f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Something else').click()")
+    other = f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Something else')"
+    until(tab, f"!!{other}", True, "the question's buttons never came")  # they wait for the read that says who is looking
+    tab.evaluate(f"{other}.click()")
     own = "document.querySelector('textarea[aria-label=\"Your own answer\"]')"
     tab.evaluate(f"{own}.focus()")
     tab.call("Input.insertText", text="Green, please")

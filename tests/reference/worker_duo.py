@@ -134,7 +134,7 @@ def prove_change(fixture):
     both_green(fixture)
     result = fixture.worker()
     require_exit(result, 0, "change")
-    require(f"audit {root} skipped: project DUO has several members, which the audit cannot read\n" in result.stdout,
+    require(f"audit {root} skipped: project DUO has several members or delivers to a branch of each ask, which the audit cannot read\n" in result.stdout,
             f"the worker did not name the audit skip: {result.stdout!r}")
     (event,) = (json.loads(line) for line in (fixture.root.state / "pm.jsonl").read_text().splitlines())
     require(event["parent"] == root and event["outcome"] == "empty", f"the PM's session did not return its empty proposals: {event}")
@@ -235,16 +235,26 @@ def launched(fixture):
 
 
 def closed_of(fixture, identifier):
-    """What `show` says of an issue closed for the owner: it must say the settings both members lack, the remedy before the members."""
+    """What `show` says of an issue of one member closed for the owner: the settings it lacks, the remedy before the member."""
     shown = fixture.root.run("show", identifier).stdout
-    require("status: canceled" in shown and "closed: Closed as failed" in shown and "a: missing installCmd" in shown and "b: missing installCmd" in shown, f"show printed {shown!r}")
-    require(shown.index("Add the missing settings") < shown.index("restart the worker") < shown.index("Members:"), f"the park lists the members before the remedy: {shown!r}")
+    require("status: canceled" in shown and "closed: Closed as failed" in shown and "a: missing installCmd" in shown, f"show printed {shown!r}")
+    require(shown.index("Add the missing settings") < shown.index("restart the worker") < shown.index("Members:"), f"the reply lists the member before the remedy: {shown!r}")
+
+
+def parked_of(fixture, identifier):
+    """What `show` says of an issue of several members parked for the owner: what to do, then the settings each lacks."""
+    shown = fixture.root.run("show", identifier).stdout
+    require("parked:blocked" in shown and "a: missing installCmd" in shown and "b: missing installCmd" in shown, f"show printed {shown!r}")
+    require(shown.index("add the missing settings") < shown.index("then answer") < shown.index("Repositories:"), f"the park lists the members before the remedy: {shown!r}")
 
 
 def prove_change_parks(fixture):
     high = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "match": ""}
     for name, output, sessions in (("plan", {**SCOPE, "plan": True}, 1), ("no done_when, a question", {**SCOPE, "done_when": [], "question": "Which?"}, 1),
-                                   ("split chunk", None, 0)):
+                                   ("split chunk", None, 0), ("one member", SCOPE, 1)):
+        word, said_of = ("closed", closed_of) if name == "one member" else ("park", parked_of)
+        if name == "one member":
+            fixture.write("ro", {"a": {"github": GITHUB, "baseBranch": "main"}}, "RO")
         fixture.sessions(*([{**high, "output": output}] if output else []))
         text = json.dumps({"split": True, "plan": {"slug": "wide", "depth": 0}, "goal": "Insights page"}) if output is None else "Insights page"
         filed = fixture.root.run("change", "--repo", "ro", text)
@@ -252,12 +262,12 @@ def prove_change_parks(fixture):
         identifier = filed.stdout.strip()
         result = fixture.worker()
         require_exit(result, 0, name)
-        require(result.stdout == f"closed {identifier} plan\nidle\n", f"{name}: the worker printed {result.stdout!r} and {result.stderr!r}")
+        require(result.stdout == f"{word} {identifier} plan\nidle\n", f"{name}: the worker printed {result.stdout!r} and {result.stderr!r}")
         require(launched(fixture) == sessions, f"{name}: {launched(fixture)} sessions ran")
-        closed_of(fixture, identifier)
+        said_of(fixture, identifier)
         again = fixture.worker()
         require(again.stdout == "idle\n", f"{name}: a second worker printed {again.stdout!r}")
-    print("PASS a change on a project with no delivering member closes once with a reply, the remedy before the members, whether the scope planned, "
+    print("PASS a change on a project of several members, none delivering, parks once with the remedy before the members, and of one such member closes, whether the scope planned, "
           "asked a question or the ask was a split chunk (which launches no session), and the next worker run is idle")
 
 

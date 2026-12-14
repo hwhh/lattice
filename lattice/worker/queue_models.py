@@ -74,6 +74,7 @@ class Issue(RelatedIssue):
     discovery: OptionalField[Discovery] = None
     skill: OptionalField[SkillName] = None  # the skill the owner forced (executionSettings.skill)
     inheritedSkill: OptionalField[SkillName] = None  # the skill a Lattice-filed issue was filed carrying
+    prerequisiteOf: OptionalField[RelatedIssue] = None  # the whole ask this issue, or the one it is part of, was filed to unblock
     stage: Stage
 
 

@@ -24,7 +24,7 @@ from lattice.runner.antigravity import HOST_TEMP, PROVIDER as ANTIGRAVITY, WRITE
 from lattice.runner.policy import OLLAMA, tool_session
 from lattice.runner.inrun import make_dir, make_link, read_file
 from lattice.runner.rundir import (
-    Run, empty_run, prepare, prepare_members, refresh_clone, write_pictures,
+    Run, clone_path, empty_run, prepare, prepare_members, refresh_clone, write_pictures,
 )
 from lattice.runner.session import Controller
 from lattice.state.executors import drop_session_quota, read_executor_tiers
@@ -507,7 +507,7 @@ async def level_controls(case: Case, provider: str, level: str) -> tuple[list[di
     if level == "tool-free":
         run = empty_run(case.root, case.controller.runs, name)
     elif level == "read":  # the production read path
-        run = prepare_members(case.root, case.controller, name, [(None, case.origin, case.head)])
+        run = prepare_members(case.root, case.controller, name, [(None, case.origin, clone_path(case.root, case.origin), case.head)])
     else:
         run = prepare(case.root, case.controller, case.origin, name, case.head)
     where = {"repo": run.repo, "run_tmp": run.path / "tmp", "pictures": run.pictures, "added": run.path / "added"}

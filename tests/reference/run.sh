@@ -43,6 +43,8 @@ for priority in \
   tests/reference/project_files.py \
   tests/reference/folder_projects.py \
   tests/reference/folder_finder.py \
+  tests/reference/folder_snapshot.py \
+  tests/reference/folder_delivery.py \
   tests/reference/agent_summary.py \
   tests/reference/worker_answer.py \
   tests/reference/parent_verify.py \

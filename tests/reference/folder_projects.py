@@ -57,7 +57,7 @@ def commit(world, folder, text):
     (folder / "note.txt").write_text(f"{text}\n")
     git(world.home, folder, "add", ".")
     git(world.home, folder, "commit", "-q", "-m", text)
-    return f"app/note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}"
+    return f"note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}"
 
 
 def repository(world, name):
@@ -110,6 +110,7 @@ def readable(world):
             git(world.home, folder, "worktree", "add", "-q", "-b", "side", str(tree))
             folder, cited = tree, commit(world, tree, "linked side")
         if name == "based":  # a ref the work does not need names nothing
+            cited = f"app/{cited}"  # with a base branch and no gate it delivers nothing, so it is read as one member among others
             (folder / ".git/refs/remotes/origin").mkdir(parents=True)
             (folder / ".git/refs/remotes/origin/gone").write_text(f"{'1' * 40}\n")
         if name == "moving":  # git cannot link its objects, as when one goes while it does, and can read them
@@ -119,7 +120,7 @@ def readable(world):
 
 def unreadable(world):
     """Each folder git cannot give a commit of, with what its park says."""
-    broken, damaged, empty = (repository(world, name) for name in ("broken", "damaged", "empty"))
+    broken, damaged = (repository(world, name) for name in ("broken", "damaged"))
     commit(world, broken, "broken")
     broken = broken.parent.rename(world.scratch / "No space left on device") / "app"  # its name is not git's reason
     (broken / ".git/HEAD").write_text("junk\n")
@@ -154,7 +155,7 @@ def unreadable(world):
     git(world.home, whole, "config", "uploadpack.allowFilter", "true")
     partial = world.scratch / "partial/app"  # left its old files behind
     git(world.home, world.scratch, "clone", "-q", "--filter=blob:none", f"file://{whole}", str(partial))
-    return (("partial", partial, "could not fetch"), ("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"), ("empty", empty, "nothing is committed there yet"),
+    return (("partial", partial, "could not fetch"), ("broken", broken, "not a git repository"), ("damaged", damaged, "bad object"),
             ("lazy", lazy, "bad object"), ("garbled", garbled, "not our ref"), ("hollow", hollow, "is empty"), ("aged", aged, "error: object file"))
 
 
@@ -227,14 +228,25 @@ def worker_losing(root, folder):
     return out.splitlines(), err
 
 
-def misplaced(world):
-    """Folders whose `.git` leads nowhere or to a private place, with what each park says."""
-    bad = {}
+def misplaced(world, broken):
+    """Folders whose `.git` leads nowhere or to a private place, one with none beside a repository, and one opened by a link, with what each park says."""
     orphan = world.scratch / "orphan-tree/app"  # a linked work tree whose repository is gone: git names that one's path
     commit(world, repository(world, "orphan"), "orphan")
     git(world.home, world.scratch / "orphan/app", "worktree", "add", "-q", "-b", "side", str(orphan))
     shutil.rmtree(world.scratch / "orphan")
+    bad = {}
     bad["orphan"] = orphan, "its .git names a place that cannot be read"
+    sibling = repository(world, "sibling")  # with a base branch and no git, beside a repository that git would read instead
+    commit(world, sibling, "sibling")
+    (sibling / ".git").rename(f"{sibling}.git")
+    bad["sibling"] = sibling, "it has no git repository"
+    husk = repository(world, "husk")  # the same, its own .git there and empty
+    commit(world, husk, "husk")
+    (husk / ".git").rename(f"{husk}.git")
+    (husk / ".git").mkdir()
+    bad["husk"] = husk, "not a git repository"
+    (world.scratch / "to-broken").symlink_to(broken.parent)  # opened by a link: git may name the folder either way
+    bad["broken"] = world.scratch / "to-broken/app", "not a git repository"
     vault = repository(world, world.host / "controller-gh/vault")  # where no session may read, with a work tree outside it
     commit(world, vault, "vault")
     git(world.home, vault, "worktree", "add", "-q", "-b", "side", str(world.scratch / "vaulted/app"))
@@ -246,6 +258,10 @@ def misplaced(world):
         shutil.rmtree(linked / ".git" / name, ignore_errors=True)
         (linked / ".git" / name).symlink_to(vault / ".git" / name)
         bad[f"by{name[:6]}"] = linked, bad["vaulted"][1]
+    nested = repository(world, "nested")  # healthy to git, which a clone of the folder would pass over for this one
+    commit(world, nested, "nested")
+    (nested / ".git/.git").write_text(f"gitdir: {vault}/.git\n")
+    bad["nested"] = nested, "holds another .git"
     return bad
 
 
@@ -258,15 +274,13 @@ def prove_lost_folders(scratch):
     for name, folder, _ in shapes:
         based = name == "based"
         said = opened(root, name, folder, **({"baseBranch": "main"} if based else {}))
-        require(said == f"app  {folder}  {'main' if based else 'HEAD'}  can deliver: no (missing {'' if based else 'baseBranch, '}installCmd, gateCmd, pathPrepend)\n", f"init said {said!r}")
+        require(said == f"app  {folder}  {'main' if based else 'HEAD'}  can deliver: {'no (missing installCmd, gateCmd, pathPrepend)' if based else 'yes'}\n", f"init said {said!r}")
     bad = {name: (folder, why) for name, folder, why in unreadable(world)}
-    bad |= misplaced(world)
-    (world.scratch / "to-empty").symlink_to(world.scratch / "empty")  # opened by a link: git may name the folder either way
-    bad["empty"] = world.scratch / "to-empty/app", bad["empty"][1]
+    bad |= misplaced(world, bad["broken"][0])
     vanished = repository(world, "vanished")
     commit(world, vanished, "vanished")
     for name, folder in [*((name, folder) for name, (folder, _) in bad.items()), ("vanished", vanished)]:
-        opened(root, name, folder, **({"baseBranch": "main"} if name == "garbled" else {}))  # with one, the clone is the first to read the folder
+        opened(root, name, folder, **({"baseBranch": "main"} if name in ("garbled", "sibling", "husk") else {}))
     # An earlier build's clone of another folder named app.
     foreign = repository(world, "elsewhere")
     commit(world, foreign, "elsewhere")
@@ -300,7 +314,7 @@ def prove_lost_folders(scratch):
 
     prove_after_loss(world, root, *shapes[0][:2])
     print("PASS a folder given by its path alone is answered from its checked-out commit (no remote, a foreign one, no origin/HEAD, detached, "
-          "linked, after a switch, with objects that cannot be linked); a deleted, broken, damaged or empty one, or one whose repository is where no session may read, parks its own asks with the reason, with no strike or pause, "
+          "linked, after a switch, with objects that cannot be linked); a deleted, broken or damaged one parks its own asks with the reason, with no strike or pause, "
           "while the rest are answered, a stale run is recovered, the pause probe heals and the API starts")
 
 
@@ -327,7 +341,7 @@ def prove_opened_folders(scratch):
         for name, folder, cited in shapes:
             project = api.open(folder)
             question = f"What does {name} say?"
-            asked.append((question, cited.replace("app/", f"{project['repo']}/", 1), api_ask(api, project, question)))
+            asked.append((question, cited, api_ask(api, project, question)))
         parked = api_ask(api, api.open(shut), "What does shut say?")
     script(world, *((question, cited, {}) for question, cited, _ in asked))
     shut.chmod(0)  # after it was opened
@@ -338,7 +352,7 @@ def prove_opened_folders(scratch):
     require_exit(result, 0, "a cold worker over the opened folders")
     done = {line for line in result.stdout.splitlines() if line.startswith("done ")}
     require(done == {f"done {issue} answer" for *_, issue in asked}, f"not every opened folder answered: {result.stdout!r} {result.stderr!r} {root.claims()}")
-    require_parked(root, parked, "app: ", "not a git repository")
+    require_parked(root, parked, "app: ", "Permission denied")
     require(str(shut) in result.stderr, f"the worker's log does not say where the folder is: {result.stderr!r}")
     require_no_paths(root, [parked])
     briefs = [file.read_text() for file in world.claude.parent.glob(f"{world.claude.name}.prompt-*")]
@@ -346,7 +360,7 @@ def prove_opened_folders(scratch):
     require(len(briefs) == len(shapes) and not told, f"{len(briefs)} sessions were told where {told} are")
     # The next ask fetches into the clone the first one made, of a folder whose name git's output must keep whole.
     blank = next(folder for name, folder, _ in shapes if name == "blank")
-    cited = commit(world, blank, "later").replace("app/", "folder/", 1)
+    cited = commit(world, blank, "later")
     question, issue = ask(root, "folder")
     script(world, (question, cited, {}))
     result = root.run("worker", "--repo", "folder", "--until-idle")
@@ -613,7 +627,8 @@ def prove_rollback(scratch):
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
     folders = {name: repository(world, name) for name in ("one", "two", "bare")}
-    cited = {name: commit(world, folder, name) for name, folder in folders.items()}
+    # A folder that names a base and no gate delivers nothing, so it is read as a member, under its name.
+    cited = {name: ("" if name == "bare" else "app/") + commit(world, folder, name) for name, folder in folders.items()}
     for name, folder in folders.items():
         opened(root, name, folder, **({} if name == "bare" else {"baseBranch": "main"}))
 
@@ -665,7 +680,7 @@ def prove_committed_only(scratch):
 
     def answered(observe):
         asked = {name: ask(root, name) for name in ("staged", "shallow")}
-        script(world, *((question, f"app/note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}", {"observe": observe} if name == "staged" else {})
+        script(world, *((question, f"{'app/' if name == 'shallow' else ''}note.txt:1@{git(world.home, folder, 'rev-parse', 'HEAD')}", {"observe": observe} if name == "staged" else {})
                         for (name, (question, _)), folder in zip(asked.items(), (staged, shallow), strict=True)))
         result = root.run("worker", "--until-idle")
         require(sorted(result.stdout.splitlines()) == sorted([*(f"done {issue} answer" for _, issue in asked.values()), "idle"]), f"{result.stdout!r} {result.stderr!r}")
