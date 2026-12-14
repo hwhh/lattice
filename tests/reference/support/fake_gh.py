@@ -36,7 +36,7 @@ def seed(gh: Path, origin: Path, login: str, prs: list[dict] | None = None, merg
     "closed_at_view" / "retarget_at_view" (at that `pr view` every pull request is closed / its target branch becomes another
     one, its head unmoved), "retarget_at_ready" (the same at that `pr-ready` run, between the controller's reads), "controller_runs" ({check name: fields} laid over a check run in the controller's own read of check
     runs, and not in `pr-ready`'s), "runs" (the check runs whole instead of "checks": each {name, suite (its check suite), id, workflow (the
-    workflow's id; none: another app's run), event, branch, app, status, conclusion, after_edit, after_reads}, an `after_edit` one listed once a PR
+    workflow's id; none: another app's run), event, pulls, app, status, conclusion, after_edit, after_reads}, an `after_edit` one listed once a PR
     description was edited and `after_reads` check-run reads followed; the workflow runs are read from them), "runs_page" (the page size of those lists),
     "workflows_fail" / "workflows_raw" (the workflow runs read fails / answers this), "workflows_fail_nth" (only the nth such read fails, counted in `workflow_reads`), "files" (the pages of the PR's changed files, each a list of a path
     or of a `files` item as GitHub gives it), "main_runs" (the base branch's workflow runs, newest first, each {id, head_sha,
@@ -560,7 +560,7 @@ def head_workflows(state: dict, argv: list[str]) -> int:
         print(json.dumps(merge["workflows_raw"]))
         return 0
     flows = [{"id": 9000 + spec["suite"], "check_suite_id": spec["suite"], "workflow_id": spec["workflow"], "event": spec.get("event", "pull_request"),
-              "head_branch": spec.get("branch", "feature")} for spec in shown(state, merge.get("runs", [])) if spec.get("workflow") is not None]
+              "pull_requests": [{"number": number} for number in spec.get("pulls", [1])]} for spec in shown(state, merge.get("runs", [])) if spec.get("workflow") is not None]
     pages = paged(state, flows, argv, "workflow_runs")
     print(json.dumps(pages if "--slurp" in argv else pages[0]))
     return 0

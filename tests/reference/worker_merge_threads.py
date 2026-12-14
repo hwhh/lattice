@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from time import monotonic
 
 from http_oracle import require
 from support.project_http import claim_cases, install_wheel, run_installed
@@ -152,14 +151,13 @@ def prove_newest_review_late(scratch):
     second read still end with a merge, not with the old red review."""
     runs = [*FIRST_RUNS, check(5, 14, name="lint", workflow=3, after_edit=True), check(6, 15, workflow=9, after_edit=True), *second_runs(after_reads=1)]
     world, root = rerun_case(scratch, "rerun-late", runs)
-    started = monotonic()
     require_exit(root.worker(), 0, "rerun-late")
-    require(monotonic() - started >= 10 and len(gh(world)["merges"]) == 1, f"rerun-late: merges {gh(world).get('merges')}")
+    state = gh(world)
+    require(len(state["merges"]) == 1 and state["workflow_reads"] == 9, f"rerun-late: merges {state.get('merges')}, {state['workflow_reads']} reads of the workflow runs")
     root.require_clean("rerun-late")
     world, root = rerun_case(scratch, "rerun-never", FIRST_RUNS)
-    started = monotonic()
     ticks = root.ticks(7)
-    require(ticks[-1] == f"advance {root.identifier} merge" and monotonic() - started >= 20, f"rerun-never: the build did not read its three times before it went on: {ticks}")
+    require(ticks[-1] == f"advance {root.identifier} merge" and gh(world)["workflow_reads"] == 10, f"rerun-never: the build did not read its three times before it went on: {ticks} {gh(world)['workflow_reads']}")
     stage, next_stage, _ = next(run for run in reversed(completed(root)) if run[0] == "merge")
     require((stage, next_stage) == ("merge", "build") and not gh(world).get("merges"), f"rerun-never: the old red review merged or was not sent back: {stage} {next_stage}")
     print("PASS the build waits for the reviewer check's new run after its edit (not for another check's, nor for another workflow's run of the same name), goes on after three reads when none comes, and never merges on the old red review")

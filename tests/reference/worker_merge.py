@@ -1004,7 +1004,9 @@ NEWEST = (
     ("a pass after an unfinished run", [check(2, 11, **UNFINISHED), check(3, 12)], 1, "check-pending", None),
     ("a skip after a mixed suite", [check(2, 11, "failure", name="lint", workflow=3), check(3, 11, name="lint", workflow=3),
                                    check(4, 12, "skipped", name="lint", workflow=3), check(5, 13, workflow=2)], 1, "check-failed", None),
-    ("a pass with no head branch", [check(2, 11, "failure", branch=None), check(3, 12, branch=None)], 1, "check-failed", None),
+    ("another pull request's pass", [check(2, 11, "failure", pulls=[1]), check(3, 12, pulls=[2])], 1, "check-failed", None),
+    ("a pass with no pull request listed", [check(2, 11, "failure", pulls=[]), check(3, 12, pulls=[])], 1, "check-failed", None),
+    ("a pass with two pull requests listed", [check(2, 11, "failure", pulls=[1, 2]), check(3, 12, pulls=[1, 2])], 1, "check-failed", None),
     ("a fail after a pass", [check(2, 11), check(3, 12, "failure")], 1, "check-failed", None),
     ("a cancelled run after a pass", [check(2, 11), check(3, 12, "cancelled")], 1, "check-failed", None),
     ("an unfinished run after a pass", [check(2, 11), check(3, 12, **UNFINISHED)], 1, "check-pending", None),
@@ -1015,7 +1017,6 @@ NEWEST = (
     ("another workflow's pass", [check(2, 11, "failure"), check(3, 12, workflow=8)], 1, "check-failed", None),
     ("another event's pass", [check(2, 11, "failure", event="push"), check(3, 12)], 1, "check-failed", None),
     ("another app's pass", [check(2, 11, "failure", app=99), check(3, 12)], 1, "check-failed", None),
-    ("another branch's pass", [check(2, 11, "failure", branch="other"), check(3, 12)], 1, "check-failed", None),
     ("a pass with no workflow run", [check(2, 11, "failure"), check(3, 12, workflow=None)], 1, "check-failed", None),
     ("two runs of one suite", [check(2, 11, "failure"), check(3, 11)], 1, "check-failed", None),
 )
@@ -1026,7 +1027,7 @@ def stands(runs):
     head = "a" * 40
     found = [CheckRun(id=run["id"], name=run["name"], status=run.get("status", "completed"), conclusion=run["conclusion"], head_sha=head,
                       app={"id": run.get("app", 15368)}, check_suite={"id": run["suite"]}) for run in runs]
-    flows = [HeadWorkflow(check_suite_id=run["suite"], workflow_id=run["workflow"], event=run.get("event", "pull_request"), head_branch=run.get("branch", "feature"))
+    flows = [HeadWorkflow(check_suite_id=run["suite"], workflow_id=run["workflow"], event=run.get("event", "pull_request"), pull_requests=[{"number": number} for number in run.get("pulls", [1])])
              for run in runs if run["workflow"] is not None]
     kept = newest_checks(found, flows)
     return any(run.name == REVIEW for run in kept) and all(
@@ -1053,16 +1054,17 @@ def prove_newest_check(scratch):
 
     gate = check(1, 10, name=GATE, workflow=1)
     for label, runs, exit_code, code, page in NEWEST:
-        done = ready(runs=[gate, *runs], **({"runs_page": page} if page else {}))
+        done = ready(runs=[gate, *runs], runs_page=page)
         require(done.returncode == exit_code and (code is None or code in done.stdout), f"{name}: {label}: pr-ready exited {done.returncode}: {done.stdout} {done.stderr}")
         require(stands(runs) == (exit_code == 0), f"{name}: {label}: newest_checks and pr-ready disagree")
     older = [gate, check(2, 11, "failure"), check(3, 12)]
     for label, knobs in (("a failed read", {"workflows_fail": True}), ("no page", {"workflows_raw": []}), ("no list", {"workflows_raw": [{"workflow_runs": "x"}]}),
-                         ("no head branch key", {"workflows_raw": [{"workflow_runs": [{"check_suite_id": 11, "workflow_id": 7, "event": "push"}]}]}),
-                         ("an id that is no number", {"workflows_raw": [{"workflow_runs": [{"check_suite_id": "11", "workflow_id": 7, "event": "push", "head_branch": None}]}]})):
-        done = ready(runs=older, **knobs)
+                         ("no pull requests key", {"workflows_raw": [{"workflow_runs": [{"check_suite_id": 11, "workflow_id": 7, "event": "push"}]}]}),
+                         ("a pull request with no number", {"workflows_raw": [{"workflow_runs": [{"check_suite_id": 11, "workflow_id": 7, "event": "push", "pull_requests": [{}]}]}]}),
+                         ("an id that is no number", {"workflows_raw": [{"workflow_runs": [{"check_suite_id": "11", "workflow_id": 7, "event": "push", "pull_requests": []}]}]})):
+        done = ready(runs=older, **{"workflows_fail": False, "workflows_raw": None, **knobs})  # each row alone: no knob stays from the one before
         require(done.returncode == 2 and json.loads(done.stdout)["ready"] is False, f"{name}: {label}: pr-ready exited {done.returncode}: {done.stdout}")
-    set_gh(world, runs_page=None, workflows_fail=False, workflows_raw=None)
+    set_gh(world, workflows_fail=False, workflows_raw=None)
     stays_parked = (("two workflows' gates", [gate, check(2, 11, name=GATE, workflow=2), check(3, 12)]),
                     ("a skipped gate after a green one", [gate, check(2, 11, "skipped", name=GATE, workflow=1), check(3, 12)]))
     for label, runs in stays_parked:
@@ -1074,7 +1076,7 @@ def prove_newest_check(scratch):
     require(len(gh(world).get("merges", [])) == 1, f"{name}: a pass after a fail did not merge: {gh(world).get('merges')} {root.claims()}")
     root.require_clean(name)
     print("PASS pr-ready and newest_checks read the newest run of each check alike (a pass replaces a fail, but a newer fail, cancelled, unfinished or skipped run, "
-          "or another workflow's, event's, app's or branch's, does not), a failed or malformed read of the workflow runs exits 2, and the merge takes only one green "
+          "or another workflow's, event's, app's or pull request's, does not), a failed or malformed read of the workflow runs exits 2, and the merge takes only one green "
           "gate run, merging on a pass that replaced a fail")
 
 
