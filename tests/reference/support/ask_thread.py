@@ -116,9 +116,10 @@ def shown(words, tag="p"):
 
 
 def hold(tab, condition):
-    """Hold the page's requests that meet `condition` (JS on `path` and `method`) until `window.__go()`."""
+    """Hold the page's requests that meet `condition` (JS on `path` and `method`) until `window.__go()`. Next fetches its pages by URL object: a condition
+    that threw on one would make Next load a new document."""
     tab.evaluate(f"""(() => {{ const send = window.fetch, held = new Promise((go) => {{ window.__go = go; }});
-  window.fetch = (path, options) => {{ const method = options?.method ?? 'GET'; return {condition} ? held.then(() => send(path, options)) : send(path, options); }}; }})()""")
+  window.fetch = (to, options) => {{ const path = String(to), method = options?.method ?? 'GET'; return {condition} ? held.then(() => send(to, options)) : send(to, options); }}; }})()""")
 
 
 def in_order(tab, *wanted):
@@ -472,6 +473,7 @@ def slow_send(tab):
     until(tab, box, "Sent slowly", "the draft of a message still on its way was not kept")
     tab.evaluate(f"{BOX}.focus(); {BOX}.select()")
     tab.call("Input.insertText", text="Written since")
+    require(tab.evaluate(box) == "Written since", f"the box took {tab.evaluate(box)!r} while the message was on its way")
     tab.evaluate("window.__go()")
     until(tab, f"({TEXT}).includes('Sent slowly')", True, "the slow message never arrived")
     sleep(0.5)
