@@ -463,6 +463,8 @@ def sent_late(tab, ask):
 def slow_send(tab):
     """k7: the owner sends, leaves, comes back and writes something else before the message is saved: what they wrote since stays."""
     box = f"{BOX}?.value"
+    # Until the New ask page has been fetched ahead, its link loads a new document, and Back then shows this one again as it was, its box still sending.
+    until(tab, "performance.getEntriesByType('resource').some(({ name }) => /\\/projects\\/.*__PAGE__/.test(name))", True, "the New ask page was not fetched ahead")
     hold(tab, "path.endsWith('/comments')")
     typed(tab, "Sent slowly")
     press(tab, "Enter")
@@ -472,6 +474,7 @@ def slow_send(tab):
     until(tab, box, "Sent slowly", "the draft of a message still on its way was not kept")
     tab.evaluate(f"{BOX}.focus(); {BOX}.select()")
     tab.call("Input.insertText", text="Written since")
+    require(tab.evaluate(box) == "Written since", f"the box took {tab.evaluate(box)!r} while the message was on its way")
     tab.evaluate("window.__go()")
     until(tab, f"({TEXT}).includes('Sent slowly')", True, "the slow message never arrived")
     sleep(0.5)
