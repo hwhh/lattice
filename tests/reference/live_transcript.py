@@ -103,7 +103,7 @@ def prove_running(scratch):
     world, root = case(scratch, "running", [first, checked])
     lat = root.identifier
     port = available_port()
-    command, env, owner, session = api_start(root, world.scratch, port)
+    command, env, owner, session, _ = api_start(root, world.scratch, port)
     with serve(command, world.scratch, env, port, [session]):
         worker = start_worker(root)
         try:

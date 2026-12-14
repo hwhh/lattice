@@ -26,7 +26,6 @@ from lattice.eval.any_repo import measure
 from lattice.eval.evidence import TIME_FORMAT
 from lattice.cli.worker import RESTART_EXIT
 from lattice.worker.project import project_named
-from lattice.auth.store import AuthStore
 from lattice.state.workflow import Context
 from support.api_server import OWNER, api_start, available_port, get, request, serve
 from support.worker_world import PROFILE, Root, World, git, project_file, require_exit
@@ -109,7 +108,7 @@ def prove_two_members(world):
         require_exit(result, 0, "the worker with a project of two members that cannot deliver")
         require("not served" not in result.stderr, f"the project was refused as not served: {result.stderr!r}")
     port = available_port()
-    command, env, owner, session = api_start(root, world.scratch, port)
+    command, env, owner, session, _ = api_start(root, world.scratch, port)
     with serve(command, world.scratch, env, port, [session]):
         projects = {project["key"]: project["repo"] for project in get(port, owner, "/api/projects")["projects"]}
     require(projects == {"LAT": "lattice", "DUO": "duo"}, f"the API named the projects {projects}")
@@ -682,10 +681,8 @@ class FolderApi:
 
     def __init__(self, root, *, host=True):
         self.root, self.port = root, available_port()
-        scratch = root.world.scratch
-        self.command, self.env, self.owner, self.session = api_start(root, scratch, self.port, host=host)
+        self.command, self.env, self.owner, self.session, self.store = api_start(root, root.world.scratch, self.port, host=host)
         self.origin = "https://" + self.owner["host"]
-        self.store = AuthStore(scratch / f"auth-{self.port}" / "auth.sqlite")
 
     def running(self):
         return serve(self.command, self.root.world.scratch, self.env, self.port, [self.session])

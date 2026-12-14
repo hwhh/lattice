@@ -35,7 +35,6 @@ from worker_scope import BUILD_MODEL, BUILD_SKILL, DONE_WHEN, SCOPE, SCOPE_MODEL
 from worker_verify import UNMERGEABLE, line_of, seed_entries
 
 from lattice.auth.routes import SESSION_COOKIE
-from lattice.auth.store import AuthStore
 from lattice.cli import worker as cli_worker
 from lattice.domain.timeline import ScopePolicy
 from lattice.domain.graph import Dependency, GraphIssue, WorkGraph
@@ -131,9 +130,9 @@ def world_and_root(scratch, name, text=TEXT, *, kind="change"):
 @contextmanager
 def assignment_api(world, root):
     port = available_port()
-    command, env, owner, session = api_start(root, world.scratch, port)
+    command, env, owner, session, store = api_start(root, world.scratch, port)
     with serve(command, world.scratch, env, port, [session]):
-        yield port, owner
+        yield port, owner, store
 
 
 def local_queue(root, project="LAT", github=GITHUB):
@@ -235,7 +234,7 @@ def review_published(world, root, head):
     """Follow one authenticated assignment and inspect the worker history, provider prompts and posted evidence."""
     path = "/api/issues/LAT-2/runs"
     queue = local_queue(root)
-    with assignment_api(world, root) as (port, owner):
+    with assignment_api(world, root) as (port, owner, _):
         issue = get(port, owner, "/api/issues/LAT-1")["issue"]
         plan = get(port, owner, "/api/issues/LAT-1/runs")["runs"][0]
         carried = [child(root, number)[1]["scope"].get("skill") for number in (2, 3, 4)]
@@ -397,13 +396,12 @@ def prove_replanned(scratch):
     scripted(world, scope(), planning(defect(["api"])), planning(review("pass")))
     require(root.ticks(1) == ["advance LAT-1 plan"], "missing original publication")
     queue = local_queue(root)
-    with assignment_api(world, root) as (port, owner):
+    with assignment_api(world, root) as (port, owner, store):
         original = get(port, owner, "/api/issues/LAT-1/runs")["runs"][0]
         job = asyncio.run(queue.claim("build", LOCAL_AGENT, 60, "park", repo="lattice"))
         leaf = job.job.issue.id
         asked = [{"q": "Which scope?", "options": [], "recommendation": "", "blocking": True}]
         asyncio.run(queue.release(leaf, job.claim.token, {"kind": "owner", "reason": "parked:needs-input", "code": "needs-input", "questions": asked}))
-        store = AuthStore(world.scratch / f"auth-{port}/auth.sqlite")
         require(store.admit_member(owner["cookies"][SESSION_COOKIE], "202", clock=time) is not None, "admit a member")
         member = {"host": owner["host"], "cookies": {SESSION_COOKIE: store.create_session(202, now=int(time()), ttl=900)}}
         redirect = {"stage": "plan", "parkClaimId": job.claim.id, "direction": REDIRECT}

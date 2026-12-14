@@ -22,7 +22,6 @@ from session_transcript import claude_session
 from support.api_server import api_start, available_port, get, request, serve, write_profiles
 
 from lattice.auth.routes import SESSION_COOKIE
-from lattice.auth.store import AuthStore
 from lattice.dispatch.telemetry import record_sessions
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.stages.outcome import Advance, Attempt
@@ -190,8 +189,7 @@ def main(scratch):
     root = SimpleNamespace(path=scratch)
     write_profiles(scratch, {"LAT": "lattice"})
     port = available_port()
-    command, env, owner, session_cookie = api_start(root, scratch, port)
-    member = AuthStore(scratch / f"auth-{port}/auth.sqlite")
+    command, env, owner, session_cookie, member = api_start(root, scratch, port)
     require(member.admit_member(session_cookie, str(MEMBER), clock=time) is not None, "admit the member")
     member_cookie = member.create_session(MEMBER, now=int(time()), ttl=900)
     require(member_cookie is not None, "create the member session")
