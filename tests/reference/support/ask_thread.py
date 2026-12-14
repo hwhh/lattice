@@ -116,9 +116,10 @@ def shown(words, tag="p"):
 
 
 def hold(tab, condition):
-    """Hold the page's requests that meet `condition` (JS on `path` and `method`) until `window.__go()`."""
+    """Hold the page's requests that meet `condition` (JS on `path` and `method`) until `window.__go()`. Next fetches its pages by URL object: a condition
+    that threw on one would make Next load a new document."""
     tab.evaluate(f"""(() => {{ const send = window.fetch, held = new Promise((go) => {{ window.__go = go; }});
-  window.fetch = (path, options) => {{ const method = options?.method ?? 'GET'; return {condition} ? held.then(() => send(path, options)) : send(path, options); }}; }})()""")
+  window.fetch = (to, options) => {{ const path = String(to), method = options?.method ?? 'GET'; return {condition} ? held.then(() => send(to, options)) : send(to, options); }}; }})()""")
 
 
 def in_order(tab, *wanted):
@@ -463,8 +464,6 @@ def sent_late(tab, ask):
 def slow_send(tab):
     """k7: the owner sends, leaves, comes back and writes something else before the message is saved: what they wrote since stays."""
     box = f"{BOX}?.value"
-    # Until the New ask page has been fetched ahead, its link loads a new document, and Back then shows this one again as it was, its box still sending.
-    until(tab, "performance.getEntriesByType('resource').some(({ name }) => /\\/projects\\/.*__PAGE__/.test(name))", True, "the New ask page was not fetched ahead")
     hold(tab, "path.endsWith('/comments')")
     typed(tab, "Sent slowly")
     press(tab, "Enter")
