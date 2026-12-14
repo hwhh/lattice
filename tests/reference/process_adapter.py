@@ -1,6 +1,7 @@
 """Prove the process adapter leaves no process and no run record after any way a run can end."""
 
 import asyncio
+from dataclasses import asdict
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from time import monotonic
 from http_oracle import require
 
 from lattice.runner.claude import OracleStream
+from lattice.worker import oracle_process
 from lattice.worker.oracle_process import (
     OracleCleanupError, OracleProcessError, cleanup_oracle_process, run_readonly_process, supervised_process,
 )
@@ -232,6 +234,35 @@ async def prove_unproven_group_refused(root):
     print("PASS recovery refuses, and does not signal, a group whose recorded identity it cannot prove")
 
 
+async def prove_slow_process_list(root):
+    """On a loaded host `ps` takes seconds to answer: a group that ends meanwhile is proven gone, and one that does not is kept."""
+    real = oracle_process.run_bounded
+
+    def slow(argv, **options):
+        return real(("/bin/sh", "-c", 'sleep 1.2; exec "$@"', "sh", *argv), **options)
+
+    leaders = {name: subprocess.Popen(("/bin/sleep", "60"), start_new_session=True) for name in ("ending", "surviving")}
+    oracle_process.run_bounded = slow
+    try:
+        for name, leader in leaders.items():
+            record(root, name).write_text(json.dumps(asdict(oracle_process._process_identity(leader.pid))))
+            record(root, name).chmod(0o600)
+        cleanups = asyncio.gather(*(cleanup_oracle_process(root, name) for name in leaders), return_exceptions=True)
+        await asyncio.sleep(0.3)  # both cleanups have found their group and are waiting for the slow list
+        leaders["ending"].kill()
+        leaders["ending"].wait(timeout=5)
+        ended, survived = await cleanups
+        require(ended is None and not record(root, "ending").exists(), f"slow list: the ended group was not proven gone: {ended!r}")
+        require(isinstance(survived, OracleCleanupError) and record(root, "surviving").exists() and leaders["surviving"].poll() is None,
+                f"slow list: the surviving group was reported gone: {survived!r}")
+    finally:
+        oracle_process.run_bounded = real
+        for leader in leaders.values():
+            leader.kill()
+            leader.wait(timeout=5)
+    print("PASS a process list that takes over a second: a group that ended is proven gone, a surviving one is refused and stays recorded")
+
+
 async def main():
     with TemporaryDirectory(prefix="lattice-process-adapter-") as directory:
         root = Path(directory).resolve()
@@ -244,6 +275,7 @@ async def main():
         await prove_agent_kill_after_owner_refused(root)
         await prove_worker_dies(root)
         await prove_unproven_group_refused(root)
+        await prove_slow_process_list(root)
 
 
 if __name__ == "__main__":
