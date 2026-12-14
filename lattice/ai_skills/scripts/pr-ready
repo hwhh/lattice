@@ -38,9 +38,9 @@ ASSOCIATIONS='["OWNER","MEMBER","COLLABORATOR","CONTRIBUTOR","FIRST_TIME_CONTRIB
 #   a null (deleted) author never counts. Reviews are paged, as are the replies of an unresolved thread;
 #   an incomplete list exits 2. Resolved threads are skipped. In a thread only trusted comments and the PR author's count.
 # Check runs: runs of one app, name, workflow, event and head branch (the workflow, event and branch are those of the run's workflow
-#   run, joined on its check suite) are one check, and only its newest run (the higher id) is read, with any other run of it in the
-#   same suite. When that newest run was skipped or neutral, the newest that was neither stands instead if it is red or unfinished,
-#   so a newer pass replaces an older fail and nothing else loosens. A run with no workflow run is never grouped. Same rule as
+#   run, joined on its check suite) are one check. A finished run is dropped when a newer run (higher id) of its check, in another
+#   check suite, was not skipped or neutral; nothing else is dropped, so a newer pass replaces an older finished result and
+#   nothing else loosens. A run with no workflow run, or whose workflow run has no head branch, is never grouped. Same rule as
 #   `newest_checks` in lattice/runner/github.py. A failed or malformed read of the workflow runs, any page, exits 2.
 # Fail closed: every error, including any unexpected command failure, exits 2.
 die() {
@@ -194,7 +194,7 @@ jq -e 'length > 0 and all(.[]; .check_runs | type == "array" and all(.[]; (.id |
 
 workflows=$(gh api --paginate --slurp "repos/$owner/$repo/actions/runs?head_sha=$sha&per_page=100")
 jq -e 'length > 0 and all(.[]; .workflow_runs | type == "array" and all(.[]; (.check_suite_id | type == "number") and (.workflow_id | type == "number")
-  and (.event | type == "string") and (.head_branch | . == null or type == "string")))' <<<"$workflows" >/dev/null ||
+  and (.event | type == "string") and has("head_branch") and (.head_branch | . == null or type == "string")))' <<<"$workflows" >/dev/null ||
   die "malformed workflow runs response"
 
 statuses=$(gh api --paginate --slurp "repos/$owner/$repo/commits/$sha/statuses?per_page=100")
@@ -255,21 +255,15 @@ result=$(printf '%s\n' "$pr" "$reviews" "$threads" "$checks" "$workflows" "$stat
           and all($p.required_status_checks[]; type == "object" and (.context | type == "string" and length > 0)
             and (.integration_id | . == null or (type == "number" and . > 0 and . == floor)) and green(.; $runs; $statuses))
       else false end;
-  # The runs of one check -> the run that stands for it. Same rule as `newest_checks` in lattice/runner/github.py.
+  # Same rule as `newest_checks` in lattice/runner/github.py.
   def quiet: .status == "completed" and (.conclusion | IN("skipped", "neutral"));
-  def result:
-    max_by(.id) as $newest
-    | if ($newest | quiet | not) then $newest
-      else ([.[] | select(quiet | not)] | max_by(.id)) as $earlier
-        | if $earlier != null and ($earlier.status != "completed" or $earlier.conclusion != "success") then $earlier else $newest end
-      end;
   def newest_checks($flows):
     (reduce $flows[] as $flow ({}; .[$flow.check_suite_id | tostring] = $flow)) as $suites
     | map(. as $run | ($suites[$run.check_suite.id | tostring] // null) as $flow
-        | {run: $run, key: (if $flow != null and $run.app != null
+        | {run: $run, key: (if $flow != null and $flow.head_branch != null and $run.app != null
             then [$run.app.id, $run.name, $flow.workflow_id, $flow.event, $flow.head_branch] else null end)}) as $tagged
-    | [$tagged[] | select(.key == null) | .run]
-      + ([$tagged[] | select(.key != null)] | group_by(.key) | map(map(.run) | (result | .check_suite) as $suite | .[] | select(.check_suite == $suite)));
+    | [$tagged[] | . as $this | select($this.key == null or $this.run.status != "completed" or ($tagged | any(.[];
+        .key == $this.key and .run.id > $this.run.id and .run.check_suite.id != $this.run.check_suite.id and (.run | quiet | not)) | not)) | .run];
   ($reviewer != "none") as $required
   | input.data.repository.pullRequest as $pr
   | [input[].data.repository.pullRequest.latestOpinionatedReviews.nodes[]] as $reviews

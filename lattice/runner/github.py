@@ -377,41 +377,25 @@ class HeadWorkflowPages(RootModel[list[HeadWorkflows]]):
     pass
 
 
-_QUIET = ("skipped", "neutral")
-
-
 def _quiet(run: CheckRun) -> bool:
-    return run.status == "completed" and run.conclusion in _QUIET
-
-
-def _result(group: list[CheckRun]) -> CheckRun:
-    newest = max(group, key=lambda run: run.id)
-    if not _quiet(newest):
-        return newest
-    decisive = [run for run in group if not _quiet(run)]
-    earlier = max(decisive, key=lambda run: run.id) if decisive else None
-    # A skipped run must not hide a red or unfinished one, so that one stands; an older green does not stand for a skipped run.
-    return earlier if earlier is not None and (earlier.status, earlier.conclusion) != ("completed", "success") else newest
+    return run.status == "completed" and run.conclusion in ("skipped", "neutral")
 
 
 def newest_checks(runs: Sequence[CheckRun], workflows: Sequence[HeadWorkflow]) -> list[CheckRun]:
-    """The runs that stand for their checks. Runs of one app, name, workflow, event and head branch are one check (the workflow is
-    that of the run's check suite: a run with none, another app's, is never grouped and always counts); its result is its newest
-    run, but when that was skipped or neutral the newest that was neither if that is red or unfinished. Only the result and the
-    other runs of its check in the same suite are kept. One rule with `newest_checks` in lattice/ai_skills/scripts/pr-ready."""
+    """The runs that count. Runs of one app, name, workflow, event and head branch are one check (the workflow is that of the run's
+    check suite; a run with none, another app's, or a workflow run with no head branch, is never grouped and always counts). A
+    finished run is dropped when a newer run (higher id) of its check, in another check suite, was not skipped or neutral; nothing
+    else is dropped. One rule with `newest_checks` in lattice/ai_skills/scripts/pr-ready."""
     suites = {flow.check_suite_id: flow for flow in workflows}
-    groups: dict[tuple, list[CheckRun]] = {}
-    kept = []
+    keyed = []
     for run in runs:
         flow = suites.get(run.check_suite.id) if run.check_suite else None
-        if flow is None or run.app is None:
-            kept.append(run)
+        if flow is None or flow.head_branch is None or run.app is None:
+            keyed.append((run, None))
         else:
-            groups.setdefault((run.app.id, run.name, flow.workflow_id, flow.event, flow.head_branch), []).append(run)
-    for group in groups.values():
-        result = _result(group)
-        kept += [run for run in group if run.check_suite == result.check_suite]
-    return kept
+            keyed.append((run, (run.app.id, run.name, flow.workflow_id, flow.event, flow.head_branch)))
+    return [run for run, key in keyed if key is None or run.status != "completed" or not any(
+        other_key == key and other.id > run.id and other.check_suite != run.check_suite and not _quiet(other) for other, other_key in keyed)]
 
 
 def check_runs(controller: Controller, github: str, head: str) -> list[CheckRun]:

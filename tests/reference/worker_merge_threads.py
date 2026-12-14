@@ -113,10 +113,10 @@ def second_runs(*extra, **fields):
     return [check(3, 12, name=GATE, workflow=1, after_edit=True, **fields), check(4, 13, workflow=2, after_edit=True, **fields), *extra]
 
 
-def rerun_case(scratch, name, runs):
+def rerun_case(scratch, name, runs, later=(), **merge):
     """A change whose review is red: the merge sends it back to build over a Shipyard finding, and the session answers it with no new
     code, so the controller edits the PR's description (the second runs of its checks are `runs`' `after_edit` ones)."""
-    world, root = verified(scratch, name, [built(2), HONEST, ANSWERED], scoped=TWO, merge={"runs": runs, "threads": [SHIPYARD]})
+    world, root = verified(scratch, name, [built(2), HONEST, ANSWERED, *later], scoped=TWO, merge={"runs": runs, "threads": [SHIPYARD], **merge})
     with_live(world)
     return world, root
 
@@ -138,13 +138,19 @@ def prove_newest_review(scratch):
     state = gh(world)
     stage, next_stage, held = next(run for run in reversed(completed(root)) if run[0] == "merge")
     require((stage, next_stage) == ("merge", "build") and any(REVIEW in reason for reason in held["reasons"]) and not state.get("merges"), f"rerun-red: {stage} {next_stage} {held} {state.get('merges')}")
-    print("PASS a review answered with no new code and run again at the same head is judged by its newest run: green, the ask verifies on its reused verdict and merges once; red again, it goes back to build with that review's finding and no merge")
+    # The build's first read of the runs (the fourth of the workflow runs) fails: nothing is posted yet, so the retry still sees the open finding and edits the PR.
+    world, root = rerun_case(scratch, "rerun-retry", [*FIRST_RUNS, *second_runs()], later=[ANSWERED], workflows_fail_nth=4)
+    require_exit(root.worker(), 0, "rerun-retry")
+    state = gh(world)
+    require(len(state["merges"]) == 1 and len(state["body_edits"]) == 1, f"rerun-retry: merges {state.get('merges')}, edits {state.get('body_edits')}")
+    print("PASS a review answered with no new code and run again at the same head is judged by its newest run: green, the ask verifies on its reused verdict and merges once; red again, it goes back to build with that review's finding and no merge; a failed read before the first reply still ends with the edit")
 
 
 def prove_newest_review_late(scratch):
-    """The build reads the check runs after its edit until the reviewer check has a newer run than before it: another check's new run alone is not
-    that, and the second runs listed only on the second read still end with a merge, not with the old red review."""
-    runs = [*FIRST_RUNS, check(5, 14, name="lint", workflow=3, after_edit=True), *second_runs(after_reads=1)]
+    """The build reads the check runs after its edit until some of the reviewer check's runs are listed and none of the old ones is left: neither
+    another check's new run, nor another workflow's run of the reviewer's name beside the old one, ends the wait; the second runs listed only on the
+    second read still end with a merge, not with the old red review."""
+    runs = [*FIRST_RUNS, check(5, 14, name="lint", workflow=3, after_edit=True), check(6, 15, workflow=9, after_edit=True), *second_runs(after_reads=1)]
     world, root = rerun_case(scratch, "rerun-late", runs)
     started = monotonic()
     require_exit(root.worker(), 0, "rerun-late")
@@ -156,7 +162,7 @@ def prove_newest_review_late(scratch):
     require(ticks[-1] == f"advance {root.identifier} merge" and monotonic() - started >= 20, f"rerun-never: the build did not read its three times before it went on: {ticks}")
     stage, next_stage, _ = next(run for run in reversed(completed(root)) if run[0] == "merge")
     require((stage, next_stage) == ("merge", "build") and not gh(world).get("merges"), f"rerun-never: the old red review merged or was not sent back: {stage} {next_stage}")
-    print("PASS the build waits for the reviewer check's new run after its edit (not for another check's), goes on after three reads when none comes, and never merges on the old red review")
+    print("PASS the build waits for the reviewer check's new run after its edit (not for another check's, nor for another workflow's run of the same name), goes on after three reads when none comes, and never merges on the old red review")
 
 
 def merges_past(scratch, name, merge):

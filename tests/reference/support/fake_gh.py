@@ -38,7 +38,7 @@ def seed(gh: Path, origin: Path, login: str, prs: list[dict] | None = None, merg
     runs, and not in `pr-ready`'s), "runs" (the check runs whole instead of "checks": each {name, suite (its check suite), id, workflow (the
     workflow's id; none: another app's run), event, branch, app, status, conclusion, after_edit, after_reads}, an `after_edit` one listed once a PR
     description was edited and `after_reads` check-run reads followed; the workflow runs are read from them), "runs_page" (the page size of those lists),
-    "workflows_fail" / "workflows_raw" (the workflow runs read fails / answers this), "files" (the pages of the PR's changed files, each a list of a path
+    "workflows_fail" / "workflows_raw" (the workflow runs read fails / answers this), "workflows_fail_nth" (only the nth such read fails, counted in `workflow_reads`), "files" (the pages of the PR's changed files, each a list of a path
     or of a `files` item as GitHub gives it), "main_runs" (the base branch's workflow runs, newest first, each {id, head_sha,
     head_branch, event, status, conclusion, jobs: [{name, conclusion}]}, a head_sha of "@main" being main's head when asked; the default is one finished green push run of the job
     `main` at the base head), "base_moves_at_view" (at that `pr view` the base branch gets a commit the PR's branch lacks),
@@ -553,7 +553,8 @@ def head_workflows(state: dict, argv: list[str]) -> int:
     """`actions/runs?head_sha=`: the workflow run of each seeded run that has a `workflow` (its id), with its `event` and `branch`; "workflows_fail"
     fails the read and "workflows_raw" answers that instead of the pages."""
     merge = state["merge"]
-    if merge.get("workflows_fail"):
+    state["workflow_reads"] = state.get("workflow_reads", 0) + 1
+    if merge.get("workflows_fail") or merge.get("workflows_fail_nth") == state["workflow_reads"]:
         return fail("HTTP 502 (actions runs)")
     if merge.get("workflows_raw") is not None:
         print(json.dumps(merge["workflows_raw"]))

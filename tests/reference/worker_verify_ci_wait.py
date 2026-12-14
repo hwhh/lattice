@@ -351,7 +351,7 @@ def prove_ci_after_wait(scratch):
 
 def prove_newest_gate(scratch):
     """The gate check's newest run is its result: an unfinished, skipped or other workflow's run beside a green one keeps verify waiting, and the
-    wait ends when the newer run passes; a newer red run, or a skipped one after a red, goes back to build with no verifier."""
+    wait ends when the newer run passes; a newer red run goes back to build with no verifier."""
     gate = check(1, 10, name=GATE, workflow=1)
     world, root = case(scratch, "newest-gate", [built(2), HONEST], scoped=TWO, merge=ABSENT_GATE)
     require_exit(root.worker(), 0, "absent gate")
@@ -365,8 +365,7 @@ def prove_newest_gate(scratch):
     set_gh(world, runs=[gate, check(2, 11, name=GATE, workflow=1)])
     require_exit(root.worker(), 0, "newer green")
     require(taken.read_text() == "3" and [run[:2] for run in completed(root)].count(("verify", "merge")) == 1, f"a newer green gate run did not clear the wait: {root.claims()}")
-    for name, runs in (("green-then-red", [gate, check(2, 11, "failure", name=GATE, workflow=1)]),
-                       ("red-then-skipped", [check(1, 10, "failure", name=GATE, workflow=1), check(2, 11, "skipped", name=GATE, workflow=1)])):
+    for name, runs in (("green-then-red", [gate, check(2, 11, "failure", name=GATE, workflow=1)]),):
         world, root = case(scratch, f"newest-gate-{name}", [built(2), HONEST, built(3)], scoped=TWO, merge=ABSENT_GATE)
         require_exit(root.worker(), 0, name)
         verify_wait(root)
@@ -376,7 +375,7 @@ def prove_newest_gate(scratch):
         require(reworks and GATE in reworks[0]["output"]["findings"][0]["claim"], f"{name}: the red gate run did not send the change back to build: {root.claims()}")
         require(("verify", "merge") not in [run[:2] for run in completed(root)], f"{name}: a verifier ran at the red gate")
     print("PASS the gate check's newest run decides verify: an unfinished, skipped or other workflow's run beside a green one keeps it waiting, a pass ends the wait, "
-          "and a newer red run (or a skip after a red) sends the change back to build")
+          "and a newer red run sends the change back to build")
 
 
 def merge_base_in(world):

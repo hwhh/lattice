@@ -94,12 +94,12 @@ class BuildStage(GuardedStage):
         if back is None or self.profile.local:
             return []
         try:
-            state = (await asyncio.to_thread(pull_request, self.controller, self.profile.github, back.pr)).state  # ty: ignore[invalid-argument-type]
+            state = (await asyncio.to_thread(pull_request, self.controller, self.profile.github, back.pr)).state
             if state == "OPEN":
-                return await asyncio.to_thread(open_threads, self.controller, self.profile.github, back.pr)  # ty: ignore[invalid-argument-type]
+                return await asyncio.to_thread(open_threads, self.controller, self.profile.github, back.pr)
         except GithubError as error:
             return github_failed(error)
-        return closed(back.pr, "is not open", f"is {state}, not open")  # ty: ignore[invalid-argument-type]
+        return closed(back.pr, "is not open", f"is {state}, not open")
 
     def _claim(self, output: str | bytes) -> BuildResult | None:
         try:
@@ -133,32 +133,32 @@ class BuildStage(GuardedStage):
         pr, push = published
         return Advance("verify", f"built@{head}", {**handoff, "pr": pr, **({"push": push} if push else {})})
 
-    def _newest_review(self, head: str) -> int:
-        """The id of the newest run of the reviewer check at `head` (the gate check when the profile names no reviewer), 0 when none."""
+    def _review_ids(self, head: str) -> set[int]:
+        """The ids of the runs of the reviewer check (the gate check when the profile names no reviewer) that count at `head`."""
         name = self.profile.reviewer_check or self.profile.gate_check
-        return max((run.id for run in check_runs(self.controller, self.profile.github, head) if run.name == name), default=0)
+        return {run.id for run in check_runs(self.controller, self.profile.github, head) if run.name == name}
 
     async def _replied(self, claim: BuildResult, threads: list[dict[str, object]], number: int | None, link: bool, head: str) -> None:
         """Post the session's replies on their threads; when `link`, the ones on Shipyard's findings go into the PR's description.
-        Only with no push to follow: that edit is what makes Shipyard reassess the head, and a push does it anyway. An edit
-        is followed by up to RERUN_READS reads of the head's check runs for the reviewer check's new run (finished or not): verify
-        may reuse its last verdict, so until that run is listed it would be the old red run that the merge judged. None that
-        shows up, as in a repository whose workflows do not run on an edit, is no failure."""
+        Only with no push to follow: that edit is what makes Shipyard reassess the head, and a push does it anyway. When an edit may
+        follow, the reviewer check's runs are read before the first reply (a failed read then leaves the threads open for the retry),
+        and after the edit, up to RERUN_READS times, until some are listed and none of the old ones is left: verify may reuse its last
+        verdict, so until the new run is listed the old red one is what the merge judges. None that shows up, as in a repository
+        whose workflows do not run on an edit, is no failure."""
         shipyard = {thread["id"] for thread in threads if thread["shipyard"]}
+        replies = [(action.id, action.reply) for action in claim.threads if action.reply is not None]
+        editing = link and number is not None and any(thread_id in shipyard for thread_id, _ in replies)
+        before = await asyncio.to_thread(self._review_ids, head) if editing else set()
         links = []
-        for action in claim.threads:
-            if action.reply is not None:
-                url = await asyncio.to_thread(reply_thread, self.controller, action.id, action.reply)
-                links += [url] if action.id in shipyard else []
-        if not (link and links and number is not None):
-            return
-        seen = await asyncio.to_thread(self._newest_review, head)
-        if not await asyncio.to_thread(link_evidence, self.controller, self.profile.github, number, links):
+        for thread_id, reply in replies:
+            url = await asyncio.to_thread(reply_thread, self.controller, thread_id, reply)
+            links += [url] if thread_id in shipyard else []
+        if not (editing and number is not None and await asyncio.to_thread(link_evidence, self.controller, self.profile.github, number, links)):
             return
         for read in range(RERUN_READS):
             if read:
                 await asyncio.sleep(self.pause_seconds)
-            if await asyncio.to_thread(self._newest_review, head) > seen:
+            if (now := await asyncio.to_thread(self._review_ids, head)) and not now & before:
                 return
 
     async def _retexted(self, number: int | None, text: tuple[str, str, bool], pushing: bool) -> None:
@@ -176,8 +176,8 @@ class BuildStage(GuardedStage):
         open one (the one a rebuild is `pinned` to) and resolve the threads the session fixed. Return the PR and any witnessed head transition. An open PR another login made, or
         one into another base, is never pushed to. Each GitHub call is
         its own await, so a run the worker fences between two of them makes none of the later ones. A redirected ask's `text` is
-        also written onto the open PR first, and only when a push follows: any edit runs CI again, and a second run on one head
-        leaves verify waiting."""
+        also written onto the open PR first, and only when a push follows: any edit runs CI again, and the newest run of each check
+        counts (see `newest_checks`), so a second run on one head replaces the first."""
         title, body, _ = text
         github, base = self.profile.github, self.profile.base_branch
         if captured and not await asyncio.to_thread(in_history, clone, self.controller, head, captured):

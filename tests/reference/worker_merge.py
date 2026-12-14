@@ -1001,6 +1001,10 @@ NEWEST = (
     ("a pass after a fail", [check(2, 11, "failure"), check(3, 12)], 0, None, None),
     ("the same, on the second pages", [check(2, 11, "failure"), check(3, 12)], 0, None, 1),
     ("a pass after a skip after a fail", [check(2, 11, "failure"), check(3, 12, "skipped"), check(4, 13)], 0, None, None),
+    ("a pass after an unfinished run", [check(2, 11, **UNFINISHED), check(3, 12)], 1, "check-pending", None),
+    ("a skip after a mixed suite", [check(2, 11, "failure", name="lint", workflow=3), check(3, 11, name="lint", workflow=3),
+                                   check(4, 12, "skipped", name="lint", workflow=3), check(5, 13, workflow=2)], 1, "check-failed", None),
+    ("a pass with no head branch", [check(2, 11, "failure", branch=None), check(3, 12, branch=None)], 1, "check-failed", None),
     ("a fail after a pass", [check(2, 11), check(3, 12, "failure")], 1, "check-failed", None),
     ("a cancelled run after a pass", [check(2, 11), check(3, 12, "cancelled")], 1, "check-failed", None),
     ("an unfinished run after a pass", [check(2, 11), check(3, 12, **UNFINISHED)], 1, "check-pending", None),
@@ -1018,14 +1022,15 @@ NEWEST = (
 
 
 def stands(runs):
-    """What `newest_checks` leaves of the review's runs: whether they are all green, and there is one."""
+    """What `newest_checks` leaves of the runs: whether pr-ready can be ready on them (the review green and there, any other check green or skipped)."""
     head = "a" * 40
     found = [CheckRun(id=run["id"], name=run["name"], status=run.get("status", "completed"), conclusion=run["conclusion"], head_sha=head,
                       app={"id": run.get("app", 15368)}, check_suite={"id": run["suite"]}) for run in runs]
     flows = [HeadWorkflow(check_suite_id=run["suite"], workflow_id=run["workflow"], event=run.get("event", "pull_request"), head_branch=run.get("branch", "feature"))
              for run in runs if run["workflow"] is not None]
-    kept = [run for run in newest_checks(found, flows) if run.name == REVIEW]
-    return bool(kept) and all((run.status, run.conclusion) == ("completed", "success") for run in kept)
+    kept = newest_checks(found, flows)
+    return any(run.name == REVIEW for run in kept) and all(
+        run.status == "completed" and run.conclusion in (("success",) if run.name == REVIEW else ("success", "neutral", "skipped")) for run in kept)
 
 
 def prove_newest_check(scratch):
@@ -1053,6 +1058,7 @@ def prove_newest_check(scratch):
         require(stands(runs) == (exit_code == 0), f"{name}: {label}: newest_checks and pr-ready disagree")
     older = [gate, check(2, 11, "failure"), check(3, 12)]
     for label, knobs in (("a failed read", {"workflows_fail": True}), ("no page", {"workflows_raw": []}), ("no list", {"workflows_raw": [{"workflow_runs": "x"}]}),
+                         ("no head branch key", {"workflows_raw": [{"workflow_runs": [{"check_suite_id": 11, "workflow_id": 7, "event": "push"}]}]}),
                          ("an id that is no number", {"workflows_raw": [{"workflow_runs": [{"check_suite_id": "11", "workflow_id": 7, "event": "push", "head_branch": None}]}]})):
         done = ready(runs=older, **knobs)
         require(done.returncode == 2 and json.loads(done.stdout)["ready"] is False, f"{name}: {label}: pr-ready exited {done.returncode}: {done.stdout}")
