@@ -37,10 +37,11 @@ ASSOCIATIONS='["OWNER","MEMBER","COLLABORATOR","CONTRIBUTOR","FIRST_TIME_CONTRIB
 # Threads (opened by, or answered by, a trusted non-author) and CHANGES_REQUESTED reviews count only from OWNER/MEMBER/COLLABORATOR authors or a trusted bot (GitHub Actions or the verifier);
 #   a null (deleted) author never counts. Reviews are paged, as are the replies of an unresolved thread;
 #   an incomplete list exits 2. Resolved threads are skipped. In a thread only trusted comments and the PR author's count.
-# Check runs: runs of one app, name, workflow, event and pull request (the workflow, event and pull request are those of the run's
-#   workflow run, joined on its check suite) are one check. A finished run is dropped when a newer run (higher id) of its check, in another
+# Check runs: runs of one app, name, workflow, event, head branch and pull request (the workflow, event, branch and pull request are those
+#   of the run's workflow run, joined on its check suite) are one check. A finished run is dropped when a newer run (higher id) of its check, in another
 #   check suite, was not skipped or neutral; nothing else is dropped, so a newer pass replaces an older finished result and
-#   nothing else loosens. A run with no workflow run, or whose workflow run lists no pull request or several, is never grouped. Same rule as
+#   nothing else loosens. A run with no workflow run, or whose workflow run has no head branch, or lists no pull request or several, is never grouped (a second PR from the same branch,
+#   closed after its review, cannot be told apart). Same rule as
 #   `newest_checks` in lattice/runner/github.py. A failed or malformed read of the workflow runs, any page, exits 2.
 # Fail closed: every error, including any unexpected command failure, exits 2.
 die() {
@@ -194,7 +195,7 @@ jq -e 'length > 0 and all(.[]; .check_runs | type == "array" and all(.[]; (.id |
 
 workflows=$(gh api --paginate --slurp "repos/$owner/$repo/actions/runs?head_sha=$sha&per_page=100")
 jq -e 'length > 0 and all(.[]; .workflow_runs | type == "array" and all(.[]; (.check_suite_id | type == "number") and (.workflow_id | type == "number")
-  and (.event | type == "string") and (.pull_requests | type == "array" and all(.[]; type == "object" and (.number | type == "number")))))' <<<"$workflows" >/dev/null ||
+  and (.event | type == "string") and has("head_branch") and (.head_branch | . == null or type == "string") and (.pull_requests | type == "array" and all(.[]; type == "object" and (.number | type == "number")))))' <<<"$workflows" >/dev/null ||
   die "malformed workflow runs response"
 
 statuses=$(gh api --paginate --slurp "repos/$owner/$repo/commits/$sha/statuses?per_page=100")
@@ -260,8 +261,8 @@ result=$(printf '%s\n' "$pr" "$reviews" "$threads" "$checks" "$workflows" "$stat
   def newest_checks($flows):
     (reduce $flows[] as $flow ({}; .[$flow.check_suite_id | tostring] = $flow)) as $suites
     | map(. as $run | ($suites[$run.check_suite.id | tostring] // null) as $flow
-        | {run: $run, key: (if $flow != null and ($flow.pull_requests | length) == 1 and $run.app != null
-            then [$run.app.id, $run.name, $flow.workflow_id, $flow.event, $flow.pull_requests[0].number] else null end)}) as $tagged
+        | {run: $run, key: (if $flow != null and $flow.head_branch != null and ($flow.pull_requests | length) == 1 and $run.app != null
+            then [$run.app.id, $run.name, $flow.workflow_id, $flow.event, $flow.head_branch, $flow.pull_requests[0].number] else null end)}) as $tagged
     | [$tagged[] | . as $this | select($this.key == null or $this.run.status != "completed" or ($tagged | any(.[];
         .key == $this.key and .run.id > $this.run.id and .run.check_suite.id != $this.run.check_suite.id and (.run | quiet | not)) | not)) | .run];
   ($reviewer != "none") as $required

@@ -370,7 +370,8 @@ class HeadWorkflow(BaseModel):
     check_suite_id: int
     workflow_id: int
     event: str
-    pull_requests: list[PullNumber]  # the open pull requests of the run
+    head_branch: str | None
+    pull_requests: list[PullNumber]  # GitHub lists the open PRs whose head sha or branch matches, not only those that triggered the run
 
 
 class HeadWorkflows(BaseModel):
@@ -386,19 +387,19 @@ def _quiet(run: CheckRun) -> bool:
 
 
 def newest_checks(runs: Sequence[CheckRun], workflows: Sequence[HeadWorkflow]) -> list[CheckRun]:
-    """The runs that count. Runs of one app, name, workflow, event and pull request are one check (the workflow and pull request are those of
-    the run's check suite; a run with no workflow run, another app's, or a workflow run that lists no pull request or several, is
-    never grouped and always counts). A
+    """The runs that count. Runs of one app, name, workflow, event, head branch and pull request are one check (the workflow, branch and pull request are those of
+    the run's check suite; a run with no workflow run, another app's, or a workflow run with no head branch, or listing no pull request or several, is
+    never grouped and always counts; a second PR from the same branch, closed after its review, cannot be told apart). A
     finished run is dropped when a newer run (higher id) of its check, in another check suite, was not skipped or neutral; nothing
     else is dropped. One rule with `newest_checks` in lattice/ai_skills/scripts/pr-ready."""
     suites = {flow.check_suite_id: flow for flow in workflows}
     keyed = []
     for run in runs:
         flow = suites.get(run.check_suite.id) if run.check_suite else None
-        if flow is None or len(flow.pull_requests) != 1 or run.app is None:
+        if flow is None or flow.head_branch is None or len(flow.pull_requests) != 1 or run.app is None:
             keyed.append((run, None))
         else:
-            keyed.append((run, (run.app.id, run.name, flow.workflow_id, flow.event, flow.pull_requests[0].number)))
+            keyed.append((run, (run.app.id, run.name, flow.workflow_id, flow.event, flow.head_branch, flow.pull_requests[0].number)))
     return [run for run, key in keyed if key is None or run.status != "completed" or not any(
         other_key == key and other.id > run.id and other.check_suite != run.check_suite and not _quiet(other) for other, other_key in keyed)]
 
