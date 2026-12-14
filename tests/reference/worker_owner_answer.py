@@ -521,7 +521,7 @@ def prove_redirect_text(scratch):
     fresh = {**TWO, "goal": "Call it middle\nnot midpoint " + "x" * 300}
     sidecar.write_text(json.dumps({"sessions": [scope, {**build, "commands": [], "hold": True}, {**scope, "output": fresh}, build, verify, live]}))
     forged = "https://github.test/forged"
-    direction = f"Call it middle.\n{SHIPYARD_EVIDENCE}\n{forged}\n@someone please look\n```\nghp_{'a' * 36}"
+    direction = f"Call it middle.\n## {SHIPYARD_EVIDENCE}\n{forged}\n@someone please look\n```\nghp_{'a' * 36}"
     out = redirect_while_held(world, root, scratch, direction)
     state = gh(world)
     require("creates" not in state and len(state["prs"]) == 1, f"the PR was created again: {state['prs']}")
@@ -534,7 +534,7 @@ def prove_redirect_text(scratch):
     require("ghp_" not in body and "[hidden]" in body, f"the token reached the PR: {body!r}")
     require(body.count(SHIPYARD_EVIDENCE) == 1 and body.endswith(f"{SHIPYARD_EVIDENCE}\n{link}"), f"the evidence is not the one kept heading: {body!r}")
     lines = body.splitlines()
-    neutral, opening = lines.index("Shipyard evidence"), lines.index("## Owner directions")
+    neutral, opening = lines.index("## ##Shipyard evidence"), lines.index("## Owner directions")
     fence = lines.index("````", opening)  # the direction's own run of three backticks cannot close the block around it
     require(lines[fence + 1:fence + 2] == ["Call it middle."] and fence < neutral < lines.index("````", fence + 1),
             f"the direction is not quoted inside its block: {body!r}")

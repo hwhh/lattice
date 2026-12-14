@@ -162,8 +162,8 @@ def pull_text(runs: Sequence[Run], goal: str, title: str, summary: str) -> tuple
         return title, summary, False
     quoted = "\n\n".join(_block(direction) for direction in directions)
     body = f"{summary}\n\n## Owner directions\n\nThe owner redirected this ask. Their words, oldest first:\n\n{quoted}"
-    # Only `link_evidence` makes the evidence heading, and `retext_pull` keeps what follows the last one: no quoted text may hold one.
-    return one_line(goal, 256), body.replace(SHIPYARD_EVIDENCE, SHIPYARD_EVIDENCE.lstrip("# ")), True
+    # Only `link_evidence` makes the evidence heading, and `retext_pull` keeps what follows the last one: no quoted text may hold one, and the replacement has no space after its hashes, so what surrounds it cannot rejoin it.
+    return one_line(goal, 256), body.replace(SHIPYARD_EVIDENCE, SHIPYARD_EVIDENCE.replace(" ", "", 1)), True
 
 
 def _binds(runs: Sequence[Run], index: int) -> bool:
