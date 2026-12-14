@@ -182,7 +182,8 @@ def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str,
             "issue": projected,
             "ancestors": [{"id": related, "identifier": graph.label(related), "stage": issues[related]["stage"]}
                           for related in ancestors],
-            "children": [{"id": related, "identifier": graph.label(related), "status": issues[related]["status"]}
+            "children": [{"id": related, "identifier": graph.label(related), "title": issues[related]["title"],
+                          "status": issues[related]["status"]}
                          for related in children],
         },
         "claim": {"id": claim["id"], "agent": claim["agent"], "token": claim["token"],

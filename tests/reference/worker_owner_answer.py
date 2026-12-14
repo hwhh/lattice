@@ -997,8 +997,9 @@ def prove_fix_forward(scratch):
     ((stored,),) = rows(root, "SELECT result FROM claims WHERE end_reason = ?", (LIVE_CHECK_FAILED,))
     held = json.loads(stored)["blocked"]
     filed = query(root, "SELECT number, stage, status, title, description FROM issues WHERE number > 1")
+    ((title,),) = query(root, "SELECT title FROM issues WHERE number = 1")
     require(len(held["listed"]) == 15 and held["omitted"] == 0 and "revert PR #1" in held["reply"] and "defect 1:" in held["reply"] and "defect 4:" not in held["reply"]
-            and len(filed) == 1 and filed[0][1:3] == ("plan", "todo") and lat in filed[0][3] and all(f"defect {number}: calc.double(2) is 6" in filed[0][4] for number in range(1, 16))
+            and len(filed) == 1 and filed[0][1:3] == ("plan", "todo") and f'"{title}"' in filed[0][3] and lat not in filed[0][4] and all(f"defect {number}: calc.double(2) is 6" in filed[0][4] for number in range(1, 16))
             and filed[0][4].count(f"(calc.py:1 in {PROFILE['github']}); evidence: double(2) returned 6") == 15,
             f"the record is {held}, the filed changes {filed}")
     require(rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id JOIN issues b ON b.id = d.depends_on_id "
@@ -1107,7 +1108,8 @@ def prove_repair_closes(scratch):
     settled(root, queue, 2, "merge", MERGED, next_stage="verify")
     require(root.ticks(1) == ["closed LAT-2 verify"] and query(root, "SELECT count(*) FROM issues") == [(2,)], f"the repair's own live check: {root.claims()}")
     repair, ask = root.run("show", "LAT-2").stdout, root.show()
-    require("This was the repair of LAT-1" in repair and ask.startswith("status: canceled") and "Closed because LAT-2" in ask and "revert PR #1" in ask and "defect 1:" in ask,
+    ((title,),) = query(root, "SELECT title FROM issues WHERE number = 1")
+    require(f'This was the repair of "{title}"' in repair and ask.startswith("status: canceled") and 'Closed because "Fix forward' in ask and "revert PR #1" in ask and "defect 1:" in ask,
             f"the repair shows {repair!r}, the ask {ask!r}")
     root.require_clean("repair-fails")
 
@@ -1127,7 +1129,7 @@ def prove_repair_closes(scratch):
         asyncio.run(queue.release(job.job.issue.id, job.claim.token, {"kind": "owner", "code": "closed", "reason": "closed:no progress", "questions": [
             {"q": "Closed as failed: the build made no progress.", "options": [], "recommendation": "", "blocking": True}]}))
         ask = root.show()
-        require(ask.startswith("status: canceled") and "Closed because LAT-2" in ask and "revert PR #1" in ask and "defect 1:" in ask, f"{name}: the ask shows {ask!r}")
+        require(ask.startswith("status: canceled") and 'Closed because "Fix forward' in ask and "revert PR #1" in ask and "defect 1:" in ask, f"{name}: the ask shows {ask!r}")
         require_exit(root.run("followup", lat, "try again, keeping calc.py small"), 0, f"{name}: followup")
         (description,) = query(root, "SELECT description FROM issues ORDER BY number DESC LIMIT 1")[0]
         require("The change is merged" in description and "revert PR #1" in description, f"{name}: the follow-up quotes {description!r}")

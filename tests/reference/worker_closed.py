@@ -123,7 +123,7 @@ def prove_followup(scratch):
     new = filed.stdout.strip()
     (stage, status, description) = sql(root, "SELECT stage, status, description FROM issues WHERE number = ?", int(new.split("-")[1]))[0]
     require((stage, status) == ("plan", "todo"), f"followup: filed {stage} {status}")
-    require(description.startswith("try again, keeping calc.py small") and f"{root.identifier} is the earlier ask" in description
+    require(description.startswith("try again, keeping calc.py small") and "The earlier ask, which Lattice closed as failed" in description and root.identifier not in description
             and f"closed: {reply[:100]}" in description and "earlier ask: " in description, f"followup: description {description!r}")
     # Bad input: an ask the owner dismissed carries no closure reply, so it is not a closed ask to retry.
     rule = "AGENTS.md: the gate job may not be bypassed. Set it aside for this ask?"
@@ -177,8 +177,9 @@ def prove_dependents(scratch):
     comments = sql(root, CLOSURES)
     require([row[0] for row in comments] == [numbers[first], numbers[middle], numbers[last]] and {row[1:3] for row in comments} == {("system", "closure")},
             f"dependents: comments {comments}")
-    require(first in comments[1][3] and "closed as failed" in comments[1][3], f"dependents: the first dependent's reply {comments[1][3]!r}")
-    require(middle in comments[2][3] and first not in comments[2][3], f"dependents: the second dependent's reply {comments[2][3]!r}")
+    titles = dict(sql(root, "SELECT number, title FROM issues"))
+    require(f'Closed because "{titles[numbers[first]]}", which' in comments[1][3] and "LAT-" not in comments[1][3] and "closed as failed" in comments[1][3], f"dependents: the first dependent's reply {comments[1][3]!r}")
+    require(f'Closed because "{titles[numbers[middle]]}", which' in comments[2][3] and titles[numbers[first]] not in comments[2][3], f"dependents: the second dependent's reply {comments[2][3]!r}")
     require(sql(root, "SELECT count(*) FROM claims WHERE issue_id IN (?, ?)", ids[middle], ids[last]) == [(0,)], "dependents: a dependent was claimed")
     # Bad input: the closing release replayed, with the dependents already closed: one reply each, nothing reopened.
     claim, token, issue = sql(root, "SELECT id, token, issue_id FROM claims WHERE code = 'closed'")[0]

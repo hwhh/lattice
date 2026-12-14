@@ -1,6 +1,7 @@
 """Dependency edits and duplicate cancellation in the frozen write workflow."""
 
 from lattice.domain.graph import RESOLVED_STATUSES
+from lattice.domain.scrub import named
 
 from .errors import DomainError, conflict
 from .events import iso_timestamp
@@ -81,7 +82,7 @@ def mark_duplicate(ctx: Context, ref: str, duplicate_of_ref: str) -> dict:
             if dependent != original_id:
                 insert_dependency(tx, dependent, original_id)
 
-        note = f"Duplicate of {original_label}."
+        note = f"Duplicate of {named(original['title'])}."
         body = issue["description"].rstrip(_TRIM_END)
         updated = update_issue_in_transaction(tx, issue_id, {
             "status": "canceled",

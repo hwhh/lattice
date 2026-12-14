@@ -190,7 +190,7 @@ def prove_mixed_route(world):
     require(query(root, "SELECT stage, next_stage FROM claims WHERE state = 'completed' ORDER BY rowid") == [
         ("plan", "answer"), ("answer", None)], "the mixed ask did not reach a cited answer first")
     ((description, stage),) = query(root, "SELECT description, stage FROM issues WHERE number = 2")
-    require(stage == "plan" and description.startswith(change) and cite in description,
+    require(stage == "plan" and description.startswith(change) and cite in description and 'Answer from "Does the database module' in description and "LAT-" not in description,
             "the contingent change and citation were not passed to the new plan")
     root.require_clean("mixed routed")
     print("PASS a contingent change is filed for planning only after its mixed ask is answered with a citation")

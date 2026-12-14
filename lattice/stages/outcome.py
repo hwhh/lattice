@@ -130,7 +130,7 @@ class Attempt:
     sessions: list[Session] = field(default_factory=list)
     assignment: LeafAssignment | None = None
     landed: tuple[Landed, ...] = ()  # a parent's landed descendant leaves, which its verify and park probe route by
-    repair_of: str | None = None  # a verify's: the issue whose failed live check filed this issue or an ancestor as its repair
+    repair_of: str | None = None  # a verify's: the title of the issue whose failed live check filed this issue or an ancestor as its repair
     scope_policy: ScopePolicy = field(default_factory=ScopePolicy)
 
     def after_merge(self, outcome: Outcome) -> Outcome:
