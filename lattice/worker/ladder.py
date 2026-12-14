@@ -159,15 +159,17 @@ def _owner_answered(run: Run) -> bool:
     return any(answer.strip(_JS_SPACE) for _, _, answer in owner_pairs(run.get("result")))
 
 
+def _repair_filed(run: Run) -> bool:
+    return run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED
+
+
 def _owner_boundary(run: Run) -> bool:
     """The owner's answer to a park that asks for one, the owner's redirect of any park, or a failed live check's repair: new
     information, so the failures before it no longer count. Budget parks, preverification waits, state parks (whose answer is not
     the remedy) and automated answers keep the window."""
     if run.get("kind") == "owner" and isinstance(_object(run.get("result")).get("redirect"), str):
         return True
-    if run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED:
-        return True
-    return (run.get("kind") == "owner" and run.get("code") not in _NON_RESETTING_PARKS and not _oracle_answered(run)
+    return _repair_filed(run) or (run.get("kind") == "owner" and run.get("code") not in _NON_RESETTING_PARKS and not _oracle_answered(run)
             and park_kind(run.get("code")).remedy == ANSWER and _owner_answered(run))
 
 
@@ -192,9 +194,9 @@ def failure_window(runs: Sequence[Run], claim_id: str) -> list[Run]:
 
 def turn_limit_hit(runs: Sequence[Run], claim_id: str, stage: str) -> int | None:
     """The limit of the latest turn-limit retry at `stage`, unless the stage completed, a human park intervened or the owner redirected
-    the issue (at whatever stage the redirect is recorded) since."""
+    the issue (at whatever stage the redirect is recorded) or a failed live check filed its repair since."""
     for run in _newest(runs, claim_id):
-        if redirect_of(run) is not None:
+        if redirect_of(run) is not None or _repair_filed(run):
             return None
         if run.get("stage") != stage or run.get("code") in _NON_RESETTING_PARKS:
             continue

@@ -108,6 +108,21 @@ def return_to_todo(tx: Context, issue_id: str, previous: Literal["in_progress", 
 # `parked:<its status>`, so no agent can make its release pass for a failed live check.
 LIVE_CHECK_FAILED = "live check failed"
 
+# Every issue with the issue whose ask it is part of: its parent, or for a failed live check's repair the issue that check judged.
+OWNED = f"""owned(id, parent_id) AS (
+    SELECT i.id, coalesce(i.parent_id, (
+        SELECT d.source_issue_id FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id
+         WHERE d.target_issue_id = i.id AND c.kind = 'blocked' AND c.end_reason = '{LIVE_CHECK_FAILED}'))
+      FROM issues i)"""
+
+
+def ask_tree(db: sqlite3.Connection, issue_id: str) -> list[str]:
+    """The issue and everything filed under it: its sub-issues, the repair of a failed live check of any of them, and theirs."""
+    return [id_ for (id_,) in db.execute(
+        f"""WITH RECURSIVE {OWNED}, tree(id) AS (
+               SELECT ? UNION SELECT owned.id FROM owned JOIN tree ON owned.parent_id = tree.id)
+           SELECT id FROM tree""", (issue_id,))]
+
 
 def has_pending_publication(db: sqlite3.Connection, issue_id: str) -> bool:
     # Shared SQLite files can contain unresolved checkpoints from an earlier runtime.

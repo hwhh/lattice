@@ -10,7 +10,7 @@ from .errors import conflict, invalid_request
 from .events import ISSUES_TOPIC, emit, iso_timestamp
 from .projects import get_project
 from .rows import get_issue, load_graph
-from .workflow import Context, emit_issue_updated, replan_dependents, retire_from_queue, return_to_todo, revoke_claim, write
+from .workflow import Context, ask_tree, emit_issue_updated, replan_dependents, retire_from_queue, return_to_todo, revoke_claim, write
 
 MAX_DISCOVERY_DEPTH = 2
 FiledBy = Literal["owner", "agent"]
@@ -151,12 +151,13 @@ def _change_status(tx: Context, issue: dict, status: Status) -> None:
             f'{issue["identifier"]} has unresolved sub-issues: {", ".join(labels)}',
             {"subIssues": labels},
         )
-    if status == "canceled" and (stuck := replan_dependents(tx, graph, [issue["id"], *open_descendants])):
+    canceled = [member for member in ask_tree(tx.db, issue["id"]) if member != issue["id"] and issues[member]["status"] not in RESOLVED_STATUSES]
+    if status == "canceled" and (stuck := replan_dependents(tx, graph, [issue["id"], *canceled])):
         raise conflict("dependent_not_replannable", stuck[0], {"reasons": stuck})
     now = iso_timestamp(tx.now())
     _set_status(tx, issue["id"], status, now)
     if status == "canceled":
-        for child in open_descendants:
+        for child in canceled:
             _set_status(tx, child, "canceled", now)
             emit_issue_updated(tx, child, ["status"])
     if issue["status"] in RESOLVED_STATUSES and status not in RESOLVED_STATUSES:

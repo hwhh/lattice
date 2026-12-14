@@ -20,7 +20,7 @@ from lattice.state.comments import (
     owed_message, reply_to_message,
 )
 from lattice.state.database import open_db
-from lattice.state.discovery import OWNED, repair_of
+from lattice.state.discovery import repair_of
 from lattice.state.dispatcher import dispatcher_status, record_dispatcher_status
 from lattice.state.dropped import dropped_dependents
 from lattice.state.completion_inputs import completion_input
@@ -42,7 +42,7 @@ from lattice.state.settlement import complete_stage_job, release_stage_job, sett
 from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.token_counts import session_counts
 from lattice.state.trace import get_trace
-from lattice.state.workflow import Actor, Context, closing_verdict
+from lattice.state.workflow import OWNED, Actor, Context, closing_verdict
 from lattice.worker import wire
 from lattice.worker.dispatcher_models import DispatcherReport
 from lattice.worker.queue_models import (

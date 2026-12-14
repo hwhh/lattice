@@ -1135,6 +1135,33 @@ def prove_repair_closes(scratch):
           "or closes at build or in one part, files nothing and closes its ask with the failed check's reply, which followup quotes")
 
 
+def prove_repair_canceled(scratch):
+    """An ask's open repair ends with it: the owner cancels the ask while a part of the repair is being built, or the ask is a part
+    of one that closes as failed because another part did."""
+    for name in ("owner", "closed"):
+        world, root = live_failed(scratch, f"canceled-{name}", FAILING)
+        lat, queue = root.identifier, local_queue(root)
+        plan = "```json plan\n" + json.dumps({"goal": "Fix it", "done_when": ["Fixed"], "out_of_scope": ["More"], "chunks": [{"id": "p1", "title": "Fix calc"}]}) + "\n```"
+        settled(root, queue, 2, "plan", {"plan": plan}, next_stage="close",
+                publication={"children": [{"key": "p1", "title": "Fix calc", "description": "Fix calc.", "stage": "build"}], "edges": []})
+        building = asyncio.run(queue.claim("build", LOCAL_AGENT, 60, "repairing", repo="lattice"))
+        require(building.job is not None and building.job.issue.identifier == "LAT-3", f"claimed {building.job and building.job.issue.identifier}")
+        if name == "owner":
+            owner(root, update_issue, lat, {"status": "canceled"})
+        else:
+            for title in ("The whole", "Another part"):
+                require_exit(root.run("change", "--repo", "lattice", title), 0, f"filing {title}")
+            with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+                db.execute("UPDATE issues SET parent_id = (SELECT id FROM issues WHERE number = 4) WHERE number IN (1, 5)")
+            job = asyncio.run(queue.claim("plan", LOCAL_AGENT, 60, "failing", repo="lattice"))
+            require(job.job is not None and job.job.issue.identifier == "LAT-5", f"claimed {job.job and job.job.issue.identifier}")
+            asyncio.run(queue.release(job.job.issue.id, job.claim.token, {"kind": "owner", "code": "closed", "reason": "closed:no progress", "questions": [
+                {"q": "Closed as failed: the plan made no progress.", "options": [], "recommendation": "", "blocking": True}]}))
+        left = query(root, "SELECT number, status FROM issues WHERE status != 'canceled'") + query(root, "SELECT stage, state FROM claims WHERE state = 'active'")
+        require(left == [] and root.ticks(1) == ["idle"], f"{name}: the repair went on: {left}")
+    print("PASS an ask the owner cancels, or that closes with the ask it is part of, takes its open repair with it: the repair's running build is revoked and nothing is left to claim")
+
+
 def prove_repair_replay(scratch):
     """A release replayed after a crash files nothing more."""
     world, root = live_failed(scratch, "replay", FAILING)
@@ -1210,7 +1237,7 @@ def installed(scratch):
                  prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_redirect, prove_redirect_running, prove_redirect_text, prove_redirect_approved,
                  prove_change_running, prove_change_clicked, prove_change_bound, prove_change_part, prove_change_parked,
                  prove_redirect_split, prove_redirect_split_child,
-                 prove_redirect_wait, prove_fix_forward, prove_repair_chain, prove_repair_done, prove_repair_closes, prove_repair_replay, prove_many_findings,
+                 prove_redirect_wait, prove_fix_forward, prove_repair_chain, prove_repair_done, prove_repair_closes, prove_repair_canceled, prove_repair_replay, prove_many_findings,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
 
 

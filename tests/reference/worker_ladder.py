@@ -2,6 +2,7 @@
 
 from lattice.stages.handoff import last_refusal
 from lattice.state.park import PARKS, PREVERIFY_CI, park_kind
+from lattice.state.workflow import LIVE_CHECK_FAILED
 from lattice.worker.ladder import (
     BACKSTOP_CAP, SAME_CAP, UNDECIDED, FailureOutcome, asked_before,
     BUILD_INFRA_BLOCK, VERIFY_INFRA_BLOCK, criteria_signature, failure_outcome, failure_signature, failure_window, infra_question,
@@ -203,6 +204,8 @@ ROWS = [
      lambda: turn_limit_hit(history(retry("turn-limit:50", "verify"), CI_WAIT), CLAIM, "verify"), 50),
     ("a redirect, recorded at stage plan, ends the turn-limit window of a build",
      lambda: turn_limit_hit(history(retry("turn-limit:50"), {**OWNER, "stage": "plan", "code": "redirected", "result": {"redirect": "again"}}), CLAIM, "build"), None),
+    ("a failed live check that filed its repair ends the turn-limit window",
+     lambda: turn_limit_hit(history(retry("turn-limit:50", "verify"), {**OWNER, "stage": "verify", "kind": "blocked", "code": None, "endReason": LIVE_CHECK_FAILED}), CLAIM, "verify"), None),
     ("decide() oracle answer never resets reworks",
      lambda: reworks(history(rework("a"), rework("b"), ORACLE_ANSWERED, rework("c"))), 3),
     ("decide() oracle answer never resets same-failure cap",

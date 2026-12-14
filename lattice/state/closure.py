@@ -8,7 +8,7 @@ from lattice.domain.graph import RESOLVED_STATUSES, WorkGraph
 from .comments import insert_comment
 from .issues import cancel_open
 from .rows import load_graph
-from .workflow import LIVE_CHECK_FAILED, Context
+from .workflow import LIVE_CHECK_FAILED, Context, ask_tree
 
 
 def _root(graph: WorkGraph, issue_id: str) -> str:
@@ -16,8 +16,8 @@ def _root(graph: WorkGraph, issue_id: str) -> str:
     return ancestors[-1] if ancestors else issue_id
 
 
-def _open_tree(graph: WorkGraph, rows: dict[str, sqlite3.Row], root: str) -> list[str]:
-    return [issue for issue in (root, *graph.descendants(root)) if rows[issue]["status"] not in RESOLVED_STATUSES]
+def _open_tree(tx: Context, rows: dict[str, sqlite3.Row], root: str) -> list[str]:
+    return [issue for issue in ask_tree(tx.db, root) if rows[issue]["status"] not in RESOLVED_STATUSES]
 
 
 def _failed_check(tx: Context, dependent: str, prerequisite: str) -> str:
@@ -43,14 +43,14 @@ def close_failed(tx: Context, issue_id: str, reply: str) -> None:
     pending = [root]
     while pending:
         ask = pending.pop()
-        for member in _open_tree(graph, rows, ask):  # a completed member's output exists: what depends on it can run
+        for member in _open_tree(tx, rows, ask):  # a completed member's output exists: what depends on it can run
             for dependent in graph.dependents(member):
                 if rows[dependent]["status"] in RESOLVED_STATUSES:
                     continue
                 if (dependent_ask := _root(graph, dependent)) not in closed:
                     closed[dependent_ask] = (graph.label(ask), _failed_check(tx, dependent, member))
                     pending.append(dependent_ask)
-    cancel_open(tx, [issue for ask in closed for issue in _open_tree(graph, rows, ask)])
+    cancel_open(tx, list(dict.fromkeys(issue for ask in closed for issue in _open_tree(tx, rows, ask))))  # a repair is in its own tree and its ask's
     for ask, (prerequisite, failed_check) in closed.items():
         body = reply if not prerequisite else (
             f"{failed_check}\n\n" if failed_check else "") + (
