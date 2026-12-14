@@ -9,6 +9,7 @@ import { Composer } from "@/components/ask/composer";
 import { EventLine } from "@/components/ask/event-line";
 import { LiveLine } from "@/components/ask/live-line";
 import { ParkAnswer } from "@/components/ask/park-answer";
+import { Tldr } from "@/components/ask/tldr";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { WaitingCard } from "@/components/workspace/waiting-card";
@@ -16,7 +17,7 @@ import { useIssue, useLayoutWork, useRuns, useSession, useUpdateIssue, type Issu
 import type { TracePark } from "@/lib/api-types";
 import { checklist, type Checklist as Card } from "@/lib/domain/checklist";
 import { isResolvedStatus } from "@/lib/domain/model";
-import { outcome, parkWord } from "@/lib/domain/story";
+import { parkWord } from "@/lib/domain/story";
 import { threadRows, type ThreadRow } from "@/lib/domain/thread";
 import { teamHalted } from "@/lib/domain/work-view";
 import { cn } from "@/lib/utils";
@@ -249,7 +250,7 @@ function Row({ row, ...view }: View & { row: ThreadRow }) {
     case "answer": return <AskAnswer trace={trace} owner={view.owner} />;
     case "checklist": return view.card && <Checklist card={view.card} />;
     case "fold": return <FoldLine label={row.label} open={view.fold.open} onToggle={view.fold.toggle} />;
-    case "end": return <Words text={trace.said ? outcome(trace.said) : "All done."} />;
+    case "end": return <Tldr trace={trace} />;
     case "event": return <EventLine event={row.event} page={page} live={trace.liveness === "live"} />;
   }
 }

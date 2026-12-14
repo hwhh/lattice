@@ -9,7 +9,7 @@ type Row = NonNullable<Trace["proof"]>["criteria"][number];
 
 const MARK = { met: "Met", unknown: "Unknown" } as const;
 
-function Mark({ state }: { state: Row["state"] | "failed" }) {
+export function Mark({ state }: { state: Row["state"] | "failed" }) {
   return <span aria-label={state === "failed" ? "Failed" : MARK[state]}
     className={cn("mt-0.5 grid size-[18px] shrink-0 place-items-center rounded-full", state === "met" ? "bg-muted text-foreground" : state === "failed" ? "bg-destructive/15 text-destructive" : "border border-dashed text-muted-foreground")}>
     {state === "met" && <Check aria-hidden className="size-3" strokeWidth={3} />}

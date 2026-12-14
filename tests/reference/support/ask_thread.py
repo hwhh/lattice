@@ -49,6 +49,8 @@ CARD_TEXT = f"({CARD}?.innerText ?? '')"
 # The card's rows as lines, and the kinds of the thread's rows in order.
 LISTED = f"[...{CARD}.querySelectorAll(':scope > ul > li')].map((item) => item.innerText.split('\\n').filter(Boolean).join(' · '))"
 KINDS = f"[...{THREAD}.querySelectorAll('[data-row]')].map((row) => row.dataset.row)"
+# What a done ask's proof says, line by line, without its marks.
+ENDING = f"[...{THREAD}.querySelector('section[aria-label=Proof]').innerText.split('\\n')].map((text) => text.trim()).filter((text) => text && text !== '?')"
 LINE = f"{THREAD}.querySelector('button[aria-controls=recent-steps]')"
 # The seconds the line says its stage has run.
 SECONDS = f"((m) => m ? (+m[1] || 0) * 60 + +m[2] : -1)({LINE}?.innerText.match(/ for (?:(\\d+)m )?(\\d+)s/))"
@@ -801,7 +803,8 @@ def asked(tab, width, shoot):
 
 
 def folding(tab, world, proxy, shoot):
-    """k3: an ask that finishes under a reader keeps every row where it is; at the next visit it is its request, one line and its result."""
+    """k3: an ask that finishes under a reader keeps every row where it is; at the next visit it is its request, one line and its result:
+    what the team said and the proof on record. Bad input: one whose check stored no Done when says it is not proven."""
     seed = world.seed
     quiet = seed.project("ENCORE", "Encore")
     ask = seed.ask(quiet, "Zip the export file", "build")
@@ -827,6 +830,7 @@ def folding(tab, world, proxy, shoot):
             f"an ask that finished under a reader took their message from {before} to {tab.evaluate(place)}")
     opened(tab, ask, "of work")
     require("Question 4" not in tab.evaluate(TEXT) and tab.evaluate(CARD) is None, "a done ask was not folded at the next visit")
+    require(lines(tab, ENDING) == ["Not proven: no current item-by-item check result is on record.", "Merged in #81"], f"a done ask with no checked Done when ends with {lines(tab, ENDING)}")
     fold = f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText.includes('of work'))"
     shoot(tab, "done-1440")
     line = f"Math.round({fold}.getBoundingClientRect().top)"
@@ -852,7 +856,32 @@ def folding(tab, world, proxy, shoot):
     until(tab, f"({TEXT}).includes('of work')", True, "the ask did not finish again")
     settled(tab)
     require("Question 4" in tab.evaluate(TEXT) and abs(tab.evaluate(place) - before) <= 1, f"an ask that finished a second time took its reader's message from {before}")
+    proven(tab, world, quiet, shoot)
     counted(tab, world, shoot, fold)
+
+
+def proven(tab, world, project, shoot):
+    """A done ask ends with what the team said and what its check recorded. Bad inputs: a Done-when item with no evidence is not counted,
+    whatever the summary says, and a pull request another one replaced is not named as merged."""
+    seed = world.seed
+    ask = seed.ask(project, "Filter the export", "build")
+    seed.advance(ask, "build", "verify", {"pr": 83})
+    seed.advance(ask, "verify", "build", {"pr": 83, "output": report("rework", findings=[finding(SENT_BACK, lines=[("src/filter.ts", 1)])])})
+    seed.advance(ask, "build", "verify", {"pr": 84})
+    seed.advance(ask, "verify", "merge", {"pr": 84, "output": PROOF})
+    seed.advance(ask, "merge", "verify", {"pr": 84, "merge": "m84"})
+    seed.finish(ask, "verify", {"pr": 84, "merge": "m84", "live": "default-branch@m84", "doneWhen": ["Rows can be filtered", "Columns can be filtered", "The filter is saved"],
+                                "output": {**PROOF, "summary": "**The export has a filter and all of it works.**\n**What:** Rows and columns can be left out."}})
+    for width, height in ((1440, 900), (375, 812)):
+        size(tab, width, height)
+        opened(tab, ask, "of work")
+        said = tab.evaluate(f"{THREAD}.querySelector('section[aria-label=\"TL;DR\"]').innerText")
+        require("The export has a filter and all of it works." in said and "Rows and columns can be left out." in said and "**" not in said, f"the TL;DR reads {said!r}")
+        require(lines(tab, ENDING) == ["2 of 3 proven", "See the check", "Rows can be filtered", "ok", "Columns can be filtered", "ok",
+                                       "The filter is saved", "No result was recorded.", "Merged in #84"], f"the proof reads {lines(tab, ENDING)}")
+        require(tab.evaluate("document.documentElement.scrollWidth") <= width, f"the TL;DR overflows sideways at {width} px")
+        shoot(tab, f"proven-done-{width}")
+    size(tab, 1440)
 
 
 def counted(tab, world, shoot, fold):
