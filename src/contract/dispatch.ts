@@ -84,12 +84,9 @@ const overridden = z.strictObject({ answers, evidence, answeredAt: z.iso.datetim
 export const answerRequest = z.strictObject({ claimId: z.string().min(1).max(64), answers });
 export type AnswerRequest = z.infer<typeof answerRequest>;
 
-/** A failed live check's admitted findings, kept for the change fix forward files: those that fit and how many did not. */
-const keptFindings = z.strictObject({ listed: z.array(z.string().min(1).max(1000)).max(100), omitted: z.number().int().min(0) });
-
 /** A parked run's stored result: its questions, then the owner's answers once given, and the owner's direction when they redirected it. Bounded like any result. */
 export const questionsRecord = z
-  .strictObject({ questions: releaseQuestions, blocked: result.optional(), answers: answers.optional(), answeredAt: z.iso.datetime().optional(), answeredBy: answeredBy.optional(), evidence: evidence.optional(), overridden: overridden.optional(), findings: keptFindings.optional(), redirect: z.string().min(1).max(2000).optional() })
+  .strictObject({ questions: releaseQuestions, blocked: result.optional(), answers: answers.optional(), answeredAt: z.iso.datetime().optional(), answeredBy: answeredBy.optional(), evidence: evidence.optional(), overridden: overridden.optional(), redirect: z.string().min(1).max(2000).optional() })
   .check((ctx) => {
     if (!result.safeParse(ctx.value).success) {
       ctx.issues.push({ code: "custom", message: `the record must be at most ${MAX_RESULT_BYTES} bytes as JSON`, input: ctx.value });

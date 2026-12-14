@@ -28,6 +28,7 @@ from lattice.state.assignments import NativeCompletion
 from lattice.state.database import open_db
 from lattice.stages.prerequisites import OWNERS
 from lattice.state.park import NEEDS_OWNER, PARKS, park_priority, prerequisite_names
+from lattice.state.workflow import LIVE_CHECK_FAILED
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.team.audit import Finding, filed_description, filed_title
 from lattice.worker.ladder import Evidence, failure_evidence
@@ -505,9 +506,9 @@ def prove_park_priority():
 
 
 def prove_discovered_blocker(api, project):
-    bystander = api.issue(project, "Unrelated verify work", "verify", "backlog")
-    issue = api.issue(project, "Verify needs a prerequisite", "verify")
-    claim = api.claim("verify", "discover", issue["id"], project)
+    bystander = api.issue(project, "Unrelated build work", "build", "backlog")
+    issue = api.issue(project, "Build needs a prerequisite", "build")
+    claim = api.claim("build", "discover", issue["id"], project)
     blocker = {"kind": "blocker", "title": "Add the missing prerequisite", "done_when": "The prerequisite exists",
                "evidence": EVIDENCE}
     release = {"kind": "blocked", "reason": "blocked on a prerequisite",
@@ -533,23 +534,45 @@ def prove_discovered_blocker(api, project):
     print("PASS discovered work filed against a claim blocks that issue; evidence outside the repo writes nothing")
 
 
-def prove_parent_repair_source(api, project, publication):
-    parent, children = publication
-    for child in children.values():
-        api.owner_call("PATCH", f"/api/issues/{child}", body={"status": "done"})
-    claim = api.claim("verify", "discovered-repair", parent["id"], project)
-    blocker = {"kind": "blocker", "title": "A discovered repair", "done_when": "Repair is verified",
-               "evidence": [{"kind": "command", "command": "check-parent", "result": "Repair missing"}]}
-    released = asyncio.run(api.queue.release(parent["id"], claim.token, {
-        "kind": "blocked", "reason": "repair needed", "blocked": {"discovered": [blocker], "result": {}},
-    }))
-    target, = released.targets
-    issue = api.owner_call("GET", f"/api/issues/{target.targetIssueId}")["issue"]
-    require(target.created and issue["origin"] == "publication" and issue["stage"] == "build" and issue["discovery"]["sourceIssueId"] == parent["id"],
-            "expected the parent's discovered build-stage repair, with a publication origin")
-    require(asyncio.run(api.queue.assignment(issue["id"], "build", [])) is None,
-            "a discovered repair acquired a plan assignment from its publication origin")
-    print("PASS a discovered repair filed by parent verification cannot impersonate a published plan chunk")
+def prove_repair_release(api, project):
+    """A failed live check's release files one repair at the ask's own discovery depth and makes the ask wait on it; only a live check
+    may release one, for its own reason, with findings."""
+    repair = {"listed": ["[d1] the feature crashes"], "omitted": 0, "reply": "The change is merged and fails its live check."}
+    release = {"kind": "repair", "reason": LIVE_CHECK_FAILED, "repair": repair}
+    reports = api.rows("SELECT count(*) FROM discovery_reports")
+
+    # Bad input: a verify of an unmerged change and a build claim are no live check; each is refused, files nothing and is set aside.
+    for stage, title in (("verify", "Not merged yet"), ("build", "Not a live check")):
+        other = api.issue(project, title, stage)
+        taken = api.claim(stage, f"repair-{stage}", other["id"], project)
+        api.fails(Refused, lambda: api.queue.release(other["id"], taken.token, release))
+        asyncio.run(api.queue.release(other["id"], taken.token, {"kind": "retry", "reason": "not a live check"}))
+        api.write("UPDATE issues SET status = 'backlog' WHERE id = ?", (other["id"],))
+
+    ask = api.issue(project, "Repair subject", "merge")
+    api.write("UPDATE issues SET discovery_depth = 2 WHERE id = ?", (ask["id"],))
+    asyncio.run(api.queue.complete(ask["id"], api.claim("merge", "repair-merge", ask["id"], project).token, "advanced", "merged",
+                                   {"pr": 5, "merge": "a" * 40}, next_stage="verify"))
+    claim = api.claim("verify", "repair-live", ask["id"], project)
+    # Bad input: another reason, no findings, an unknown field.
+    api.invalid(lambda: api.queue.release(ask["id"], claim.token, release | {"reason": "parked:needs-input"}))
+    api.invalid(lambda: api.queue.release(ask["id"], claim.token, release | {"repair": repair | {"listed": []}}))
+    api.invalid(lambda: api.queue.release(ask["id"], claim.token, release | {"repair": repair | {"extra": 1}}))
+    require(api.rows("SELECT count(*) FROM discovery_reports") == reports, "a refused release filed a repair")
+
+    receipt = asyncio.run(api.queue.release(ask["id"], claim.token, release))
+    target, = receipt.targets
+    filed = api.owner_call("GET", f"/api/issues/{target.targetIssueId}")["issue"]
+    require(target.kind == "follow-up" and target.created and filed["stage"] == "plan" and filed["status"] == "todo" and filed["discoveryDepth"] == 2,
+            f"the repair is not a plan-stage change at the ask's depth: {filed}")
+    require(api.rows("SELECT issue_id FROM dependencies WHERE depends_on_id = ?", (target.targetIssueId,)) == [(ask["id"],)], "the ask does not wait on its repair alone")
+    seen = api.owner_call("GET", f"/api/issues/{ask['id']}")
+    require(seen["issue"]["status"] == "todo" and seen["issue"]["stage"] == "verify" and [item["id"] for item in seen["blockers"]] == [target.targetIssueId]
+            and seen["issue"]["readiness"]["state"] == "blocked", f"the ask is not waiting on its repair at verify: {seen['issue']}")
+    require(asyncio.run(api.queue.repair_of(target.targetIssueId)) == ask["identifier"] and asyncio.run(api.queue.repair_of(ask["id"])) is None
+            and asyncio.run(api.queue.repair_of(api.issue(project, "An ordinary follow-up", "build", "backlog")["id"])) is None, "repair_of is not the failed ask alone")
+    print("PASS a failed live check's release files one repair at the ask's own discovery depth that the ask waits on at verify; another reason, no findings, "
+          "an unmerged verify and a build claim are refused and file nothing")
 
 
 def prove_owner_reads(api, alpha, beta):
@@ -715,7 +738,7 @@ def installed(scratch):
               *args(auth, issue_db, secret, port, origin=f"https://{LOOPBACK}:{port}", repos_dir=repos)]
     env = {"PATH": str(Path(sys.executable).parent), "HOME": str(scratch), "TMPDIR": str(scratch)}
     with serve(launch, scratch, env, port, [session, OAUTH]):
-        config = DispatchConfig(ONE_SLOT_EACH, {"AL": "alpha", "WK": "alpha", "SM": "alpha", "TR": "alpha", "TD": "alpha", "WB": "alpha", "BETA": "beta"}, "alpha")
+        config = DispatchConfig(ONE_SLOT_EACH, {"AL": "alpha", "WK": "alpha", "SM": "alpha", "TR": "alpha", "TD": "alpha", "WB": "alpha", "RP": "alpha", "BETA": "beta"}, "alpha")
         queue = LocalQueue(issue_db, config, QueueScope(LOCAL_AGENT, "alpha"), github="fixture/alpha")
         api = Api(port, session, issue_db, scratch, queue)
         project = api.owner_call("POST", "/api/projects", 201, {"key": "AL", "name": "Alpha fixture"})["project"]["id"]
@@ -724,9 +747,10 @@ def installed(scratch):
         # Each proof claims its own stage, or its own project within a stage, so no proof's ready issues reach another's claim.
         prove_cycle(api, project)
         prove_decision(api, project)
-        publication = prove_publication(api, project)
-        prove_discovered_blocker(api, project)
-        prove_parent_repair_source(api, project, publication)
+        prove_publication(api, project)
+        discovering = api.owner_call("POST", "/api/projects", 201, {"key": "RP", "name": "Discovery fixture"})["project"]["id"]
+        prove_discovered_blocker(api, discovering)
+        prove_repair_release(api, discovering)
         prove_owner_reads(api, project, beta)
         prove_completion(api, work, project, beta)
         prove_waits(api, work, beta)

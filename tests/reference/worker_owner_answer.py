@@ -32,19 +32,22 @@ from support.project_http import claim_cases, install_wheel, run_installed
 from support.published import PLAN, publish, rows, two
 from support.worker_world import PROFILE, git, require_exit
 from worker_build import BRANCH, BUNDLE, OPENED, blocked, branch_head, case
-from worker_merge import GREEN, case as merge_case, ended, gh
+from worker_merge import GREEN, LIVE_ROWS, case as merge_case, ended, gh, with_live
 from worker_scope import SCOPE, query, scripted as scope_scripted
 from worker_plan import asking, building, child, deciding, local_queue, planning, prompt as planner_prompt, scope as scoping, scripted, world_and_root
-from worker_verify import DOUBLES, FLOORED, HONEST, IMPORTS, OPUS, PY, TWO, built, case as verify_case, finding, report, row
+from worker_verify import DOUBLES, FLOORED, HONEST, IMPORTS, OPUS, PY, REFUSED, TWO, built, case as verify_case, finding, report, row
 from worker_verify_ci_wait import ABSENT_GATE
 
 from lattice.api.issue_inputs import issue_update
 from lattice.runner.github import SHIPYARD_EVIDENCE
 from lattice.stages.consult import OWNER_ONLY
 from lattice.cli import worker as cli_worker
+from lattice.cli.eval import _other_work, _unparked
+from lattice.eval.usage import beneath
 from lattice.cli.printable import printable_line
 from lattice.auth.routes import SESSION_COOKIE
 from lattice.auth.store import AuthStore
+from lattice.dispatch.tick import Tick
 from lattice.stages.handoff import with_owner_answers
 from lattice.stages.publication import parent_scope
 from lattice.state.database import open_db
@@ -55,7 +58,8 @@ from lattice.state.dropped import NOTE
 from lattice.state.planner import send_to_planner
 from lattice.localqueue.queue import LOCAL_AGENT
 from lattice.worker.scope import SCOPE_TOOLS
-from lattice.state.park import answer_park, LIVE_CHECK_FAILED, PREVERIFY_CI
+from lattice.state.park import answer_park, PREVERIFY_CI
+from lattice.state.workflow import LIVE_CHECK_FAILED
 from lattice.state.trace import get_trace
 from lattice.state.workflow import Context
 
@@ -959,80 +963,229 @@ def prove_redirect_wait(scratch):
     print("PASS a pre-verify CI wait, which stores no question, is redirected: the direction is kept beside its receipt and given to the planner")
 
 
-FINDINGS = [finding(f"defect {number}: calc.double(2) is 6, not 4. " + "y" * 400, lines=[("calc.py", 1)]) for number in range(1, 16)]
+FINDINGS = [finding(f"defect {number}: calc.double(2)\x00 is 6, not 4. " + "y" * 400, lines=[("calc.py", 1)]) for number in range(1, 16)]  # a comment refuses the NUL
+FAILING = report("rework", findings=FINDINGS)
+UNPROVEN = report("rework", LIVE_ROWS, [finding("a nicety", severity="P2")])  # a live check whose result is not proven: it is retried
+MERGED = {"pr": 2, "head": "e" * 40, "merge": "f" * 40, "files": ["docs/elsewhere.md"]}  # a change that touches no file LAT-1 declares
+
+
+def live_failed(scratch, name, *sessions, retries=0):
+    """The ask merges, then its live checks run `sessions` in turn (None passes). The worker stops once the live check that fails,
+    after `retries` ones that are retried, has filed the ask's one repair, LAT-2, which the ask now waits on at verify."""
+    world, root = merge_case(scratch, name, live=False)
+    for session in sessions:
+        with_live(world, session)
+    require(root.ticks(5 + retries)[-1] == f"repair {root.identifier} verify", f"{name}: claims {root.claims()}")
+    return world, root
+
+
+def live_checks(root):
+    """The verify claims of LAT-1 since its merge landed."""
+    ((count,),) = query(root, "SELECT count(*) FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 1 AND c.stage = 'verify' "
+                              "AND c.rowid > (SELECT max(rowid) FROM claims WHERE issue_id = i.id AND stage = 'merge')")
+    return count
 
 
 def prove_fix_forward(scratch):
-    """Choosing fix forward on a failed live check files the one covering change, linked to the issue, with every admitted
-    finding (more than the question shows) and leaves the issue parked; when that change is done, by its own live check or by its parts merging
-    and it closing, the issue goes back to its live check. A merged issue cannot be redirected."""
-    world, root = merge_case(scratch, "fix-forward", live=report("rework", findings=FINDINGS))
+    """A failed live check files exactly one `change` linked to the ask, holding every admitted finding; the ask goes back to todo
+    at verify, blocked by it, listed as nothing for the owner, and is not claimed while the repair is open. When the repair is
+    done by its own live check, the ask's live check runs again and a pass settles it done, though a retried check before the
+    repair had nearly spent the ladder, and the check after the repair is not told of it."""
+    world, root = live_failed(scratch, "fix-forward", UNPROVEN, FAILING, UNPROVEN, None, retries=1)
     lat = root.identifier
-    require(root.worker().stdout.endswith(f"park {lat} verify\nidle\n") and root.claims()[-1][3] == LIVE_CHECK_FAILED, f"claims {root.claims()}")
-    refused(root, "redirect a merged issue", lat, "plan it again", command="redirect")
-    result = root.run("answer", lat, "Fix forward")
-    require_exit(result, 0, "fix forward")
-    require(result.stdout == f"answered {lat} -> backlog at verify\nfiled LAT-2\n", f"answer printed {result.stdout!r}")
+    require(root.claims()[-1] == ("released", "blocked", None, LIVE_CHECK_FAILED), f"claims {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims WHERE end_reason = ?", (LIVE_CHECK_FAILED,))
-    (asked,) = json.loads(stored)["questions"]
+    held = json.loads(stored)["blocked"]
     filed = query(root, "SELECT number, stage, status, title, description FROM issues WHERE number > 1")
-    require("defect 15:" not in asked["q"] and len(filed) == 1 and filed[0][1:3] == ("plan", "todo") and lat in filed[0][3]
-            and all(f"defect {number}: calc.double(2) is 6" in filed[0][4] for number in range(1, 16)), f"the filed changes are {filed}")
-    require(root.show().startswith("status: backlog\nstage: verify\n"), f"show printed {root.show()!r}")
-    require_exit(root.run("answer", lat, "Fix forward"), 0, "fix forward again")
-    require(query(root, "SELECT count(*) FROM issues") == [(2,)], "a repeated fix forward filed a second change")
-    claims = len(root.claims())
+    require(len(held["listed"]) == 15 and held["omitted"] == 0 and "revert PR #1" in held["reply"] and "defect 1:" in held["reply"] and "defect 4:" not in held["reply"]
+            and len(filed) == 1 and filed[0][1:3] == ("plan", "todo") and lat in filed[0][3] and all(f"defect {number}: calc.double(2) is 6" in filed[0][4] for number in range(1, 16))
+            and filed[0][4].count(f"(calc.py:1 in {PROFILE['github']}); evidence: double(2) returned 6") == 15,
+            f"the record is {held}, the filed changes {filed}")
+    require(rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id JOIN issues b ON b.id = d.depends_on_id "
+                       "WHERE a.number = 1 AND b.number = 2") == [(1,)], "the ask does not wait on its repair alone")
+    require(root.show().startswith("status: todo\nstage: verify\n") and root.run("decisions").stdout == "no decisions\n", f"show printed {root.show()!r}")
+    require(f"{lat} todo verify" in issues(root) and "parked" not in issues(root).splitlines()[0], f"list printed {issues(root)!r}")
+    # eval measures the ask with its repair: it is the ask's own work, not other work filed during the ask
+    owners = local_queue(root).owners()
+    require(owners == {lat: None, "LAT-2": lat} and beneath(owners, lat) == [lat, "LAT-2"] and _other_work(owners, [lat], lat, "LAT") == [], f"the repair is not the ask's own: {owners}")
+    refused(root, "answer an ask that waits on its repair", lat, "Fix forward")
+    refused(root, "redirect a merged ask", lat, "plan it again", command="redirect")
     sessions = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
     scripted_after(world, sessions[0])
-    require(root.ticks(1) == ["advance LAT-2 plan"] and len(root.claims()) == claims + 1 and root.show().startswith("status: backlog\n"),
-            f"the parent was checked again before its change landed: {root.claims()}")
+    require(root.ticks(1) == ["advance LAT-2 plan"] and live_checks(root) == 2, f"the ask was checked before its repair was done: {root.claims()}")
 
-    # the change merges, touching no file the issue declares: the issue waits for the change's own live check, then checks again
+    # the repair spends the ask's budget, not one of its own
     queue = local_queue(root)
-    settled(root, queue, 2, "merge", {"pr": 2, "head": "e" * 40, "merge": "f" * 40, "files": ["docs/elsewhere.md"]}, next_stage="verify")
-    require(root.show().startswith("status: backlog\nstage: verify\n"), f"the issue was checked again before its change was done: {root.show()!r}")
+    ((alone,),) = query(root, "SELECT sum(s.input_tokens + s.output_tokens) FROM run_spans s JOIN claims c ON c.id = s.claim_id JOIN issues i ON i.id = c.issue_id WHERE s.kind = 'session' AND i.number = 2")
+    spent, repairing = (asyncio.run(queue.ask_spend(issue))[0] for issue in (lat, "LAT-2"))
+    require(spent == repairing > alone > 0, f"the ask has spent {spent}, its repair {repairing}, of which {alone} its own")
+
+    # the owner puts the ask beneath its own repair: the budget's walk still ends
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        db.execute("UPDATE issues SET parent_id = (SELECT id FROM issues WHERE number = 2) WHERE number = 1")
+        db.commit()
+        require(asyncio.run(asyncio.wait_for(queue.ask_spend(lat), 10)) == (spent, 0), "a loop of owners hides the spend")
+        db.execute("UPDATE issues SET parent_id = NULL WHERE number = 1")
+        db.commit()
+
+    # the repair merges, touching no file the ask declares, then its own live check passes
+    settled(root, queue, 2, "merge", MERGED, next_stage="verify")
+    require(live_checks(root) == 2 and query(root, "SELECT status FROM issues WHERE number = 2") == [("todo",)], "the ask was checked before its repair was done")
     settled(root, queue, 2, "verify", {"pr": 2, "merge": "f" * 40, "live": "default-branch@" + "f" * 40})
-    require(root.show().startswith("status: todo\nstage: verify\n"), f"the done change did not requeue its issue: {root.show()!r}")
-    scripted_after(world, sessions[-1])
-    require(root.ticks(1) == [f"park {lat} verify"] and live_checks(root) == 3, f"the issue's live check was not claimed again: {root.claims()}")
+    taken = int(Path(f"{world.claude}.taken").read_text())
+    require(root.ticks(2) == [f"retry {lat} verify", f"done {lat} verify"] and root.show().startswith("status: done"), f"the ask was not checked again: {root.claims()}")
+    require(REFUSED not in Path(f"{world.claude}.prompt-{taken}").read_text(), "the first check after the repair was told of one before it")
+    done = Tick("done", {"stage": "verify", "identifier": lat})
+    require(not asyncio.run(cli_worker._parent_done(done, queue)), "an ask with a repair and no parts was audited as a milestone")
+    require(local_queue(root).open_issues() == [] and _unparked(local_queue(root)) is None, "the carried ask left work open, which the next ask's run would refuse")
+    print("PASS a failed live check files exactly one change linked to the ask, holding all 15 admitted findings; the ask waits on it at verify, "
+          "is no decision for the owner, refuses an answer and is not claimed; when the repair is done by its own live check the ask is "
+          "checked again and a pass settles it done, though a failure before the repair would have closed it after one more, and the check "
+          "after the repair is not told of it")
 
-    # it fails again; this change is planned into one part, and the change closes when that part merges
-    require(root.run("answer", lat, "Fix forward").stdout.endswith("filed LAT-3\n"), "the second fix forward filed no LAT-3")
-    plan = "```json plan\n" + json.dumps({"goal": "Fix it", "done_when": ["Fixed"], "out_of_scope": ["More"], "chunks": [{"id": "p1", "title": "Fix calc"}]}) + "\n```"
-    settled(root, queue, 3, "plan", {"plan": plan}, next_stage="close",
-            publication={"children": [{"key": "p1", "title": "Fix calc", "description": "Fix calc.", "stage": "build"}], "edges": []})
-    settled(root, queue, 4, "merge", {"pr": 4, "merge": "a" * 40})
-    require(root.show().startswith("status: backlog\n"), f"the issue was checked again before its change closed: {root.show()!r}")
-    require(query(root, "SELECT stage, status FROM issues WHERE number = 3") == [("verify", "todo")], "the last part merging did not move its change to verify")
-    settled(root, queue, 3, "verify", {"output": report("verified")}, arrange=False)
-    require(root.show().startswith("status: todo\nstage: verify\n"), f"the closed change did not requeue its issue: {root.show()!r}")
-    scripted_after(world, sessions[-1])
-    require(root.ticks(1) == [f"park {lat} verify"] and live_checks(root) == 4, f"the issue's live check was not claimed again: {root.claims()}")
 
-    # the owner marks the change done by hand, which sends the issue back to its live check as the worker's own completion does
-    filed = root.run("answer", lat, "Fix forward").stdout
-    require(filed.endswith("filed LAT-5\n"), f"the third fix forward printed {filed!r}")
-    require(root.show().startswith("status: backlog\nstage: verify\n"), f"show printed {root.show()!r}")
-    owner(root, update_issue, "LAT-5", {"status": "done"})
-    require(root.show().startswith("status: todo\nstage: verify\n"), f"the change marked done did not requeue its issue: {root.show()!r}")
-    scripted_after(world, sessions[-1])
-    require(root.ticks(1) == [f"park {lat} verify"] and live_checks(root) == 5, f"the issue's live check was not claimed again: {root.claims()}")
-    print("PASS answering fix forward on a failed live check files exactly one change, linked to the issue, holding all 15 admitted "
-          "findings where the question shows fewer; the issue stays parked while the change is planned and merged, a repeat files "
-          "nothing, the issue goes back to its live check when the change is done, by its own live check or by its one part merging "
-          "and it closing, or by the owner marking it done, and a merged issue cannot be redirected")
+def prove_repair_chain(scratch):
+    """The worker alone repairs a broken merge: the change that lands makes double(2) 6, the live check sees the same command fail that
+    passes once the repair is planned, built, verified and merged, and the repair's live check and then the ask's settle both done."""
+    fails = {"commands": [DOUBLES], "output": report("rework", findings=[finding("calc.double(2) is 6, not 4", lines=[("calc.py", 1)])])}
+    world, root = merge_case(scratch, "repair-chain", live=False, build=built(3), verify={"commands": [], "output": HONEST["output"]})
+    lat, path = root.identifier, Path(f"{world.claude}.json")
+    scope, build, verify = json.loads(path.read_text())["sessions"]
+    path.write_text(json.dumps({"sessions": [scope, build, verify, {**verify, **fails}, scope, {**build, **built(2)}, {**verify, **HONEST}]}))
+    with_live(world)  # the repair's
+    with_live(world)  # the ask's
+    ticked = root.ticks(10)
+    require(ticked == [f"advance {lat} {stage}" for stage in ("plan", "build", "verify", "merge")] + [f"repair {lat} verify"]
+            + [f"advance LAT-2 {stage}" for stage in ("plan", "build", "verify", "merge")] + ["done LAT-2 verify"], f"the chain ran {ticked}, claims {root.claims()}")
+    require(root.ticks(1) == [f"done {lat} verify"] and query(root, "SELECT status FROM issues") == [("done",), ("done",)]
+            and [pr["state"] for pr in gh(world)["prs"]] == ["MERGED", "MERGED"], f"the ask was not carried to done: {root.claims()}")
+    failed = ["AssertionError" in Path(f"{world.claude}.out-{session}").read_text() for session in (3, 6, 7, 8)]  # the ask's check, the repair's verify and check, the ask's again
+    require(failed == [True, False, False, False], f"double(2) == 4 failed in the sessions {failed}")
+    root.require_clean("repair-chain")
+    print("PASS the worker alone carries an ask whose merged change is broken: it files the repair, plans, builds, verifies, merges and live-checks it, "
+          "and the command that failed on the base branch passes in the ask's second live check, which settles it done")
+
+
+def prove_repair_done(scratch):
+    """The repair is done by its one part merging and it closing, or by the owner marking it done: the ask's live check runs again.
+    One the owner cancels counts as resolved: the check runs again too."""
+    for name in ("parts", "by-hand", "canceled"):
+        world, root = live_failed(scratch, f"repair-{name}", FAILING, None)
+        lat, queue = root.identifier, local_queue(root)
+        if name == "parts":  # this change is planned into one part, and closes when that part merges
+            plan = "```json plan\n" + json.dumps({"goal": "Fix it", "done_when": ["Fixed"], "out_of_scope": ["More"], "chunks": [{"id": "p1", "title": "Fix calc"}]}) + "\n```"
+            settled(root, queue, 2, "plan", {"plan": plan}, next_stage="close",
+                    publication={"children": [{"key": "p1", "title": "Fix calc", "description": "Fix calc.", "stage": "build"}], "edges": []})
+            settled(root, queue, 3, "merge", {"pr": 4, "merge": "a" * 40})
+            require(query(root, "SELECT stage, status FROM issues WHERE number = 2") == [("verify", "todo")], "the last part merging did not move its change to verify")
+            settled(root, queue, 2, "verify", {"output": report("verified")}, arrange=False)
+        else:
+            owner(root, update_issue, "LAT-2", {"status": "done" if name == "by-hand" else "canceled"})
+        ticked = root.ticks(1)
+        require(ticked == [f"done {lat} verify"] and live_checks(root) == 2 and root.show().startswith("status: done"), f"{name}: the ask was not checked again: {ticked} {root.show()!r}")
+    print("PASS the ask is checked again, and a pass settles it done, once its repair is done by its one part merging and it closing, by the owner marking it done, "
+          "or by the owner cancelling it")
+
+
+def prove_repair_closes(scratch):
+    """An ask gets one repair, whatever its second check finds: it closes with the reply, naming the repair, and files no other. A repair
+    that fails its own live check files nothing and closes, and its ask closes with it. A repair closed at build, or one part of a split
+    repair, closes its ask with the failed check's reply, which `followup` quotes."""
+    world, root = live_failed(scratch, "second-fail", FAILING, FAILING)
+    lat = root.identifier
+    owner(root, update_issue, "LAT-2", {"status": "done"})
+    require(root.ticks(1) == [f"closed {lat} verify"] and query(root, "SELECT count(*) FROM issues") == [(2,)], f"the second failure: {root.claims()}")
+    shown = root.show()
+    require(shown.startswith("status: canceled") and "revert PR #1" in shown and "defect 1:" in shown and "already tried one repair" in shown and "Follow up to try again" in shown
+            and "how should" not in shown.casefold(), f"the closed ask shows {shown!r}")
+    root.require_clean("second-fail")
+
+    world, root = live_failed(scratch, "repair-fails", FAILING, FAILING)
+    lat, queue = root.identifier, local_queue(root)
+    scripted_after(world, json.loads(Path(f"{world.claude}.json").read_text())["sessions"][0])
+    require(root.ticks(1) == ["advance LAT-2 plan"], f"the repair was not scoped: {root.claims()}")
+    settled(root, queue, 2, "merge", MERGED, next_stage="verify")
+    require(root.ticks(1) == ["closed LAT-2 verify"] and query(root, "SELECT count(*) FROM issues") == [(2,)], f"the repair's own live check: {root.claims()}")
+    repair, ask = root.run("show", "LAT-2").stdout, root.show()
+    require("This was the repair of LAT-1" in repair and ask.startswith("status: canceled") and "Closed because LAT-2" in ask and "revert PR #1" in ask and "defect 1:" in ask,
+            f"the repair shows {repair!r}, the ask {ask!r}")
+    root.require_clean("repair-fails")
+
+    for name in ("build", "part"):
+        world, root = live_failed(scratch, f"repair-closed-{name}", FAILING)
+        lat, queue = root.identifier, local_queue(root)
+        number, stage = 2, "build"
+        if name == "part":
+            plan = "```json plan\n" + json.dumps({"goal": "Fix it", "done_when": ["Fixed"], "out_of_scope": ["More"], "chunks": [{"id": "p1", "title": "Fix calc"}]}) + "\n```"
+            settled(root, queue, 2, "plan", {"plan": plan}, next_stage="close",
+                    publication={"children": [{"key": "p1", "title": "Fix calc", "description": "Fix calc.", "stage": "build"}], "edges": []})
+            number = 3
+        with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+            db.execute("UPDATE issues SET stage = ?, status = 'todo' WHERE number = ?", (stage, number))
+        job = asyncio.run(queue.claim(stage, LOCAL_AGENT, 60, f"close-{number}", repo="lattice"))
+        require(job.job is not None and job.job.issue.identifier == f"LAT-{number}", f"claimed {job.job and job.job.issue.identifier}")
+        asyncio.run(queue.release(job.job.issue.id, job.claim.token, {"kind": "owner", "code": "closed", "reason": "closed:no progress", "questions": [
+            {"q": "Closed as failed: the build made no progress.", "options": [], "recommendation": "", "blocking": True}]}))
+        ask = root.show()
+        require(ask.startswith("status: canceled") and "Closed because LAT-2" in ask and "revert PR #1" in ask and "defect 1:" in ask, f"{name}: the ask shows {ask!r}")
+        require_exit(root.run("followup", lat, "try again, keeping calc.py small"), 0, f"{name}: followup")
+        (description,) = query(root, "SELECT description FROM issues ORDER BY number DESC LIMIT 1")[0]
+        require("The change is merged" in description and "revert PR #1" in description, f"{name}: the follow-up quotes {description!r}")
+    print("PASS an ask whose second live check fails closes with the reply and files no other repair; a repair that fails its own live check, "
+          "or closes at build or in one part, files nothing and closes its ask with the failed check's reply, which followup quotes")
+
+
+def prove_repair_canceled(scratch):
+    """An ask's open repair ends with it: the owner cancels the ask while a part of the repair is being built, or the ask is a part
+    of one that closes as failed because another part did."""
+    for name in ("owner", "closed"):
+        world, root = live_failed(scratch, f"canceled-{name}", FAILING)
+        lat, queue = root.identifier, local_queue(root)
+        plan = "```json plan\n" + json.dumps({"goal": "Fix it", "done_when": ["Fixed"], "out_of_scope": ["More"], "chunks": [{"id": "p1", "title": "Fix calc"}]}) + "\n```"
+        settled(root, queue, 2, "plan", {"plan": plan}, next_stage="close",
+                publication={"children": [{"key": "p1", "title": "Fix calc", "description": "Fix calc.", "stage": "build"}], "edges": []})
+        building = asyncio.run(queue.claim("build", LOCAL_AGENT, 60, "repairing", repo="lattice"))
+        require(building.job is not None and building.job.issue.identifier == "LAT-3", f"claimed {building.job and building.job.issue.identifier}")
+        if name == "owner":
+            owner(root, update_issue, lat, {"status": "canceled"})
+        else:
+            for title in ("The whole", "Another part"):
+                require_exit(root.run("change", "--repo", "lattice", title), 0, f"filing {title}")
+            with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+                db.execute("UPDATE issues SET parent_id = (SELECT id FROM issues WHERE number = 4) WHERE number IN (1, 5)")
+            job = asyncio.run(queue.claim("plan", LOCAL_AGENT, 60, "failing", repo="lattice"))
+            require(job.job is not None and job.job.issue.identifier == "LAT-5", f"claimed {job.job and job.job.issue.identifier}")
+            asyncio.run(queue.release(job.job.issue.id, job.claim.token, {"kind": "owner", "code": "closed", "reason": "closed:no progress", "questions": [
+                {"q": "Closed as failed: the plan made no progress.", "options": [], "recommendation": "", "blocking": True}]}))
+        left = query(root, "SELECT number, status FROM issues WHERE status != 'canceled'") + query(root, "SELECT stage, state FROM claims WHERE state = 'active'")
+        require(left == [] and root.ticks(1) == ["idle"], f"{name}: the repair went on: {left}")
+    print("PASS an ask the owner cancels, or that closes with the ask it is part of, takes its open repair with it: the repair's running build is revoked and nothing is left to claim")
+
+
+def prove_repair_replay(scratch):
+    """A release replayed after a crash files nothing more."""
+    world, root = live_failed(scratch, "replay", FAILING)
+    ((issue, token),) = rows(root, "SELECT issue_id, token FROM claims WHERE end_reason = ?", (LIVE_CHECK_FAILED,))
+    release = {"kind": "repair", "reason": LIVE_CHECK_FAILED, "repair": {"listed": ["one"], "omitted": 0, "reply": "The change is merged."}}
+    require(asyncio.run(local_queue(root).release(issue, token, release)).replayed is True and query(root, "SELECT count(*) FROM issues") == [(2,)], "the replay filed another repair")
+    print("PASS a release of the repair replayed after a crash files nothing more")
 
 
 def prove_many_findings(scratch):
-    """A failed live check with more findings than the release validator lists still parks for the owner: the record lists the
-    most it takes and counts the rest as omitted."""
-    world, root = merge_case(scratch, "many-findings", live=report("rework", findings=[finding(f"defect {number}", lines=[("calc.py", 1)]) for number in range(1, 102)]))
-    lat = root.identifier
-    require(root.worker().stdout.endswith(f"park {lat} verify\nidle\n") and root.claims()[-1][3] == LIVE_CHECK_FAILED, f"claims {root.claims()}")
-    ((stored,),) = rows(root, "SELECT result FROM claims WHERE end_reason = ?", (LIVE_CHECK_FAILED,))
-    kept = json.loads(stored)["findings"]
-    require(len(kept["listed"]) == 100 and kept["omitted"] == 1, f"the park keeps {len(kept['listed'])} findings, omitting {kept['omitted']}")
-    print("PASS a failed live check with 101 findings parks for the owner, listing 100 and counting one omitted, with no retry")
+    """A failed live check with more findings than a repair lists still files one: it lists the most it takes and counts the rest as
+    omitted, by number of findings and by bytes; a note that blocks nothing is the first to go."""
+    for name, findings, kept, omitted in (
+        ("count", [finding("a nicety", severity="P2"), *(finding(f"defect {number}", lines=[("calc.py", 1)]) for number in range(1, 101))], 100, 1),
+        ("bytes", [finding(f"defect {number}: " + "z" * 1500, lines=[("calc.py", 1)]) | {"evidence": "y" * 1500} for number in range(1, 21)], 16, 4),
+        ("escaped", [finding(f"defect {number}", lines=[("calc.py", 1)]) | {"evidence": "\x01" * 900} for number in range(1, 21)], 2, 18),  # six stored bytes each
+    ):
+        world, root = live_failed(scratch, f"many-{name}", report("rework", findings=findings))
+        ((stored,),) = rows(root, "SELECT result FROM claims WHERE end_reason = ?", (LIVE_CHECK_FAILED,))
+        held = json.loads(stored)["blocked"]
+        (description,) = query(root, "SELECT description FROM issues WHERE number = 2")[0]
+        require(len(held["listed"]) == kept and held["omitted"] == omitted and query(root, "SELECT count(*) FROM issues") == [(2,)]
+                and f"{omitted} more finding(s) did not fit" in description and "a nicety" not in description and "(calc.py:1 in " in held["listed"][-1], f"{name}: the repair lists {len(held['listed'])} findings, omitting {held['omitted']}")
+    print("PASS a failed live check with 101 findings, or 20 long ones past the byte cap, files one repair listing the most it takes and counting the rest omitted")
 
 
 def settled(root, queue, number, stage, result, next_stage=None, publication=None, arrange=True):
@@ -1045,11 +1198,6 @@ def settled(root, queue, number, stage, result, next_stage=None, publication=Non
     require(job.job is not None and job.job.issue.identifier == f"LAT-{number}", f"claimed {job.job and job.job.issue.identifier}")
     outcome = "advanced" if next_stage else "done"
     asyncio.run(queue.complete(job.job.issue.id, job.claim.token, outcome, outcome, result, next_stage=next_stage, publication=publication))
-
-
-def live_checks(root):
-    ((count,),) = query(root, "SELECT count(*) FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 1 AND c.stage = 'verify'")
-    return count
 
 
 def prove_partial_override():
@@ -1089,7 +1237,7 @@ def installed(scratch):
                  prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_redirect, prove_redirect_running, prove_redirect_text, prove_redirect_approved,
                  prove_change_running, prove_change_clicked, prove_change_bound, prove_change_part, prove_change_parked,
                  prove_redirect_split, prove_redirect_split_child,
-                 prove_redirect_wait, prove_fix_forward, prove_many_findings,
+                 prove_redirect_wait, prove_fix_forward, prove_repair_chain, prove_repair_done, prove_repair_closes, prove_repair_canceled, prove_repair_replay, prove_many_findings,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
 
 

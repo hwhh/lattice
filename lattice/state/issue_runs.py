@@ -28,7 +28,7 @@ _CREDENTIAL_SUFFIXES = (
 # Older databases can contain private publication checkpoints even without their writers.
 _INTERNAL_INTENT_CODES = frozenset({"merge-intent-v1", "build-publication-v1"})
 _RELEASE_RESULT_FIELDS = {"questions", "answers", "answeredAt", "answeredBy", "evidence", "overridden",
-                          "blocked", "targets", "resume", "dropped", "findings", "redirect"}
+                          "blocked", "targets", "resume", "dropped", "redirect"}
 
 _RUNS = """
     SELECT id, issue_id, stage, agent, state, outcome, next_stage, end_reason, kind, code, requeued_at,

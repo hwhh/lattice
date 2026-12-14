@@ -172,7 +172,7 @@ class _Run:
         counts = stage_counts(queue, identifier)
         if stop:
             return Result(f"no evidence (worker stopped, exit {stop})", identifier, counts, stop, fixture_commit=fixture_commit)
-        if other := _other_work(queue.parents(), before, identifier, profile.project.upper()):  # ty: ignore[missing-union-attribute]
+        if other := _other_work(queue.owners(), before, identifier, profile.project.upper()):  # ty: ignore[missing-union-attribute]
             return Result(f"no evidence (other work was filed during this ask: {', '.join(other)})", identifier, counts, FAILED_EXIT, fixture_commit=fixture_commit)
         if queue.show(identifier)["status"] == "done":
             split = ask.kind != "multi" or len(beneath(queue.parents(), identifier)) > 1
@@ -182,7 +182,7 @@ class _Run:
 
 
 def _not_done(queue: LocalQueue, identifier: str, counts: dict[str, dict]) -> Result:
-    own = beneath(queue.parents(), identifier)
+    own = beneath(queue.owners(), identifier)
     for issue in queue.open_issues():
         park = issue.get("park")
         if park and issue["identifier"] in own:  # the ask itself, or the child a waiting parent is held up by

@@ -6,15 +6,16 @@ from typing import cast
 from ..domain.summary import tidied_result
 from .result_json import MAX_RESULT_BYTES
 from .park import CLOSED, REDIRECTED
+from .workflow import LIVE_CHECK_FAILED
 from .settlement import BlockedDiscovery, OracleAnswer, ReleaseQuestion, StageReleaseRequest, _answered_record
 from .completion_inputs import _result_size
 from .discovery_inputs import discovery_items
 from .queue_inputs import request_fields, refuse, request_text
 
 _PARK_CODE = re.compile(r"[a-z][A-Za-z0-9:-]{0,63}")
-_KIND_FIELDS = {"owner": ("code",), "wait": ("code",), "blocked": ("blocked",), "retry": (), "usage": ()}
+_KIND_FIELDS = {"owner": ("code",), "wait": ("code",), "blocked": ("blocked",), "repair": ("repair",), "retry": (), "usage": ()}
 _OPTIONAL = {"owner": ("questions", "oracle", "record"), "retry": ("record",)}
-MAX_LISTED_FINDINGS = 100  # the findings an owner park's record lists, at most
+MAX_LISTED_FINDINGS = 100  # the findings a failed live check's repair lists, at most
 _LATEST_ANSWERED_AT = "9999-12-31T23:59:59.999Z"
 
 
@@ -80,19 +81,25 @@ def _blocked(value: object) -> BlockedDiscovery:
 
 
 def _kept(value: object, questions: list[ReleaseQuestion] | None) -> dict:
-    """An owner park's record, beside its questions: a plan's kept candidate (`resume`, an object) or a failed live check's
-    admitted findings (`findings`: the `listed` texts and how many were `omitted`). One too large beside the questions is
-    dropped when the park is stored."""
-    kept = request_fields(value, (), ("resume", "findings"), "record")
-    if questions is None or len(kept) != 1 or not isinstance(kept.get("resume", {}), dict):
-        raise refuse("record", "holds a resume object or findings, beside questions")
-    if "findings" in kept:
-        found = request_fields(kept["findings"], ("listed", "omitted"), (), "record.findings")
-        listed, omitted = found["listed"], found["omitted"]
-        if (not isinstance(listed, list) or len(listed) > MAX_LISTED_FINDINGS or not all(isinstance(text, str) and 0 < len(text) <= 1000 for text in listed)
-                or type(omitted) is not int or omitted < 0):
-            raise refuse("record.findings", "holds up to 100 texts of 1 to 1000 characters and a count")
+    """An owner park's record, beside its questions: a plan's kept candidate (`resume`, an object). One too large beside the
+    questions is dropped when the park is stored."""
+    kept = request_fields(value, (), ("resume",), "record")
+    if questions is None or len(kept) != 1 or not isinstance(kept["resume"], dict):
+        raise refuse("record", "holds a resume object, beside questions")
     return kept
+
+
+def _repair(value: object) -> dict:
+    """A failed live check's repair: the admitted findings it lists and how many did not fit, and the reply that closes the ask."""
+    fields = request_fields(value, ("listed", "omitted", "reply"), (), "repair")
+    listed, omitted = fields["listed"], fields["omitted"]
+    if (not isinstance(listed, list) or not 1 <= len(listed) <= MAX_LISTED_FINDINGS or not all(isinstance(text, str) and 0 < len(text) <= 1000 for text in listed)
+            or type(omitted) is not int or omitted < 0):
+        raise refuse("repair", "holds 1 to 100 findings of 1 to 1000 characters and a count of the rest")
+    return {"listed": listed, "omitted": omitted, "reply": request_text(fields["reply"], 3000, trim=True, field="repair.reply")}
+
+
+_PAYLOADS = {"blocked": _blocked, "repair": _repair}
 
 
 def _code(value: object) -> str:
@@ -104,11 +111,15 @@ def _code(value: object) -> str:
     return code
 
 
-def _closing(result: dict) -> None:
-    """The release that closes an ask as failed is an owner release of one question, the reply, and a reason beginning `closed:`."""
-    if (result["kind"] != "owner" or len(result.get("questions", ())) != 1 or "oracle" in result or "record" in result
+def _controller_only(result: dict) -> None:
+    """The two releases only the controller makes. One that closes an ask as failed is an owner release of one question, the reply,
+    and a reason beginning `closed:`; a repair, which files the change a failed live check needs, has that check's own reason."""
+    if result.get("code") == CLOSED and (
+            result["kind"] != "owner" or len(result.get("questions", ())) != 1 or "oracle" in result or "record" in result
             or not result["reason"].startswith(f"{CLOSED}:")):
         raise refuse("code", "closed is an owner release of one question, the reply, with a reason beginning closed:")
+    if result["kind"] == "repair" and result["reason"] != LIVE_CHECK_FAILED:
+        raise refuse("reason", "a repair is released only for a failed live check")
 
 
 def release_input(value: object) -> StageReleaseRequest:
@@ -121,8 +132,8 @@ def release_input(value: object) -> StageReleaseRequest:
               "reason": request_text(fields["reason"], 1000, trim=True, field="reason"), "kind": kind}
     if "code" in fields:
         result["code"] = _code(fields["code"])
-    if kind == "blocked":
-        result["blocked"] = _blocked(fields["blocked"])
+    if kind in _PAYLOADS:
+        result[kind] = _PAYLOADS[kind](fields[kind])
     questions = None
     if "questions" in fields:
         questions = [_question(item, f"questions.{index}") for index, item in enumerate(_items(fields["questions"], 1, 5, "questions"))]
@@ -135,6 +146,5 @@ def release_input(value: object) -> StageReleaseRequest:
         result["record"] = _kept(fields["record"], questions) if kind == "owner" else tidied_result(fields["record"])
         if _result_size(result["record"]) > MAX_RESULT_BYTES:
             raise refuse("record", "is too large to store")
-    if result.get("code") == CLOSED:
-        _closing(result)
+    _controller_only(result)
     return cast(StageReleaseRequest, result)

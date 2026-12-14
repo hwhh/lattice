@@ -10,7 +10,8 @@ from ..domain.waits import milliseconds, run_interval
 from ..worker.scope import carried_scope
 from ..worker.scope_playback import _playback_body, played_back
 from .board import _clean, _park_reason
-from .park import _TRIM, CLOSED, LIVE_CHECK_FAILED, REDIRECTED, is_park, parse_park_record
+from .park import _TRIM, CLOSED, REDIRECTED, is_park, parse_park_record
+from .workflow import LIVE_CHECK_FAILED
 from .result_json import iter_result_json
 from .worker_history import decided_whys, redirect_of
 
@@ -151,12 +152,17 @@ def classify_run(run: dict) -> dict:
     elif run["kind"] == "usage":
         cls, label = "usage-hold", "Usage hold"
     elif run["kind"] == "blocked":
-        label = "Blocked · waiting on a prerequisite"
+        label = "Live check failed · waiting on its repair" if reason == LIVE_CHECK_FAILED else "Blocked · waiting on a prerequisite"
     elif run["kind"] == "wait":
         label = f"Waiting · {run['code'] if run['code'] is not None else 'unknown'}"
     else:
         cls, label = "infra", reason
     return {"class": cls, "label": _clean(label), "action": None}
+
+
+def _first_finding(run) -> object:
+    """The first finding a failed live check's repair lists, from its stored record."""
+    return _first(_object(_object(run["result"]).get("blocked")).get("listed"))
 
 
 def _park_event(run, part, at):
@@ -228,11 +234,11 @@ def source_story(issue, part, children, runs, cut, now) -> list[dict]:
             events.append(base | {"kind": "replanned", "why": _sentence(redirect_of(run) or "")})
         elif run["code"] == CLOSED:
             events.append(_park_event(run, part, at))
-        elif stage == "verify" and live and (state in ("active", "completed") or run["kind"] == "owner"):
+        elif stage == "verify" and live and (state in ("active", "completed") or run["kind"] == "blocked"):
             outcome = {"active": "open", "completed": "passed"}.get(state, "failed")
-            asked = _object(_first(_object(_record(run)).get("questions"))).get("q")
+            found = _first_finding(run)
             events.append(base | {"kind": "live-check", "outcome": outcome,
-                                  "why": _sentence(asked) if outcome == "failed" and isinstance(asked, str) else None})
+                                  "why": _sentence(found) if outcome == "failed" and isinstance(found, str) else None})
         elif ((state, stage, destination) == ("completed", "build", "verify")
               or state == "active" and attempt is None and stage in ("build", "verify", "merge")):
             number += 1
@@ -506,8 +512,8 @@ def proof_of(runs: list[dict], changed_at: list[int], tree: set[str]) -> dict | 
             continue
         if state == "completed":  # a verify that moved to verify judged nothing: the proof before it was for another head
             proof, verified_at = (None if run["nextStage"] == "verify" else _met(run, tree)), _verify_start(run)
-        elif run["kind"] == "owner" and run["endReason"] == LIVE_CHECK_FAILED:
-            asked = _object(_first(_object(_record(run)).get("questions"))).get("q")
-            proof = {"state": "failed", "runId": run["id"], "reason": asked if isinstance(asked, str) else None, "criteria": []}
+        elif run["kind"] == "blocked" and run["endReason"] == LIVE_CHECK_FAILED:
+            found = _first_finding(run)
+            proof = {"state": "failed", "runId": run["id"], "reason": found if isinstance(found, str) else None, "criteria": []}
             verified_at = _verify_start(run)
     return None if any(at > verified_at for at in changed_at) else proof

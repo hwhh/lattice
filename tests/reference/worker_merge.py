@@ -42,7 +42,7 @@ from lattice.localqueue.queue import LOCAL_AGENT
 from lattice.runner.github import CheckRun, HeadWorkflow, newest_checks
 from lattice.state.database import open_db
 from lattice.state.issues import update_issue
-from lattice.state.workflow import Context, refresh
+from lattice.state.workflow import LIVE_CHECK_FAILED, Context, refresh
 from lattice.stages.consult import PROCEED
 from lattice.worker.ladder import criteria_signature
 
@@ -585,8 +585,8 @@ def prove_live_blocked(scratch):
 
 def prove_live_check(scratch):
     """An issue with no parent is done only by a verify after its merge, on a fresh clone at the base head with the scope of its
-    own work: its result holds the merge commit and where it was checked. A live check that finds the feature broken parks the
-    issue for the owner recommending fix forward over a revert: it is not done, not sent back to build, and no rework."""
+    own work: its result holds the merge commit and where it was checked. A live check that finds the feature broken files one repair
+    and the issue waits on it at verify: it is not done, not parked, not sent back to build, and no rework."""
     world, root = case(scratch, "live")
     result = root.worker()
     require_exit(result, 0, "live")
@@ -598,12 +598,11 @@ def prove_live_check(scratch):
     require("live check" in prompt and "double(2) is 4" in prompt and "one bad input" in prompt, f"live: the prompt lacks the check or the scope: {prompt}")
     root.require_clean("live")
     world, root = case(scratch, "live-rework", live=REWORK["output"])
-    result = root.worker()
-    require_exit(result, 0, "live-rework")
     lat = root.identifier
-    require(result.stdout == ended(root, "park").replace(f"park {lat} merge", f"advance {lat} merge\npark {lat} verify"), f"live-rework: the worker printed {result.stdout!r}")
+    require(root.ticks(5) == ended(root, "park").replace(f"park {lat} merge\nidle\n", f"advance {lat} merge\nrepair {lat} verify").splitlines(), f"live-rework: claims {root.claims()}")
     shown, stages = root.show(), [row[:2] for row in completed(root)]
-    require(root.claims()[-1][:3] == ("released", "owner", "needs-input") and "Recommended, fix forward" in shown and "revert PR #1" in shown and not shown.startswith("status: done"),
+    require(root.claims()[-1] == ("released", "blocked", None, LIVE_CHECK_FAILED) and shown.startswith("status: todo\nstage: verify\n")
+            and query(root, "SELECT stage, status, title FROM issues WHERE number = 2") == [("plan", "todo", f"Fix forward {lat}: its live check found defects")],
             f"live-rework: claims {root.claims()}, show {shown!r}")
     require(stages[-2:] == [("verify", "merge"), ("merge", "verify")] and query(root, "SELECT count(*) FROM claims WHERE stage = 'build'") == [(1,)],
             f"live-rework: the failed live check went back to build or counted: {stages}")
@@ -636,8 +635,8 @@ def prove_live_check(scratch):
             and not any(event["kind"] == "asked" for event in story), f"live-p2-red: the closing run reads {view}, story {story}")
     root.require_clean("live-p2-red")
     print("PASS an issue with no parent merges, then a live check on a fresh clone at the base head, with the scope of its own work, "
-          "settles it done holding the merge commit and where it was checked; a live check that returns rework parks it needs-input "
-          "recommending fix forward over a revert of the PR, with no send-back to build; one whose rework holds only a P2 note settles done "
+          "settles it done holding the merge commit and where it was checked; a live check that returns rework files one repair the issue waits on "
+          "at verify, with no park and no send-back to build; one whose rework holds only a P2 note settles done "
           "as verified when proven, else retries as not proven, the next live check is told that reason, and the second closes the ask as failed naming it")
 
 
