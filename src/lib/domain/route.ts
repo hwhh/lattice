@@ -167,7 +167,7 @@ export function liveCheck(trace: Pick<Trace, "runs" | "proof" | "issue" | "lates
   const closed = trace.issue.status === "canceled" && trace.runs.find((run) => run.id === trace.latestRunId && run.liveCheck && run.view.class === "closed");
   if (closed) return { state: "blocked", word: "closed", runId: closed.id };
   const { proof } = trace;
-  if (proof?.state === "failed") return { state: "needs-you", word: "failed", runId: proof.runId };
+  if (proof?.state === "failed") return { state: "blocked", word: "failed", runId: proof.runId }; // it waits on its repair, not on you
   if (proof?.state === "met" && trace.runs.some((run) => run.liveCheck && run.id === proof.runId)) return { state: "done", word: "passed", runId: proof.runId };
   if (trace.issue.status === "done") return { state: "queued", word: "no result" };
   return { state: "queued", word: "queued" };

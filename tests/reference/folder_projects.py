@@ -1,7 +1,7 @@
 """Prove that a local folder is opened and served by its path alone and that a lost folder harms only its own asks, through the real
 worker and API with the stand-in model CLI. Every folder here is named `app`, so their clones are also told apart by path."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -20,13 +20,14 @@ from support.agent_host import agent_in
 from support.api_server import api_start, available_port, get, request, serve
 from support.worker_world import Root, World, git, require_exit
 from worker_scope import query
-from worker_verify import completed
+from worker_verify import completed, finding, report
 from worker_verify_ci_wait import local_case
 
 from lattice.cli.host import load_repo
 from lattice.gate.local import LocalMergeStage
 from lattice.runner.rundir import ControllerGitError
 from lattice.runner.session import Controller
+from lattice.state.database import open_db
 from lattice.worker.journal import new_request_id, update
 from lattice.worker.oracle import ORACLE_TOOLS
 from lattice.worker.project import load_projects
@@ -405,7 +406,8 @@ def require_git_blamed(root):
 
 
 def prove_gated_folder(scratch):
-    """A change built under an earlier build's clone name goes on through verify and merge; a folder lost before the merge parks only that merge."""
+    """A change built under an earlier build's clone name goes on through verify and merge; a folder lost before the merge parks only that merge.
+    The repair of its failed live check, and the reply when that fails too, name the folder and give no path."""
     world, root = local_case(scratch, "gated")
     lat, folder = root.identifier, world.scratch / "local"
     require(root.ticks(2) == [f"advance {lat} plan", f"advance {lat} build"], f"not built: {root.claims()}")
@@ -438,7 +440,19 @@ def prove_gated_folder(scratch):
     ((_, _, verified),) = [run for run in completed(root) if run[:2] == ("verify", "merge")]
     require(git(world.home, folder, "rev-parse", "main") == verified["head"], "the folder's base is not at the verified head")
     require(clone.is_dir() and not old.exists(), "the old-named clone was not renamed")
-    print("PASS a gated folder's change built in an old-named clone is verified and merged; with the folder gone the worker starts, says so and parks the merge")
+    sessions = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
+    fails = {**sessions[-1], "commands": ["true"], "output": report("rework", findings=[finding("it doubles no zero", lines=[("calc.py", 1)])])}
+    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [*sessions, fails, fails]}))
+    require(root.ticks(1) == [f"repair {lat} verify"], f"the failed live check filed no repair: {root.claims()}")
+    require_no_paths(root, [lat, "LAT-2"])
+    ((repair,),) = query(root, "SELECT description FROM issues WHERE number = 2")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE issues SET status = 'done' WHERE number = 2")
+    require(root.ticks(1) == [f"closed {lat} verify"], f"the second failed check did not close the ask: {root.claims()}")
+    require_no_paths(root, [lat, "LAT-2"])
+    require("(calc.py:1 in local)" in repair and " of local; to undo it" in root.run("show", lat).stdout, f"the folder is not named: {repair!r}")
+    print("PASS a gated folder's change built in an old-named clone is verified and merged; with the folder gone the worker starts, says so and parks the merge; "
+          "a repair and the reply of a failed live check name the folder and give no path")
 
 
 def prove_moved_base(scratch):
