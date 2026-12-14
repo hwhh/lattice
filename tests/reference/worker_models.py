@@ -32,7 +32,7 @@ MEDIUM_SCOPE = {**SCOPE, "build": MEDIUM, "verify": MEDIUM}
 def patch(world, root, **change):
     """The owner's PATCH /api/models through the installed API on this root's database."""
     port = available_port()
-    command, env, owner, session = api_start(root, world.scratch, port)
+    command, env, owner, session, _ = api_start(root, world.scratch, port)
     with serve(command, world.scratch, env, port, [session]):
         request(port, "PATCH", "/api/models", 200, **owner, origin="https://" + owner["host"], body=change)
 

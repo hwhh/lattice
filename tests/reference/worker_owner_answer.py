@@ -46,7 +46,6 @@ from lattice.cli.eval import _other_work, _unparked
 from lattice.eval.usage import beneath
 from lattice.cli.printable import printable_line
 from lattice.auth.routes import SESSION_COOKIE
-from lattice.auth.store import AuthStore
 from lattice.dispatch.tick import Tick
 from lattice.stages.handoff import with_owner_answers
 from lattice.stages.publication import parent_scope
@@ -617,8 +616,7 @@ class Page:
 @contextmanager
 def page(world, root):
     port = available_port()
-    command, env, owner, session = api_start(root, world.scratch, port)
-    store = AuthStore(world.scratch / f"auth-{port}" / "auth.sqlite")
+    command, env, owner, session, store = api_start(root, world.scratch, port)
     require(store.admit_member(session, str(MEMBER), clock=time) is not None, "admit the member")
     with serve(command, world.scratch, env, port, [session]):
         yield Page(port, owner, store.create_session(MEMBER, now=int(time()), ttl=900))

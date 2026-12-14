@@ -9,6 +9,7 @@ from pathlib import Path
 import select
 import socket
 import sys
+from tempfile import mkdtemp
 from time import monotonic, time
 
 from http_oracle import LOOPBACK, require
@@ -139,8 +140,7 @@ def private_file(path, raw):
 def api_start(root, scratch, port, *, host=False):
     """The API's command on this root's two paths, with the auth database and OAuth secret apart in a private folder. With `host` it is given the
     root's host.json, as opening a folder needs, and the owner's HOME."""
-    folder = scratch / f"auth-{port}"
-    folder.mkdir(mode=0o700)
+    folder = Path(mkdtemp(prefix="auth-", dir=scratch))  # not named for the port: the system can give a proof one port twice
     store = AuthStore(folder / "auth.sqlite")
     require(store.bootstrap_owner(OWNER) is not None, "create owner fixture")
     session = store.create_session(OWNER, now=int(time()), ttl=900)
@@ -154,7 +154,7 @@ def api_start(root, scratch, port, *, host=False):
     if host:
         (root.path / "host.json").chmod(0o600)
     env = {"PATH": str(Path(sys.executable).parent), "HOME": str(root.world.home if host else scratch), "TMPDIR": str(scratch)}
-    return command, env, {"host": authority, "cookies": {SESSION_COOKIE: session}}, session
+    return command, env, {"host": authority, "cookies": {SESSION_COOKIE: session}}, session, store
 
 
 def get(port, owner, path, expected=200, signed_in=True):

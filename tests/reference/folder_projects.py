@@ -382,7 +382,7 @@ def prove_after_loss(world, root, name, folder):
     require_exit(result, 2, "init of the lost project")
     require("lost.json" in result.stderr and "paths.0" in result.stderr, f"init said {result.stderr!r}")
     port = available_port()
-    command, env, owner, session = api_start(root, world.scratch, port)
+    command, env, owner, session, _ = api_start(root, world.scratch, port)
     with serve(command, world.scratch, env, port, [session]):
         repos = {project["repo"] for project in get(port, owner, "/api/projects")["projects"]}
     require({"lost", "vanished", "plain"} <= repos, f"the API named {repos}")

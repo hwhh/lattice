@@ -40,8 +40,6 @@ from support.worker_world import Root, World
 from worker_plan import planning, scope, scripted, world_and_root
 from worker_scope import SCOPE_MODEL, query
 
-from lattice.auth.store import AuthStore
-
 SCRIPT = Path(__file__).resolve()
 BUDGET = 10
 LINE = "Reading the ask before I plan."
@@ -88,8 +86,7 @@ def served(world, root, host=False):
     """The built UI on the real API for this root, behind ui_preview's forwarder (the owner's cookie), with its own fault options
     and an admitted member's session (`proxy.member`) to swap in. With `host` the API may open folders, under the world's HOME."""
     port = available_port()
-    command, env, owner, session = api_start(root, world.scratch, port, host=host)
-    store = AuthStore(world.scratch / f"auth-{port}" / "auth.sqlite")
+    command, env, owner, session, store = api_start(root, world.scratch, port, host=host)
     require(store.admit_member(session, str(MEMBER), clock=time) is not None, "admit the member")
     member = store.create_session(MEMBER, now=int(time()), ttl=900)
     with serve(command + ["--ui-dir", str(private_copy(ROOT / "out", world.scratch))], world.scratch, env, port, [session]):
