@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from http_oracle import require
 from provider_check import check, make_root
-from support.agent_host import USER, sudo_calls
+from support.agent_host import USER, lets_owner_in, sudo_calls
 from support.project_http import install_wheel
 from worker_build import FIRST, INFRA, OPENED, case
 from support.worker_world import require_exit
@@ -141,11 +141,20 @@ def prove_runs_refused(scratch):
 
 def prove_unremovable_run(scratch):
     """A leftover PM run a hostile session made undeletable (`uchg` on a nested folder: the owner's chmod is refused, as for a folder of
-    another user) is reported and kept with its note by the worker's start-up sweep, and the worker carries on to its ticks (a stop code 0, 3 or 4, never a crash)."""
+    another user) is removed when the agent user can open it up, else reported and kept with its note by the worker's start-up sweep, and the worker carries on to its ticks (a stop code 0, 3 or 4, never a crash)."""
     if sys.platform != "darwin":
         print("SKIP the unremovable-run case: chflags is macOS only")
         return
-    world, root = case(scratch, "unremovable", [{"commands": FIRST, "output": OPENED}])
+    for name in ("unremovable", "agent-made"):
+        leftover(scratch, name, opened=name == "agent-made")
+    print("PASS a run the owner cannot remove is removed by the start-up sweep once the agent user opens it up, else reported and kept with "
+          "its note, and the worker carries on")
+
+
+def leftover(scratch, name, opened):
+    world, root = case(scratch, name, [{"commands": FIRST, "output": OPENED}])
+    if opened:
+        lets_owner_in(root.path)
     run = root.runs / "pm-1"
     (run / "repo/deep").mkdir(parents=True)
     (run / "repo/deep/file").write_text("x")
@@ -157,11 +166,11 @@ def prove_unremovable_run(scratch):
     try:
         done = root.worker()
         require(done.returncode in (0, 3, 4) and "Traceback" not in done.stderr, f"the worker exited {done.returncode}: {done.stderr[-300:]!r}")
-        require("pm-1" in done.stderr and "kept" in done.stderr, f"the unremovable run was not reported: {done.stderr!r}")
-        require(run.exists() and note.exists(), "the unremovable run or its note was removed")
+        require(("pm-1" in done.stderr and "kept" in done.stderr) is not opened, f"{name}: reported wrongly: {done.stderr!r}")
+        require([run.exists(), note.exists()] == [not opened] * 2, f"{name}: the run or its note was handled wrongly")
     finally:
-        subprocess.run(["/usr/bin/chflags", "-R", "nouchg", str(run)], check=False)
-    print("PASS a run the owner cannot remove is reported and kept with its note by the start-up sweep, and the worker carries on")
+        if run.exists():
+            subprocess.run(["/usr/bin/chflags", "-R", "nouchg", str(run)], check=False)
 
 
 def prove_acl_listing_unreadable(scratch):

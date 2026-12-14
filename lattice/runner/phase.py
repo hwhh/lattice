@@ -267,4 +267,4 @@ class SessionRunner:
 async def cleanup_phase(run: Run, state_dir: Path, agent: AgentUser) -> None:
     """Prove the process group gone, then remove the run directory; unproven keeps the directory. Repeatable."""
     await cleanup_oracle_process(state_dir, run.path.name, agent)
-    remove(run)
+    remove(run, agent)

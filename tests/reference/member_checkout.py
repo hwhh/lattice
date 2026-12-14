@@ -195,7 +195,7 @@ def prove_codex(fixture):
             require("write" not in entries.values(), f"the Codex read profile writes: {entries}")
     finally:
         for run in (both, one):
-            rundir.remove(run)
+            rundir.remove(run, fixture.controller.agent)
     require(not list(runs.iterdir()), "a run directory remains")
     print("PASS the Codex read launch over a container carries --skip-git-repo-check and never writes")
 

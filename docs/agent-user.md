@@ -86,5 +86,6 @@ These are known and accepted, in plain words:
   model logins only; no GitHub or Lattice credential is ever in an agent's environment.
 - The launch is plain `sudo -u`, not `launchctl asuser`, so your GUI login session's bootstrap namespace stays
   reachable to `agent`: things served there, such as the clipboard, may be readable.
-- A hostile agent can strip the ACLs from its own files, so the run cleanup cannot remove them and leaves them behind.
-  The sweep reports them; remove them by hand.
+- Folders nested in one an agent cloned whole (`clonefile`, as `uv` installs packages) do not inherit your entry. Where you are
+  refused, the worker has `agent` add the entry to its own files and tries again. A hostile agent can still lock a file
+  (`chflags uchg`): the sweep keeps that run and reports it; remove it by hand.
