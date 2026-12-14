@@ -138,6 +138,7 @@ def _forget(path: Path) -> None:
 
 
 async def _group_alive(pid: int) -> bool:
+    """Whether any process of the group still runs. The caller holds the cleanup timeout, the one limit on the answer."""
     try:
         os.killpg(pid, 0)
     except ProcessLookupError:
@@ -147,13 +148,13 @@ async def _group_alive(pid: int) -> bool:
     # Orphaned zombies can linger in a group on Linux. They execute no code.
     try:
         rows = await asyncio.to_thread(
-            run_bounded, ("/bin/ps", "-ax", "-o", "pgid=,stat="), cwd="/", env=_PS_ENV, deadline_ms=800,
-            max_output_bytes=_PS_OUTPUT_BYTES,
+            run_bounded, ("/bin/ps", "-ax", "-o", "pgid=,stat="), cwd="/", env=_PS_ENV,
+            deadline_ms=_CLEANUP_SECONDS * 1000, max_output_bytes=_PS_OUTPUT_BYTES,
         )
-    except ProcessError:
-        raise OracleCleanupError("Native process group could not be inspected") from None
+    except ProcessError as error:
+        raise OracleCleanupError(f"Native process group could not be inspected: {error}") from None
     if rows.status != 0 or rows.timed_out:
-        raise OracleCleanupError("Native process group could not be inspected")
+        raise OracleCleanupError(f"Native process group could not be inspected: ps ended with status {rows.status}")
     for line in rows.stdout.splitlines():
         match = re.fullmatch(r"\s*([0-9]+)\s+(\S+)\s*", line)
         if not match:
