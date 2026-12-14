@@ -112,7 +112,8 @@ def _kept_findings(findings: Sequence[Finding], repo: str = "") -> dict[str, Any
     listed, size = [], 0
     for item in sorted(findings, key=lambda item: item.severity == "P2")[:MAX_LISTED_FINDINGS]:
         where = ", ".join(f"{line.path}:{line.line}" for line in item.lines[:MAX_ANCHORS]) + (f" in {repo}" if repo else "")
-        text = cut(scrub(f"[{item.criterion or 'none'}] {cut(scrub(item.claim), 600)}{f' ({where})' if item.lines else ''}; evidence: {item.evidence}").replace("\0", ""), 1000)  # a comment refuses a NUL
+        criterion, claim, evidence = (text.replace("\0", "") for text in (item.criterion or "none", item.claim, item.evidence))  # a comment refuses a NUL
+        text = cut(scrub(f"[{criterion}] {cut(scrub(claim), 600)}{f' ({where})' if item.lines else ''}; evidence: {evidence}"), 1000)
         size += result_size(text)  # as the queue stores it
         if size > REPAIR_BYTES:
             break
@@ -419,7 +420,9 @@ class VerifyStage(GuardedStage):
                 return Retry(UNBLOCKED, record={"dropped": dropped})
             if self.profile.by_branch:
                 return _branch_failed(kept, dropped, head, self.profile.base_branch)
-            return _failed_live(attempt, kept, head, revert, "" if isinstance(live, Mapping) else self.profile.origin)
+            origin = self.profile.origin
+            repo = "" if isinstance(live, Mapping) else Path(origin).name if self.profile.local else origin  # a folder's path is the owner's alone
+            return _failed_live(attempt, kept, head, revert, repo)
         checked_criteria = criteria(scope)
         if (reason := _unproven(claim, head, [row["id"] for row in checked_criteria])) is not None:
             return Retry(f"verify result not proven: {reason}")
