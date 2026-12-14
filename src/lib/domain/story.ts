@@ -73,6 +73,12 @@ export function outcome(said: string): string {
   return said.split("\n").map((text) => text.replaceAll("**", "").trim()).find(Boolean) ?? "";
 }
 
+/** The ask's pull requests, its parts' too, that the merge step recorded as merged; one closed or replaced is not among them. */
+export function mergedPrs({ story, prs }: Pick<Trace, "story" | "prs">): Trace["prs"] {
+  const merged = new Set(story.map((event) => (event.kind === "merged" || (event.kind === "attempt" && event.outcome === "merged") ? event.pr : null)));
+  return prs.filter((pr) => merged.has(pr.number));
+}
+
 /** The first sentence of a reason on one line, cut to `max` characters with an ellipsis. */
 export function firstSentence(text: string, max = WHY_MAX): string {
   const line = text.replace(/\s+/g, " ").trim();
