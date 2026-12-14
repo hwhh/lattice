@@ -184,7 +184,7 @@ class LocalQueue:
         return await self._call(lambda ctx: landed_members(ctx.db, issue))
 
     async def repair_of(self, issue: str) -> str | None:
-        """The identifier of the issue whose failed live check filed this issue, or an ancestor of it, as its repair; else None."""
+        """The title of the issue whose failed live check filed this issue, or an ancestor of it, as its repair; else None."""
         return await self._call(lambda ctx: repair_of(ctx.db, issue))
 
     async def ask_spend(self, issue: str) -> tuple[int, int]:

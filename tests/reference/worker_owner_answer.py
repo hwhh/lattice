@@ -284,7 +284,12 @@ def prove_dropped_subtree(scratch):
     require([issue_row(root, number)[:2] for number in (2, 3)] == [("build", "canceled")] * 2,
             f"the blocks are {[issue_row(root, number)[:2] for number in (2, 3)]}")
     require("dropped" not in json.loads(issue_row(root, 2)[2]) and (2, 3) in edges(root), "a dependent inside the subtree was re-planned")
-    print("PASS a dependent inside the cancelled subtree is cancelled with it, not re-planned")
+    # A block whose words the owner edited takes the note as plain text, which the page shows: it names the dropped block by title.
+    _, root = published_case(scratch, "dropped-words")
+    owner(root, update_issue, "LAT-2", {"description": "Serve the insights."})
+    require_exit(root.run("triage", "LAT-3", "--action", "close"), 0, "close the contract block")
+    require(issue_row(root, 2)[2] == f'Serve the insights.\n\nDropped: "Insights response contract" was {NOTE}.', f"LAT-2 reads {issue_row(root, 2)[2]!r}")
+    print("PASS a dependent inside the cancelled subtree is cancelled with it, not re-planned; one in the owner's own words is told of the dropped block by title")
 
 
 def grooming(*decisions):
