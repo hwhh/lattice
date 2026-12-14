@@ -93,6 +93,17 @@ class Blocked:
     result: Any
 
 
+@dataclass(frozen=True, slots=True)
+class Repair:
+    """A live check found the merged change broken: the queue files one change that repairs it, makes the ask wait on it and
+    checks again once it is done. `listed` are the admitted findings that fit and `omitted` how many did not; `reply` is what the
+    owner reads if the ask later closes."""
+
+    listed: Sequence[str]
+    omitted: int
+    reply: str
+
+
 class TurnLimit(Exception):
     """A session stopped at its turn limit, `limit` turns."""
 
@@ -101,7 +112,7 @@ class TurnLimit(Exception):
         self.limit = limit
 
 
-type Outcome = Advance | Done | Retry | Usage | Park | Blocked | Closed
+type Outcome = Advance | Done | Retry | Usage | Park | Blocked | Closed | Repair
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +130,7 @@ class Attempt:
     sessions: list[Session] = field(default_factory=list)
     assignment: LeafAssignment | None = None
     landed: tuple[Landed, ...] = ()  # a parent's landed descendant leaves, which its verify and park probe route by
+    repair_of: str | None = None  # a verify's: the issue whose failed live check filed this issue or an ancestor as its repair
     scope_policy: ScopePolicy = field(default_factory=ScopePolicy)
 
     def after_merge(self, outcome: Outcome) -> Outcome:

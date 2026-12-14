@@ -5,14 +5,14 @@ from datetime import datetime
 import re
 from typing import NamedTuple, NotRequired, TypedDict
 
-from lattice.domain.scrub import scrub, scrub_all
+from lattice.domain.scrub import scrub
 
 from .errors import DomainError, conflict, invalid_field, invalid_request
 from .events import QUEUE_TOPIC, emit, iso_timestamp
-from .issues import insert_issue, update_issue_in_transaction
+from .issues import update_issue_in_transaction
 from .result_json import MAX_RESULT_BYTES, iter_result_json
 from .rows import get_issue
-from .workflow import LIVE_CHECK_FAILED, Context, return_to_todo, write
+from .workflow import Context, return_to_todo, write
 
 _TRIM = (
     "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
@@ -29,7 +29,6 @@ PARK_RECURRING_HINTS = {
     "already-published": f"Its plan was already published. {_STUCK_AGAIN}",
     "depth-cap": f"Its plan is as deep as plans may go. {_STUCK_AGAIN}",
 }
-FIX_FORWARD, REVERT = "fix forward", "revert"  # its options
 CLOSED = "closed"  # the release that closes an ask as failed: it never waits for an owner
 REDIRECTED = "redirected"  # the owner's redirect of work that was not parked: a record of direction, never a question
 PREVERIFY_CI = "preverify-ci"
@@ -234,7 +233,7 @@ def _reject_constant(_: str) -> None:
 
 
 def _object(value: object) -> dict:
-    """Opaque here: the plan stage reads a kept candidate (`resume`), fix forward the admitted `findings`."""
+    """Opaque here: the plan stage reads a kept candidate (`resume`)."""
     if not isinstance(value, dict):
         raise ValueError("not an object")
     return value
@@ -254,7 +253,7 @@ def _overridden(value: object) -> dict:
 # Each optional field of a park record, in its stored order, and how it is read. `redirect` is the owner's direction that sent
 # the issue back to planning.
 _RECORD_FIELDS = {
-    "blocked": lambda value: value, "resume": _object, "findings": _object, "redirect": lambda value: _text(value, ANSWER_CHARS),
+    "blocked": lambda value: value, "resume": _object, "redirect": lambda value: _text(value, ANSWER_CHARS),
     "answers": _answers, "answeredAt": _timestamp, "answeredBy": _answerer, "evidence": _evidence, "overridden": _overridden,
 }
 
@@ -303,33 +302,12 @@ def _overlay(base: list[dict], given: list[dict]) -> list[dict]:
     return [answers[index] for index in sorted(answers)]
 
 
-def _fix_forward(tx: Context, issue: dict, record: dict, claim_id: str) -> str:
-    """File the one `change` that covers a failed live check's admitted findings, as `lattice change` files one, linked to the
-    park so that its merge runs the live check again (`lattice.state.settlement`); its identifier. A park stored before its
-    findings were gives its question."""
-    identifier = issue["identifier"]
-    found = record.get("findings")
-    listed = "\n".join(f"{number}) {text}" for number, text in enumerate(found["listed"], 1)) if found else record["questions"][0]["q"]
-    omitted = f"\n\n{found['omitted']} more finding(s) did not fit here: read them on {identifier}'s live check." if found and found["omitted"] else ""
-    text = f"Fix forward {identifier}: its live check found defects\n\n{listed}{omitted}"
-    filed = insert_issue(tx, {"projectId": issue["projectId"], "title": scrub_all(text.splitlines()[0]),
-                              "description": scrub_all(text), "stage": "plan", "status": "todo"})
-    tx.db.execute(
-        """INSERT INTO discovery_reports
-           (source_claim_id, ordinal, source_issue_id, source_identifier, target_issue_id, target_identifier,
-            kind, created, evidence, file_keys) VALUES (?, 0, ?, ?, ?, ?, 'follow-up', 1, '[]', '[]')""",
-        (claim_id, issue["id"], identifier, filed["id"], filed["identifier"]),
-    )
-    return filed["identifier"]
-
-
 def _answer(tx: Context, ref: str, claim_id: str, given: list[dict]) -> tuple[dict, bool]:
-    """The response, and whether this transaction moved the issue from backlog to Todo. Choosing fix forward on a failed live
-    check files its covering change and leaves the issue parked until that change lands."""
+    """The response, and whether this transaction moved the issue from backlog to Todo."""
     db = tx.db
     issue = get_issue(db, ref)
     issue_id = issue["id"]
-    claim = db.execute("SELECT issue_id, result, state, kind, end_reason FROM claims WHERE id = ?", (claim_id,)).fetchone()
+    claim = db.execute("SELECT issue_id, result, state, kind FROM claims WHERE id = ?", (claim_id,)).fetchone()
     if claim is None or claim[0] != issue_id:
         raise conflict("stale_run", "That run does not belong to this issue")
     record = parse_park_record(claim[1]) if (claim[2], claim[3]) == ("released", "owner") else None
@@ -365,13 +343,11 @@ def _answer(tx: Context, ref: str, claim_id: str, given: list[dict]) -> tuple[di
         payload = _result_text({key: value for key, value in record.items() if key != "resume"},  # answers win over the kept candidate
                                "Invalid parked answer field: answers is too large to store; shorten the answers")
     db.execute("UPDATE claims SET result = ? WHERE id = ?", (payload, claim_id))
-    fixed = parked_here and claim[4] == LIVE_CHECK_FAILED and any(answer["answer"].casefold() == FIX_FORWARD for answer in given)
-    filed = {"filed": _fix_forward(tx, issue, record, claim_id)} if fixed else {}
-    requeued = parked_here and not fixed and return_to_todo(tx, issue_id, previous="backlog")
+    requeued = parked_here and return_to_todo(tx, issue_id, previous="backlog")
     emit(tx, QUEUE_TOPIC, issue_id, "job.answered", {
         "issueId": issue_id, "identifier": issue["identifier"], "claimId": claim_id,
     })
-    return {"replayed": False, "issue": get_issue(db, issue_id), **filed}, requeued
+    return {"replayed": False, "issue": get_issue(db, issue_id)}, requeued
 
 
 def answer_park(ctx: Context, ref: str, claim_id: str, given: list[dict]) -> dict:
@@ -380,14 +356,14 @@ def answer_park(ctx: Context, ref: str, claim_id: str, given: list[dict]) -> dic
 
 def answer_with_text(tx: Context, ref: str, park_claim_id: str, text: str) -> dict:
     """Answer the park `park_claim_id` with one text, given to every question (see `_answer`); the issue's identifier, status
-    and stage as the answer left them, and the change it filed, if any, when it requeued the issue or filed one; else empty."""
+    and stage as the answer left them when it requeued the issue; else empty."""
     record = parse_park_record(tx.db.execute("SELECT result FROM claims WHERE id = ?", (park_claim_id,)).fetchone()[0])
     asked = len(record["questions"]) if record else 1
     claim_id, given = owner_answer_input({"claimId": park_claim_id, "answers": [{"index": index, "answer": text} for index in range(asked)]})
     response, requeued = _answer(tx, ref, claim_id, given)
-    if not requeued and "filed" not in response:
+    if not requeued:
         return {}
-    return {key: response["issue"][key] for key in ("identifier", "status", "stage")} | {key: response[key] for key in ("filed",) if key in response}
+    return {key: response["issue"][key] for key in ("identifier", "status", "stage")}
 
 
 def redirect_text(direction: str) -> str:

@@ -20,7 +20,7 @@ def beneath(parents: dict[str, str | None], identifier: str) -> list[str]:
 
 def _runs(queue: LocalQueue, identifier: str) -> list[dict]:
     """Every run of the issue and of each issue beneath it, the issues root-first and each one's runs in claim order."""
-    return [run for issue in beneath(queue.parents(), identifier) for run in asyncio.run(queue.runs(issue))]
+    return [run for issue in beneath(queue.owners(), identifier) for run in asyncio.run(queue.runs(issue))]
 
 
 def _provider(run: dict) -> str:
