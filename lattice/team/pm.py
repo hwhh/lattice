@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from lattice.cli.printable import printable_line
 from lattice.domain.scrub import named, scrub
+from lattice.domain.summary import DISPLAY_FORMAT_RULE
 from lattice.dispatch.budget import over
 from lattice.dispatch.worker import Worker
 from lattice.runner.phase import SessionRunner
@@ -156,6 +157,7 @@ def groom_prompt(due: list[dict[str, Any]]) -> str:
         "- `close`: close obsolete, duplicate, superseded, or low-value churn with a clear `resolution` (`stale`, `superseded`, `duplicate`, `wontfix`).",
         "- `defer`: keep in `backlog` for a later review cycle when blocked on product direction or lower priority.",
         "- `comment`: add triage context or questions without changing status.",
+        DISPLAY_FORMAT_RULE,
         f"{PREFIX}{json.dumps({'backlog': due})}",
         'Submit the final result as {"decisions": [...]}.',
     ))
@@ -183,6 +185,7 @@ def prompt(known: Mapping[str, Any]) -> str:
     return "\n".join((
         f"--- {SKILL} ---\n{(SKILLS / SKILL).read_text(encoding='utf-8').strip()}",
         f"{opening} Propose at most {MAX_FILED}.",
+        DISPLAY_FORMAT_RULE,
         f"{PREFIX}{json.dumps(known)}",
         'Submit the final result through native StructuredOutput as {"output": <the PM result object>}. '
         "Do not use final text as the result transport.",

@@ -6,6 +6,11 @@ from typing import Any
 from .scrub import scrub
 
 SUMMARY_CHARS = 600
+DISPLAY_FORMAT_RULE = (
+    "Formatting: Lattice renders agent-written text (answers, plans, questions, replies, comments, and transcripts) as "
+    "Markdown with Mermaid diagram support (```mermaid fenced code blocks). Use clean Markdown, and use Mermaid charts "
+    "when a diagram clarifies architecture, flow, state, or dependencies (keep JSON envelopes and single-line summaries within their rules)."
+)
 SUMMARY_RULE = (
     f"at most {SUMMARY_CHARS} characters, in plain everyday words, written as 'I', with no code, file names, commands, PR numbers "
     "or jargon. Line 1 is one bold sentence with the outcome. Then only the lines that apply, each on its own line and one short "

@@ -36,7 +36,7 @@ export function WaitingCard({ park, label, part, running, passive, report, child
       {part && <p className="-mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">{part}</p>}
       {/* A lone question is the headline and its only visible copy, read in full; anything else shows the cause, clamped. */}
       {questions.length === 1
-        ? <div className="text-lg leading-[1.3] font-semibold tracking-[-0.015em] sm:text-xl [&_p]:[font-size:inherit] [&_p]:leading-[inherit]"><QuestionText text={questions[0].q} /></div>
+        ? <div className="text-lg leading-[1.3] font-semibold tracking-[-0.015em] sm:text-xl [&_[data-question-body]]:text-[length:inherit] [&_[data-question-body]]:leading-[inherit]"><QuestionText text={questions[0].q} /></div>
         : <p className="line-clamp-3 text-lg leading-[1.3] font-semibold tracking-[-0.015em] [overflow-wrap:anywhere] sm:text-xl">{step.cause}</p>}
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">
         <span className="text-sm text-muted-foreground [overflow-wrap:anywhere]">

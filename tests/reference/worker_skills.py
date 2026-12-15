@@ -70,6 +70,7 @@ def installed(scratch):
 
     world = World(scratch)
     prove_worker_start(world)
+    prove_all_agent_prompts_mention_markdown_and_mermaid()
     prove_changed_skill(world)
     prove_oversized_protocol(world)
 
@@ -87,6 +88,31 @@ def prove_worker_start(world):
         require((skills.SKILLS / path).read_text().strip() in prompt, f"the answer session's prompt lacks {path}")
     print("PASS the worker's pinned-skills check passes at start, and the answer session's prompt carries the "
           "execution-protocol, code-rules and answer skills as installed")
+
+
+def prove_all_agent_prompts_mention_markdown_and_mermaid():
+    from lattice.stages.critic import critic_prompt
+    from lattice.stages.plan import plan_prompt
+    from lattice.team import audit, decide, pm, reply
+    from lattice.worker import skills
+
+    skills.require_pinned_skills()
+    protocol = (skills.SKILLS / PROTOCOL).read_text()
+    trace = {"leaf": {"identifier": "L-1", "title": "T", "stage": "build", "state": "running", "reason": None},
+             "words": "w", "plan": None, "leaves": [], "parks": [], "said": "", "story": []}
+    prompts = {
+        "protocol (answer/scope/build/verify)": protocol,
+        "plan": plan_prompt(repo="r", ask="a", head="0" * 40),
+        "critic": critic_prompt(rules="r", policy="p", ask="a", rendered="x"),
+        "reply": reply.reply_prompt("0" * 40, trace, [], [], {"id": "c1", "body": "hi"}, {}, {}),
+        "pm": pm.prompt({"parent": {}, "children": []}),
+        "groom": pm.groom_prompt([]),
+        "audit": audit.audit_prompt(head="0" * 40, title="t", description="d", children=[]),
+        "decide": decide.prompt("q", ["a", "b"], "{}"),
+    }
+    for name, text in prompts.items():
+        require("Markdown" in text and "```mermaid" in text, f"{name} prompt does not tell the agent about Markdown and Mermaid")
+    print("PASS every agent prompt carries Markdown and Mermaid display guidance")
 
 
 def refused_start(root, case, error):
