@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
+import { Markdown } from "@/components/ai-elements/markdown";
 import { issueHref } from "@/components/workspace/waiting-card";
 import { MAX_CHARS } from "@/components/ask/new-ask";
 import { Button } from "@/components/ui/button";
@@ -90,10 +91,12 @@ function Answered({ askRef, projectId, question, answers, owner }: { askRef: str
   const first = answers.map((_, i) => answers.slice(0, i).reduce((sum, { evidence }) => sum + evidence.length, 0) + 1);
   const sources = answers.flatMap(({ evidence }) => evidence);
   return <>
-    <div className="flex flex-col gap-3.5 text-[17px] leading-relaxed">
-      {answers.map(({ answer, evidence }, i) => <p key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-        {answer}{evidence.map((_, j) => <span key={j} className="ml-1"><Chip n={first[i] + j} /></span>)}
-      </p>)}
+    {/* min-w-0: a code block scrolls inside the answer, never widening the page while it changes width. */}
+    <div className="flex min-w-0 flex-col gap-6">
+      {answers.map(({ answer, evidence }, i) => <div key={i} className="flex min-w-0 flex-col gap-2">
+        <Markdown className="text-[17px]">{answer}</Markdown>
+        {evidence.length > 0 && <p className="flex flex-wrap gap-1">{evidence.map((_, j) => <Chip key={j} n={first[i] + j} />)}</p>}
+      </div>)}
     </div>
     {sources.length > 0 && <section aria-label="Sources">
       <h2 className="mb-2 text-[13px] font-medium text-muted-foreground">Sources</h2>

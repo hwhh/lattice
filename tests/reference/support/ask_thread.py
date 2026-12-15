@@ -4,10 +4,10 @@ One headless Chrome tab (support/browser.py) through ui_preview's forwarder (the
 through the local queue as the worker writes them.
 k6: the request, messages and replies, then one checklist card (the plan's words, a row per part) and last an open question read top to bottom in
 one thread, which opens on the question with the work panel closed; a click answers it there and the answer stays as one folded line. A finished ask's answer and a backlog ask's Queue work and Close are
-in the thread; the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
+in the thread, the answer's markdown drawn (bad input: its script and image show as text and never run); the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
 holding a script tag is text; at 375 px a 400-character reply is readable to its end above the box and nothing overflows sideways.
 k7: a draft survives a reload, and an earlier slow send; a reader who scrolled up is not moved by a new row, by rows above them that go or change, nor by a long request or a pane they open, but is taken to their own
-message or answer; one at the end follows. Bad input: a 503 keeps the
+message or answer; one at the end follows, all of an answer whose code is drawn later, and reads a long answer from its start, while one in the panel under it stays. Bad input: a 503 keeps the
 draft and says so; a double Enter sends once, Shift+Enter is a new line and an Enter that confirms an IME composition sends nothing.
 k1: a split ask's card lists its parts in the Map's order with their state, a sent-back part's reason and no event line for anything a row shows,
 a part that merges ticks in the open page, a row opens its part, an unsplit change lists its stages and 60 parts fold to "31 done" and "27 to go".
@@ -27,7 +27,7 @@ from threading import Thread
 from time import sleep
 from types import SimpleNamespace
 
-from http_oracle import ROOT, require
+from http_oracle import ROOT, OracleFailure, require
 from support import browser
 from support.skill_menu import press, typed, until
 from support.ui_preview import BEAT, PROOF, Seeder, api, builds, forwarder, plan_fence
@@ -59,6 +59,8 @@ BOX_SHOWN = f"(({{ top, bottom }}) => top >= 0 && bottom <= innerHeight)({BOX}.g
 SETTLED = "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(Math.round(scrollY)))))"
 MARKUP = "<script>window.__ran = true</script> and <b>bold</b>"
 LONG_REPLY = ("Yes. The check ran twenty thousand invoices in six seconds. " * 7)[:393].rstrip().ljust(393, ".") + " THEEND"
+MARKED = ("### The total\n\nIt is **one sum**, read from `total.ts`:\n\n- the rows\n- the tax\n\n"
+          "<script>window.__ran = 1</script><img src=\"x\" onerror=\"window.__ran = 1\">\n\nIt returns Promise<void>.")
 QUESTION = "How long should an emailed link work?"
 
 
@@ -319,6 +321,12 @@ def held(tab, world):
     require(abs(tab.evaluate(panel) - before) <= 2, f"a new row moved the panel a reader had in view from {before} to {tab.evaluate(panel)}")
 
 
+# Where the reader is, for a failure to say: the scroll, how far the thread's end is past the window's, and the last rows' kind, top and height.
+WHERE = f"""(() => ({{ y: scrollY, past: Math.round({THREAD}.getBoundingClientRect().bottom - innerHeight),
+  rows: [...{THREAD}.querySelectorAll('[data-row]')].slice(-4).map((row) => [row.dataset.row, Math.round(row.getBoundingClientRect().top), Math.round(row.getBoundingClientRect().height)]) }}))()"""
+ANSWER_TOP = "document.querySelector('section[aria-label=Answer]').getBoundingClientRect().top"
+
+
 def arriving(tab, world):
     """k7: a question's answer arrives for a reader at the end of a thread taller than the window: they follow it, and what comes after."""
     seed = world.seed
@@ -339,6 +347,72 @@ def arriving(tab, world):
           "a reader at the end did not follow the answer")
     world.say(ask, "After the answer")
     until(tab, shown("After the answer"), True, "a reader at the end did not follow the row after the answer")
+    long = seed.ask(world.folder, "How do refunds work at year end?", "answer")
+    queue, claim = seed.claim(long, "answer")
+    opened(tab, long, "How do refunds work at year end?")
+    settled(tab)
+    asyncio.run(queue.complete(long["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": LONG_REPLY * 8, "evidence": ["src/refunds.ts:2"]}]}))
+    until(tab, f"({TEXT}).includes('src/refunds.ts:2')", True, "the long answer never arrived")
+    settled(tab)
+    top = tab.evaluate(ANSWER_TOP)
+    require(60 < top < 120, f"a long answer arrived with its start at {top}")
+    tab.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    settled(tab)  # the scroll is noted on its event, a frame later
+    world.say(long, "After the long answer")
+    try:
+        until(tab, shown("After the long answer"), True, "the row after a long answer")
+    except OracleFailure:
+        require(False, f"a reader at the end of a long answer did not follow the next row: {tab.evaluate(WHERE)!r}")
+
+
+def drawn_late(tab, world):
+    """k7: an answer whose code block is drawn a frame after it is seen whole by a reader at the end; one in the panel stacked under the thread stays."""
+    seed = world.seed
+    size(tab, 1440)
+    # A code block is drawn a frame after its answer: a reader at the end still sees all of it.
+    coded = seed.ask(world.folder, "How is the refund total summed?", "answer")
+    queue, claim = seed.claim(coded, "answer")
+    for number in range(3):
+        world.reply(world.say(coded, f"Sum {number}"), LONG_REPLY)
+    opened(tab, coded, "Sum 2")
+    require(settled(tab) > 0, "the thread is not taller than the window")
+    code = "It is one loop:\n\n```ts\n" + "".join(f"total += rows[{i}].amount;\n" for i in range(20)) + "```\n\nThat is all."
+    asyncio.run(queue.complete(coded["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": code, "evidence": ["src/refunds.ts:3"]}]}))
+    until(tab, f"({TEXT}).includes('src/refunds.ts:3')", True, "the answer with code never arrived")
+    until(tab, f"document.querySelector('section[aria-label=Answer]').getBoundingClientRect().bottom <= {BOX}.getBoundingClientRect().top", True,
+          "a reader at the end did not see the whole of an answer whose code was drawn after it")
+    # A reader below the thread, in the panel stacked under it on a phone, stays there.
+    paneled = seed.ask(world.folder, "Which refunds are late?", "answer")
+    queue, claim = seed.claim(paneled, "answer")
+    world.reply(world.say(paneled, "Question"), LONG_REPLY)
+    size(tab, 375, 812)
+    opened(tab, paneled, "THEEND")
+    tab.evaluate("[...document.querySelectorAll('button')].find((button) => button.ariaLabel === 'Show the work').click()")
+    until(tab, "!!document.querySelector('[role=tablist]')", True, "the work panel did not open")
+    tab.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    settled(tab)
+    tabs = "document.querySelector('[role=tablist]').getBoundingClientRect().top"
+    before = tab.evaluate(tabs)
+    asyncio.run(queue.complete(paneled["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": LONG_REPLY * 8, "evidence": ["src/refunds.ts:4"]}]}))
+    until(tab, f"({TEXT}).includes('src/refunds.ts:4')", True, "the answer under the panel never arrived")
+    settled(tab)
+    require(abs(tab.evaluate(tabs) - before) <= 2, f"a long answer took a reader in the work panel from {before} to {tab.evaluate(tabs)}")
+    # A phone turned and back keeps a reader at the start of an answer with code blocks: they scroll inside it, never widening the page.
+    turning = seed.ask(world.folder, "Which refunds are summed twice?", "answer")
+    queue, claim = seed.claim(turning, "answer")
+    world.reply(world.say(turning, "Twice?"), LONG_REPLY)
+    opened(tab, turning, "THEEND")
+    settled(tab)
+    block = "```ts\n" + "".join(f"total += rows[{i}].amount; // the refund of row {i}, once\n" for i in range(20)) + "```\n\n"
+    asyncio.run(queue.complete(turning["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": "Then:\n\n" + block * 4, "evidence": ["src/refunds.ts:5"]}]}))
+    until(tab, f"({TEXT}).includes('src/refunds.ts:5')", True, "the answer with code blocks never arrived")
+    settled(tab)
+    for width, height in ((812, 375), (375, 812)):
+        size(tab, width, height)
+        until(tab, "innerWidth", width, f"the page is wider than a phone turned to {width} px")
+        settled(tab)
+    top = tab.evaluate(ANSWER_TOP)
+    require(60 < top < 120, f"a phone turned and back left an answer with code at {top}: {tab.evaluate(WHERE)!r}")
 
 
 def opened_up(tab, world):
@@ -527,8 +601,16 @@ def other_asks(tab, world, proxy, owner, shoot):
     opened(tab, long, "src/billing.ts:1")
     settled(tab)
     require(tab.evaluate(BUTTONS) == [], f"a member was offered {tab.evaluate(BUTTONS)!r} on a finished question")
-    top = tab.evaluate("document.querySelector('section[aria-label=Answer]').getBoundingClientRect().top")
+    top = tab.evaluate(ANSWER_TOP)
     require(60 < top < 120, f"a long answer opened with its start at {top}")
+    marked = seed.ask(world.folder, "Where does the total come from?", "answer")
+    seed.finish(marked, "answer", {"verdict": "answered", "answers": [{"answer": MARKED, "evidence": ["src/total.ts:1"]}]})
+    opened(tab, marked, "src/total.ts:1")
+    drawn = tab.evaluate("""(() => { const answer = document.querySelector('section[aria-label=Answer]');
+      return [...['h3', 'li', 'code', 'script', 'img'].map((tag) => answer.querySelectorAll(tag).length), /\\*\\*|###/.test(answer.innerText), window.__ran ?? null]; })()""")
+    # The one source is a list item with its own code.
+    require(drawn == [1, 2 + 1, 1 + 1, 0, 0, False, None], f"an answer's markdown was not drawn, or its markup ran: {drawn!r}")
+    require("It returns Promise<void>." in tab.evaluate("document.querySelector('section[aria-label=Answer]').innerText"), "an answer's angle brackets were lost")
     proxy.session = owner
     finished = seed.ask(world.folder, "Which cache does the sidebar read?", "answer")
     seed.finish(finished, "answer", {"verdict": "answered", "answers": [{
@@ -1016,6 +1098,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 held(tab, world)
                 turned(tab, world)
                 arriving(tab, world)
+                drawn_late(tab, world)
                 unread(tab, world, proxy)
                 opened_up(tab, world)
                 following(tab, world, ask)
