@@ -271,8 +271,11 @@ def apply_triage(
 
     def mutate(tx: Context) -> dict:
         issue = get_issue(tx.db, ref)
+        stale = {"issue": issue, "action": "stale", "comment": None, "promoted": False}
+        if load_graph(tx.db)[0].readiness(issue["id"]).state == "paused":  # paused itself or by an ancestor ask, possibly mid-grooming
+            return stale
         if expected_updated_at is not None and (issue["status"] != "backlog" or issue["updatedAt"] != expected_updated_at):
-            return {"issue": issue, "action": "stale", "comment": None, "promoted": False}
+            return stale
         now = tx.now()
         now_iso = iso_timestamp(now)
         next_review = iso_timestamp(now + timedelta(hours=defer_hours))
