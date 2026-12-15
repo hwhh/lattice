@@ -20,6 +20,8 @@ class GraphIssue:
     identifier: str
     claimed_by: str | None
     paused_at: str | None = None
+    # The issue whose failed live check filed this one as its repair: it has no parent, yet belongs to that issue's ask.
+    repair_for: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +95,20 @@ class WorkGraph:
             result.append(parent.id)
             seen.add(parent.id)
             issue = parent
+        return result
+
+    def owners(self, issue_id: str) -> list[str]:
+        """The issues whose ask this issue is part of, nearest first: its parent, or for a failed live check's repair the issue
+        that check judged. Only pausing follows it; waits and blockers follow `parent_id` alone."""
+        result: list[str] = []
+        seen = {issue_id}
+        issue = self.get(issue_id)
+        while issue and (owner_id := issue.parent_id or issue.repair_for) and owner_id not in seen:
+            issue = self.get(owner_id)
+            if issue is None:
+                break
+            result.append(owner_id)
+            seen.add(owner_id)
         return result
 
     def descendants(self, issue_id: str) -> list[str]:
@@ -174,7 +190,7 @@ class WorkGraph:
         if open_children:
             reasons.append(f"Waiting on {len(open_children)} unresolved sub-issue(s)")
 
-        if paused_by := next((self.label(id_) for id_ in (issue_id, *self.ancestors(issue_id)) if self._issues[id_].paused_at), None):
+        if paused_by := next((self.label(id_) for id_ in (issue_id, *self.owners(issue_id)) if self._issues[id_].paused_at), None):
             reason = "Paused" if paused_by == self.label(issue_id) else f"Paused with {paused_by}"
             return Readiness("paused", [reason, *reasons], blocker_ids)
         if issue.claimed_by:

@@ -16,7 +16,7 @@ from lattice.state.completion_inputs import completion_input
 from lattice.state.errors import DomainError
 from lattice.state.park import CLOSED
 from lattice.state.release_inputs import release_input
-from lattice.state.workflow import LIVE_CHECK_FAILED
+from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.worker.journal import RunRecord, read_journal, recovery_for, update
 from lattice.worker.ladder import BACKSTOP_CAP, INFRA_BLOCKS, Evidence, FailureOutcome, failure_evidence, failure_outcome, failure_signature, infra_question, infra_reporters, infra_said, signature_text, spent
 from lattice.worker.wire import HttpStatusError, Refused

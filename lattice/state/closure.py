@@ -9,7 +9,8 @@ from lattice.domain.scrub import named
 from .comments import insert_comment
 from .issues import cancel_open
 from .rows import load_graph
-from .workflow import LIVE_CHECK_FAILED, Context, ask_tree
+from .ownership import LIVE_CHECK_FAILED
+from .workflow import Context, ask_tree
 
 
 def _root(graph: WorkGraph, issue_id: str) -> str:
