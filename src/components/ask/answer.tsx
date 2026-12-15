@@ -91,8 +91,9 @@ function Answered({ askRef, projectId, question, answers, owner }: { askRef: str
   const first = answers.map((_, i) => answers.slice(0, i).reduce((sum, { evidence }) => sum + evidence.length, 0) + 1);
   const sources = answers.flatMap(({ evidence }) => evidence);
   return <>
-    <div className="flex flex-col gap-6">
-      {answers.map(({ answer, evidence }, i) => <div key={i} className="flex flex-col gap-2">
+    {/* min-w-0: a code block scrolls inside the answer, never widening the page while it changes width. */}
+    <div className="flex min-w-0 flex-col gap-6">
+      {answers.map(({ answer, evidence }, i) => <div key={i} className="flex min-w-0 flex-col gap-2">
         <Markdown className="text-[17px]">{answer}</Markdown>
         {evidence.length > 0 && <p className="flex flex-wrap gap-1">{evidence.map((_, j) => <Chip key={j} n={first[i] + j} />)}</p>}
       </div>)}

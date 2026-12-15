@@ -27,7 +27,7 @@ from threading import Thread
 from time import sleep
 from types import SimpleNamespace
 
-from http_oracle import ROOT, require
+from http_oracle import ROOT, OracleFailure, require
 from support import browser
 from support.skill_menu import press, typed, until
 from support.ui_preview import BEAT, PROOF, Seeder, api, builds, forwarder, plan_fence
@@ -321,6 +321,9 @@ def held(tab, world):
     require(abs(tab.evaluate(panel) - before) <= 2, f"a new row moved the panel a reader had in view from {before} to {tab.evaluate(panel)}")
 
 
+# Where the reader is, for a failure to say: the scroll, how far the thread's end is past the window's, and the last rows' kind, top and height.
+WHERE = f"""(() => ({{ y: scrollY, past: Math.round({THREAD}.getBoundingClientRect().bottom - innerHeight),
+  rows: [...{THREAD}.querySelectorAll('[data-row]')].slice(-4).map((row) => [row.dataset.row, Math.round(row.getBoundingClientRect().top), Math.round(row.getBoundingClientRect().height)]) }}))()"""
 ANSWER_TOP = "document.querySelector('section[aria-label=Answer]').getBoundingClientRect().top"
 
 
@@ -357,13 +360,9 @@ def arriving(tab, world):
     settled(tab)  # the scroll is noted on its event, a frame later
     world.say(long, "After the long answer")
     try:
-        until(tab, shown("After the long answer"), True, "a reader who went on to the end of a long answer was taken back to its start")
-    except BaseException:
-        print("DIAG", tab.evaluate("""(() => { const t = document.querySelector('section[aria-label=Conversation]');
-          return {y: scrollY, h: document.documentElement.scrollHeight, inner: innerHeight, past: Math.round(t.getBoundingClientRect().bottom - innerHeight),
-          rows: [...t.querySelectorAll('[data-row]')].map((r) => [r.dataset.row, Math.round(r.getBoundingClientRect().top), Math.round(r.getBoundingClientRect().height), r.innerText.slice(0, 40)]).slice(-5),
-          box: Math.round(document.querySelector('textarea[aria-label="Message the team"]').getBoundingClientRect().top)}; })()"""), flush=True)
-        raise
+        until(tab, shown("After the long answer"), True, "the row after a long answer")
+    except OracleFailure:
+        require(False, f"a reader at the end of a long answer did not follow the next row: {tab.evaluate(WHERE)!r}")
 
 
 def drawn_late(tab, world):
@@ -398,6 +397,22 @@ def drawn_late(tab, world):
     until(tab, f"({TEXT}).includes('src/refunds.ts:4')", True, "the answer under the panel never arrived")
     settled(tab)
     require(abs(tab.evaluate(tabs) - before) <= 2, f"a long answer took a reader in the work panel from {before} to {tab.evaluate(tabs)}")
+    # A phone turned and back keeps a reader at the start of an answer with code blocks: they scroll inside it, never widening the page.
+    turning = seed.ask(world.folder, "Which refunds are summed twice?", "answer")
+    queue, claim = seed.claim(turning, "answer")
+    world.reply(world.say(turning, "Twice?"), LONG_REPLY)
+    opened(tab, turning, "THEEND")
+    settled(tab)
+    block = "```ts\n" + "".join(f"total += rows[{i}].amount; // the refund of row {i}, once\n" for i in range(20)) + "```\n\n"
+    asyncio.run(queue.complete(turning["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": "Then:\n\n" + block * 4, "evidence": ["src/refunds.ts:5"]}]}))
+    until(tab, f"({TEXT}).includes('src/refunds.ts:5')", True, "the answer with code blocks never arrived")
+    settled(tab)
+    for width, height in ((812, 375), (375, 812)):
+        size(tab, width, height)
+        until(tab, "innerWidth", width, f"the page is wider than a phone turned to {width} px")
+        settled(tab)
+    top = tab.evaluate(ANSWER_TOP)
+    require(60 < top < 120, f"a phone turned and back left an answer with code at {top}: {tab.evaluate(WHERE)!r}")
 
 
 def opened_up(tab, world):
