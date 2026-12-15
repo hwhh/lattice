@@ -287,17 +287,22 @@ def paused_menu(tab, proxy):
     until(tab, f"{MENU_ITEMS}.length", 0, "the menu did not close")
 
 
-def member_menu(chrome, proxy, root):
-    """Bad input for k7: a member's tab on the same ask has no menu at all. Opened last: a second tab takes the first one's polling."""
+def member_menu(tab, chrome, proxy, root):
+    """Bad input for k7: on the same ask, still open, a member's tab has no menu once its session read has come back. The member's tab is
+    then closed and the owner's brought to the front again, so its polling and its navigation count carry on."""
     owner, proxy.session = proxy.session, proxy.member
     try:
         member = chrome.open()
         member.go(f"http://{proxy.authority}/issues/{root.identifier}")
-        until(member, "document.querySelector('h1') !== null", True, "the member's ask page did not load")
-        sleep(1)  # the menu waits for the session read that says who is looking
-        require(member.evaluate(f"{MENU} === null") is True, "a member's ask page showed the ask menu")
+        read = "performance.getEntriesByType('resource').some((entry) => entry.name.includes('/auth/session'))"
+        until(member, f"document.querySelector('h1') !== null && {read}", True, "the member's ask page did not load or read its session")
+        sleep(0.5)  # the read's answer renders in the next frames
+        require(member.evaluate(f"{MENU} === null") is True, "a member's ask page showed the ask menu on an open ask")
+        member.call("Page.close")
     finally:
         proxy.session = owner
+        chrome.tab = tab
+    tab.call("Page.bringToFront")
 
 
 def canceled_replan(tab, root):
@@ -399,15 +404,15 @@ def marked(output):
 
 
 def ended(tab, chrome, proxy, root):
-    """What the published ask's tab does last, in the one navigation: the owner's menu, the stopped re-plan (its seconds are returned),
-    the docked pane, then the member's tab."""
+    """What the published ask's tab does last, in the one navigation: the owner's menu, the member's tab on the still open ask, the
+    stopped re-plan (its seconds are returned), then the docked pane."""
     paused_menu(tab, proxy)
+    member_menu(tab, chrome, proxy, root)
     canceled = time()
     canceled_replan(tab, root)
     canceled = time() - canceled
     docked(tab)
     require(tab.evaluate(MARKER) is True and tab.navigations() == 1, "the tab was reloaded or navigated again")
-    member_menu(chrome, proxy, root)
     return canceled
 
 
