@@ -7,7 +7,9 @@ stamped; after the resume the next claim requeues the wait, requeue_cleared requ
 Bad input: a part stopped while its ask was paused is neither requeued nor made claimable, since the resume is refused with 409.
 A reply session already running when the owner pauses its ask writes no reply and gives its try back; after the resume the message gets
 exactly one reply. One running when the owner stops the ask writes none and is never answered afterward. Bad input: a reply, session or
-system, written through the queue for a stopped ask is refused and nothing is inserted."""
+system, written through the queue for a stopped ask is refused and nothing is inserted.
+The comments the API serves and returns say replyOwed false for an unanswered message on a paused ask, a part of one or a stopped ask, whether it
+was posted before or while held, and true again once the ask is resumed, with no worker running."""
 
 import asyncio
 from contextlib import closing
@@ -219,13 +221,48 @@ def prove_queue(scratch: Path) -> None:
     root.require_clean("hold-queue")
 
 
+def owed(root, ref: str) -> list[bool]:
+    """replyOwed of the owner's messages on `ref`, from the issue and from the comments list, which must agree."""
+    listed = asyncio.run(call(root, "GET", f"/api/issues/{ref}/comments", {}))
+    detail = asyncio.run(call(root, "GET", f"/api/issues/{ref}", {}))
+    require(listed.status_code == detail.status_code == 200, f"reading {ref} answered {listed.status_code} and {detail.status_code}")
+    from_list, from_issue = ([c["replyOwed"] for c in answer.json()["comments"] if c["authorRole"] == "owner"] for answer in (listed, detail))
+    require(from_list == from_issue, f"{ref}: the list says {from_list}, the issue {from_issue}")
+    return from_list
+
+
+def prove_owed(scratch: Path) -> None:
+    """No worker runs: a message is owed until its ask is paused (itself or by an ancestor) or stopped, and again after the resume."""
+    _, root, ask = quiet_root(scratch, "hold-owed")
+    inner = part(root, ask, "A part", "build", "backlog")
+    (open_ask,) = asyncio.run(post_messages(root, ask, "Before the pause."))
+    require(open_ask.json()["comment"]["replyOwed"] is True and owed(root, ask) == [True], "a message on a running ask was not owed")
+    patch(root, ask, {"paused": True})
+    require(owed(root, ask) == [False], f"a message on a paused ask was owed: {owed(root, ask)}")
+    (while_paused,) = asyncio.run(post_messages(root, ask, "While paused."))
+    (on_part,) = asyncio.run(post_messages(root, inner, "On the part."))
+    require(while_paused.json()["comment"]["replyOwed"] is False and on_part.json()["comment"]["replyOwed"] is False,
+            f"a message posted while held came back owed: {while_paused.text} {on_part.text}")
+    require(owed(root, ask) == [False, False] and owed(root, inner) == [False], f"held messages were owed: {owed(root, ask)} {owed(root, inner)}")
+    patch(root, ask, {"paused": False})
+    require(owed(root, ask) == [True, True] and owed(root, inner) == [True], f"resumed messages are not owed: {owed(root, ask)} {owed(root, inner)}")
+    patch(root, ask, {"paused": True})
+    patch(root, ask, {"status": "canceled"})
+    (after_stop,) = asyncio.run(post_messages(root, ask, "After the stop."))
+    require(after_stop.json()["comment"]["replyOwed"] is False and owed(root, ask) == [False] * 3 and owed(root, inner) == [False],
+            f"a stopped ask's messages were owed: {owed(root, ask)} {owed(root, inner)}")
+    root.require_clean("hold-owed")
+
+
 def main(scratch: Path) -> None:
+    prove_owed(scratch)
     prove_replies(scratch)
     prove_done_part(scratch)
     prove_inflight(scratch)
     prove_queue(scratch)
     print("PASS a paused ask's messages, waits, cleared parks and backlog parts are left alone until its resume; a stopped ask's parts are canceled, "
-          "claimed by nothing, its messages never answered or counted, and its resume is refused; a reply in flight when the ask is paused or stopped is refused and gives its try back")
+          "claimed by nothing, its messages never answered or counted, and its resume is refused; a reply in flight when the ask is paused or stopped is refused and gives its try back; "
+          "their replyOwed is false while held and true after a resume")
 
 
 if __name__ == "__main__":
