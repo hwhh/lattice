@@ -11,7 +11,7 @@ from ..worker.scope import carried_scope
 from ..worker.scope_playback import _playback_body, played_back
 from .board import _clean, _park_reason
 from .park import _TRIM, CLOSED, REDIRECTED, is_park, parse_park_record
-from .workflow import LIVE_CHECK_FAILED
+from .ownership import LIVE_CHECK_FAILED
 from .result_json import iter_result_json
 from .worker_history import decided_whys, redirect_of
 

@@ -2,7 +2,7 @@
 
 from lattice.stages.handoff import last_refusal
 from lattice.state.park import PARKS, PREVERIFY_CI, park_kind
-from lattice.state.workflow import LIVE_CHECK_FAILED
+from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.worker.ladder import (
     BACKSTOP_CAP, SAME_CAP, UNDECIDED, FailureOutcome, asked_before,
     BUILD_INFRA_BLOCK, VERIFY_INFRA_BLOCK, criteria_signature, failure_outcome, failure_signature, failure_window, infra_question,

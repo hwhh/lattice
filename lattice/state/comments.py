@@ -16,6 +16,7 @@ from .events import ISSUES_TOPIC, emit, iso_timestamp, sqlite_text
 from .input_text import TRIM
 from .issues import update_issue_in_transaction
 from .planner import redirect, redirectable
+from .ownership import OWNED
 from .rows import get_issue, load_graph
 from .workflow import Context, write
 
@@ -30,8 +31,8 @@ NO_BUTTON = "I can't offer that change right now, so there is no button for it."
 # The comment `c` is an owner message that has no reply yet.
 _OWED = "c.reply_tries IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = c.id)"
 # The comment `c` sits on an ask or a part of one that is stopped or paused, even a part left `done` by the stop: its reply waits for a resume, or never comes.
-_HELD = """EXISTS (
-    WITH RECURSIVE up(id) AS (SELECT i.id UNION SELECT a.parent_id FROM issues a JOIN up ON a.id = up.id WHERE a.parent_id IS NOT NULL)
+_HELD = f"""EXISTS (
+    WITH RECURSIVE {OWNED}, up(id) AS (SELECT i.id UNION SELECT a.parent_id FROM owned a JOIN up ON a.id = up.id WHERE a.parent_id IS NOT NULL)
     SELECT 1 FROM issues h JOIN up ON h.id = up.id WHERE h.paused_at IS NOT NULL OR h.status = 'canceled')"""
 
 

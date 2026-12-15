@@ -42,7 +42,8 @@ from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.trace import get_trace
 from lattice.state.work import get_work
 from lattice.state.board import get_board
-from lattice.state.workflow import LIVE_CHECK_FAILED, Context
+from lattice.state.ownership import LIVE_CHECK_FAILED
+from lattice.state.workflow import Context
 from lattice.worker.oracle import Session
 
 MACHINE = (DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, "lattice"), QueueScope(LOCAL_AGENT, "lattice"))

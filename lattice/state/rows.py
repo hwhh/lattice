@@ -7,6 +7,7 @@ import sqlite3
 from lattice.domain.graph import Dependency, GraphIssue, WorkGraph
 
 from .errors import not_found
+from .ownership import REPAIR_FOR
 
 _IDENTIFIER = re.compile(r"([A-Za-z][A-Za-z0-9]*)-([0-9]+)")
 
@@ -98,9 +99,9 @@ def load_graph(db: sqlite3.Connection) -> tuple[WorkGraph, dict[str, sqlite3.Row
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
     rows = cursor.execute(
-        """SELECT i.id, i.parent_id, i.status, p.key AS project_key, i.number,
+        f"""SELECT i.id, i.parent_id, i.status, p.key AS project_key, i.number,
                   i.project_id, i.title, i.priority, i.stage, i.ready_at,
-                  i.assignee, i.due_date, i.created_at, i.paused_at,
+                  i.assignee, i.due_date, i.created_at, i.paused_at, {REPAIR_FOR} AS repair_for,
                   CASE WHEN c.id <> '' AND c.agent <> '' AND c.claimed_at <> '' AND c.lease_expires_at <> ''
                        THEN c.agent END AS claimed_by,
                   CASE WHEN c.id <> '' AND c.agent <> '' AND c.claimed_at <> '' AND c.lease_expires_at <> ''
@@ -114,7 +115,7 @@ def load_graph(db: sqlite3.Connection) -> tuple[WorkGraph, dict[str, sqlite3.Row
     graph = WorkGraph(
         (GraphIssue(
             row["id"], row["parent_id"], row["status"],
-            f'{row["project_key"]}-{row["number"]}', row["claimed_by"], row["paused_at"],
+            f'{row["project_key"]}-{row["number"]}', row["claimed_by"], row["paused_at"], row["repair_for"],
         ) for row in issues.values()),
         (Dependency(*row) for row in db.execute("SELECT issue_id, depends_on_id FROM dependencies")),
     )

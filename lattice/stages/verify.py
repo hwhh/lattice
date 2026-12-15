@@ -23,7 +23,7 @@ from lattice.state.model_tiers import is_top_model
 from lattice.state.park import HEAD_CONVERGENCE_SECONDS, PREVERIFY_CI, PREVERIFY_HEAD, PreverifyReceipt, PublishedPush
 from lattice.state.release_inputs import MAX_LISTED_FINDINGS
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
-from lattice.state.workflow import LIVE_CHECK_FAILED
+from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.worker.difficulty import DIFFICULTIES, Choice, at_least, choice_for
 from lattice.worker.ladder import UNKNOWN, VERIFY_INFRA_BLOCK, criteria_signature
 from lattice.worker.profile import RepoProfile, branch_for

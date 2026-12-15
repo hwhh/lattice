@@ -37,7 +37,7 @@ from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue, capacity_for
 from lattice.state.assignments import NativeCompletion
 from lattice.state.database import open_db
 from lattice.state.queue import DispatchConfig, QueueScope
-from lattice.state.workflow import LIVE_CHECK_FAILED
+from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.worker.dispatcher_models import DispatcherCurrent, DispatcherReport
 
 MEMBER = 202  # a signed-in member who is not the owner: `--member` browses as them
