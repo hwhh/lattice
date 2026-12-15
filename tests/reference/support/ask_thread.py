@@ -369,18 +369,26 @@ def drawn_late(tab, world):
     """k7: an answer whose code block is drawn a frame after it is seen whole by a reader at the end; one in the panel stacked under the thread stays."""
     seed = world.seed
     size(tab, 1440)
-    # A code block is drawn a frame after its answer: a reader at the end still sees all of it.
-    coded = seed.ask(world.folder, "How is the refund total summed?", "answer")
-    queue, claim = seed.claim(coded, "answer")
-    for number in range(3):
-        world.reply(world.say(coded, f"Sum {number}"), LONG_REPLY)
-    opened(tab, coded, "Sum 2")
-    require(settled(tab) > 0, "the thread is not taller than the window")
-    code = "It is one loop:\n\n```ts\n" + "".join(f"total += rows[{i}].amount;\n" for i in range(20)) + "```\n\nThat is all."
-    asyncio.run(queue.complete(coded["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": code, "evidence": ["src/refunds.ts:3"]}]}))
-    until(tab, f"({TEXT}).includes('src/refunds.ts:3')", True, "the answer with code never arrived")
-    until(tab, f"document.querySelector('section[aria-label=Answer]').getBoundingClientRect().bottom <= {BOX}.getBoundingClientRect().top", True,
-          "a reader at the end did not see the whole of an answer whose code was drawn after it")
+    # A code block is drawn a frame after its answer: a reader at the end sees all of it, or its start where it no longer fits.
+    for width, height, lines in ((1440, 900, 16), (375, 812, 20)):  # 16 just fit, until the Fix it form opens
+        code = "It is one loop:\n\n```ts\n" + "".join(f"total += rows[{i}].amount;\n" for i in range(lines)) + "```\n\nThat is all."
+        coded = seed.ask(world.folder, f"How is the refund total summed at {width}?", "answer")
+        queue, claim = seed.claim(coded, "answer")
+        for number in range(3):
+            world.reply(world.say(coded, f"Sum {number}"), LONG_REPLY)
+        size(tab, width, height)
+        opened(tab, coded, "Sum 2")
+        require(settled(tab) > 0, "the thread is not taller than the window")
+        asyncio.run(queue.complete(coded["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": code, "evidence": ["src/refunds.ts:3"]}]}))
+        until(tab, f"({TEXT}).includes('src/refunds.ts:3')", True, "the answer with code never arrived")
+        place = (f"document.querySelector('section[aria-label=Answer]').getBoundingClientRect().bottom <= {BOX}.getBoundingClientRect().top"
+                 if width == 1440 else "(({ top }) => top > 60 && top < 120)(document.querySelector('section[aria-label=Answer]').getBoundingClientRect())")
+        until(tab, place, True, f"a reader at the end did not see an answer whose code was drawn after it, at {width} px")
+        if width == 1440:  # its Fix it form grows the answer past the window, by the reader's doing: they stay at the end, with the form
+            tab.evaluate(f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Fix it').click()")
+            until(tab, "!!document.querySelector('form[aria-label^=Fix]')", True, "the Fix it form did not open")
+            settled(tab)
+            require(abs(tab.evaluate(WHERE)["past"]) < 8, f"opening Fix it took a reader from the end of the answer: {tab.evaluate(WHERE)!r}")
     # A reader below the thread, in the panel stacked under it on a phone, stays there.
     paneled = seed.ask(world.folder, "Which refunds are late?", "answer")
     queue, claim = seed.claim(paneled, "answer")
