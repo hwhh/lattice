@@ -356,7 +356,14 @@ def arriving(tab, world):
     tab.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
     settled(tab)  # the scroll is noted on its event, a frame later
     world.say(long, "After the long answer")
-    until(tab, shown("After the long answer"), True, "a reader who went on to the end of a long answer was taken back to its start")
+    try:
+        until(tab, shown("After the long answer"), True, "a reader who went on to the end of a long answer was taken back to its start")
+    except BaseException:
+        print("DIAG", tab.evaluate("""(() => { const t = document.querySelector('section[aria-label=Conversation]');
+          return {y: scrollY, h: document.documentElement.scrollHeight, inner: innerHeight, past: Math.round(t.getBoundingClientRect().bottom - innerHeight),
+          rows: [...t.querySelectorAll('[data-row]')].map((r) => [r.dataset.row, Math.round(r.getBoundingClientRect().top), Math.round(r.getBoundingClientRect().height), r.innerText.slice(0, 40)]).slice(-5),
+          box: Math.round(document.querySelector('textarea[aria-label="Message the team"]').getBoundingClientRect().top)}; })()"""), flush=True)
+        raise
 
 
 def drawn_late(tab, world):
