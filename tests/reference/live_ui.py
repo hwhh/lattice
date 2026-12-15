@@ -7,6 +7,9 @@ ui_preview's forwarder (the owner's cookie). The line is in the tab's text withi
 the latency is printed, the page was loaded once (a marker set at first load is still there, one navigation), and after the
 release the tab shows the session finished. Bad input: a planner that holds without saying anything leaves no text, and the same
 wait times out (so the latency check can fail). LATTICE_BROWSER naming a missing file, or no out/index.html, exits 1.
+k13c: a plan run open on /session before its agent has reported a session (the stand-in held before its first output) says the agent
+is starting; the same tab, loaded once, then shows the session's held line in place of that status. Bad input: a run that finished
+with no session does not show the status, and a session id that is not on the run reads "No session <id> on this run.".
 k7 (`folder_walk`): at 375 px the owner walks from home down to a folder in the Open folder dialog and opens it without typing.
 k13b: the ask page (/issues/REF) open in one tab before the worker starts. Its work panel shows Behind the scenes: the plan claim's
 sessions in launch order by role (Reading the code, Writing the plan, Critic), each with its model and an elapsed time while it
@@ -50,6 +53,7 @@ LOADED = f"{MARKER} = true; performance.setResourceTimingBufferSize(100000)"
 # that keeps polling (an error, a 404 or a finished run shows other text), so the first fetch was answered by a live run.
 HELD = "Working; nothing said yet."
 PLAIN = SimpleNamespace(failing=None, refuse_answers=None, delay_answers=0, no_session=False)
+STARTING = "The agent is starting"
 PROSE = "LATTICE_PROSE_7c1d"
 ROLES = ["Reading the code", "Writing the plan", "Critic"]
 ELAPSED = re.compile(r"\b\d+(m \d+)?s\b")
@@ -131,6 +135,60 @@ def planned(scratch, name, binary, says):
     require(lines == [f"advance {root.identifier} plan"], f"the plan tick was {lines}")
     require(finished is not None, f"the tab never showed the session finished: {text!r}")
     return latency
+
+
+def starting(scratch, binary):
+    """k13c: the plan claim's page before its first session reports, then with it, in one tab loaded once; returns the seconds the line took."""
+    world, root = world_and_root(scratch, "starting")
+    scripted(world, {**scope(), "wait": True, "say": [LINE], "hold": True}, planning(defect()), planning(review("pass")))
+    with served(world, root) as proxy:
+        worker = start_worker(root)
+        try:
+            with browser.launched(binary) as chrome:
+                wait_held(world, 0, "start")
+                (claim,) = query(root, "SELECT id FROM claims WHERE stage = 'plan'")[0]
+                tab = chrome.open()
+                tab.go(f"http://{proxy.authority}/session?issue={root.identifier}&run={claim}")
+                tab.evaluate(LOADED)
+                require(wait_text(tab, STARTING, 15) is not None, f"a run with no session yet showed no status: {tab.text()!r}")
+                require(LINE not in tab.text(), "the line was in the tab before the agent started")
+                release(world, 0, "start")
+                latency = wait_text(tab, LINE, 20)
+                require(latency is not None, f"the first session's line never replaced the status: {tab.text()!r}")
+                require(STARTING not in tab.text(), f"the status stayed beside the transcript: {tab.text()!r}")
+                require(tab.evaluate(MARKER) is True and tab.navigations() == 1, "the tab was reloaded or navigated again")
+                release(world, 0, 0)
+                lines = stop_worker(worker, 1)
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+    require(lines == [f"advance {root.identifier} plan"], f"the plan tick was {lines}")
+    return latency
+
+
+def unreported(scratch, binary):
+    """k13c's bad input: a run whose claim is completed with no session shows no status, and an unknown session id says so."""
+    world, root = world_and_root(scratch, "unreported")
+    scripted(world, {**scope(), "wait": True, "hold": True})
+    with served(world, root) as proxy:
+        worker = start_worker(root)
+        try:
+            with browser.launched(binary) as chrome:
+                wait_held(world, 0, "start")
+                (claim,) = query(root, "SELECT id FROM claims WHERE stage = 'plan'")[0]
+                tab = chrome.open()
+                page = f"http://{proxy.authority}/session?issue={root.identifier}&run={claim}"
+                tab.go(page)
+                require(wait_text(tab, STARTING, 15) is not None, f"a run with no session yet showed no status: {tab.text()!r}")
+                with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+                    db.execute("UPDATE claims SET state = 'completed', ended_at = claimed_at WHERE id = ?", (claim,))
+                until(tab, f"document.body.innerText.includes({STARTING!r})", False, "a finished run with no session kept the status")
+                tab.go(f"{page}&session=nope")
+                require(wait_text(tab, "No session nope on this run.", 15) is not None, f"an unknown session did not say so: {tab.text()!r}")
+                require(STARTING not in tab.text(), "an unknown session showed the status")
+                release(world, 0, "start")
+        finally:
+            worker.kill()
 
 
 def running_rows(tab, labels, seconds=15):
@@ -487,6 +545,11 @@ def installed(scratch, binary):
           "with the page's marker kept, and the tab showed the session finished after the release")
     require(planned(scratch, "silent", binary, False) is None, "a planner that said nothing still had its line in the tab")
     print(f"PASS a planner that holds without saying anything leaves no text and the {BUDGET} s wait times out")
+    latency = starting(scratch, binary)
+    print(f"PASS a plan run open before its first session reported said the agent was starting, then showed the session's line {latency:.1f} s "
+          "after its release in the same tab, in one navigation, with the status gone")
+    unreported(scratch, binary)
+    print("PASS a finished run with no session showed no starting status, and a session id not on the run read No session <id> on this run.")
     latency, rows, faulted, canceled = behind(scratch, binary)
     print(f"PASS the ask page, open before planning, showed Behind the scenes live: {rows!r}; the planner's line {latency:.1f} s "
           f"after its hold (limit {BUDGET} s), no repair named while the second planner held, then the published parts on the Map "

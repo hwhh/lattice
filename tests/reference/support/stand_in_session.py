@@ -10,6 +10,7 @@ and verify. An entry, all data:
   say       texts the assistant says first, one text block each, before any command
   hold      true: after its say and commands the session waits, as a running session does, until the proof creates
             `<executable>.release-<n>-<k>` (n the entry's position, k the stage's from 0); `<executable>.held-<n>-<k>` is written when it waits
+  wait      true: before its `init`, the session waits like a hold: `<executable>.held-<n>-start` is written, and it goes on when the proof creates `<executable>.release-<n>-start`
   then      more stages, each with its own say, commands and hold, run in order after the entry's own
   die       true: the session exits 1 after its stages with no result
   bare      true: the result follows with no StructuredOutput call, so the session has said nothing
@@ -159,7 +160,7 @@ def pick(sessions: list[dict], prompt: str) -> int | None:
     return None
 
 
-def hold(index: int, stage: int) -> None:
+def hold(index: int, stage: int | str) -> None:
     Path(f"{sys.argv[0]}.held-{index}-{stage}").write_text("")
     release = Path(f"{sys.argv[0]}.release-{index}-{stage}")
     for _ in range(2400):
@@ -194,6 +195,15 @@ def early_exit() -> int | None:
     return 0 if "--input-format" in sys.argv else None  # This model stand-in has no quota telemetry.
 
 
+def init(entry: dict, index: int, session: str) -> None:
+    """The stream's first event, after the entry's `wait` if it has one."""
+    if entry.get("wait"):
+        hold(index, "start")
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": session, "model": entry.get("reports", entry["model"]),
+                      "tools": sorted([*entry["tools"], "StructuredOutput"]), "mcp_servers": [],
+                      "permissionMode": "dontAsk"}), flush=True)
+
+
 def main() -> int:
     if (code := early_exit()) is not None:
         return code
@@ -216,9 +226,7 @@ def main() -> int:
     Path(f"{sys.argv[0]}.argv-{index}").write_text("\n".join(sys.argv) + "\n")
     Path(f"{sys.argv[0]}.settings-{index}").write_text(Path(sys.argv[sys.argv.index("--settings") + 1]).read_text())
     Path(f"{sys.argv[0]}.env-{index}").write_text(json.dumps(dict(os.environ)))
-    print(json.dumps({"type": "system", "subtype": "init", "session_id": session, "model": entry.get("reports", entry["model"]),
-                      "tools": sorted([*entry["tools"], "StructuredOutput"]), "mcp_servers": [],
-                      "permissionMode": "dontAsk"}), flush=True)
+    init(entry, index, session)
     if entry.get("observe"):
         subprocess.run(["/bin/bash", "-c", entry["observe"]], check=True)
     perform(stages, index, (entry.get("refuse", []), entry.get("reject", [])), prompt)
