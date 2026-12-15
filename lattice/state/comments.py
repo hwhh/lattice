@@ -166,9 +166,12 @@ def make_change(ctx: Context, ref: str, comment_id: str) -> dict:
 def reply_to_message(
     ctx: Context, message_id: str, body: str, *, author_role: str, change: Mapping[str, str] | None = None,
 ) -> dict | None:
-    """Write the message's one reply, with the change it offers, or words that there is none when it cannot be made; None when it is already answered or gone."""
+    """Write the message's one reply, with the change it offers, or words that there is none when it cannot be made; None when it is already
+    answered or gone, or its ask is held (paused, or stopped): a reply in flight when the owner pauses or stops adds nothing."""
     def mutate(tx: Context) -> dict | None:
-        row = tx.db.execute(f"SELECT issue_id FROM issue_comments c WHERE id = ? AND {_OWED}", (message_id,)).fetchone()
+        row = tx.db.execute(
+            f"SELECT c.issue_id FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE c.id = ? AND {_OWED} AND NOT {_HELD}", (message_id,),
+        ).fetchone()
         if row is None:
             return None
         offered = _offered(tx, row[0], change) if change else None

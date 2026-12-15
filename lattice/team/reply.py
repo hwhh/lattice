@@ -44,7 +44,7 @@ SCHEMA = {
 
 
 class Held(Exception):
-    """The worker paused or stopped admitting before the session started."""
+    """The worker paused or stopped admitting before the session started, or the owner paused or stopped the ask while it ran."""
 
 
 def _lines(rows: Sequence[Any]) -> list[str]:
@@ -157,12 +157,11 @@ def _reply(raw: bytes) -> tuple[str, dict[str, str] | None]:
     return reply, change
 
 
-async def _landed(write: Callable[[], object]) -> None:
-    """Repeat a write a busy database refused until it lands; each call waits out the database's own busy timeout."""
+async def _landed[T](write: Callable[[], T]) -> T:
+    """Repeat a write a busy database refused until it lands, and return what it returned; each call waits out the database's own busy timeout."""
     while True:
         with suppress(QueueBusy):
-            await asyncio.to_thread(write)
-            return
+            return await asyncio.to_thread(write)
 
 
 async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: "LocalQueue", message: Mapping[str, Any]) -> None:
@@ -182,7 +181,8 @@ async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: 
     try:
         _, _, artifact = await session.run(attempt, prompt, issue=message["issueId"])
         text, change = _reply(artifact.output)
-        await _landed(lambda: queue.reply(message["id"], text, author_role="pm", change=change))
+        if await _landed(lambda: queue.reply(message["id"], text, author_role="pm", change=change)) is None:
+            raise Held  # the ask was paused or stopped while the session ran: the reply is refused and its try goes back
     except (Held, OracleUsageLimit, ExecutorsCoolingDown):
         await _landed(give_back)
         raise

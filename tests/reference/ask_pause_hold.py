@@ -5,6 +5,9 @@ claimed, and a message on it, posted before or after, is never answered or count
 of a paused ask's parts stay where they are and its backlog parts are not due for the PM, with no review_after or pm_reviewed_at
 stamped; after the resume the next claim requeues the wait, requeue_cleared requeues the park and the backlog part is due again.
 Bad input: a part stopped while its ask was paused is neither requeued nor made claimable, since the resume is refused with 409.
+A reply session already running when the owner pauses its ask writes no reply and gives its try back; after the resume the message gets
+exactly one reply. One running when the owner stops the ask writes none and is never answered afterward. Bad input: a reply, session or
+system, written through the queue for a stopped ask is refused and nothing is inserted.
 The comments the API serves and returns say replyOwed false for an unanswered message on a paused ask, a part of one or a stopped ask, whether it
 was posted before or while held, and true again once the ask is resumed, with no worker running."""
 
@@ -20,7 +23,7 @@ from time import monotonic_ns, sleep
 import httpx
 
 from http_oracle import require
-from north_star_v2 import _asgi_client, ended_with, post_messages, quick_worker, quiet_root, replies, replying, reply_script, tries, wait_for
+from north_star_v2 import _asgi_client, ended_with, launched, post_messages, quick_worker, quiet_root, replies, replying, reply_script, tries, wait_for
 from worker_plan import local_queue
 from worker_scope import query
 
@@ -98,6 +101,43 @@ def prove_replies(scratch: Path) -> None:
     require(root.run("pause").returncode == 0, "pause")
     ended_with(worker, 3, "hold-replies")
     root.require_clean("hold-replies")
+
+
+def prove_inflight(scratch: Path) -> None:
+    """The owner pauses, then stops, an ask while a reply session for its message is running."""
+    world, root, ask = quiet_root(scratch, "hold-inflight")
+    reply_script(world, replying("Too late.", hold=True), replying("After the resume."), replying("Never sent.", hold=True))
+    (paused,) = asyncio.run(post_messages(root, ask, "Asked before the pause."))
+    worker = quick_worker(root)
+    wait_for(launched(world, 0, "held", "-0").exists, "the reply session did not start")
+    require(tries(root) == [("Asked before the pause.", 1)], f"the running session's try is not counted: {tries(root)}")
+    patch(root, ask, {"paused": True})
+    launched(world, 0, "release", "-0").touch()
+    wait_for(lambda: tries(root) == [("Asked before the pause.", 0)], f"the refused reply kept its try: {tries(root)}")
+    sleep(QUIET_SECONDS)
+    require(not replies(root) and tries(root) == [("Asked before the pause.", 0)], f"a reply was written for a paused ask: {replies(root)} {tries(root)}")
+    patch(root, ask, {"paused": False})
+    wait_for(lambda: len(replies(root)) == 1, "the resumed ask's message was not answered")
+    sleep(QUIET_SECONDS)
+    require(replies(root) == [("Asked before the pause.", "pm", "After the resume.")] and tries(root) == [("Asked before the pause.", 1)],
+            f"the resumed message was not answered exactly once: {replies(root)} {tries(root)}")
+
+    asyncio.run(post_messages(root, ask, "Asked before the stop."))
+    wait_for(launched(world, 2, "held", "-0").exists, "the second reply session did not start")
+    patch(root, ask, {"status": "canceled"})
+    launched(world, 2, "release", "-0").touch()
+    wait_for(lambda: tries(root)[1] == ("Asked before the stop.", 0), f"the refused reply kept its try: {tries(root)}")
+    sleep(QUIET_SECONDS)
+    require(len(replies(root)) == 1 and not launched(world, 3).exists(), f"a reply was written or launched for a stopped ask: {replies(root)}")
+
+    # Bad input: a reply for the stopped ask, from a session or the system's gave-up line, is refused and inserts nothing.
+    (message,) = query(root, "SELECT id FROM issue_comments WHERE body = 'Asked before the stop.'")
+    queue, comments = local_queue(root), query(root, "SELECT COUNT(*) FROM issue_comments")
+    require(queue.reply(message[0], "From a session.", author_role="pm") is None and queue.reply(message[0], "Gave up.", author_role="system") is None
+            and query(root, "SELECT COUNT(*) FROM issue_comments") == comments, "a reply was inserted for a stopped ask")
+    require(root.run("pause").returncode == 0, "pause")
+    ended_with(worker, 3, "hold-inflight")
+    root.require_clean("hold-inflight")
 
 
 def held_part(root, ask: str, title: str, claim: str) -> str:
@@ -193,9 +233,11 @@ def prove_owed(scratch: Path) -> None:
 def main(scratch: Path) -> None:
     prove_owed(scratch)
     prove_replies(scratch)
+    prove_inflight(scratch)
     prove_queue(scratch)
     print("PASS a paused ask's messages, waits, cleared parks and backlog parts are left alone until its resume; a stopped ask's parts are canceled, "
-          "claimed by nothing, its messages never answered or counted, and its resume is refused; their replyOwed is false while held and true after a resume")
+          "claimed by nothing, its messages never answered or counted, and its resume is refused; a reply in flight when the ask is paused or stopped is refused and gives its try back; "
+          "their replyOwed is false while held and true after a resume")
 
 
 if __name__ == "__main__":
