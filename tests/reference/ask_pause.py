@@ -80,6 +80,8 @@ def prove_canceled(call, state, port, owner):
     call("PATCH", "/api/issues/LAT-1", 200, {"paused": True})
     call("PATCH", "/api/issues/LAT-1", 200, {"status": "canceled"})
     require(get(port, owner, "/api/issues/LAT-1/trace")["leaf"]["reason"]["label"] == "Canceled", "a paused ask that was canceled does not read canceled")
+    require(get(port, owner, "/api/issues/LAT-1")["issue"]["pausedAt"] is None, "a canceled ask still reads paused")
+    require(all(row[3] is None for row in state()[0] if row[1] == "canceled"), "a canceled issue kept paused_at")
     before = state()
     for paused_value in (True, False):
         call("PATCH", "/api/issues/LAT-1", 409, {"paused": paused_value})
