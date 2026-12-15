@@ -63,6 +63,8 @@ export interface Issue {
   origin?: "ordinary" | "publication" | null;
   /** Who filed it: the owner via the New request box, else an agent. Absent on older projections. */
   filedBy?: "owner" | "agent";
+  /** When the owner paused the ask (the queue skips it and its parts until resumed); null or absent when it runs. */
+  pausedAt?: string | null;
   /** Server-owned, nondecreasing discovery chain bound; absent on older projections. */
   discoveryDepth?: number;
   /** Trusted creation receipt; reused ordinary targets have no discovery badge. */

@@ -91,6 +91,7 @@ function Page({ trace, stale }: { trace: Trace; stale: boolean }) {
         {trace.skill && <p className="-mt-4 text-sm text-muted-foreground">
           {SKILLS[trace.skill.name]} · {trace.skill.forced ? "chosen by you" : "picked by Lattice"}
         </p>}
+        {issue.pausedAt && <p role="status" className="-mt-4 text-sm font-medium text-amber-600 dark:text-amber-500">Paused. Nothing in this ask runs until it is resumed.</p>}
         <Thread trace={trace} stale={stale} />
       </div>
       {panel && <div className="min-w-0 pb-6 @4xl:sticky @4xl:top-[61px] @4xl:self-start"><WorkPanel trace={trace} onHide={() => setPanel(false)} /></div>}
