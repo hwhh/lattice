@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Markdown } from "@/components/ai-elements/markdown";
 import { Button } from "@/components/ui/button";
 import { textSpans, type TextSpan } from "@/lib/domain/plain-text";
 import { parseMismatch, parsePlayback, type Playback, type PlaybackList } from "@/lib/domain/playback";
@@ -97,9 +98,9 @@ function PlaybackSections({ playback }: { playback: Playback }) {
   );
 }
 
-/** Plain question text, clamped to 8 lines with "Read it all" when it runs longer. */
+/** Markdown question text, clamped when tall with "Read it all" to expand. */
 function ClampedText({ text }: { text: string }) {
-  const ref = useRef<HTMLParagraphElement>(null);
+  const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [clipped, setClipped] = useState(false);
   useEffect(() => {
@@ -112,10 +113,10 @@ function ClampedText({ text }: { text: string }) {
     return () => observer.disconnect();
   }, [text, open]);
   return (
-    <div className="flex flex-col items-start gap-1">
-      <p ref={ref} className={cn("text-[0.9rem] leading-relaxed whitespace-pre-line [overflow-wrap:anywhere]", !open && "line-clamp-8")}>
-        <Inline text={text} />
-      </p>
+    <div className="flex w-full min-w-0 flex-col items-start gap-1">
+      <div ref={ref} data-question-body="" className={cn("w-full min-w-0 text-[0.9rem] leading-relaxed", !open && "max-h-56 overflow-hidden")}>
+        <Markdown className="text-[length:inherit] leading-[inherit]">{text}</Markdown>
+      </div>
       {(clipped || open) && (
         <Button type="button" variant="link" size="xs" className="px-0" onClick={() => setOpen(!open)}>
           {open ? "Show less" : "Read it all"}

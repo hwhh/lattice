@@ -27,6 +27,8 @@ description: >-
 
 **Definition of Done.** The task is complete when the requested behavior exists, you have shown it working with the relevant verification, including a bad input where it takes input, and no task-related blockers remain. An ask for a change is finished only when the work is merged and cleaned up. In a dispatched session the dispatcher does that from your result; otherwise you do. Leave nothing for a person to finish. Completion is the goal. Continued activity is not.
 
+**Display Formatting.** Lattice renders agent-written text (answers, plans, questions, replies, comments, and transcripts) as Markdown with Mermaid diagram support (` ```mermaid ` fenced code blocks). Use clean Markdown, and use Mermaid charts when a diagram clarifies architecture, flow, state, or dependencies (keep JSON envelopes and single-line summaries within their rules).
+
 Enforcement beyond this text (the numbers are Execution Rules):
 
 - Rules 1 and 3: the scope globs and size budget.

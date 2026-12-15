@@ -2,6 +2,7 @@
 
 import { ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Markdown } from "@/components/ai-elements/markdown";
 import { answerRun, AskAnswer } from "@/components/ask/answer";
 import { ChangeCard } from "@/components/ask/change-card";
 import { Checklist } from "@/components/ask/checklist";
@@ -156,6 +157,18 @@ function Words({ text, className }: { text: string; className?: string }) {
   </div>;
 }
 
+/** Markdown written by an agent or PM; a very long one opens on its first block. */
+function MarkdownNote({ text, className }: { text: string; className?: string }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > 900 || text.split("\n").length > 12;
+  return <div className={cn("min-w-0 [overflow-wrap:anywhere]", className)}>
+    <div className={cn(long && !open && "max-h-56 overflow-hidden")}>
+      <Markdown className="text-[length:inherit] leading-[inherit]">{text}</Markdown>
+    </div>
+    {long && <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="mt-1 text-sm underline underline-offset-4">{open ? "Show less" : "Show more"}</button>}
+  </div>;
+}
+
 const Bubble = ({ children }: { children: ReactNode }) => <div className="ml-auto w-fit max-w-[85%] rounded-[20px] bg-muted px-4 py-2.5">{children}</div>;
 
 /** The owner's message, the reply to one with the change it offers, or a quiet note from anyone else. `owed` stands under a message still owed its reply. */
@@ -166,13 +179,13 @@ function Message({ comment, owed, trace, owner, stale }: Pick<View, "owed" | "tr
     {comment.replyOwed && owed && <p role="status" className="mt-1.5 text-right text-[13px] text-muted-foreground">{owed}</p>}
   </div>;
   if (comment.replyTo) return <div title={when}>
-    <p className="max-w-[60ch] whitespace-pre-wrap [overflow-wrap:anywhere]">{comment.body}</p>
+    <Markdown className="[&>p]:max-w-[60ch]">{comment.body}</Markdown>
     {comment.change && <ChangeCard issueRef={trace.issue.identifier} commentId={comment.id} change={comment.change} stale={stale}
       title={trace.leaves.find((leaf) => leaf.identifier === comment.change!.part)?.title} open={owner && !isResolvedStatus(trace.issue.status)} />}
   </div>;
-  return <div title={when} className="max-w-[68ch] text-sm text-muted-foreground">
+  return <div title={when} className="text-sm text-muted-foreground">
     <span className="font-medium">{comment.authorRole === "pm" ? "PM" : <span className="capitalize">{comment.authorRole}</span>}</span>
-    <Words text={comment.body} />
+    <MarkdownNote text={comment.body} className="[&_p]:max-w-[68ch]" />
   </div>;
 }
 
@@ -206,7 +219,7 @@ function AnsweredCard({ items, by }: { items: Given; by: string }) {
     <p className="text-[13px] font-medium text-muted-foreground">{by}</p>
     <dl className="flex flex-col gap-3">
       {items.map(({ q, answer }, index) => <div key={index} className="flex flex-col gap-0.5">
-        <dt className="text-sm text-muted-foreground"><Words text={q} /></dt>
+        <dt className="text-sm text-muted-foreground"><MarkdownNote text={q} /></dt>
         <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">{answer}</dd>
       </div>)}
     </dl>

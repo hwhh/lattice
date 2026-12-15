@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, type MouseEvent } from "react";
+import { Markdown } from "@/components/ai-elements/markdown";
 import { Button } from "@/components/ui/button";
 import { ApiError, useMakeChange } from "@/lib/api";
 import type { OfferedChange } from "@/lib/api-types";
@@ -30,7 +31,7 @@ export function ChangeCard({ issueRef, commentId, change, title, open, stale }: 
     className="mt-3 flex max-w-[60ch] flex-col items-start gap-3 rounded-[20px] border px-5 py-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
     <div className="flex min-w-0 flex-col gap-0.5 [overflow-wrap:anywhere]">
       {title && <p className="text-sm text-muted-foreground">{title}</p>}
-      <p className="whitespace-pre-wrap">{change.direction}</p>
+      <Markdown>{change.direction}</Markdown>
     </div>
     {change.appliedAt && <p role="status" className="text-sm text-muted-foreground">Changed</p>}
     {!change.appliedAt && open && <Button size="lg" className="px-4" disabled={stale || make.isPending} onClick={click}>Make the change</Button>}

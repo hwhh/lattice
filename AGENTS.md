@@ -33,6 +33,7 @@ Every agent follows the [Task Execution Protocol](lattice/ai_skills/skills/execu
 - Schema migrations in `lattice/state/migrations.py` are expand-only and append-only. `open_db` (`lattice/state/database.py`) refuses a database newer than the code, and there is no downgrade, so a code revert keeps the migration strings.
 - All writes go through `write()` in `lattice/state/workflow.py`: one IMMEDIATE transaction with a frozen clock, then lease sweep and readiness reconcile. Readiness and cycle rules live once in `WorkGraph` (`lattice/domain/graph.py`).
 - Station glyphs (a part's state on the route) come from `StationGlyph` in `src/components/workspace/route.tsx`. Do not restyle them per view.
+- User-facing agent text (answers, plans, questions, replies, comments, transcripts) renders as Markdown via `Markdown` (`src/components/ai-elements/markdown.tsx`) with Mermaid diagram support (` ```mermaid ` fenced code blocks).
 
 ## Course
 

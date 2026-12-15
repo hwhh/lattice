@@ -1081,6 +1081,62 @@ def changed(tab, world, proxy, shoot):
     require(tab.evaluate("document.activeElement.innerText.startsWith('Add a date column.')"), "the keyboard's place was lost with the button")
 
 
+def markdown_and_mermaid(tab, world, shoot):
+    """Agent answers and replies render Markdown and Mermaid diagrams; bad Mermaid syntax degrades quietly and raw HTML/images stay inert."""
+    seed = world.seed
+    answer = "\n".join((
+        "### Ingestion Architecture",
+        "",
+        "Uses a **paid vendor** via `compass.research`.",
+        "",
+        "- **Universe:** NYSE and NASDAQ",
+        "",
+        "1. **High:** single vendor",
+        "",
+        "```mermaid",
+        "flowchart LR",
+        "  A[FMP] --> B[Research]",
+        "```",
+        "",
+        "<script>window.__mdXss = true</script><img src=\"https://evil.example/tracker.png\" alt=\"x\">",
+    ))
+    bad_mermaid = "```mermaid\ngraph TD\n  A -->><< B\n```"
+    ask = seed.ask(world.folder, "How does ingestion work?", "answer")
+    seed.finish(ask, "answer", {"verdict": "answered", "answers": [
+        {"answer": answer, "evidence": ["src/sources.py:25"]},
+        {"answer": bad_mermaid, "evidence": ["src/sources.py:40"]},
+    ]})
+    world.reply(world.say(ask, "Any updates?"), "**Checked** `sources.py` and the pipeline is intact.")
+    size(tab, 1440, 900)
+    opened(tab, ask, "Ingestion Architecture")
+    section = "document.querySelector('section[aria-label=Answer]')"
+    until(tab, f"(() => {{ const svg = {section}?.querySelector('[data-streamdown=mermaid] svg'); "
+               "if (!svg) return false; const { width, height } = svg.getBoundingClientRect(); "
+               "return width > 0 && height > 0 && svg.textContent.includes('FMP') && svg.textContent.includes('Research'); })()",
+          True, "a Mermaid chart in an answer did not render as a visible SVG")
+    until(tab, f"!!{section}?.querySelector('[data-streamdown=mermaid-error]')", True,
+          "a malformed Mermaid chart did not render the error fallback")
+    text = tab.evaluate(f"{section}.innerText")
+    require("### Ingestion Architecture" not in text and "**paid vendor**" not in text and "`compass.research`" not in text,
+            f"raw markdown syntax leaked into the rendered answer: {text!r}")
+    checks = tab.evaluate(f"""(() => {{ const root = {section};
+      return [
+        root.querySelector('h3')?.innerText.trim() === 'Ingestion Architecture',
+        [...root.querySelectorAll('[data-streamdown=strong]')].some((node) => node.innerText === 'paid vendor'),
+        [...root.querySelectorAll('code')].some((node) => node.innerText === 'compass.research'),
+        !!root.querySelector('ul') && !!root.querySelector('ol'),
+        root.querySelectorAll('img').length === 0,
+        window.__mdXss === undefined,
+        [...{THREAD}.querySelectorAll('[data-streamdown=strong]')].some((node) => node.innerText === 'Checked'),
+        !({TEXT}).includes('**Checked**'),
+      ]; }})()""")
+    require(checks == [True] * 8, f"markdown rendering or sanitization check failed: {checks}")
+    shoot(tab, "markdown-mermaid-1440")
+    size(tab, 375, 812)
+    settled(tab)
+    require(tab.evaluate("document.documentElement.scrollWidth") <= 375, "markdown/mermaid overflows sideways at 375 px")
+
+
 def proof(scratch, binary, shoot=lambda tab, name: None):
     with api(scratch, ROOT / "out") as (port, session, member, db):
         world = World(Seeder(port, session, db))
@@ -1114,6 +1170,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 many(tab, world, shoot)
                 folding(tab, world, proxy, shoot)
                 changed(tab, world, proxy, shoot)
+                markdown_and_mermaid(tab, world, shoot)
         finally:
             proxy.shutdown()
             proxy.server_close()
@@ -1132,3 +1189,4 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
     print("PASS a reply's change was one card with one button, named its part on a split ask, and read Changed after one click, which planned the ask again; a plain "
           "reply had no card, a click on work that was merging or merged said why in the thread, and a member's card and a done ask's had no button")
     print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came; a member saw no message box or action buttons and its POST was a 403")
+    print("PASS markdown and mermaid rendered in answers and replies; malformed mermaid fell back cleanly and raw script/img stayed inert")
