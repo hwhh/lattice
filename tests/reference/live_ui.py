@@ -250,17 +250,72 @@ def clicked(selector, label):
   found?.click(); return !!found; }})()"""
 
 
+MENU = "document.querySelector('button[aria-label=\"More\"]')"
+MENU_ITEMS = "[...document.querySelectorAll('[role=\"menuitem\"]')].map((item) => item.innerText.trim())"
+PAUSED_NOTE = "document.body.innerText.includes('Paused. Nothing in this ask runs until it is resumed.')"
+
+
+def menu_items(tab):
+    """The ask menu's items, opened the way a pointer opens it if it is not open, and left open."""
+    if tab.evaluate(MENU_ITEMS):
+        return tab.evaluate(MENU_ITEMS)
+    tab.evaluate(f"{MENU}.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0 }}))")
+    until(tab, f"{MENU_ITEMS}.length > 0", True, "the ask's menu did not open")
+    return tab.evaluate(MENU_ITEMS)
+
+
+def paused_menu(tab, proxy):
+    """k7: on the open root ask the owner's menu offers Pause and Stop ask; Pause shows the ask paused with no reload, and the menu then
+    offers Resume, which shows it running again. Bad input: a refused pause shows its message inline and leaves the menu offering Pause;
+    a member's tab (`member_menu`) has no menu at all."""
+    items = menu_items(tab)
+    require("Pause" in items and "Stop ask" in items and "Resume" not in items, f"the owner's menu was {items!r}")
+    proxy.options.failing = ("PATCH", re.compile(r"/api/issues/[^/]+$"))
+    tab.evaluate(clicked('[role="menuitem"]', "Pause"))
+    until(tab, "document.querySelector('[role=\"menu\"] [role=\"alert\"]')?.innerText ?? ''", "Preview fault: this call fails", "a refused pause said nothing in the menu")
+    require(menu_items(tab) == items and not tab.evaluate(PAUSED_NOTE), "a refused pause changed the menu or the page")
+    proxy.options.failing = None
+    tab.evaluate(clicked('[role="menuitem"]', "Pause"))
+    until(tab, PAUSED_NOTE, True, "Pause did not show the ask as paused")
+    until(tab, f"{MENU_ITEMS}.length", 0, "the menu stayed open after Pause")
+    require("Resume" in menu_items(tab) and "Pause" not in tab.evaluate(MENU_ITEMS), "a paused ask's menu did not offer Resume in place of Pause")
+    tab.evaluate(clicked('[role="menuitem"]', "Resume"))
+    until(tab, PAUSED_NOTE, False, "Resume did not show the ask running again")
+    require("Pause" in menu_items(tab), "a resumed ask's menu did not offer Pause again")
+    for kind in ("keyDown", "keyUp"):  # Escape closes it again
+        tab.call("Input.dispatchKeyEvent", type=kind, key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    until(tab, f"{MENU_ITEMS}.length", 0, "the menu did not close")
+
+
+def member_menu(tab, chrome, proxy, root):
+    """Bad input for k7: on the same ask, still open, a member's tab has no menu once its session read has come back. The member's tab is
+    then closed and the owner's brought to the front again, so its polling and its navigation count carry on."""
+    owner, proxy.session = proxy.session, proxy.member
+    try:
+        member = chrome.open()
+        member.go(f"http://{proxy.authority}/issues/{root.identifier}")
+        read = "performance.getEntriesByType('resource').some((entry) => entry.name.includes('/auth/session'))"
+        until(member, f"document.querySelector('h1') !== null && {read}", True, "the member's ask page did not load or read its session")
+        sleep(0.5)  # the read's answer renders in the next frames
+        require(member.evaluate(f"{MENU} === null") is True, "a member's ask page showed the ask menu on an open ask")
+        member.call("Page.close")
+    finally:
+        proxy.session = owner
+        chrome.tab = tab
+    tab.call("Page.bringToFront")
+
+
 def canceled_replan(tab, root):
     """The published ask back at its plan stage with no claim (a queued re-plan: no entry point re-plans a published ask, so set
-    the stage as a send-back would) shows Behind the scenes in place of the work tabs; cancelling it from the ask's menu, which keeps
+    the stage as a send-back would) shows Behind the scenes in place of the work tabs; stopping it from the ask's menu, which keeps
     the stage, brings the work tabs back."""
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE issues SET stage = 'plan' WHERE parent_id IS NULL AND number = ?", (int(root.identifier.rsplit("-", 1)[1]),))
     until(tab, PANELS, [True, False], "a queued re-plan did not show Behind the scenes in place of the work tabs")
     tab.evaluate("""document.querySelector('button[aria-label="More"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))""")
-    until(tab, clicked('[role="menuitem"]', "Cancel ask"), True, "the ask's menu has no Cancel ask")
-    until(tab, clicked('[role="dialog"] button', "Cancel ask"), True, "the cancel dialog has no Cancel ask button")
-    until(tab, PANELS, [False, True], "cancelling during a re-plan did not close Behind the scenes and bring back the work tabs")
+    until(tab, clicked('[role="menuitem"]', "Stop ask"), True, "the ask's menu has no Stop ask")
+    until(tab, clicked('[role="dialog"] button', "Stop ask"), True, "the stop dialog has no Stop ask button")
+    until(tab, PANELS, [False, True], "stopping during a re-plan did not close Behind the scenes and bring back the work tabs")
     until(tab, "(() => { const shown = " + SHOWN_TAB + "; return shown && shown[0]; })()", "Map", "the Map tab was not shown after the cancel")
 
 
@@ -348,6 +403,19 @@ def marked(output):
     return {**output, "prose": f"# Plan: insights\n\n{PROSE}"}
 
 
+def ended(tab, chrome, proxy, root):
+    """What the published ask's tab does last, in the one navigation: the owner's menu, the member's tab on the still open ask, the
+    stopped re-plan (its seconds are returned), then the docked pane."""
+    paused_menu(tab, proxy)
+    member_menu(tab, chrome, proxy, root)
+    canceled = time()
+    canceled_replan(tab, root)
+    canceled = time() - canceled
+    docked(tab)
+    require(tab.evaluate(MARKER) is True and tab.navigations() == 1, "the tab was reloaded or navigated again")
+    return canceled
+
+
 def behind(scratch, binary):
     """k13b in one tab on the ask page: the plan claim's sessions live, then the published plan, with no reload; returns the line's latency."""
     world, root = world_and_root(scratch, "behind")
@@ -394,11 +462,7 @@ def behind(scratch, binary):
                      """.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))""")
         for wanted in ("Round 1: fix", "Round 2: pass", PROSE):
             published_text(tab, wanted)
-        canceled = time()
-        canceled_replan(tab, root)
-        canceled = time() - canceled
-        docked(tab)
-        require(tab.evaluate(MARKER) is True and tab.navigations() == 1, "the tab was reloaded or navigated again")
+        canceled = ended(tab, chrome, proxy, root)
     require(lines == [f"advance {root.identifier} plan"], f"the plan tick was {lines}")
     return latency, rows, faulted, canceled
 
@@ -556,7 +620,9 @@ def installed(scratch, binary):
           "and the critic rounds and the plan's prose inline in its Plan tab, in one navigation with the page's marker kept")
     print(f"PASS a 503 transcript read kept the rows, dropped the line and offered Retry, which brought it back and resumed polling; "
           f"the member's 403 kept the rows with no text and no Retry ({faulted:.1f} s)")
-    print(f"PASS a queued re-plan showed Behind the scenes in place of the work tabs, and cancelling the ask from its menu closed it "
+    print("PASS the owner's ask menu offered Pause and Stop ask; a refused pause showed its message in the menu and changed nothing; Pause showed "
+          "the ask paused and the menu offered Resume, which showed it running again, with no reload; a member's tab had no ask menu")
+    print(f"PASS a queued re-plan showed Behind the scenes in place of the work tabs, and stopping the ask from its menu closed it "
           f"and brought back the Map ({canceled:.1f} s)")
     print("PASS a part on the Map opened in a docked pane with no dialog leaving the page at least 420 px, opening and closing it "
           "left the page scrolled where it was, pressing on the page left it open, a 736 px row gave the pane the whole row, and Close removed it")

@@ -405,6 +405,8 @@ export interface UpdateIssueInput extends Partial<IssueFields> {
   parentId?: string | null;
   /** With `status: "todo"` (and optionally `description`): a reply to the park this claim made, refused if the ask is no longer parked by it. */
   parkClaimId?: string;
+  /** Alone: pause (`true`) or resume (`false`) a root ask. The server refuses a repeat with 409. */
+  paused?: boolean;
 }
 
 /** `retried` sent it back; `changed`: it is no longer parked by the claim the owner saw. */
