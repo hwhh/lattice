@@ -354,6 +354,7 @@ def arriving(tab, world):
     top = tab.evaluate(ANSWER_TOP)
     require(60 < top < 120, f"a long answer arrived with its start at {top}")
     tab.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    settled(tab)  # the scroll is noted on its event, a frame later
     world.say(long, "After the long answer")
     until(tab, shown("After the long answer"), True, "a reader who went on to the end of a long answer was taken back to its start")
 
