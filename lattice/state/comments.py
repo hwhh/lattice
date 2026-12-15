@@ -39,8 +39,8 @@ def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
     """Return all comments on `issue_id_or_ref`, oldest first."""
     issue = get_issue(db, issue_id_or_ref)
     rows = db.execute(
-        f"""SELECT id, issue_id, author_role, author, kind, body, notify_pm, pm_reviewed_at, created_at, reply_to, {_OWED}, change
-            FROM issue_comments c WHERE issue_id = ? ORDER BY created_at ASC, rowid ASC""",
+        f"""SELECT c.id, c.issue_id, c.author_role, c.author, c.kind, c.body, c.notify_pm, c.pm_reviewed_at, c.created_at, c.reply_to, ({_OWED} AND NOT {_HELD}), c.change
+            FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE c.issue_id = ? ORDER BY c.created_at ASC, c.rowid ASC""",
         (issue["id"],),
     ).fetchall()
     return [
@@ -71,6 +71,7 @@ def insert_comment(
     issue = get_issue(tx.db, ref)
     comment_id = str(uuid4())
     now = iso_timestamp(tx.now())
+    held = tx.db.execute(f"SELECT {_HELD} FROM issues i WHERE i.id = ?", (issue["id"],)).fetchone()[0]
     owed = (author_role, kind) == ("owner", "comment")
     tx.db.execute(
         """INSERT INTO issue_comments (id, issue_id, author_role, author, kind, body, notify_pm, created_at, reply_tries, reply_to, change)
@@ -81,7 +82,7 @@ def insert_comment(
     record = {
         "id": comment_id, "issueId": issue["id"], "identifier": issue["identifier"], "authorRole": author_role,
         "author": clean_author, "kind": kind, "body": clean_body, "notifyPm": notify_pm, "pmReviewedAt": None,
-        "createdAt": now, "replyTo": reply_to, "replyOwed": owed, "change": change,
+        "createdAt": now, "replyTo": reply_to, "replyOwed": owed and not held, "change": change,
     }
     emit(tx, ISSUES_TOPIC, issue["id"], "issue.commented", {"comment": record})
     return record

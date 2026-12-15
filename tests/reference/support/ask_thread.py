@@ -597,6 +597,35 @@ def owed(tab, world, ask, proxy, shoot):
     return owner
 
 
+def held_asks(tab, world, running_ask):
+    """k8: no Replying… under a message on an ask that is paused, has a paused ask above it, or is stopped, though the team runs; it is back after a resume."""
+    seed, replying = world.seed, f"({TEXT}).includes('Replying…')"
+    world.team("running")
+    ask = seed.ask(world.folder, "Hold the replies", "plan", status="backlog")
+    inner = seed.ask(world.folder, "A part to hold", "build", status="backlog", parentId=ask["id"])
+    world.say(ask, "Are you there?")
+    opened(tab, ask, "Are you there?")
+    until(tab, replying, True, "a message on a running ask was not owed a reply")
+    seed.call("PATCH", f"/api/issues/{ask['id']}", 200, {"paused": True})
+    until(tab, replying, False, "a paused ask's message still said Replying…")
+    world.say(ask, "Sent while paused")
+    opened(tab, ask, "Sent while paused")
+    require(not tab.evaluate(replying), "a message sent while paused said Replying…")
+    world.say(inner, "And you, part?")
+    opened(tab, inner, "And you, part?")
+    sleep(1)
+    require(not tab.evaluate(replying), "a message on a part of a paused ask said Replying…")
+    seed.call("PATCH", f"/api/issues/{ask['id']}", 200, {"paused": False})
+    opened(tab, inner, "And you, part?")
+    until(tab, replying, True, "a resumed ask's message did not say Replying… again")
+    seed.call("PATCH", f"/api/issues/{ask['id']}", 200, {"status": "canceled"})
+    until(tab, replying, False, "a stopped ask's message still said Replying…")
+    world.say(ask, "Sent after the stop")
+    opened(tab, ask, "Sent after the stop")
+    require(not tab.evaluate(replying), "a message sent after the stop said Replying…")
+    opened(tab, running_ask, "Will this be ok")  # the next proof reads this ask's page
+
+
 def other_asks(tab, world, proxy, owner, shoot):
     """k6: a backlog ask's buttons (none for a member), then finished questions' answers (no Fix it for a member) and a finished change, each in its thread."""
     seed = world.seed
@@ -1170,6 +1199,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 new_ask_link(tab, ask)
                 sent_late(tab, ask)
                 slow_send(tab)
+                held_asks(tab, world, ask)
                 owner = owed(tab, world, ask, proxy, shoot)
                 other_asks(tab, world, proxy, owner, shoot)
                 at_work(tab, world, proxy, shoot)
@@ -1196,5 +1226,5 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
           "reader did not move them, and the owner's own message and answer came into view")
     print("PASS a reply's change was one card with one button, named its part on a split ask, and read Changed after one click, which planned the ask again; a plain "
           "reply had no card, a click on work that was merging or merged said why in the thread, and a member's card and a done ask's had no button")
-    print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came; a member saw no message box or action buttons and its POST was a 403")
+    print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came, and none said it on a paused ask, a part of one or a stopped ask; a member saw no message box or action buttons and its POST was a 403")
     print("PASS markdown and mermaid rendered in answers and replies; malformed mermaid fell back cleanly and raw script/img stayed inert")
