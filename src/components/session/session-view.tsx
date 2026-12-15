@@ -78,7 +78,7 @@ function Pills({ label, items }: { label: string; items: { key: string; label: s
   );
 }
 
-/** One run as a session view: its tries and sessions, what it cost, what it said, and the chosen session's transcript. A run with no sessions shows its summary instead. */
+/** One run as a session view: its tries and sessions, what it cost, what it said, and the chosen session's transcript. A run with no sessions shows its summary instead, or while it runs, that its agent is starting. */
 export function SessionView({ trace, run, sessionId, links, Heading = "h1" }: { trace: Trace; run: Run; sessionId?: string; links: SessionLinks; Heading?: ElementType }) {
   const sessions = sessionsOf(run.spans);
   const session = sessionId === undefined ? sessions[0] : sessions.find((candidate) => candidate.id === sessionId);
@@ -109,6 +109,7 @@ export function SessionView({ trace, run, sessionId, links, Heading = "h1" }: { 
     </section>}
     {session ? <Transcript issue={trace.issue.identifier} claim={run.id} sessionId={session.id} />
       : sessionId !== undefined ? <p className="text-[15px] text-muted-foreground">No session {sessionId} on this run.</p>
+      : run.state === "active" ? <p role="status" className="text-[15px] text-muted-foreground">The agent is starting; its transcript appears here as soon as it reports.</p>
       : trace.proof?.runId === run.id && <section aria-label="Proof" className="flex flex-col gap-2.5 text-[14px]">
         <h2 className="text-[13px] font-medium text-muted-foreground">Done when</h2><Criteria proof={trace.proof} />
       </section>}
