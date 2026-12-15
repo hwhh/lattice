@@ -179,13 +179,13 @@ function Message({ comment, owed, trace, owner, stale }: Pick<View, "owed" | "tr
     {comment.replyOwed && owed && <p role="status" className="mt-1.5 text-right text-[13px] text-muted-foreground">{owed}</p>}
   </div>;
   if (comment.replyTo) return <div title={when}>
-    <Markdown>{comment.body}</Markdown>
+    <Markdown className="[&>p]:max-w-[60ch]">{comment.body}</Markdown>
     {comment.change && <ChangeCard issueRef={trace.issue.identifier} commentId={comment.id} change={comment.change} stale={stale}
       title={trace.leaves.find((leaf) => leaf.identifier === comment.change!.part)?.title} open={owner && !isResolvedStatus(trace.issue.status)} />}
   </div>;
   return <div title={when} className="text-sm text-muted-foreground">
     <span className="font-medium">{comment.authorRole === "pm" ? "PM" : <span className="capitalize">{comment.authorRole}</span>}</span>
-    <MarkdownNote text={comment.body} />
+    <MarkdownNote text={comment.body} className="[&_p]:max-w-[68ch]" />
   </div>;
 }
 
