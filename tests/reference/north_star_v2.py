@@ -452,8 +452,8 @@ def quiet_root(scratch: Path, name: str) -> tuple[World, Root, str]:
 
 
 def prove_replies_beside_a_build(scratch: Path) -> None:
-    """Two messages during a held build, the worker killed while it answers the second: one reply each, in order, and while a
-    reply is held open the build parks, and a new build claim starts and settles."""
+    """Two messages during a held build, the worker killed while it answers the second: one reply for the first, and while the second reply
+    is held open the build parks and a new build claim starts and settles, canceling the ask, so the held reply is refused."""
     world, root = build_case(scratch, "reply-build", [])
     (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
     build = {"match": "git bundle create", **building({"output": blocked(1)})}
@@ -479,23 +479,23 @@ def prove_replies_beside_a_build(scratch: Path) -> None:
     require_exit(root.run("answer", "LAT-1", "Go on."), 0, "answer the park")
     wait_for(lambda: root.claims()[-1][2] == "closed", "a build claim did not start and settle beside a held reply")
     require(len(replies(root)) == 1, "the held reply was written early")
+    spent = tries(root)[1][1]
     launched(world, 6, "release", "-0").touch()
-    wait_for(lambda: len(replies(root)) == 2, "the released reply was not written")
+    wait_for(lambda: tries(root)[1][1] == spent - 1, "the refused reply kept its try")  # the failed build canceled the ask: no reply for it now
     require_exit(root.run("pause"), 0, "pause")
     ended_with(worker, 3, "reply-build")
-    require(replies(root) == [("How is it going? [hidden]", "pm", "It is being built."), ("And now?", "pm", "Still building [hidden].")],
-            f"the replies are {replies(root)}")
+    require(replies(root) == [("How is it going? [hidden]", "pm", "It is being built.")], f"the replies are {replies(root)}")
     require([name.startswith("pm-") for name in launched(world, 6, "runs").read_text().split()].count(True) == 1,
             "the killed reply's run was not swept before the next reply started")
     listed = [(row["replyOwed"], row["replyTo"] is not None) for row in local_queue(root).comments("LAT-1") if row["kind"] == "comment"]
-    require(listed == [(False, False), (False, False), (False, True), (False, True)], f"the comments list shows {listed}")
+    require(listed == [(False, False), (True, False), (False, True)], f"the comments list shows {listed}")
     stored = [*query(root, "SELECT body FROM issue_comments"), *query(root, "SELECT payload FROM outbox")]
     require(TOKEN not in str(stored) + launched(world, 2).read_text() + launched(world, 6).read_text(), "a token was stored, emitted or prompted")
     require("How is it going? [hidden]" in launched(world, 2).read_text().splitlines()[-2]
             and "And now?" in launched(world, 6).read_text().splitlines()[-2],
             "the prompt does not set its one message apart")
     root.require_clean("reply-build")
-    print("PASS replies: two messages during a held build get one reply each, in order, across a kill, scrubbed, while the build settles")
+    print("PASS replies: a message during a held build is answered; one held across a kill is refused once the build cancels the ask")
 
 
 def prove_reply_tries(scratch: Path) -> None:
