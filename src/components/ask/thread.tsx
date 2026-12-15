@@ -289,9 +289,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   const failed = detail.isError || (!detail.data && (detail.failureCount > 0 || detail.errorUpdateCount > 0));
   // Read here, not under each message: a line that came without a render of the thread would push the end out of view.
   const work = useLayoutWork();
-  // A paused ask, or a part of one, and a stopped ask get no reply until a resume, so no line promises one.
-  const held = trace.leaf.state === "paused" || trace.leaf.canceled;
-  const owed = work.data && !held ? teamHalted(work.data, work.dataUpdatedAt) ?? "Replying…" : null;
+  const owed = work.data ? teamHalted(work.data, work.dataUpdatedAt) ?? "Replying…" : null;
   const card = checklist(trace);
   // A done ask opens folded, but one that finishes while it is read keeps its rows where they are: the fold is a line before them, never a parent of them.
   const [folded, setFolded] = useState(() => trace.issue.status === "done");
