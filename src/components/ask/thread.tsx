@@ -48,8 +48,8 @@ const placeOf = (thread: HTMLElement) => ({
 type Place = ReturnType<typeof placeOf> & { chose: ReturnType<typeof placeOf> };
 const chosen = (place: ReturnType<typeof placeOf>): Place => ({ ...place, chose: place });
 
-/** Puts the reader back at their place, or opens the conversation when they have none yet. A thread hidden behind a pane waits until it shows. */
-function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: boolean) {
+/** Puts the reader back at their place, or opens the conversation when they have none yet. A thread hidden behind a pane waits until it shows. `drew`: the result grew with no render. */
+function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: boolean, drew = false) {
   if (thread.clientWidth === 0) {
     if (place.current) place.current.width = 0; // so that showing it counts as a change of width
     return;
@@ -62,8 +62,9 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     const [moved] = past < 8 ? [pastEnd(thread) - (past > -8 ? 0 : past)] : rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
     if (moved) window.scrollBy(0, moved);
     // A result that lands under a reader at the thread's end (not below it, in a stacked panel) is read from its start, when it is too long to fit.
+    // One they are acting in (its Fix it form opened) grows by their doing. Keeping the end may have moved its start by those 8 px: that is not past it.
     const result = resultIn(thread), before = was.rows.find(({ row }) => row === result);
-    if (Math.abs(past) < 8 && was.said !== saidIn(thread) && result && result.getBoundingClientRect().top < TOP && !(before && before.at.top < TOP)) result.scrollIntoView({ block: "start" });
+    if (Math.abs(past) < 8 && (drew || was.said !== saidIn(thread)) && result && !result.contains(document.activeElement) && result.getBoundingClientRect().top < TOP && !(before && before.at.top < TOP - 8)) result.scrollIntoView({ block: "start" });
   } else if (ready) {
     // On a question waiting for the owner, else on the latest row: all of it, or its start when it is too long to fit.
     const target = thread.querySelector("[data-asks]") ?? rowsOf(thread).at(-1);
@@ -108,9 +109,9 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
       const was = place.current;
       // Their own doing: they scrolled, or opened a text, which may bring the scrollbar and with it a new width.
       const own = was && (thread.clientWidth === was.width || scrollbar() !== was.bar);
-      // A result that grows with no render (a code block drawn late) under a reader at the end is not their doing either.
-      const drew = !!was && Math.abs(was.past) < 8 && resultIn(thread)?.getBoundingClientRect().height !== was.result;
-      if (!own || drew || was.width === 0 || thread.clientWidth === 0) return settle(thread, place, ready);
+      // A result that grows with no render (a code block drawn late) under a reader at the end, or below it in a stacked panel, is not their doing either.
+      const drew = !!own && was.past < 8 && resultIn(thread)?.getBoundingClientRect().height !== was.result;
+      if (!own || drew || was.width === 0 || thread.clientWidth === 0) return settle(thread, place, ready, drew);
       // Nothing is elsewhere than noted: the scroll was the one that settled them there.
       if (pastEnd(thread) === was.past && was.rows.every(({ row, at }) => row.getBoundingClientRect().top === at.top)) return;
       place.current = chosen(placeOf(thread));
