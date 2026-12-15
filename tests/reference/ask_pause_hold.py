@@ -101,6 +101,30 @@ def prove_replies(scratch: Path) -> None:
     root.require_clean("hold-replies")
 
 
+def prove_done_part(scratch: Path) -> None:
+    """A message on a finished part of an unpaused ask is answered; the same message once the ask is stopped is not."""
+    world, root, ask = quiet_root(scratch, "hold-done")
+    live, stopped = part(root, ask, "A live done part", "build", "done"), asyncio.run(call(root, "POST", "/api/issues", {
+        "projectId": "LAT", "title": "Stopped ask", "stage": "plan", "status": "backlog"}))
+    require(stopped.status_code == 201, f"filing the second ask answered {stopped.status_code}")
+    other = stopped.json()["issue"]["identifier"]
+    done = part(root, other, "A done part", "build", "done")
+    patch(root, other, {"status": "canceled"})
+    require(status(root, done) == "done", "the stop did not leave the finished part done")
+    reply_script(world, replying("Control answered."))
+    (control,) = asyncio.run(post_messages(root, live, "Control on a done part."))
+    (held,) = asyncio.run(post_messages(root, done, "On a done part of a stopped ask."))
+    require(control.status_code == held.status_code == 201, "a message was refused")
+    worker = quick_worker(root)
+    wait_for(lambda: len(replies(root)) == 1, "the live ask's done part message was not answered")
+    sleep(QUIET_SECONDS)
+    require(replies(root) == [("Control on a done part.", "pm", "Control answered.")] and [c for b, c in tries(root) if b.startswith("On a done")] == [0],
+            f"a stopped ask's done part was answered or counted: {replies(root)} {tries(root)}")
+    require(root.run("pause").returncode == 0, "pause")
+    ended_with(worker, 3, "hold-done")
+    root.require_clean("hold-done")
+
+
 def prove_inflight(scratch: Path) -> None:
     """The owner pauses, then stops, an ask while a reply session for its message is running."""
     world, root, ask = quiet_root(scratch, "hold-inflight")
@@ -197,6 +221,7 @@ def prove_queue(scratch: Path) -> None:
 
 def main(scratch: Path) -> None:
     prove_replies(scratch)
+    prove_done_part(scratch)
     prove_inflight(scratch)
     prove_queue(scratch)
     print("PASS a paused ask's messages, waits, cleared parks and backlog parts are left alone until its resume; a stopped ask's parts are canceled, "
