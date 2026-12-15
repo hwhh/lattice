@@ -6,7 +6,7 @@ claimable at build again. GET /api/work, the board and the trace agree the ask i
 a GET reads it straight after, whether the claim it took back was a part's or the unsplit ask's own. With the real worker running a
 part's build session, a pause takes the claim back and the worker settles nothing; a resume has the part claimed again at build, with
 no failure counted for the revoked run. Bad input changes no issue or claim row: a non-boolean, an empty body and a pause mixed with
-another field are 400, an unknown issue 404, a canceled ask or a pause that changes nothing 409, a member 403 and no session 401.
+another field are 400, an unknown issue 404, a part of an ask, a canceled ask or a pause that changes nothing 409, a member 403 and no session 401.
 A paused ask that is canceled reads canceled."""
 
 import asyncio
@@ -199,6 +199,9 @@ def main(scratch):
         before = state()
         call("PATCH", "/api/issues/LAT-1", 409, {"paused": False})
         require(state() == before, "resuming a running ask changed a row")
+        for paused_value in (True, False):
+            call("PATCH", f"/api/issues/{part['identifier']}", 409, {"paused": paused_value})
+        require(state() == before, "pausing or resuming a part changed an issue or claim row, or revoked its active claim")
 
         prove_unsplit(call, path, other)
 
