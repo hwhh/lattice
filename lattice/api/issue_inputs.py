@@ -130,6 +130,10 @@ class SendToPlannerInput(TypedDict):
     direction: str  # the owner's redirect; its length is the park answer's rule (`lattice.state.park`)
 
 
+class PauseInput(TypedDict):
+    paused: bool
+
+
 class ParkDescriptionReplyInput(TypedDict):
     status: Literal["todo"]
     parkClaimId: str
@@ -138,7 +142,12 @@ class ParkDescriptionReplyInput(TypedDict):
 
 def issue_update(
     value: object, *, native: bool = False,
-) -> UpdateIssueInput | SendToPlannerInput | ParkDescriptionReplyInput:
+) -> UpdateIssueInput | SendToPlannerInput | ParkDescriptionReplyInput | PauseInput:
+    if not native and isinstance(value, dict) and "paused" in value:
+        request_fields(value, ("paused",), (), label="pause")
+        if type(value["paused"]) is not bool:
+            raise refuse("paused", "must be true or false", label="pause")
+        return {"paused": value["paused"]}
     if isinstance(value, dict) and "stage" in value:
         request_fields(value, ("stage", "parkClaimId", "direction"), (), label="send to planner")
         if value["stage"] != "plan":
@@ -155,6 +164,8 @@ def issue_update(
         return cast(ParkDescriptionReplyInput, fields | {"parkClaimId": _park_reference(value["parkClaimId"], "parkClaimId")})
     clean = _issue_fields(value, ("description",) if native else _UPDATE_FIELDS, require_title=False)
     _refuse_skill(clean, False)
+    if not clean:
+        raise invalid_request("Invalid issue fields: nothing to change", {"issues": [{"path": "", "message": "Expected a field to change"}]})
     return cast(UpdateIssueInput, clean)
 
 

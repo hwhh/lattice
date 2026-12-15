@@ -6,7 +6,7 @@ from typing import Literal
 
 type Status = Literal["backlog", "todo", "in_progress", "in_review", "done", "canceled"]
 type ReadinessState = Literal[
-    "ready", "blocked", "waiting_on_children", "claimed", "active", "unplanned", "resolved"
+    "ready", "blocked", "waiting_on_children", "claimed", "active", "unplanned", "paused", "resolved"
 ]
 
 RESOLVED_STATUSES = ("done", "canceled")
@@ -19,6 +19,7 @@ class GraphIssue:
     status: Status
     identifier: str
     claimed_by: str | None
+    paused_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +174,9 @@ class WorkGraph:
         if open_children:
             reasons.append(f"Waiting on {len(open_children)} unresolved sub-issue(s)")
 
+        if paused_by := next((self.label(id_) for id_ in (issue_id, *self.ancestors(issue_id)) if self._issues[id_].paused_at), None):
+            reason = "Paused" if paused_by == self.label(issue_id) else f"Paused with {paused_by}"
+            return Readiness("paused", [reason, *reasons], blocker_ids)
         if issue.claimed_by:
             return Readiness("claimed", [f"Claimed by {issue.claimed_by}", *reasons], blocker_ids)
         if issue.status in ("in_progress", "in_review"):
