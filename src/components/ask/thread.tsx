@@ -32,11 +32,14 @@ const rowsOf = (thread: HTMLElement) => [...thread.querySelectorAll("[data-row]"
 const scrollbar = () => window.innerWidth - document.documentElement.clientWidth;
 /** How much the conversation says, at any width: it changes with every row, reply and "Replying…". */
 const saidIn = (thread: HTMLElement) => thread.querySelector("[role=log]")!.textContent.length;
+/** The last row when it is the ask's result, its answer or its end. */
+const resultIn = (thread: HTMLElement) => rowsOf(thread).at(-1)?.closest("[data-row=answer], [data-row=end]") ?? undefined;
 /** Where the reader is: at this width and scrollbar, with this much said, how far the end is past the window's, and the rows they see. */
 const placeOf = (thread: HTMLElement) => ({
   width: thread.clientWidth,
   bar: scrollbar(),
   said: saidIn(thread),
+  result: resultIn(thread)?.getBoundingClientRect().height,
   past: pastEnd(thread),
   rows: rowsOf(thread).map((row) => ({ row, at: row.getBoundingClientRect() })).filter(({ at }) => at.bottom > TOP && at.top < window.innerHeight),
 });
@@ -57,9 +60,9 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     // Else the rows do, by the smallest move: one may itself have moved to the end.
     const [moved] = past < 8 ? [pastEnd(thread) - (past > -8 ? 0 : past)] : rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
     if (moved) window.scrollBy(0, moved);
-    // A result that lands under a reader at the end is read from its start, when it is too long to fit.
-    const last = rowsOf(thread).at(-1), before = was.rows.find(({ row }) => row === last);
-    if (past < 8 && was.said !== saidIn(thread) && last?.matches("[data-row=answer], [data-row=end]") && last.getBoundingClientRect().top < TOP && !(before && before.at.top < TOP)) last.scrollIntoView({ block: "start" });
+    // A result that lands under a reader at the thread's end (not below it, in a stacked panel) is read from its start, when it is too long to fit.
+    const result = resultIn(thread), before = was.rows.find(({ row }) => row === result);
+    if (Math.abs(past) < 8 && was.said !== saidIn(thread) && result && result.getBoundingClientRect().top < TOP && !(before && before.at.top < TOP)) result.scrollIntoView({ block: "start" });
   } else if (ready) {
     // On a question waiting for the owner, else on the latest row: all of it, or its start when it is too long to fit.
     const target = thread.querySelector("[data-asks]") ?? rowsOf(thread).at(-1);
@@ -104,7 +107,9 @@ function useFollow(ref: RefObject<HTMLElement | null>, ready: boolean) {
       const was = place.current;
       // Their own doing: they scrolled, or opened a text, which may bring the scrollbar and with it a new width.
       const own = was && (thread.clientWidth === was.width || scrollbar() !== was.bar);
-      if (!own || was.width === 0 || thread.clientWidth === 0) return settle(thread, place, ready);
+      // A result that grows with no render (a code block drawn late) under a reader at the end is not their doing either.
+      const drew = !!was && Math.abs(was.past) < 8 && resultIn(thread)?.getBoundingClientRect().height !== was.result;
+      if (!own || drew || was.width === 0 || thread.clientWidth === 0) return settle(thread, place, ready);
       // Nothing is elsewhere than noted: the scroll was the one that settled them there.
       if (pastEnd(thread) === was.past && was.rows.every(({ row, at }) => row.getBoundingClientRect().top === at.top)) return;
       place.current = chosen(placeOf(thread));

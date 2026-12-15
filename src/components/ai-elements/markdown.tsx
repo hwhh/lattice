@@ -8,9 +8,8 @@ type Plugins = NonNullable<StreamdownProps["rehypePlugins"]>;
 /** Streamdown's own harden plugin, re-armed: its default lets every link and image through. */
 const [harden] = defaultRehypePlugins.harden as [Extract<Plugins[number], (...args: never[]) => unknown>, object];
 
-/** Raw HTML is parsed, then sanitised (no scripts, handlers or styles); images are dropped, so text never fetches from a host. */
+/** Raw HTML is never parsed: it shows as the text it is, so `Promise<void>` outside backticks keeps its words. Images are dropped, so text never fetches from a host. */
 const REHYPE: Plugins = [
-  defaultRehypePlugins.raw,
   defaultRehypePlugins.sanitize,
   defaultRehypePlugins.undoubleClobberPrefix,
   [harden, { allowedLinkPrefixes: ["*"], allowedImagePrefixes: [], linkBlockPolicy: "text-only", imageBlockPolicy: "remove" }],

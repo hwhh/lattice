@@ -93,7 +93,7 @@ function Answered({ askRef, projectId, question, answers, owner }: { askRef: str
   return <>
     <div className="flex flex-col gap-6">
       {answers.map(({ answer, evidence }, i) => <div key={i} className="flex flex-col gap-2">
-        <Markdown>{answer}</Markdown>
+        <Markdown className="text-[17px]">{answer}</Markdown>
         {evidence.length > 0 && <p className="flex flex-wrap gap-1">{evidence.map((_, j) => <Chip key={j} n={first[i] + j} />)}</p>}
       </div>)}
     </div>
