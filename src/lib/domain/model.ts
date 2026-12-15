@@ -74,7 +74,7 @@ export interface Dependency {
   dependsOnId: string;
 }
 
-type ReadinessState = "ready" | "blocked" | "waiting_on_children" | "claimed" | "active" | "unplanned" | "resolved";
+type ReadinessState = "ready" | "blocked" | "waiting_on_children" | "claimed" | "active" | "unplanned" | "paused" | "resolved";
 
 interface Readiness {
   state: ReadinessState;

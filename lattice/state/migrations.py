@@ -415,4 +415,6 @@ MIGRATIONS: tuple[str | Callable[[sqlite3.Connection], None], ...] = (
   """,
     # Version 31: the change a reply offers the owner, as {"part", "direction", "appliedAt"}; NULL offers none.
     "ALTER TABLE issue_comments ADD COLUMN change TEXT;",
+    # Version 32: when the owner paused an ask; NULL is running. A paused ask and its parts are not claimed.
+    "ALTER TABLE issues ADD COLUMN paused_at TEXT;",
 )

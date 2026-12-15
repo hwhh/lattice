@@ -21,6 +21,7 @@ from ..state.errors import DomainError, invalid_request
 from ..state.issue_detail import get_issue_detail
 from ..state.issues import create_issue, delete_issue, update_issue
 from ..state.park import answer_park, owner_answer_input
+from ..state.pause import set_paused
 from ..state.planner import reply_to_park, send_to_planner
 from ..state.projects import get_project, list_projects, update_project
 from ..state.retry import retry_issues
@@ -313,6 +314,8 @@ def create_app(
             return await run_in_threadpool(mutate, request, lambda ctx: {
                 "issue": send_to_planner(ctx, ref, fields["parkClaimId"], fields["direction"]),  # ty: ignore[invalid-typed-dict-key]
             }, allow_native=allow_native)
+        if "paused" in fields:
+            return await run_in_threadpool(mutate, request, lambda ctx: {"issue": set_paused(ctx, ref, fields["paused"])})  # ty: ignore[invalid-argument-type]
         if "parkClaimId" in fields:
             return await run_in_threadpool(mutate, request, lambda ctx: {
                 "issue": reply_to_park(ctx, ref, fields["parkClaimId"], fields.get("description")),  # ty: ignore[invalid-argument-type]
