@@ -110,7 +110,8 @@ def _summarize(graph: WorkGraph, issues: Iterable[sqlite3.Row], agent: str) -> d
     return {**counts, "readyAssignedToOthers": assigned, "nextLeaseExpiry": next_expiry}
 
 
-def _requeue_waits(tx: Context, scope: QueueScope, project_repos: Mapping[str, str]) -> None:
+def _requeue_waits(tx: Context, graph: WorkGraph, scope: QueueScope, project_repos: Mapping[str, str]) -> None:
+    """Return each released wait of this scope to Todo, except one of a paused ask: it is returned on the first claim after the resume."""
     waits = tx.db.execute(
         """SELECT c.id, c.issue_id, i.project_id FROM claims c JOIN issues i ON i.id = c.issue_id
            WHERE c.agent = ? AND c.kind = 'wait' AND c.requeued_at IS NULL
@@ -120,7 +121,7 @@ def _requeue_waits(tx: Context, scope: QueueScope, project_repos: Mapping[str, s
         (scope.agent, _ANSWER_INFRA_CODE),
     ).fetchall()
     for claim_id, issue_id, project_id in waits:
-        if project_repos.get(project_id) != scope.repo:
+        if project_repos.get(project_id) != scope.repo or graph.readiness(issue_id).state == "paused":
             continue
         tx.db.execute("UPDATE claims SET requeued_at = ? WHERE id = ?", (iso_timestamp(tx.now()), claim_id))
         return_to_todo(tx, issue_id, "backlog")
@@ -326,7 +327,7 @@ def claim_next(
         graph, matching, selected, _ = _select(tx, config, scope, project_repos, stage, project)  # ty: ignore[invalid-argument-type]
 
         # The current selection and summary use the graph from before own waits are consumed.
-        _requeue_waits(tx, scope, project_repos)  # ty: ignore[invalid-argument-type]
+        _requeue_waits(tx, graph, scope, project_repos)  # ty: ignore[invalid-argument-type]
         if selected is None:
             return {"job": None, "claim": None, "summary": _summarize(graph, matching, scope.agent)}
 

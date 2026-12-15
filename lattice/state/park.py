@@ -11,7 +11,7 @@ from .errors import DomainError, conflict, invalid_field, invalid_request
 from .events import QUEUE_TOPIC, emit, iso_timestamp
 from .issues import update_issue_in_transaction
 from .result_json import MAX_RESULT_BYTES, iter_result_json
-from .rows import get_issue
+from .rows import get_issue, load_graph
 from .workflow import Context, return_to_todo, write
 
 _TRIM = (
@@ -286,10 +286,13 @@ def current_park(ctx: Context, issue: dict) -> dict:
 def requeue_cleared(ctx: Context, ref: str, claim_id: str) -> bool:
     """Return a parked issue to Todo only while it is still parked under the claim the caller observed and that park holds no
     answer; False when it was answered (and later put back in backlog) or re-parked meanwhile. No answer is stored: the park
-    keeps its question. A park record that cannot be parsed holds no answer."""
+    keeps its question. A park record that cannot be parsed holds no answer. A paused ask's park stays parked until its resume."""
     def apply(tx: Context) -> bool:
         issue = get_issue(tx.db, ref)
         if current_park(tx, issue).get("parkClaimId") != claim_id:
+            return False
+        graph, _ = load_graph(tx.db)
+        if graph.readiness(issue["id"]).state == "paused":
             return False
         result = tx.db.execute("SELECT result FROM claims WHERE id = ?", (claim_id,)).fetchone()[0]
         return "answers" not in (parse_park_record(result) or {}) and return_to_todo(tx, issue["id"], previous="backlog")
