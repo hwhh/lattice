@@ -356,6 +356,12 @@ def arriving(tab, world):
     tab.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
     world.say(long, "After the long answer")
     until(tab, shown("After the long answer"), True, "a reader who went on to the end of a long answer was taken back to its start")
+
+
+def drawn_late(tab, world):
+    """k7: an answer whose code block is drawn a frame after it is seen whole by a reader at the end; one in the panel stacked under the thread stays."""
+    seed = world.seed
+    size(tab, 1440)
     # A code block is drawn a frame after its answer: a reader at the end still sees all of it.
     coded = seed.ask(world.folder, "How is the refund total summed?", "answer")
     queue, claim = seed.claim(coded, "answer")
@@ -374,7 +380,7 @@ def arriving(tab, world):
     world.reply(world.say(paneled, "Question"), LONG_REPLY)
     size(tab, 375, 812)
     opened(tab, paneled, "THEEND")
-    tab.evaluate(f"[...document.querySelectorAll('button')].find((button) => button.ariaLabel === 'Show the work').click()")
+    tab.evaluate("[...document.querySelectorAll('button')].find((button) => button.ariaLabel === 'Show the work').click()")
     until(tab, "!!document.querySelector('[role=tablist]')", True, "the work panel did not open")
     tab.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
     settled(tab)
@@ -1069,6 +1075,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 held(tab, world)
                 turned(tab, world)
                 arriving(tab, world)
+                drawn_late(tab, world)
                 unread(tab, world, proxy)
                 opened_up(tab, world)
                 following(tab, world, ask)
