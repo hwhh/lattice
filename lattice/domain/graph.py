@@ -150,6 +150,10 @@ class WorkGraph:
     def is_unblocked(self, issue_id: str) -> bool:
         return all(self.is_resolved(other) for other in self.waits_on(issue_id))
 
+    def paused_by(self, issue_id: str) -> str | None:
+        """The id of the issue itself or of its nearest ancestor that is paused, else None; true whatever the issue's own status."""
+        return next((id_ for id_ in (issue_id, *self.ancestors(issue_id)) if self._issues[id_].paused_at), None)
+
     def readiness(self, issue_id: str) -> Readiness:
         issue = self.get(issue_id)
         if issue is None:
@@ -174,8 +178,8 @@ class WorkGraph:
         if open_children:
             reasons.append(f"Waiting on {len(open_children)} unresolved sub-issue(s)")
 
-        if paused_by := next((self.label(id_) for id_ in (issue_id, *self.ancestors(issue_id)) if self._issues[id_].paused_at), None):
-            reason = "Paused" if paused_by == self.label(issue_id) else f"Paused with {paused_by}"
+        if paused_by := self.paused_by(issue_id):
+            reason = "Paused" if paused_by == issue_id else f"Paused with {self.label(paused_by)}"
             return Readiness("paused", [reason, *reasons], blocker_ids)
         if issue.claimed_by:
             return Readiness("claimed", [f"Claimed by {issue.claimed_by}", *reasons], blocker_ids)
