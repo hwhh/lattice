@@ -12,7 +12,8 @@ from .events import ISSUES_TOPIC, emit, iso_timestamp, sqlite_text
 from .issues import MAX_DISCOVERY_DEPTH, assert_acyclic, insert_issue, raise_discovery_depth
 from .result_json import iter_result_json
 from .rows import get_issue, get_issues_by_id, load_graph
-from .workflow import LIVE_CHECK_FAILED, Context, emit_issue_updated
+from .ownership import LIVE_CHECK_FAILED
+from .workflow import Context, emit_issue_updated
 
 _WHITESPACE = re.compile("[" + re.escape(_JS_SPACE) + "]+")
 

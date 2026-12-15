@@ -11,6 +11,7 @@ from lattice.domain.graph import CloseChild, WorkGraph, close_verdict
 
 from .dropped import dropped_dependents, noted
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp
+from .ownership import OWNED
 from .rows import get_issue, load_graph
 
 type Actor = Literal["owner", "dispatcher", "system", "oracle"]
@@ -102,18 +103,6 @@ def return_to_todo(tx: Context, issue_id: str, previous: Literal["in_progress", 
     if changed > 0:
         emit_issue_updated(tx, issue_id, ["status"])
     return changed > 0
-
-
-# The reason of a failed live check's release (lattice/stages/verify.py). It is the controller's own: an agent's reason is
-# `parked:<its status>`, so no agent can make its release pass for a failed live check.
-LIVE_CHECK_FAILED = "live check failed"
-
-# Every issue with the issue whose ask it is part of: its parent, or for a failed live check's repair the issue that check judged.
-OWNED = f"""owned(id, parent_id) AS (
-    SELECT i.id, coalesce(i.parent_id, (
-        SELECT d.source_issue_id FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id
-         WHERE d.target_issue_id = i.id AND c.kind = 'blocked' AND c.end_reason = '{LIVE_CHECK_FAILED}'))
-      FROM issues i)"""
 
 
 def ask_tree(db: sqlite3.Connection, issue_id: str) -> list[str]:
