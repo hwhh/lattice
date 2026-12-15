@@ -231,8 +231,8 @@ def _reconcile(caller: Context) -> None:
             continue
         if issue["status"] != "in_progress":
             revoke_claim(tx, issue_id, f'Status changed to {issue["status"]}')
-        elif not graph.is_unblocked(issue_id):
-            reasons = graph.readiness(issue_id).reasons
+        elif (readiness := graph.readiness(issue_id)).state == "paused" or not graph.is_unblocked(issue_id):
+            reasons = readiness.reasons
             revoke_claim(tx, issue_id, "; ".join(reason for reason in reasons if not reason.startswith("Claimed by")))
             return_to_todo(tx, issue_id)
 

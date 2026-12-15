@@ -58,6 +58,8 @@ def _leaf_state(issue, graph, readiness, history, parked, live, paused, position
     latest = history[0] if history else None
     if issue["status"] == "done":
         return "done", _status("Merged" if any(map(merged_run, history)) else "Done")
+    if readiness.state == "paused":
+        return "paused", _status(readiness.reasons[0])
     if issue["claim"]:
         return "running", _status(f"Agent working · {_VERBS.get(stage, 'working')}" if live
                                   else "Claimed · controller not reporting")

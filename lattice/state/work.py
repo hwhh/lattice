@@ -106,7 +106,7 @@ def _ask_row(root, leaf, tasks, history):
     running = [task for task in tasks if task["state"] == "running"]
     progress = {"total": len(tasks), "done": sum(task["state"] == "done" for task in tasks),
                 "running": len(running), "needsYou": sum(task["state"] == "needs-you" for task in tasks)} if tasks else None
-    if progress and state not in ("done", "running", "needs-you"):
+    if progress and state not in ("done", "paused", "running", "needs-you"):
         tally = f'{progress["done"]} of {progress["total"]} parts done'
         since = max((since, *(task["since"] for task in tasks)), key=_age)
         if progress["needsYou"]:

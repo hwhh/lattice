@@ -14,7 +14,7 @@ _ISSUE_SELECT = """
 SELECT i.id, i.project_id, i.parent_id, i.number, p.key AS project_key,
        i.title, i.description, i.status, i.priority, i.assignee, i.estimate_days,
        i.start_date, i.due_date, i.execution_settings, i.completed_at, i.created_at, i.updated_at,
-       i.stage, i.origin, i.discovery_depth, i.filed_by,
+       i.stage, i.origin, i.discovery_depth, i.filed_by, i.paused_at,
        c.id AS claim_id, c.agent AS claim_agent, c.claimed_at, c.lease_expires_at,
        (SELECT json_object('sourceIssueId', r.source_issue_id,
                            'sourceIdentifier', r.source_identifier, 'kind', r.kind)
@@ -76,6 +76,7 @@ def _issue(row: sqlite3.Row) -> dict:
         "stage": row["stage"],
         "origin": row["origin"],
         "filedBy": row["filed_by"],
+        "pausedAt": row["paused_at"],
         "discoveryDepth": row["discovery_depth"],
     }
     if all(row[key] for key in ("claim_id", "claim_agent", "claimed_at", "lease_expires_at")):
@@ -99,7 +100,7 @@ def load_graph(db: sqlite3.Connection) -> tuple[WorkGraph, dict[str, sqlite3.Row
     rows = cursor.execute(
         """SELECT i.id, i.parent_id, i.status, p.key AS project_key, i.number,
                   i.project_id, i.title, i.priority, i.stage, i.ready_at,
-                  i.assignee, i.due_date, i.created_at,
+                  i.assignee, i.due_date, i.created_at, i.paused_at,
                   CASE WHEN c.id <> '' AND c.agent <> '' AND c.claimed_at <> '' AND c.lease_expires_at <> ''
                        THEN c.agent END AS claimed_by,
                   CASE WHEN c.id <> '' AND c.agent <> '' AND c.claimed_at <> '' AND c.lease_expires_at <> ''
@@ -113,7 +114,7 @@ def load_graph(db: sqlite3.Connection) -> tuple[WorkGraph, dict[str, sqlite3.Row
     graph = WorkGraph(
         (GraphIssue(
             row["id"], row["parent_id"], row["status"],
-            f'{row["project_key"]}-{row["number"]}', row["claimed_by"],
+            f'{row["project_key"]}-{row["number"]}', row["claimed_by"], row["paused_at"],
         ) for row in issues.values()),
         (Dependency(*row) for row in db.execute("SELECT issue_id, depends_on_id FROM dependencies")),
     )

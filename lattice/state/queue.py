@@ -95,7 +95,7 @@ def _rank(graph: WorkGraph, issue: sqlite3.Row) -> tuple:
 
 
 def _summarize(graph: WorkGraph, issues: Iterable[sqlite3.Row], agent: str) -> dict:
-    counts = dict.fromkeys(("ready", "blocked", "waiting_on_children", "claimed", "active", "unplanned", "resolved"), 0)
+    counts = dict.fromkeys(("ready", "blocked", "waiting_on_children", "claimed", "active", "unplanned", "paused", "resolved"), 0)
     assigned = 0
     next_expiry = None
     for issue in issues:
