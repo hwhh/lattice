@@ -29,6 +29,10 @@ MAX_CHANGE_CHARS = 1000
 NO_BUTTON = "I can't offer that change right now, so there is no button for it."
 # The comment `c` is an owner message that has no reply yet.
 _OWED = "c.reply_tries IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = c.id)"
+# The comment `c` sits on an ask that is stopped, or on one that is paused or whose part is: its reply waits for a resume, or never comes.
+_HELD = """(i.status = 'canceled' OR EXISTS (
+    WITH RECURSIVE up(id) AS (SELECT i.id UNION SELECT a.parent_id FROM issues a JOIN up ON a.id = up.id WHERE a.parent_id IS NOT NULL)
+    SELECT 1 FROM issues h JOIN up ON h.id = up.id WHERE h.paused_at IS NOT NULL))"""
 
 
 def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
@@ -93,11 +97,12 @@ def add_comment(
 
 
 def owed_message(db: sqlite3.Connection, project_keys: Collection[str]) -> dict | None:
-    """The oldest message in these projects still owed a reply, with the tries already spent on it."""
+    """The oldest message in these projects still owed a reply, with the tries already spent on it. A message on a paused ask, or
+    on a part of one, waits for its resume; one on a canceled issue is never answered."""
     row = db.execute(
         f"""SELECT c.id, c.issue_id, p.key || '-' || i.number, UPPER(p.key), c.body, c.reply_tries
             FROM issue_comments c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id
-            WHERE UPPER(p.key) IN (SELECT value FROM json_each(?)) AND {_OWED}
+            WHERE UPPER(p.key) IN (SELECT value FROM json_each(?)) AND {_OWED} AND NOT {_HELD}
             ORDER BY c.created_at, c.rowid LIMIT 1""",
         (json.dumps([key.upper() for key in project_keys]),),
     ).fetchone()
@@ -173,14 +178,14 @@ def reply_to_message(
 
 
 def backlog_due_for_pm(db: sqlite3.Connection, now: datetime, *, project_key: str | None = None, limit: int = 8) -> list[dict]:
-    """Open backlog issues due for PM review, for a notified comment or their age. A parked one is due only for a
+    """Open backlog issues due for PM review, for a notified comment or their age; not those of a paused ask. A parked one is due only for a
     notice that is not the owner's, and shown without the owner's messages and the replies to them: its question stays the owner's."""
     now_iso = iso_timestamp(now)
     stale_cutoff = iso_timestamp(now - timedelta(hours=12))
-    _, rows = load_graph(db)
+    graph, rows = load_graph(db)
     candidates = [
         id_ for id_, row in rows.items()
-        if row["status"] == "backlog" and (project_key is None or row["project_key"].upper() == project_key.upper())
+        if row["status"] == "backlog" and graph.readiness(id_).state != "paused" and (project_key is None or row["project_key"].upper() == project_key.upper())
     ]
     if not candidates:
         return []
