@@ -44,16 +44,24 @@ class AgentUser:
     sudo: Path
 
 
-def _trust_clones(env: Mapping[str, str]) -> dict[str, str]:
-    """`env` with git told every repository is safe: the owner made each run's clone, and git refuses a repository of another user."""
-    count = int(env.get("GIT_CONFIG_COUNT", "0"))
-    return {**env, "GIT_CONFIG_COUNT": str(count + 1), f"GIT_CONFIG_KEY_{count}": "safe.directory", f"GIT_CONFIG_VALUE_{count}": "*"}
+# Every repository is safe: the owner made each run's clone, and git refuses a repository of another user. The identity is Lattice's
+# own: the agent user has none, and git would make one from the Mac's host name, which then goes out with every commit.
+_AGENT_GIT = (("safe.directory", "*"), ("user.name", "Lattice"), ("user.email", "lattice@localhost"))
+
+
+def _with_agent_git(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` with `_AGENT_GIT` after the git settings it already has."""
+    first = int(env.get("GIT_CONFIG_COUNT", "0"))
+    added = {"GIT_CONFIG_COUNT": str(first + len(_AGENT_GIT))}
+    for index, (key, value) in enumerate(_AGENT_GIT, first):
+        added |= {f"GIT_CONFIG_KEY_{index}": key, f"GIT_CONFIG_VALUE_{index}": value}
+    return {**env, **added}
 
 
 def agent_argv(agent: AgentUser, argv: Sequence[str], env: Mapping[str, str]) -> tuple[str, ...]:
-    """`argv` as the agent user with `env` and git's trust of the owner's clones: sudo clears nothing we rely on, `env -i` sets what the session sees."""
+    """`argv` as the agent user with `env` and the agent's git settings: sudo clears nothing we rely on, `env -i` sets what the session sees."""
     return (
-        str(agent.sudo), "-n", "-u", agent.name, "--", "/usr/bin/env", "-i", *(f"{key}={value}" for key, value in _trust_clones(env).items()),
+        str(agent.sudo), "-n", "-u", agent.name, "--", "/usr/bin/env", "-i", *(f"{key}={value}" for key, value in _with_agent_git(env).items()),
         "/bin/sh", "-c", _LAUNCH, "sh", *argv,
     )
 
