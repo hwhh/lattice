@@ -401,7 +401,7 @@ def drawn_late(tab, world):
     settled(tab)
     tabs = "document.querySelector('[role=tablist]').getBoundingClientRect().top"
     before = tab.evaluate(tabs)
-    asyncio.run(queue.complete(paneled["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": LONG_REPLY * 8, "evidence": ["src/refunds.ts:4"]}]}))
+    asyncio.run(queue.complete(paneled["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": f"{LONG_REPLY * 8}\n\n{code}", "evidence": ["src/refunds.ts:4"]}]}))
     until(tab, f"({TEXT}).includes('src/refunds.ts:4')", True, "the answer under the panel never arrived")
     settled(tab)
     require(abs(tab.evaluate(tabs) - before) <= 2, f"a long answer took a reader in the work panel from {before} to {tab.evaluate(tabs)}")
