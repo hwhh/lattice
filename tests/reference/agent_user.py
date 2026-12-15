@@ -55,7 +55,7 @@ def require_agent_only(calls, owner_home, agent_home, runs, case_name):
 
 
 def prove_build_and_verify(scratch):
-    world, root = case(scratch, "launch", [{"commands": FIRST, "output": OPENED, "observe": "test -d .git && git rev-parse HEAD >/dev/null"}, {"output": INFRA}])
+    world, root = case(scratch, "launch", [{"commands": FIRST, "output": OPENED, "observe": "test -d .git && git rev-parse HEAD >/dev/null && git var GIT_AUTHOR_IDENT | grep -q '^Lattice <lattice@localhost> '"}, {"output": INFRA}])
     lat = root.identifier
     require(root.ticks(3) == [f"advance {lat} plan", f"advance {lat} build", f"retry {lat} verify"], "the worker did not scope, build and verify")
     calls = sudo_calls(world.host)
@@ -69,7 +69,7 @@ def prove_build_and_verify(scratch):
     require(kills and all(args[4:6] == ["-KILL", "--"] and args[6].startswith("-") and args[6][1:].isdigit() for args in kills), f"no group was killed through sudo: {calls}")
     require(Path(f"{world.claude}.argv-1").exists(), "the stand-in Claude never ran")
     print("PASS a build and a verify launch only as the agent user through `sudo -n -u ... -- /usr/bin/env -i`, with HOME and the logins under "
-          "the agent's home, no owner-home path, and each session's group is killed as the agent user")
+          "the agent's home, no owner-home path, git commits as Lattice and not as the Mac's host name, and each session's group is killed as the agent user")
 
 
 def prove_provider_check(scratch):

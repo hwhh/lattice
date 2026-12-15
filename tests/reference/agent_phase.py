@@ -36,7 +36,7 @@ ROUTE = Route("claude", "claude-sonnet-5-5", "medium")
 DEADLINE_MS = 60_000
 SESSION_KEYS = {
     "HOME", "USER", "PATH", "CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "GH_PROMPT_DISABLED", "GIT_TERMINAL_PROMPT",
-    "GIT_CONFIG_COUNT", *(f"GIT_CONFIG_{part}_{index}" for part in ("KEY", "VALUE") for index in range(7)),
+    "GIT_CONFIG_COUNT", *(f"GIT_CONFIG_{part}_{index}" for part in ("KEY", "VALUE") for index in range(9)),
     "DISABLE_UPDATES", "DISABLE_AUTOUPDATER", "PYTHONDONTWRITEBYTECODE",
     "NODE_USE_ENV_PROXY", "GIT_TEST_ASSUME_DIFFERENT_OWNER",  # the last is the stand-in sudo's, not the session's
 }

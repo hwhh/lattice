@@ -223,7 +223,9 @@ def prove_hygiene(world, user):
     for path, run in fresh.items():
         provider = run["provider"]
         expected = {"HOME": str(world.agent_home), "USER": "nobody", "PATH": f"{path.parent}:/usr/bin:/bin",
-                    "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*",
+                    "GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*",
+                    "GIT_CONFIG_KEY_1": "user.name", "GIT_CONFIG_VALUE_1": "Lattice",
+                    "GIT_CONFIG_KEY_2": "user.email", "GIT_CONFIG_VALUE_2": "lattice@localhost",
                     "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",  # the stand-in sudo's model of another user
                     **({"CLAUDE_CONFIG_DIR": str(world.claude_config)} if provider == "claude"
                        else {"CODEX_HOME": str(world.agent_home / ".codex")})}
