@@ -42,7 +42,8 @@ from lattice.localqueue.queue import LOCAL_AGENT
 from lattice.runner.github import CheckRun, HeadWorkflow, newest_checks
 from lattice.state.database import open_db
 from lattice.state.issues import update_issue
-from lattice.state.workflow import LIVE_CHECK_FAILED, Context, refresh
+from lattice.state.ownership import LIVE_CHECK_FAILED
+from lattice.state.workflow import Context, refresh
 from lattice.stages.consult import PROCEED
 from lattice.worker.ladder import criteria_signature
 

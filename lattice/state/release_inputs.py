@@ -6,7 +6,7 @@ from typing import cast
 from ..domain.summary import tidied_result
 from .result_json import MAX_RESULT_BYTES
 from .park import CLOSED, REDIRECTED
-from .workflow import LIVE_CHECK_FAILED
+from .ownership import LIVE_CHECK_FAILED
 from .settlement import BlockedDiscovery, OracleAnswer, ReleaseQuestion, StageReleaseRequest, _answered_record
 from .completion_inputs import _result_size
 from .discovery_inputs import discovery_items

@@ -58,7 +58,7 @@ from lattice.state.planner import send_to_planner
 from lattice.localqueue.queue import LOCAL_AGENT
 from lattice.worker.scope import SCOPE_TOOLS
 from lattice.state.park import answer_park, PREVERIFY_CI
-from lattice.state.workflow import LIVE_CHECK_FAILED
+from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.state.trace import get_trace
 from lattice.state.workflow import Context
 
