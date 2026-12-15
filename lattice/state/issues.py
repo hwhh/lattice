@@ -178,9 +178,10 @@ def _set_status(tx: Context, issue_id: str, status: Status, now: str) -> None:
         revoke_claim(tx, issue_id, f"Status changed to {status}")
     tx.db.execute(
         """UPDATE issues SET status = ?, updated_at = ?,
-                  completed_at = CASE WHEN ? = 'done' THEN COALESCE(completed_at, ?) ELSE NULL END
+                  completed_at = CASE WHEN ? = 'done' THEN COALESCE(completed_at, ?) ELSE NULL END,
+                  paused_at = CASE WHEN ? IN ('done', 'canceled') THEN NULL ELSE paused_at END
            WHERE id = ?""",
-        (status, now, status, now, issue_id),
+        (status, now, status, now, status, issue_id),
     )
 
 
