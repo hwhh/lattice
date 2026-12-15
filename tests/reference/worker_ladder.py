@@ -58,6 +58,7 @@ def paused_failure(reason=GATE):
 
 
 EXPIRED = {"stage": "build", "state": "expired", "endReason": "Lease expired without a heartbeat"}
+REVOKED = {"stage": "build", "state": "revoked", "endReason": "Status changed to backlog"}
 QUESTIONS = [{"q": "Which API?"}, {"q": "Which version?"}]
 ANSWERED = {"result": {"questions": QUESTIONS, "answers": [{"index": 0, "answer": "use the other API"}]}}
 SECOND_ANSWERED = {"result": {"questions": QUESTIONS, "answers": [{"index": 1, "answer": "version two"}]}}
@@ -159,6 +160,13 @@ ROWS = [
      lambda: stalled_by(history(*[rework(f"c{n}", f"criterion {n}") if n % 2 else merge_rework(f"check-run c{n} failure")
                                   for n in range(BACKSTOP_CAP)])), "backstop"),
     ("a retry after send-backs is left to the failure path", lambda: stalled_by(history(*alternating(BACKSTOP_CAP), retry())), None),
+    # An interrupted run (the host slept past the lease, or the queue took the claim back) says nothing about the work.
+    ("interrupted runs between two different send-backs do not park",
+     lambda: [stalled_by(history(rework("ci is red"), *[run] * 34, rework("a real defect"))) for run in (EXPIRED, REVOKED)], [None] * 2),
+    ("interrupted runs do not hide the same send-back twice",
+     lambda: stalled_by(history(rework("a", "x"), *[EXPIRED] * BACKSTOP_CAP, rework("b", "x"))), "same"),
+    ("interrupted runs do not spend a later failure's window",
+     lambda: spent_by(history(*[EXPIRED] * BACKSTOP_CAP), same_failure()), None),
     # Run cap: the backstop spends the window on any mix of failures.
     ("backstop at the run cap",
      lambda: spent_by(history(*[retry(f"gate-red:{n}") for n in range(BACKSTOP_CAP - 1)])), "backstop"),
@@ -231,8 +239,7 @@ ROWS = [
     ("only the run just before is told", lambda: last_refusal(history(retry(), PLANNED), CLAIM), None),
     ("a retry before a usage hold is still told",
      lambda: last_refusal(history(retry(), dict(retry(), kind="usage")), CLAIM), GATE),
-    ("an expired run after a retry is told nothing",
-     lambda: last_refusal(history(retry(), EXPIRED), CLAIM), None),
+    ("a retry before an expired run is still told", lambda: last_refusal(history(retry(), EXPIRED), CLAIM), GATE),
     # An infra-block report's provider and words are not part of its identity; other reasons that hold the same text are.
     ("infra-block provider and words in other wording are one failure",
      lambda: spent_by(history(infra("codex", "a"), infra("claude", "b")), failure_signature("verify", VERIFY_INFRA_BLOCK)), "same"),
