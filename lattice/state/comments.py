@@ -30,10 +30,10 @@ MAX_CHANGE_CHARS = 1000
 NO_BUTTON = "I can't offer that change right now, so there is no button for it."
 # The comment `c` is an owner message that has no reply yet.
 _OWED = "c.reply_tries IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = c.id)"
-# The comment `c` sits on an ask that is stopped, or on one that is paused or whose part is: its reply waits for a resume, or never comes.
-_HELD = f"""(i.status = 'canceled' OR EXISTS (
+# The comment `c` sits on an ask or a part of one that is stopped or paused, even a part left `done` by the stop: its reply waits for a resume, or never comes.
+_HELD = f"""EXISTS (
     WITH RECURSIVE {OWNED}, up(id) AS (SELECT i.id UNION SELECT a.parent_id FROM owned a JOIN up ON a.id = up.id WHERE a.parent_id IS NOT NULL)
-    SELECT 1 FROM issues h JOIN up ON h.id = up.id WHERE h.paused_at IS NOT NULL))"""
+    SELECT 1 FROM issues h JOIN up ON h.id = up.id WHERE h.paused_at IS NOT NULL OR h.status = 'canceled')"""
 
 
 def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
