@@ -1095,7 +1095,7 @@ def markdown_and_mermaid(tab, world, shoot):
     answer = "\n".join((
         "### Ingestion Architecture",
         "",
-        "Uses a **paid vendor** via `compass.research`.",
+        "Uses a **paid vendor** via `vendor.research`.",
         "",
         "- **Universe:** NYSE and NASDAQ",
         "",
@@ -1125,13 +1125,13 @@ def markdown_and_mermaid(tab, world, shoot):
     until(tab, f"!!{section}?.querySelector('[data-streamdown=mermaid-error]')", True,
           "a malformed Mermaid chart did not render the error fallback")
     text = tab.evaluate(f"{section}.innerText")
-    require("### Ingestion Architecture" not in text and "**paid vendor**" not in text and "`compass.research`" not in text,
+    require("### Ingestion Architecture" not in text and "**paid vendor**" not in text and "`vendor.research`" not in text,
             f"raw markdown syntax leaked into the rendered answer: {text!r}")
     checks = tab.evaluate(f"""(() => {{ const root = {section};
       return [
         root.querySelector('h3')?.innerText.trim() === 'Ingestion Architecture',
         [...root.querySelectorAll('[data-streamdown=strong]')].some((node) => node.innerText === 'paid vendor'),
-        [...root.querySelectorAll('code')].some((node) => node.innerText === 'compass.research'),
+        [...root.querySelectorAll('code')].some((node) => node.innerText === 'vendor.research'),
         !!root.querySelector('ul') && !!root.querySelector('ol'),
         root.querySelectorAll('img').length === 0,
         window.__mdXss === undefined,
