@@ -594,8 +594,8 @@ def prove_cut_out(scratch):
     its own plan must answer it and carry its criterion; under the default depth its sub-plan cuts out again."""
     ask = f"{TEXT}\n{STEERING}"
     world, root = world_and_root(scratch, "cut-out", ask)
-    # Each review cites five anchors that hold: the first four count, so neither review needs a citation correction.
-    cited = [API, '"check": "check api"', '"demo": "demo of api"', '"gate_cmd": "true"', '"bad_input": "bad input of api"']
+    # Each review cites a fifth anchor, a forged one: only the first four count, so neither review needs a citation correction.
+    cited = [API, '"check": "check api"', '"demo": "demo of api"', '"gate_cmd": "true"', "a forged fifth quote"]
     fix = review("fix", ("P1", "api", "api has no auth", "add auth to api", cited))
     scripted(world, scope("refactor"), *(planning(item) for item in (cuttable(), fix, cuttable(), fix)))
     require(root.ticks(1) == ["advance LAT-1 plan"], f"a must-fix on one chunk did not cut it out: {root.claims()}")
