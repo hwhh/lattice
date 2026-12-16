@@ -1,6 +1,6 @@
 """The environment of one agent session: login directory by path, no token of any kind."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import shlex
@@ -61,15 +61,6 @@ def config_env(entries: Sequence[tuple[str, str]]) -> dict[str, str]:
         env[f"GIT_CONFIG_KEY_{index}"] = key
         env[f"GIT_CONFIG_VALUE_{index}"] = value
     return env
-
-
-def with_config(env: Mapping[str, str], entries: Sequence[tuple[str, str]]) -> dict[str, str]:
-    """`env` with `entries` after the git settings it already has; key and value travel apart, so a key may hold any character git allows."""
-    first = int(env.get("GIT_CONFIG_COUNT", "0"))
-    added = {"GIT_CONFIG_COUNT": str(first + len(entries))}
-    for index, (key, value) in enumerate(entries, first):
-        added |= {f"GIT_CONFIG_KEY_{index}": key, f"GIT_CONFIG_VALUE_{index}": value}
-    return {**env, **added}
 
 
 def git_config_env(helper_gh: Path | None = None) -> dict[str, str]:
