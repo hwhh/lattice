@@ -4,7 +4,7 @@ from .board import refreshed_snapshot
 from .errors import not_found
 from .events import iso_timestamp
 from .rows import get_issue
-from .workflow import Context
+from .workflow import KEPT_EXPIRY, Context, wake_param
 
 _ROWS = """
     SELECT s.span_id, s.name, s.status, t.kind, t.text, t.tool
@@ -23,11 +23,12 @@ def read_transcript(ctx: Context, ref: str, claim_id: str) -> dict:
     with refreshed_snapshot(ctx, refresh_leases=False) as frozen:
         db = frozen.db
         issue_id = get_issue(db, ref)["id"]
-        claim = db.execute("SELECT stage, state, lease_expires_at FROM claims WHERE id = ? AND issue_id = ?", (claim_id, issue_id)).fetchone()
+        claim = db.execute(f"SELECT stage, state, {KEPT_EXPIRY} FROM claims WHERE id = :claim AND issue_id = :issue",
+                           {"claim": claim_id, "issue": issue_id, **wake_param(frozen.now())}).fetchone()
         if claim is None:
             raise not_found("No such run on this issue")
         stage, state, lease_expires_at = claim
-        live = state == "active" and lease_expires_at > iso_timestamp(frozen.now())  # the rule of assert_live
+        live = state == "active" and lease_expires_at > iso_timestamp(frozen.now())  # the rule of assert_live, after the next write keeps it
         sessions: dict[str, dict] = {}
         for span_id, name, status, kind, text, tool in db.execute(_ROWS, (claim_id,)):
             status = "interrupted" if status == "open" and not live else status

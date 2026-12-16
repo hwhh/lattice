@@ -188,8 +188,8 @@ def _newest(runs: Sequence[Run], claim_id: str) -> list[Run]:
 
 
 def failure_window(runs: Sequence[Run], claim_id: str) -> list[Run]:
-    """The failures since the owner's last word or the ticket's re-plan, newest first. An expired or revoked run is none: the host slept past the lease or
-    the queue took the claim back, which says nothing about the work. A worker that dies mid-run and restarts inside the lease
+    """The failures since the owner's last word or the ticket's re-plan, newest first. An expired or revoked run is none: its lease ran out without a
+    renewal (time the host slept does not count) or the queue took the claim back, which says nothing about the work. A worker that dies mid-run and restarts inside the lease
     releases that run as a retry, so work that keeps killing it still counts."""
     events = []
     for run in _newest(runs, claim_id):

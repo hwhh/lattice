@@ -83,7 +83,8 @@ Only the dispatcher changes scheduling state; people change it through the UI.
   tokens; settlement, plan publication and discovered work, each in one IMMEDIATE transaction
   (`state/workflow.py`); GitHub sign-in and native sign-in;
   decisions; the React UI, not yet moved onto this API.
-- **Failures.** A lease that expires is swept on the next write and the issue returns to the queue. A
+- **Failures.** A lease that expires is swept on the next write and the issue returns to the queue. Time the Mac
+  slept does not count: each write first gives a claim made before the last wake its own lease from that wake. A
   write that loses its fencing token is refused and changes nothing. A busy database answers 503, never
   a partial write.
 

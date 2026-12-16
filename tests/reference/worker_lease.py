@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 import os
 from pathlib import Path
 import shutil
@@ -9,12 +10,18 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from http_oracle import require
 from support.project_http import install_wheel
 
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
+from lattice.state import wake
+from lattice.state.database import open_db
+from lattice.state.events import iso_timestamp
 from lattice.state.queue import DispatchConfig, QueueScope
+from lattice.state.transcript import read_transcript
+from lattice.state.workflow import Context
 from lattice.worker import lease
 from lattice.worker.control import locked_state
 from lattice.worker.journal import read_journal, write_journal
@@ -147,6 +154,80 @@ async def prove_shared_lease(queue, issue_db, root):
     print("PASS shared plan lease renews through cleanup, fences loss, and retains cancellation or unsafe cleanup")
 
 
+class Waketime:
+    """libc at the sysctl boundary: `kern.waketime` reads `seconds` ago, or zero when None."""
+
+    def __init__(self, seconds):
+        self.seconds = seconds
+
+    def sysctlbyname(self, name, value, size, new, new_size):
+        require(name == b"kern.waketime", "an unexpected sysctl was read")
+        if self.seconds is not None:
+            woke = datetime.now(UTC) - timedelta(seconds=self.seconds)
+            value._obj.tv_sec, value._obj.tv_usec = int(woke.timestamp()), woke.microsecond
+        return 0
+
+
+def ago(seconds):
+    return iso_timestamp(datetime.now(UTC) - timedelta(seconds=seconds))
+
+
+async def prove_sleep(queue, other, issue_db, root):
+    """A lease counts only awake time: after a sleep past it, a write by another connection keeps the claim."""
+    # case: (sysctl, claimed seconds ago, lease expired seconds ago, revoked while asleep, claim survives)
+    cases = {
+        "woke after a long sleep": (Waketime(5), 900, 600, False, True),
+        "two sleeps with no write between": (Waketime(5), 2000, 1700, False, True),
+        "dead worker awake a full lease": (Waketime(301), 2000, 1700, False, False),
+        "revoked during the sleep": (Waketime(5), 900, 600, True, False),
+        "no waketime sysctl": (SimpleNamespace(), 900, 600, False, False),
+        "zero waketime": (Waketime(None), 900, 600, False, False),
+        "claimed after the wake": (Waketime(200), 100, 50, False, False),
+    }
+    for case, (libc, claimed, expired, revoked, survives) in cases.items():
+        queue.file("LAT", stage="plan", title=case, description=case)
+        with locked_state(root, 1) as state:
+            path = state / "journal.json"
+            claimed_job = await claim_stage(path, queue, stage="plan", agent=LOCAL_AGENT, repo="lattice", slot=1)
+            require(claimed_job is not None and claimed_job[1].issue.title == case, f"{case}: claim missing")
+            run, _ = claimed_job
+            with closing(sqlite3.connect(issue_db, autocommit=True)) as db:
+                db.execute("UPDATE claims SET claimed_at = ?, lease_expires_at = ?, state = ? WHERE id = ?",
+                           (ago(claimed), ago(expired), "revoked" if revoked else "active", run["claimId"]))
+            wake._LIBC = libc
+            with closing(open_db(issue_db)) as db:
+                transcript = read_transcript(Context(db, lambda: datetime.now(UTC), "owner"), run["issueId"], run["claimId"])
+            require(transcript["live"] == survives, f"{case}: before any write the transcript reads live {transcript['live']}")
+            other.file("LAT", stage="plan", title=f"{case}: the API writes first", description="-", status="backlog")
+            with closing(sqlite3.connect(issue_db, autocommit=True)) as db:
+                claim_state, expiry = db.execute("SELECT state, lease_expires_at FROM claims WHERE id = ?",
+                                                 (run["claimId"],)).fetchone()
+            require((claim_state == "active") == survives,
+                    f"{case}: the other connection's write left the claim {claim_state} ({expiry})")
+
+            async def work():
+                return "prepared"
+
+            async def no_cleanup():
+                return None
+
+            try:
+                result = await run_with_lease(queue, run, work=work, cleanup=no_cleanup, heartbeat_seconds=.02)
+            except Fenced:
+                require(not survives, f"{case}: the renewal after the wake was fenced")
+                with closing(sqlite3.connect(issue_db, autocommit=True)) as db:
+                    db.execute("UPDATE issues SET status = 'backlog' WHERE id = ?", (run["issueId"],))
+            else:
+                require(survives and result == "prepared", f"{case}: a lost claim ran its work")
+                receipt = await queue.complete(run["issueId"], run["token"], "advanced", "fixture", {}, next_stage="build")
+                require(receipt.issue.stage == "build", f"{case}: the kept claim did not settle")
+                with closing(sqlite3.connect(issue_db, autocommit=True)) as db:
+                    ended, = db.execute("SELECT state FROM claims WHERE id = ?", (run["claimId"],)).fetchone()
+                require(ended == "completed", f"{case}: the run did not complete on its own claim")
+            write_journal(path, {"infraStreak": 0})
+    print("PASS a lease counts only awake time: a slept claim renews and completes; dead, revoked and later claims do not")
+
+
 def installed(scratch):
     require(Path(lease.__file__).is_relative_to(sys.prefix), "worker did not import from installed wheel")
     root = scratch / "slot"
@@ -154,6 +235,8 @@ def installed(scratch):
     issue = scratch / "issue.sqlite"
     queue = LocalQueue(issue, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, "lattice"), QueueScope(LOCAL_AGENT, "lattice"))
     asyncio.run(prove_shared_lease(queue, issue, root))
+    other = LocalQueue(issue, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, "lattice"), QueueScope(LOCAL_AGENT, "lattice"))
+    asyncio.run(prove_sleep(queue, other, issue, root))
 
 
 if __name__ == "__main__":
