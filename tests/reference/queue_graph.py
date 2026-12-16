@@ -29,7 +29,7 @@ from lattice.state.assignments import NativeCompletion
 from lattice.state.database import open_db
 from lattice.stages.prerequisites import OWNERS
 from lattice.state.park import NEEDS_OWNER, PARKS, park_priority, prerequisite_names
-from lattice.state.workflow import LIVE_CHECK_FAILED
+from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.team.audit import Finding, filed_description, filed_title
 from lattice.worker.ladder import Evidence, failure_evidence

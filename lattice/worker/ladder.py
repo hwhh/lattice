@@ -9,7 +9,7 @@ from typing import Any, Literal
 from lattice.domain.scrub import cut, scrub
 from lattice.state.park import ANSWER, PREVERIFY_WAITS, park_kind
 from lattice.state.worker_history import owner_pairs, redirect_of, was_decided
-from lattice.state.workflow import LIVE_CHECK_FAILED
+from lattice.state.ownership import LIVE_CHECK_FAILED
 
 from .profile import _JS_SPACE
 

@@ -34,6 +34,7 @@ _OWED = "c.reply_tries IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_comments 
 def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
     """Return all comments on `issue_id_or_ref`, oldest first."""
     issue = get_issue(db, issue_id_or_ref)
+    held = _held(*load_graph(db), issue["id"])
     rows = db.execute(
         f"""SELECT id, issue_id, author_role, author, kind, body, notify_pm, pm_reviewed_at, created_at, reply_to, {_OWED}, change
             FROM issue_comments c WHERE issue_id = ? ORDER BY created_at ASC, rowid ASC""",
@@ -43,7 +44,7 @@ def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
         {
             "id": cid, "issueId": iid, "authorRole": role, "author": author, "kind": kind, "body": body,
             "notifyPm": bool(notify), "pmReviewedAt": reviewed, "createdAt": created,
-            "replyTo": reply_to, "replyOwed": bool(owed), "change": json.loads(change) if change else None,
+            "replyTo": reply_to, "replyOwed": bool(owed) and not held, "change": json.loads(change) if change else None,
         }
         for cid, iid, role, author, kind, body, notify, reviewed, created, reply_to, owed, change in rows
     ]
@@ -67,6 +68,7 @@ def insert_comment(
     issue = get_issue(tx.db, ref)
     comment_id = str(uuid4())
     now = iso_timestamp(tx.now())
+    held = _held(*load_graph(tx.db), issue["id"])
     owed = (author_role, kind) == ("owner", "comment")
     tx.db.execute(
         """INSERT INTO issue_comments (id, issue_id, author_role, author, kind, body, notify_pm, created_at, reply_tries, reply_to, change)
@@ -77,7 +79,7 @@ def insert_comment(
     record = {
         "id": comment_id, "issueId": issue["id"], "identifier": issue["identifier"], "authorRole": author_role,
         "author": clean_author, "kind": kind, "body": clean_body, "notifyPm": notify_pm, "pmReviewedAt": None,
-        "createdAt": now, "replyTo": reply_to, "replyOwed": owed, "change": change,
+        "createdAt": now, "replyTo": reply_to, "replyOwed": owed and not held, "change": change,
     }
     emit(tx, ISSUES_TOPIC, issue["id"], "issue.commented", {"comment": record})
     return record
@@ -93,8 +95,10 @@ def add_comment(
 
 
 def _held(graph: WorkGraph, issues: Mapping[str, sqlite3.Row], issue_id: str) -> bool:
-    """The issue is canceled, or it or an ask above it is paused: its reply waits for a resume, or never comes."""
-    return issues[issue_id]["status"] == "canceled" or graph.paused_by(issue_id) is not None
+    """The issue or an ask it is part of is paused or stopped, even a part left `done` by the stop: its reply waits for a resume, or never
+    comes."""
+    canceled = any(issues[id_]["status"] == "canceled" for id_ in (issue_id, *graph.owners(issue_id)))
+    return canceled or graph.paused_by(issue_id) is not None
 
 
 def owed_message(db: sqlite3.Connection, project_keys: Collection[str]) -> dict | None:
@@ -178,8 +182,7 @@ def reply_to_message(
         ).fetchone()
         if row is None:
             return None
-        graph, issues = load_graph(tx.db)
-        if _held(graph, issues, row[0]):
+        if _held(*load_graph(tx.db), row[0]):
             return None
         offered = _offered(tx, row[0], change) if change else None
         text = f"{body} {NO_BUTTON}" if change and offered is None else body

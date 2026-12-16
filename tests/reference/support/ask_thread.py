@@ -109,6 +109,15 @@ def settled(tab):
     return tab.call("Runtime.evaluate", expression=SETTLED, awaitPromise=True, returnByValue=True)["result"]["value"]
 
 
+def scrolled(tab, to):
+    """Scroll as a reader does, and again when the page put them back: a render between a scroll and its event keeps the place before it (`useFollow`)."""
+    for _ in range(3):
+        at = tab.evaluate(f"{to}; Math.round(scrollY)")
+        if settled(tab) == at:
+            return
+    require(False, f"the page put the reader back after each of 3 scrolls: {to}")
+
+
 def size(tab, width, height=900):
     tab.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=2, mobile=width < 1024)  # a phone on its side too
 
@@ -147,8 +156,7 @@ def one_thread(tab, world, ask, shoot):
     until(tab, "[...document.querySelectorAll('[role=tab]')].map((tab) => tab.innerText)", ["Map", "Plan", "Evidence"], "the page has other tabs")
     tab.evaluate("document.querySelector('button[aria-label=Hide]').click()")
     for at in ("0", "300", "document.body.scrollHeight"):
-        tab.evaluate(f"scrollTo(0, {at})")
-        settled(tab)
+        scrolled(tab, f"scrollTo(0, {at})")
         require(tab.evaluate(BOX_SHOWN), f"the message box left the window at scroll {at}")
     require(tab.evaluate("scrollY") > 300, "the thread did not scroll")
     for name, width, height in (("question-1440", 1440, 900), ("question-375", 375, 812)):
@@ -166,8 +174,7 @@ def one_thread(tab, world, ask, shoot):
     for number in range(4):
         world.reply(world.say(ask, f"Meanwhile {number}"), LONG_REPLY)
     until(tab, f"({TEXT}).split('THEEND').length", 6, "the messages after the question never arrived")
-    tab.evaluate("document.querySelector('[data-asks]').scrollIntoView()")
-    settled(tab)
+    scrolled(tab, "document.querySelector('[data-asks]').scrollIntoView()")
     tab.evaluate(f"""[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText.startsWith('7 days')).click()""")
     until(tab, shown("You chose 7 days", "button"), True, "the owner's answer, with messages after its question, was not brought into view as one line")
     require(QUESTION not in tab.evaluate(TEXT), "an answered question was not folded")
@@ -202,7 +209,7 @@ def following(tab, world, ask):
     world.reply(message, "Its reply")
     until(tab, shown("Its reply"), True, "a reader at the end did not follow the reply")
     end = settled(tab)
-    tab.evaluate("scrollBy(0, -80)")
+    scrolled(tab, "scrollBy(0, -80)")
     before = settled(tab)
     world.say(ask, "Second new row")
     until(tab, f"({TEXT}).includes('Second new row')", True, "the second row never arrived")
@@ -223,8 +230,7 @@ def turned(tab, world):
     end = f"Math.round({THREAD}.getBoundingClientRect().bottom - innerHeight) || 0"  # -0 is no number to Python
     row = f"Math.round([...{THREAD}.querySelectorAll('[data-row]')].find((row) => row.innerText.includes('Question 14')).getBoundingClientRect().top)"
     for place, up in [*((row, up) for up in range(60, 780, 90)), (end, 0)]:
-        tab.evaluate(f"{THREAD}.scrollIntoView({{ block: 'end' }}); scrollBy(0, -{up})")
-        settled(tab)
+        scrolled(tab, f"{THREAD}.scrollIntoView({{ block: 'end' }}); scrollBy(0, -{up})")
         before = tab.evaluate(place)
         for width, height in ((812, 375), (375, 812)):
             size(tab, width, height)
@@ -280,8 +286,7 @@ def held(tab, world):
     opened(tab, ask, "Question 7")
     reading = f"[...{THREAD}.querySelectorAll('p')].find((p) => p.innerText === 'Question 4')"
     until(tab, f"({TEXT}).includes('Replying…')", True, "the early message was not owed a reply")
-    tab.evaluate(f"{reading}.scrollIntoView({{ block: 'center' }})")
-    settled(tab)
+    scrolled(tab, f"{reading}.scrollIntoView({{ block: 'center' }})")
     place = f"Math.round({reading}.getBoundingClientRect().top)"
     before = tab.evaluate(place)
     require("building" in tab.evaluate(CARD_TEXT), "the card does not say that the build runs")
@@ -298,8 +303,7 @@ def held(tab, world):
     size(tab, 375, 812)
     opened(tab, ask, "Then 3")
     line = f"[...{THREAD}.querySelectorAll('a')].find((link) => link.innerText.startsWith('Build'))"
-    tab.evaluate(f"{line}.scrollIntoView({{ block: 'center' }})")
-    settled(tab)
+    scrolled(tab, f"{line}.scrollIntoView({{ block: 'center' }})")
     before = tab.evaluate(f"{line}.getBoundingClientRect().top")
     tab.evaluate(f"{line}.click()")
     until(tab, f"!!document.querySelector('aside') && {THREAD}.clientWidth === 0", True, "a line did not open its pane over the page at 375 px")
@@ -311,8 +315,7 @@ def held(tab, world):
     require(abs(after - before) <= 2, f"opening and closing a line's pane at 375 px took the reader from {before} to {after}")
     tab.evaluate("document.querySelector('button[aria-label=\"Show the work\"]').click()")  # the panel starts closed
     until(tab, "!!document.querySelector('[role=tablist]')", True, "the icon button did not open the work panel at 375 px")
-    tab.evaluate("scrollTo(0, document.body.scrollHeight)")  # on to the panel under the thread
-    settled(tab)
+    scrolled(tab, "scrollTo(0, document.body.scrollHeight)")  # on to the panel under the thread
     panel = "Math.round(document.querySelector('[role=tablist]').getBoundingClientRect().top)"
     before = tab.evaluate(panel)
     world.say(ask, "While they read the panel")
@@ -356,8 +359,7 @@ def arriving(tab, world):
     settled(tab)
     top = tab.evaluate(ANSWER_TOP)
     require(60 < top < 120, f"a long answer arrived with its start at {top}")
-    tab.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
-    settled(tab)  # the scroll is noted on its event, a frame later
+    scrolled(tab, "window.scrollTo(0, document.documentElement.scrollHeight)")
     world.say(long, "After the long answer")
     try:
         until(tab, shown("After the long answer"), True, "the row after a long answer")
@@ -397,8 +399,7 @@ def drawn_late(tab, world):
     opened(tab, paneled, "THEEND")
     tab.evaluate("[...document.querySelectorAll('button')].find((button) => button.ariaLabel === 'Show the work').click()")
     until(tab, "!!document.querySelector('[role=tablist]')", True, "the work panel did not open")
-    tab.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
-    settled(tab)
+    scrolled(tab, "window.scrollTo(0, document.documentElement.scrollHeight)")
     tabs = "document.querySelector('[role=tablist]').getBoundingClientRect().top"
     before = tab.evaluate(tabs)
     asyncio.run(queue.complete(paneled["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": f"{LONG_REPLY * 8}\n\n{code}", "evidence": ["src/refunds.ts:4"]}]}))
@@ -438,8 +439,7 @@ def opened_up(tab, world):
     for number in range(3):
         world.reply(world.say(ask, f"Question {number}"), LONG_REPLY)
     opened(tab, ask, "Question 2")
-    tab.evaluate("scrollTo(0, 0)")
-    settled(tab)
+    scrolled(tab, "scrollTo(0, 0)")
     tab.evaluate(more)
     sleep(5)  # the page polls every 4 s
     require(tab.evaluate("scrollY") == 0, f"opening a long request took the reader to {tab.evaluate('scrollY')} at the next poll")
@@ -466,7 +466,7 @@ def sending(tab, world, ask, proxy):
     require(tab.evaluate(posts) == 1, "the refused message was not one POST")
     require(tab.evaluate(box) == draft and world.sent(ask) == before, "a 503 lost the draft or stored a message")
     proxy.options.failing = None
-    tab.evaluate("scrollTo(0, 100)")
+    scrolled(tab, "scrollTo(0, 100)")
     require(settled(tab) == 100, "the thread did not scroll up before the message was sent")
     press(tab, "Enter")
     press(tab, "Enter")
@@ -524,15 +524,13 @@ def sent_late(tab, ask):
     and one that shows while the thread is behind a pane is brought into view once the pane closes."""
     size(tab, 1440, 700)
     opened(tab, ask, "Replying…")
-    tab.evaluate("scrollTo(0, 100)")
-    settled(tab)
+    scrolled(tab, "scrollTo(0, 100)")
     hold(tab, "method === 'GET' && !/\\/api\\/issues\\/[^/?]+$/.test(path)")
     words = "Sent before the other reads came back"
     typed(tab, words)
     press(tab, "Enter")
     until(tab, shown(words), True, "a message that arrived before the other reads finished was not brought into view")
-    tab.evaluate("scrollTo(0, 0)")
-    settled(tab)
+    scrolled(tab, "scrollTo(0, 0)")
     tab.evaluate("window.__go()")
     sleep(1)
     require(settled(tab) == 0, f"a read that came late took the reader from the top to {tab.evaluate('scrollY')}")
@@ -541,8 +539,7 @@ def sent_late(tab, ask):
     hold(tab, "method === 'GET' && /\\/api\\/issues\\/[^/?]+$/.test(path)")
     behind = "Sent while a part was open"
     typed(tab, behind)
-    tab.evaluate("scrollTo(0, 0)")
-    settled(tab)
+    scrolled(tab, "scrollTo(0, 0)")
     press(tab, "Enter")
     tab.evaluate(f"[...{CARD}.querySelectorAll('a')].find((link) => link.innerText.startsWith('Make the export')).click()")
     until(tab, f"!!document.querySelector('aside') && {THREAD}.clientWidth === 0", True, "a part did not open its pane over the page at 375 px")
@@ -595,6 +592,44 @@ def owed(tab, world, ask, proxy, shoot):
   {{ method: 'POST', headers: {{ 'content-type': 'application/json' }}, body: '{{"body":"hi"}}' }}).then((answer) => answer.status)""")
     require(done["result"]["value"] == 403, f"a member's message got {done['result']['value']}")
     return owner
+
+
+def held_asks(tab, world, running_ask):
+    """k8: no Replying… under a message on an ask that is paused, has a paused ask above it, or is stopped, though the team runs; it is back after a resume.
+    Bad input: a stage paused in Settings holds no ask, so its message still says Replying…, or that the team is paused when every stage is."""
+    seed, replying = world.seed, f"({TEXT}).includes('Replying…')"
+    world.team("running")
+    ask = seed.ask(world.folder, "Hold the replies", "plan")
+    world.say(ask, "Are you there?")
+    opened(tab, ask, "Are you there?")
+    until(tab, replying, True, "a message on a running ask was not owed a reply")
+    seed.call("PATCH", "/api/stages", 200, {"stage": "plan", "paused": True})
+    opened(tab, ask, "Are you there?")
+    sleep(1)
+    require(tab.evaluate(replying), "a paused stage took the Replying… line from a running ask's message")
+    seed.call("PATCH", "/api/stages", 200, {"paused": True})
+    until(tab, f"({TEXT}).includes('The team is paused. Resume it in Settings.')", True, "a message did not say the team is paused with every stage paused")
+    seed.call("PATCH", "/api/stages", 200, {"paused": False})
+    until(tab, replying, True, "the line did not come back once the stages ran")
+    inner = seed.ask(world.folder, "A part to hold", "build", status="backlog", parentId=ask["id"])
+    seed.call("PATCH", f"/api/issues/{ask['id']}", 200, {"paused": True})
+    until(tab, replying, False, "a paused ask's message still said Replying…")
+    world.say(ask, "Sent while paused")
+    opened(tab, ask, "Sent while paused")
+    require(not tab.evaluate(replying), "a message sent while paused said Replying…")
+    world.say(inner, "And you, part?")
+    opened(tab, inner, "And you, part?")
+    sleep(1)
+    require(not tab.evaluate(replying), "a message on a part of a paused ask said Replying…")
+    seed.call("PATCH", f"/api/issues/{ask['id']}", 200, {"paused": False})
+    opened(tab, inner, "And you, part?")
+    until(tab, replying, True, "a resumed ask's message did not say Replying… again")
+    seed.call("PATCH", f"/api/issues/{ask['id']}", 200, {"status": "canceled"})
+    until(tab, replying, False, "a stopped ask's message still said Replying…")
+    world.say(ask, "Sent after the stop")
+    opened(tab, ask, "Sent after the stop")
+    require(not tab.evaluate(replying), "a message sent after the stop said Replying…")
+    opened(tab, running_ask, "Will this be ok")  # the next proof reads this ask's page
 
 
 def other_asks(tab, world, proxy, owner, shoot):
@@ -879,8 +914,7 @@ def many(tab, world, shoot):
 def asked(tab, width, shoot):
     """k7: a message sent under a card and an open question comes into view, with its Replying… line, below the header."""
     words = f"Which screen is first at {width}?"
-    tab.evaluate("scrollTo(0, 0)")
-    settled(tab)
+    scrolled(tab, "scrollTo(0, 0)")
     typed(tab, words)
     press(tab, "Enter")
     until(tab, f"({TEXT}).includes({json.dumps(words)})", True, "the message sent under the card never arrived")
@@ -906,8 +940,7 @@ def folding(tab, world, proxy, shoot):
     size(tab, 1440)
     opened(tab, ask, "Question 7")
     reading = f"[...{THREAD}.querySelectorAll('p')].find((p) => p.innerText === 'Question 4')"
-    tab.evaluate(f"{reading}.scrollIntoView({{ block: 'center' }})")
-    settled(tab)
+    scrolled(tab, f"{reading}.scrollIntoView({{ block: 'center' }})")
     place = f"Math.round({reading}.getBoundingClientRect().top)"
     before = tab.evaluate(place)
     asyncio.run(queue.complete(ask["id"], claim.token, "advanced", "advanced", {"pr": 81}, next_stage="verify"))
@@ -1170,6 +1203,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 new_ask_link(tab, ask)
                 sent_late(tab, ask)
                 slow_send(tab)
+                held_asks(tab, world, ask)
                 owner = owed(tab, world, ask, proxy, shoot)
                 other_asks(tab, world, proxy, owner, shoot)
                 at_work(tab, world, proxy, shoot)
@@ -1196,5 +1230,5 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
           "reader did not move them, and the owner's own message and answer came into view")
     print("PASS a reply's change was one card with one button, named its part on a split ask, and read Changed after one click, which planned the ask again; a plain "
           "reply had no card, a click on work that was merging or merged said why in the thread, and a member's card and a done ask's had no button")
-    print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came; a member saw no message box or action buttons and its POST was a 403")
+    print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came, and none said it on a paused ask, a part of one or a stopped ask; a member saw no message box or action buttons and its POST was a 403")
     print("PASS markdown and mermaid rendered in answers and replies; malformed mermaid fell back cleanly and raw script/img stayed inert")

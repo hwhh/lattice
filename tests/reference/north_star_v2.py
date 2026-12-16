@@ -488,7 +488,8 @@ def prove_replies_beside_a_build(scratch: Path) -> None:
     require([name.startswith("pm-") for name in launched(world, 6, "runs").read_text().split()].count(True) == 1,
             "the killed reply's run was not swept before the next reply started")
     listed = [(row["replyOwed"], row["replyTo"] is not None) for row in local_queue(root).comments("LAT-1") if row["kind"] == "comment"]
-    require(listed == [(False, False), (True, False), (False, True)], f"the comments list shows {listed}")
+    # The second message is unanswered, but its ask is canceled: no reply is owed to it.
+    require(listed == [(False, False), (False, False), (False, True)], f"the comments list shows {listed}")
     stored = [*query(root, "SELECT body FROM issue_comments"), *query(root, "SELECT payload FROM outbox")]
     require(TOKEN not in str(stored) + launched(world, 2).read_text() + launched(world, 6).read_text(), "a token was stored, emitted or prompted")
     require("How is it going? [hidden]" in launched(world, 2).read_text().splitlines()[-2]

@@ -33,7 +33,7 @@ from lattice.dispatch.tick import Tick
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.stages.consult import OWNER_ONLY
 from lattice.stages.outcome import Advance
-from lattice.state.workflow import LIVE_CHECK_FAILED
+from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.dispatch.worker import Worker
 from lattice.worker.control import locked_state
