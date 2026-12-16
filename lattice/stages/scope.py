@@ -37,7 +37,8 @@ def _undeliverable(base: ReadOnlyBase) -> Closed | Park:
     """The remedy comes first and the members last, so the reply's clip only ever loses the tail of the member list."""
     if len(base.members) > 1:
         return owner_park("blocked", "This asks for a change, and none of the several repositories here can take one. Put right what stands beside the one to "
-                          "change (a setting it lacks goes in the project file, then restart the worker), then answer. "
+                          "change (a setting it lacks goes in the project file, then restart the worker), then answer. Or, for a folder on this Mac, open that "
+                          "repository's own folder and ask there. "
                           f"Repositories: {'; '.join(base.read_only)}.")
     if base.captured:
         return owner_park("blocked", f"This asks for a change, and Lattice only reads a folder that has no git. In {base.captured[0]} run "
