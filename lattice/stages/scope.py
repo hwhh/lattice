@@ -39,7 +39,7 @@ def _undeliverable(base: ReadOnlyBase) -> Closed | Park:
         return owner_park("blocked", "This asks for a change, and none of the several repositories here can take one. Put right what stands beside the one to "
                           "change (a setting it lacks goes in the project file, then restart the worker), then answer. Or, for a folder on this Mac, open that "
                           "repository's own folder and ask there. "
-                          f"Repositories: {'; '.join(base.read_only)}.")
+                          f"Repositories: {'; '.join([*base.read_only, *(f'{name}: has no git' for name in base.captured)])}.")
     if base.captured:
         return owner_park("blocked", f"This asks for a change, and Lattice only reads a folder that has no git. In {base.captured[0]} run "
                           "`git init` and commit the files, then answer.")
