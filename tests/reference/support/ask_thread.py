@@ -1075,6 +1075,12 @@ def changed(tab, world, shoot):
     card, and a change stored before changes were made at once shows its direction alone."""
     seed = world.seed
     folder = seed.project("LANTERN", "Lantern")
+    split = seed.ask(folder, "Report tax per region", "plan")
+    part = seed.publish(split, {"a": ("Compute the totals", "build"), "b": ("Send the email", "build")}, [("b", "a")])["a"]
+    offer(world, split, "Compute them weekly.", "The totals will now be computed once a week.", part, "Compute the totals once a week.")
+    opened(tab, split, "Compute the totals once a week.")
+    until(tab, CHANGES, [["Compute the totals", "Compute the totals once a week.", "Changed"]], "a part's card does not name the part")
+    seed.call("PATCH", f"/api/issues/{split['id']}", 200, {"status": "canceled"})  # so its part, back at plan, is not the next ask's plan claim
     ask = seed.ask(folder, "Export invoices", "plan", description="Let customers export their invoices from the billing page, as JSON.")
     seed.advance(ask, "plan", "build", {"scope": {"goal": "Invoices export as JSON", "done_when": ["Export downloads every invoice as JSON"], "out_of_scope": []}})
     seed.claim(ask, "build")
@@ -1098,11 +1104,6 @@ def changed(tab, world, shoot):
     opened(tab, ask, direction)
     until(tab, CHANGES, [[direction]], "a change stored before changes were made at once reads more than its direction")
     require(tab.evaluate(CARD_BUTTONS) == 0, "a change never made has a button")
-    split = seed.ask(folder, "Report tax per region", "plan")
-    part = seed.publish(split, {"a": ("Compute the totals", "build"), "b": ("Send the email", "build")}, [("b", "a")])["a"]
-    offer(world, split, "Compute them weekly.", "The totals will now be computed once a week.", part, "Compute the totals once a week.")
-    opened(tab, split, "Compute the totals once a week.")
-    until(tab, CHANGES, [["Compute the totals", "Compute the totals once a week.", "Changed"]], "a part's card does not name the part")
 
 
 def markdown_and_mermaid(tab, world, shoot):
