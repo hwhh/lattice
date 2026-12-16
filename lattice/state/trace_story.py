@@ -183,7 +183,7 @@ def _park_event(run, part, at):
     reason = classify_run(run)["label"].removeprefix("Needs you · ")
     reason = _sentence(reason[:1].upper() + reason[1:])
     if park_priority(run["code"], run["stage"], run["endReason"]) == "P3":
-        return {"at": at, "part": part, "runId": run["id"], "kind": "waiting", "whys": [reason]}
+        return {"at": at, "part": part, "runId": run["id"], "stage": run["stage"], "kind": "waiting", "why": reason}
     if park_kind(run["code"]).cls == "cause-clears":  # its cause was cleared, not its question answered
         items = event["items"] = []
     return event | {"kind": "asked", "why": None if items else reason}

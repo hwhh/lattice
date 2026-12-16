@@ -37,8 +37,8 @@ export type StoryEvent = {
       /** Consecutive answered parks of the same step, folded into this one. */
       count?: number;
     }
-  /** A wait that cleared by itself (CI, GitHub), never a question; `threadRows` folds consecutive ones into the latest, each cause named once. */
-  | { kind: "waiting"; at: string; part: StoryPart; runId: string; whys: string[]; count?: number }
+  /** A wait that cleared by itself (CI, GitHub), never a question. `threadRows` folds consecutive ones into the latest: `count` of them, each cause once in `whys`. */
+  | { kind: "waiting"; at: string; part: StoryPart; runId: string; stage: Stage; why: string; whys?: string[]; count?: number }
   | { kind: "planned"; at: string; part: StoryPart; runId: string; parts: string[] }
   | {
       kind: "attempt";

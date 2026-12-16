@@ -42,7 +42,7 @@ function foldWaits(rows: readonly ThreadRow[]): ThreadRow[] {
   for (const row of rows) {
     const last = folded.at(-1);
     if (row.kind === "event" && row.event.kind === "waiting" && last?.kind === "event" && last.event.kind === "waiting" && last.event.part?.identifier === row.event.part?.identifier) {
-      const whys = [...new Set([...last.event.whys, ...row.event.whys])];
+      const whys = [...new Set([...(last.event.whys ?? [last.event.why]), row.event.why])];
       folded[folded.length - 1] = { ...last, event: { ...row.event, whys, count: (last.event.count ?? 1) + 1 } };
     } else folded.push(row);
   }
