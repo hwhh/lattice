@@ -32,7 +32,7 @@ from lattice.state.workflow import Context
 from lattice.worker.control import locked_state
 from lattice.worker.oracle import MAX_GITHUB_LOOKUPS, ORACLE_OUTPUT_SCHEMA, ORACLE_TOOLS
 
-MODEL, EFFORT = "claude-sonnet-5-5", "medium"  # the claude/high tier the answer role routes to
+MODEL, EFFORT = "claude-opus-5-5", "high"  # the claude/high tier the answer role routes to
 RUN = 4242  # a workflow run that exists only in b
 
 
@@ -64,7 +64,7 @@ class Pair(Fixture):
 
     def stage(self, targets, read_only=()):
         session = ReadOnlySession(root=self.root.path, controller=self.controller, runner=self.runner, targets=targets, role="oracle",
-                                  difficulty="low", tools=ORACLE_TOOLS, schema=ORACLE_OUTPUT_SCHEMA)
+                                  difficulty="high", tools=ORACLE_TOOLS, schema=ORACLE_OUTPUT_SCHEMA)
         return AnswerStage(ReadOnlyAnswerActor(session, "protocol"))
 
     def script(self, *evidence):

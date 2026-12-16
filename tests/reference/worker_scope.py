@@ -136,7 +136,7 @@ def prove_ask_routes(world):
     """`ask` files at stage plan; scope's kind picks the route. Wiring only: a real model's choice of kind is not shown."""
     cited = {"verdict": "answered", "findings": [],
              "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
-    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited}
+    answer = {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited}
     root = asked(world, "ask-question", {**SCOPE, "kind": "question", "done_when": []}, "What does the database module check?", answer)
     lat = root.identifier
     result = root.worker()
@@ -177,7 +177,7 @@ def prove_mixed_route(world):
     change = "Add a cancellation check if the database module does not have one."
     scope = {**SCOPE, "kind": "mixed", "done_when": [], "change": change}
     cite = f"lattice/state/database.py:15@{world.head}"
-    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS),
+    answer = {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS),
               "output": {"verdict": "answered", "findings": [],
                          "answers": [{"index": 0, "answer": "There is no cancellation check.", "evidence": [cite]}]}}
     child = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS),
@@ -267,7 +267,7 @@ def prove_assumes(world):
     require(query(root, "SELECT count(*) FROM issue_comments") == [(0,)], "a retried scope posted an assumption")
     # A vague question is answered for the reading its Assumed: comment shows.
     cited = {"verdict": "answered", "findings": [], "answers": [{"index": 0, "answer": "Line 15.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
-    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited}
+    answer = {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited}
     root = asked(world, "assumes-question", {**SCOPE, "kind": "question", "done_when": [], "assumption": reading}, "is it ok?", answer)
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"done {root.identifier} answer"], "the vague question was not answered")
     require(query(root, "SELECT body FROM issue_comments") == [(f"Assumed: {reading}",)], "the vague question's comment was not its reading")
@@ -397,7 +397,7 @@ def prove_rule_alone(world):
     for kind, extra in (("question", {}), ("mixed", {"change": "Rename it"})):  # only a change can park for the owner: an answer would file past it
         Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
         root = asked(world, f"rule-on-{kind}", {**SCOPE, "kind": kind, "done_when": [], **extra, "question": rule}, gate,
-                     {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": {"verdict": "unknown", "findings": [], "answers": []}})
+                     {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": {"verdict": "unknown", "findings": [], "answers": []}})
         require(first_tick(root) == f"retry {root.identifier} plan", f"a {kind} with a rule question did not retry: {root.claims()}")
         require(not Path(f"{world.claude}.prompt-1").exists() and query(root, "SELECT count(*) FROM issues") == [(1,)]
                 and query(root, "SELECT count(*) FROM issue_comments") == [(0,)], f"a {kind} with a rule question started an answer or filed")
@@ -438,7 +438,7 @@ def prove_forced_read_only(world):
     split chunk's description; with no text to answer it closes."""
     cited = {"verdict": "answered", "findings": [],
              "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
-    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited}
+    answer = {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited}
     split = json.dumps({"goal": "g", "plan": {"slug": "insights", "depth": 1}, "split": True, "scope": {**SCOPE, "skill": "debug"}})
     for name, skill, text in (("forced-audit", "audit", CHANGE), ("forced-answer-split", "answer", split)):
         Path(f"{world.claude}.taken").unlink(missing_ok=True)
