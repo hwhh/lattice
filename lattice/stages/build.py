@@ -33,6 +33,7 @@ from .handoff import SentBack, pull_text, sent_back, to_verify
 from .moved import closed
 from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Closed, Outcome, Retry
 from .prompts import TIER, build_prompt
+from .replan import NO_PROGRESS, replan
 from .results import BuildResult, github_failed, park, summarized
 
 
@@ -213,7 +214,7 @@ class BuildStage(GuardedStage):
 
     async def run(self, attempt: Attempt) -> Outcome:
         if (stall := stalled_send_back(attempt.runs, attempt.claim_id)) is not None:
-            return _no_progress(attempt.runs, stall)
+            return replan(attempt, _no_progress(attempt.runs, stall), NO_PROGRESS)
         title, description, scope = attempt.leaf_work()
         if scope is None:
             return Retry("the issue has no scope")

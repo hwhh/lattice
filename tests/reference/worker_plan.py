@@ -378,7 +378,7 @@ def prove_forced_debug_fixed(scratch):
              building({"commands": [], "output": blocked(1)}))
     require(root.ticks(2) == ["advance LAT-1 plan", "park LAT-2 build"], f"the forced debug ask did not plan one leaf and build it: {root.claims()}")
     require("Cut the ask into at most 1 chunks" in prompt(world, 1), "the planner was not held to the project's 1 block")
-    require("the plan has 2 blocks; at most 1 are planned" in prompt(world, 2), "the 2-chunk candidate was not refused for its size")
+    require("the plan has 2 blocks; between 1 and 1 are planned" in prompt(world, 2), "the 2-chunk candidate was not refused for its size")
     require(rows(root, "SELECT count(*) FROM issues") == [(2,)], "more than the one leaf was published")
     require(playbooks(prompt(world, 4)) == [BUILD_SKILL, "skills/debug/SKILL.md"], f"the leaf's build prompt quotes {playbooks(prompt(world, 4))}")
     root.require_clean("forced-debug")

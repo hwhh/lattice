@@ -112,6 +112,14 @@ def is_rework(run: Run) -> bool:
     return run.get("state") == "completed" and run.get("stage") in ("verify", "merge") and run.get("nextStage") == "build"
 
 
+def is_replan(run: Run) -> bool:
+    """A build that went back to plan to be planned again, as the trace and the owner's redirect read it: any completed build to plan
+    but the intake's own hand-over (`trigger: "intake"`), whose result may be missing or not an object in an old history."""
+    result = run.get("result")
+    return (run.get("stage") == "build" and run.get("state") == "completed" and run.get("nextStage") == "plan"
+            and not (isinstance(result, dict) and result.get("trigger") == "intake"))
+
+
 def _paused_failure(run: Run) -> bool:
     return run.get("state") == "released" and run.get("kind") == "wait" and run.get("code") == "infra-streak"
 
@@ -180,12 +188,12 @@ def _newest(runs: Sequence[Run], claim_id: str) -> list[Run]:
 
 
 def failure_window(runs: Sequence[Run], claim_id: str) -> list[Run]:
-    """The failures since the owner's last word, newest first. An expired or revoked run is none: the host slept past the lease or
+    """The failures since the owner's last word or the ticket's re-plan, newest first. An expired or revoked run is none: the host slept past the lease or
     the queue took the claim back, which says nothing about the work. A worker that dies mid-run and restarts inside the lease
     releases that run as a retry, so work that keeps killing it still counts."""
     events = []
     for run in _newest(runs, claim_id):
-        if _owner_boundary(run):
+        if _owner_boundary(run) or is_replan(run):
             break
         if run.get("kind") == "retry" or _paused_failure(run) or is_rework(run):
             events.append(run)
