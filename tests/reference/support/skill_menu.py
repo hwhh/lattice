@@ -39,7 +39,8 @@ def press(tab, key, modifiers=0):
 
 
 def typed(tab, text):
-    """The composer's text replaced by `text`, typed as a user would."""
+    """The composer's text replaced by `text`, typed as a user would. An ask's page shows the box once it knows who reads it, maybe after the thread."""
+    until(tab, "!!document.querySelector('textarea')", True, "the message box never showed")
     tab.evaluate("document.querySelector('textarea').focus()")
     tab.call("Input.dispatchKeyEvent", type="keyDown", key="a", code="KeyA", commands=["selectAll"])
     tab.call("Input.dispatchKeyEvent", type="keyUp", key="a", code="KeyA")
