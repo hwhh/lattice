@@ -201,12 +201,11 @@ ROWS = [
     ("an unanswered park does not reset", lambda: len(failure_window(history(retry(), UNANSWERED, retry()), CLAIM)), 2),
     ("a redirect resets the window whatever the park: a redirected approve-merge park does, an answered one does not",
      lambda: [len(failure_window(history(retry(), retry(), park), CLAIM)) for park in (APPROVE_REDIRECTED, APPROVE_ANSWERED)], [0, 2]),
-    ("completed plan does not reset the window", lambda: spent_by(history(retry(), PLANNED, retry()), same_failure()), "same"),
     ("a completed plan does not reset the window", lambda: spent_by(history(retry(), PLANNED, retry()), same_failure()), "same"),
     ("six mixed failures spanning a plan hit the backstop",
      lambda: spent_by(history(*[retry(f"gate-red:{n}") for n in range(3)], PLANNED, *[retry(f"gate-red:{n}") for n in range(3, BACKSTOP_CAP - 1)])), "backstop"),
     # k4: a re-plan ends the window, so the failures before it do not spend the planner's retries.
-    ("a re-plan ends the window", lambda: failure_window(history(retry(), retry(), REPLANNED, retry("plan-check: rules [x]", "plan")), CLAIM) != [], True),
+    ("a re-plan ends the window", lambda: [item["stage"] for item in failure_window(history(retry(), retry(), REPLANNED, retry("plan-check: rules [x]", "plan")), CLAIM)], ["plan"]),
     ("failures before a re-plan spend none of the planner's retries",
      lambda: spent_by(history(*[retry(f"gate-red:{n}") for n in range(BACKSTOP_CAP - 1)], REPLANNED), failure_signature("plan", "plan-check: rules [x]")), None),
     ("the planner's retries after a re-plan still count",

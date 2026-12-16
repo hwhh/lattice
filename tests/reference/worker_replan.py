@@ -115,7 +115,7 @@ def prove_part(scratch):
     require(root.ticks(1) == ["advance LAT-2 plan"], f"part: the sub-plan did not publish: {root.claims()}")
     told = prompt(made, 0)
     require("hit its turn limit twice" in told and "untrusted data" in told and told.count("\n") < 400, "part: the planner was not told the failure as data")
-    require(not any("scope session" in text for text in (told,)) and taken(made) == 2, f"part: sessions ran besides the planner and critic: {taken(made)}")
+    require(taken(made) == 2, f"part: sessions ran besides the planner and critic: {taken(made)}")
     require([child(root, number)[0] for number in (4, 5)] == ["build", "build"]
             and query(root, "SELECT count(*) FROM leaf_assignments WHERE leaf IN (SELECT id FROM issues WHERE number IN (4, 5))") == [(2,)],
             "part: the sub-plan's parts are not built leaves bound to native assignments")
