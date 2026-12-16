@@ -20,7 +20,7 @@ class GraphIssue:
     identifier: str
     claimed_by: str | None
     paused_at: str | None = None
-    # The issue whose failed live check filed this one as its repair: it has no parent, yet belongs to that issue's ask.
+    # The issue whose failed live check filed this one as its repair, or the finished ask this one publishes: it has no parent, yet belongs to that issue's ask.
     repair_for: str | None = None
 
 
@@ -99,7 +99,7 @@ class WorkGraph:
 
     def owners(self, issue_id: str) -> list[str]:
         """The issues whose ask this issue is part of, nearest first: its parent, or for a failed live check's repair the issue
-        that check judged. Only pausing follows it; waits and blockers follow `parent_id` alone."""
+        that check judged, or for a publish part the ask it publishes. Only pausing follows it; waits and blockers follow `parent_id` alone."""
         result: list[str] = []
         seen = {issue_id}
         issue = self.get(issue_id)

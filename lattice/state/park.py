@@ -95,6 +95,7 @@ PARKS = {
     "approve-merge": ParkKind("owner", "Approve merge", "Review PR", "P0"),
     PREVERIFY_CI: ParkKind("cause-clears", "Waiting for CI before verification", "Check CI", "P3"),
     PREVERIFY_HEAD: ParkKind("cause-clears", "Waiting for GitHub to report the published head", "Review PR", "P3"),
+    "publish-checks": ParkKind("cause-clears", "Waiting for the pull request's checks", "Check CI", "P3"),
     "full-ci-not-green": ParkKind("cause-clears", "CI is not green", "Check CI", "P3"),
     "prerequisites": ParkKind("cause-clears", "Repo prerequisites missing", "Fix the prerequisites listed", "P0"),  # P0 unless `park_priority` reads every fact as waiting on CI
 }

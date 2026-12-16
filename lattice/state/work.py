@@ -60,7 +60,7 @@ def _step(park, reason, history, pr):
 
 
 def _is_ask(issue, histories) -> bool:
-    return not issue["parentId"] and issue["status"] != "canceled" and (
+    return not issue["parentId"] and not issue["publishFor"] and issue["status"] != "canceled" and (
         issue["stage"] is not None or issue["id"] in histories
     )
 

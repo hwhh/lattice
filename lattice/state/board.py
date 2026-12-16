@@ -164,7 +164,7 @@ def paused_stages(db) -> set[str]:
 
 def _closed(db, issue, history) -> str | None:
     """How a canceled ask that went to agents ended: "failed" when Lattice closed it, else "stopped"; None for any other issue."""
-    if issue["status"] != "canceled" or issue["parentId"] is not None or not history:
+    if issue["status"] != "canceled" or issue["parentId"] is not None or issue["publishFor"] is not None or not history:
         return None
     return "failed" if closing_reply(db, issue["id"]) is not None else "stopped"
 

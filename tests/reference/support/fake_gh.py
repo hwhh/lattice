@@ -255,16 +255,24 @@ def commit(state: dict, ref: str, argv: list[str]) -> int:
     return 0
 
 
-def contents(state: dict, path: str, query: str) -> int:
-    """`api repos/<repo>/contents/<path>?ref=<ref> --jq .type`: `file` for a file in the tree of the ref, else HTTP 404."""
+def contents(state: dict, path: str, query: str, argv: list[str]) -> int:
+    """`api repos/<repo>/contents/<path>?ref=<ref> --jq .type`: `file` for a file in the tree of the ref, else HTTP 404. A folder is listed as GitHub
+    lists it, the `--jq` over its files and folders."""
     if state["merge"].get("contents_fail"):
         return fail("Bad Gateway (HTTP 502)")
     name = re.fullmatch(r"repos/[^/]+/[^/]+/contents/(.+)", path)[1]
     state["contents"] = state.get("contents", 0) + 1
     if state["contents"] == state["merge"].get("retarget_at_contents"):
         retarget_all(state)
-    if git(state, "cat-file", "-e", f"{dict(parse_qsl(query))['ref']}:{name}").returncode != 0:
+    at = f"{dict(parse_qsl(query))['ref']}:{name}"
+    if git(state, "cat-file", "-e", at).returncode != 0:
         return fail("Not Found (HTTP 404)")
+    if git(state, "cat-file", "-t", at).stdout.strip() == "tree":
+        listed = [{"type": "file" if kind == "blob" else "dir", "name": entry} for _, kind, _, entry in
+                  (line.replace("\t", " ").split(None, 3) for line in git(state, "ls-tree", at).stdout.splitlines())]
+        result = subprocess.run(["jq", "-r", argv[argv.index("--jq") + 1]], input=json.dumps(listed), capture_output=True, text=True)
+        sys.stdout.write(result.stdout)
+        return result.returncode
     print("file")
     return 0
 
@@ -670,7 +678,7 @@ def graphql_early(state: dict, argv: list[str]) -> int | None:
 def repo_reads(state: dict, path: str, argv: list[str], query: str) -> int | None:
     """The reads of a repository's own settings and files: its base branch's rules, branch, rulesets and file contents, and the repository (`--jq .allow_squash_merge`)."""
     if "/contents/" in path:
-        return contents(state, path, query)
+        return contents(state, path, query, argv)
     if ref := re.fullmatch(r"repos/[^/]+/[^/]+/commits/(heads/[^/]+|[0-9a-f]{40})", path):
         return commit(state, ref[1], argv)
     if "/rules/branches/" in path:
@@ -679,6 +687,9 @@ def repo_reads(state: dict, path: str, argv: list[str], query: str) -> int | Non
         return branch(state, path)
     if re.fullmatch(r"repos/[^/]+/[^/]+/rulesets/\d+", path):
         return ruleset(state, argv)
+    if re.fullmatch(r"repos/[^/]+/[^/]+", path) and argv[-1] == ".default_branch":
+        print("main")
+        return 0
     if re.fullmatch(r"repos/[^/]+/[^/]+", path):  # `archived push squash` when asked for all three: "closed" gives a repository its own answer
         open_to = "false false null" if "app-gh" in os.environ.get("GH_CONFIG_DIR", "") else "false true true"  # GitHub gives an App no user permissions
         print(state.get("closed", {}).get(path.removeprefix("repos/"), open_to) if ".archived" in argv[-1] else "true")

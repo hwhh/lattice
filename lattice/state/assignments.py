@@ -122,7 +122,8 @@ def for_stage(db: sqlite3.Connection, issue: str, projects: Sequence[str], stage
     else:
         prior = next((r for r in reversed(runs) if r["state"] == "completed" and r["nextStage"] == stage
                       and r["stage"] in (("build", "merge", "verify") if stage == "verify" else ("verify",))), None)
-        if prior is None:
+        # A publish part has no earlier claim: it is bound by the assignment its press recorded for it.
+        if prior is None and not _is_part(db, issue):
             return None
     row = db.execute(
         """SELECT id, title, description, scope, project_goal, source_issue, project, plan_claim = chunk_plan, github,
@@ -141,6 +142,10 @@ def for_stage(db: sqlite3.Connection, issue: str, projects: Sequence[str], stage
     # Only an exact, current native verification may disclose the original creation event.
     filed = _filed(db, source, project) if stage == "verify" and current else None
     return LeafAssignment(id_, title, description, json.loads(scope), _goal(goal, github), filed, bool(published), github)
+
+
+def _is_part(db: sqlite3.Connection, issue: str) -> bool:
+    return db.execute("SELECT 1 FROM issues WHERE id = ? AND publish_for IS NOT NULL", (issue,)).fetchone() is not None
 
 
 def _filed(db: sqlite3.Connection, issue: str, project: str) -> dict | None:

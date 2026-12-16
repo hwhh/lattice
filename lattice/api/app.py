@@ -24,6 +24,7 @@ from ..state.park import answer_park, owner_answer_input
 from ..state.pause import set_paused
 from ..state.planner import reply_to_park, send_to_planner
 from ..state.projects import get_project, list_projects, update_project
+from ..state.publish import publish
 from ..state.retry import retry_issues
 from ..state.similar import similar_issues
 from ..state.try_again import try_again
@@ -42,7 +43,7 @@ from ..state.queue_inputs import STAGES
 from .insights import create_insights_router
 from .issue_inputs import issue_create, issue_link, issue_retry, issue_try_again, issue_update
 from .issue_path import (
-    ANSWERS_SUFFIX, COMMENTS_SUFFIX, DEPENDENCIES_SUFFIX, DUPLICATE_SUFFIX, ISSUE_PATH, ISSUE_RETRY_PATH, RETRY_SUFFIX,
+    ANSWERS_SUFFIX, COMMENTS_SUFFIX, DEPENDENCIES_SUFFIX, DUPLICATE_SUFFIX, ISSUE_PATH, ISSUE_RETRY_PATH, PUBLISH_SUFFIX, RETRY_SUFFIX,
     is_issue_action_path, is_issue_dependency_path, is_issue_reference, is_native_issue_write_path,
 )
 from .finder import browse, finder_input
@@ -381,6 +382,14 @@ def create_app(
         await run_in_threadpool(owner, request)
         text = issue_try_again(await read_json(request))
         return await run_in_threadpool(mutate, request, lambda ctx: {"issue": try_again(ctx, ref, text)})
+
+    @app.post(ISSUE_PATH + "{ref:path}" + PUBLISH_SUFFIX)
+    async def issue_publish_post(request: Request, ref: str) -> Response:
+        if not is_issue_action_path(request.scope.get("raw_path") or b"", ref, PUBLISH_SUFFIX):
+            return _route_not_found()
+        require_origin(request)
+        await run_in_threadpool(owner, request)
+        return await run_in_threadpool(mutate, request, lambda ctx: {"parts": publish(ctx, ref)})
 
     @app.delete(ISSUE_PATH + "{ref:path}")
     def issue_delete(request: Request, ref: str) -> Response:

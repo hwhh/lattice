@@ -2,8 +2,10 @@
 branch there to the verified head, and nothing else in the folder."""
 
 import asyncio
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from lattice.runner.askbranch import deliver
 from lattice.runner.phase import cleanup_phase
@@ -15,6 +17,7 @@ from lattice.stages.results import branch_park, on_branch, owner_park
 from lattice.worker.profile import RepoProfile
 
 from .local import rework
+from .publish import CHECKS, Publish, cleared
 
 
 @dataclass(frozen=True)
@@ -30,7 +33,13 @@ class BranchMergeStage:
     async def cleanup(self, state: Path, request_id: str) -> None:
         await cleanup_phase(run_at(self.root, self.controller.runs, request_id), state, self.controller.agent)
 
+    async def cleared(self, code: str, runs: Sequence[Mapping[str, Any]], reason: str, stage: str, asked: str = "") -> bool:
+        """Whether the checks a publish part waits on have finished: no other park of this stage clears by itself."""
+        return code == CHECKS and await cleared(self.controller, reason)
+
     async def run(self, attempt: Attempt) -> Outcome:
+        if attempt.job.issue.publishFor is not None:
+            return await Publish(self.root, self.controller, self.profile).run(attempt)
         verified = latest(attempt.runs, "verify", "merge")
         if verified is None:
             return Retry("the issue has no verified run")

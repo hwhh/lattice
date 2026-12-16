@@ -491,17 +491,33 @@ def file_at(controller: Controller, github: str, sha: str, path: str) -> bool:
 _WORKFLOW_NAME = re.compile(r"[\w.-]+\.ya?ml")
 
 
-def workflow_texts(controller: Controller, github: str, base_branch: str) -> list[str]:
-    """The text of each workflow file on the base branch; none when it has no workflows folder (a 404, as `file_at` takes it)."""
-    ref = quote(base_branch, safe="")
+def _workflow_names(controller: Controller, github: str, ref: str) -> list[str]:
+    """The workflow files at `ref` (a branch or a commit); none when it has no workflows folder (a 404, as `file_at` takes it)."""
     try:
-        names = _gh(controller, "api", f"repos/{github}/contents/.github/workflows?ref={ref}", "--jq", '.[] | select(.type == "file") | .name').split()
+        names = _gh(controller, "api", f"repos/{github}/contents/.github/workflows?ref={quote(ref, safe='')}", "--jq",
+                    '.[] | select(.type == "file") | .name').split()
     except GithubError as error:
         if "HTTP 404" in str(error):
             return []
         raise
+    return [name for name in names if _WORKFLOW_NAME.fullmatch(name)]
+
+
+def workflow_texts(controller: Controller, github: str, base_branch: str) -> list[str]:
+    """The text of each workflow file on the base branch; none when it has no workflows folder."""
+    ref = quote(base_branch, safe="")
     return [_gh(controller, "api", "-H", "Accept: application/vnd.github.raw", f"repos/{github}/contents/.github/workflows/{name}?ref={ref}")
-            for name in names if _WORKFLOW_NAME.fullmatch(name)]
+            for name in _workflow_names(controller, github, base_branch)]
+
+
+def has_workflows(controller: Controller, github: str, commit: str) -> bool:
+    """Whether the tree at `commit` holds a workflow file, so that GitHub runs checks on a pull request that has it."""
+    return bool(_workflow_names(controller, github, _sha(commit)))
+
+
+def default_branch(controller: Controller, github: str) -> str:
+    """The branch GitHub merges a pull request into by default."""
+    return _gh(controller, "api", f"repos/{github}", "--jq", ".default_branch").strip()
 
 
 def runner_count(controller: Controller, github: str) -> int | None:

@@ -141,7 +141,7 @@ def _inherited_skill(db: sqlite3.Connection, issue: dict) -> str:
     return skill if skill in SKILL_NAMES else ""
 
 
-def _prerequisite_of(db: sqlite3.Connection, graph: WorkGraph, issue_id: str) -> str | None:
+def prerequisite_of(db: sqlite3.Connection, graph: WorkGraph, issue_id: str) -> str | None:
     """The whole ask at the end of the prerequisites that led to this issue, or None when it serves its own ask."""
     asks = [(graph.ancestors(issue_id) or [issue_id])[-1]]
     while (found := get_issue(db, asks[-1]).get("discovery")) and found["kind"] == "blocker":
@@ -176,8 +176,11 @@ def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str,
         source = issues.get(discovery["sourceIssueId"])
         if source is not None and project_repos[source["project_id"]] == project_repos[project_id]:
             projected["discovery"] = discovery
-    if ask := _prerequisite_of(tx.db, graph, issue_id):
+    if ask := prerequisite_of(tx.db, graph, issue_id):
         projected["prerequisiteOf"] = {"id": ask, "identifier": graph.label(ask)}
+    if issue["publishFor"]:
+        projected["publishFor"] = {"id": issue["publishFor"], "identifier": graph.label(issue["publishFor"])}
+        projected["publishHead"] = issue["publishHead"]
     return {
         "job": {
             "issue": projected,

@@ -157,10 +157,20 @@ def _offline(controller: Controller, clone: Path, folder: Path, branch: str, war
     return _pin(branch, commit, "from what your Mac already had", left, warning=". ".join(filter(None, (warning, unchecked))))
 
 
+def _origin_url(controller: Controller, clone: Path, folder: Path) -> str:
+    return _git(controller, clone.parent, "config", "--default", "", "--get", "remote.origin.url", git_dir=folder / ".git", strip=False).removesuffix("\n")
+
+
+def folder_github(controller: Controller, clone: Path, folder: str) -> str | None:
+    """The `owner/name` the folder's origin names on GitHub; None for a folder with no origin or one on another host."""
+    found = _GITHUB.fullmatch(_origin_url(controller, clone, Path(folder)))
+    return None if found is None else found[1]
+
+
 def _resolve(controller: Controller, clone: Path, folder: str) -> dict | None:
     """Where a folder's work starts by the rule; None for a folder with no remote or no default branch, which starts as it is checked out."""
     place = Path(folder)
-    url = _git(controller, clone.parent, "config", "--default", "", "--get", "remote.origin.url", git_dir=place / ".git", strip=False).removesuffix("\n")
+    url = _origin_url(controller, clone, place)
     if not url:
         return None
     github = _GITHUB.fullmatch(url)

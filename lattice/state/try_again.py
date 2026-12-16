@@ -45,6 +45,8 @@ def _copy_pictures(tx: Context, source: str, target: str) -> None:
 
 def _retry(tx: Context, ref: str, text: str) -> dict:
     earlier = get_issue(tx.db, ref)
+    if earlier["publishFor"] is not None:
+        raise conflict("not_an_ask", f"{earlier['identifier']} publishes {get_issue(tx.db, earlier['publishFor'])['identifier']}: try that ask again")
     if earlier["parentId"] is not None:
         raise conflict("not_an_ask", f"{earlier['identifier']} is a part of an ask: try the ask again")
     if earlier["status"] != "canceled":
