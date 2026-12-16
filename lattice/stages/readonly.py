@@ -205,7 +205,7 @@ class ReadOnlySession:
     ) -> tuple[Run, str, OracleArtifact]:
         """The session's run, the base head it was given and its artifact; `prompt` is built from that head.
         It routes on `issue`, else the attempt's own issue; `writer` is the provider whose work a critic reviews."""
-        base = base or await asyncio.to_thread(self.capture_base)
+        base = base or await asyncio.to_thread(self.capture_base)  # only the sessions of no ask: the audit, the PM's reply and `plan` on the command line
         run = await asyncio.to_thread(prepare_members, self.root, self.controller, attempt.request_id, base.checkouts())
         await asyncio.to_thread(write_pictures, run, attempt.pictures)
         text = base.with_members(base.with_goal(await asyncio.to_thread(prompt, base.head)))

@@ -13,7 +13,7 @@ from typing import NamedTuple
 from lattice.domain.scrub import cut
 
 from .rundir import (
-    _BRANCH, _CHECKED_OUT, _clones_locked, _git, _tip, ControllerGitError, RunDirError, branch_tip, folder_failures, in_history, is_capture,
+    _BRANCH, _CHECKED_OUT, _clones_locked, _git, _tip, GitLoginError, RunDirError, branch_tip, folder_failures, in_history, is_capture,
     refresh_clone,
 )
 from .session import Controller
@@ -23,6 +23,7 @@ _REMOTE = "refs/lattice/remote/"  # GitHub's default branch as the last start fe
 _SEEN = "refs/lattice/folder-origin/"  # what the folder last fetched of it
 _GITHUB = re.compile(r"(?:https://(?:[^/@\s]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?")
 _FETCH_MS = 20_000
+_SIGNED_OUT = re.compile(r"could not read Username|Authentication failed|error: 40[13]")  # git's words when GitHub asks for a login Lattice has not got
 _SAID_CHARS = 900  # the queue takes 1,000
 
 
@@ -63,12 +64,16 @@ def _count(controller: Controller, clone: Path, excluded: str, included: str) ->
 
 
 def _dirty(controller: Controller, clone: Path, folder: Path) -> bool:
-    """Whether a tracked file differs from the commit. The folder's clean filters are named by its config, so each is set empty."""
+    """Whether the folder holds a change the commit lacks, a new file included. The folder's clean filters are named by its config, so each is
+    set empty. A folder too big to read in the time the fetch has is told nothing of: the note is left out, not the ask."""
     git_dir = folder / ".git"
     listed = _git(controller, clone.parent, "config", "--list", "--name-only", "-z", git_dir=git_dir, strip=False).split("\0")
     filters = [f"{name}=" for name in listed if name.startswith("filter.") and name.rpartition(".")[2] in ("clean", "smudge", "process")]
-    return bool(_git(controller, clone.parent, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all", git_dir=git_dir, work_tree=folder,
-                     config=filters, env={"GIT_OPTIONAL_LOCKS": "0"}))
+    try:
+        return bool(_git(controller, clone.parent, "status", "--porcelain", "--ignore-submodules=all", git_dir=git_dir, work_tree=folder, config=filters,
+                         env={"GIT_OPTIONAL_LOCKS": "0"}, deadline_ms=_FETCH_MS))
+    except RunDirError:
+        return False
 
 
 def _left_out(controller: Controller, clone: Path, folder: Path, branch: str) -> list[str]:
@@ -151,11 +156,11 @@ def _resolve(controller: Controller, clone: Path, folder: str) -> dict | None:
                     _left_out(controller, clone, place, branch))
     try:
         branch = _github_head(controller, clone, f"https://github.com/{github[1]}.git")
-    except ControllerGitError:
-        raise
-    except RunDirError:  # GitHub is not answering: the work goes on from what the Mac has
+    except RunDirError as error:  # GitHub does not answer, or will not take Lattice's login: the work goes on from what the Mac has
         branch = _named(controller, clone, place)
-        return _offline(controller, clone, place, branch, "GitHub could not be reached") if branch else None
+        signed_out = isinstance(error, GitLoginError) or _SIGNED_OUT.search(str(error)) is not None
+        warning = "Lattice could not sign in to GitHub" if signed_out else "GitHub could not be reached"
+        return _offline(controller, clone, place, branch, warning) if branch else None
     return _from_github(controller, clone, place, branch)
 
 

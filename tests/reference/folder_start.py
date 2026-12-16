@@ -2,18 +2,21 @@
 that the thread says so: through the real worker with the stand-in model CLI, the remote a local bare repository behind an insteadOf. The folder's own
 files, index and refs stay as they were; the start is pinned once per ask, so every part of a split ask and a worker killed after the pin read the same one."""
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 
 from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, branch_of, require_done, require_words, results, sessions
 from folder_projects import held, session_world, started
 from http_oracle import require
+from lattice.worker.oracle import ORACLE_TOOLS
 from parent_verify import block
 from support.plan_world import CONTRACT, chunk, plan, review
 from support.worker_world import GITHUB, Root, git, project_file, require_exit
 from worker_plan import planning, scope
-from worker_scope import query
+from worker_scope import SCOPE, query
 
 LIVE = {**CHECK, "output": {**CHECK["output"], "summary": "**I checked it.**"}}
 
@@ -142,7 +145,65 @@ def prove_pinned(scratch):
     print("PASS a worker killed after the start was pinned, and GitHub gaining a commit, leave both parts of a split ask on the pinned start and one comment on the ask")
 
 
-PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_diverged, prove_pinned)
+class Refusing(BaseHTTPRequestHandler):
+    """A GitHub that asks every request for a login."""
+
+    def do_GET(self):
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="github"')
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
+def prove_signed_out(scratch):
+    """GitHub asks for a login Lattice has not got: the ask finishes as a branch, the thread says why, and the worker is not paused."""
+    world, root, folder = asked(scratch, "signedout", SCOPED, BUILD, CHECK, LIVE, PM)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Refusing)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        (root.state / "controller-home/.gitconfig").write_text(f'[url "http://127.0.0.1:{server.server_port}/"]\n\tinsteadOf = https://github.com/\n')
+        lat = finish(world, root, folder)
+    finally:
+        server.shutdown()
+        server.server_close()
+    ((_, said),) = started_notes(root)
+    require("sign in to GitHub" in said and "could not be reached" not in said, f"the thread says {said!r}")
+    require("auth git-credential" in world.gh_calls.read_text() and not root.journal().get("paused"), f"gh was asked {world.gh_calls.read_text()!r}; the journal is {root.journal()}")
+    require(base_of(root, lat) == git(world.home, folder, "rev-parse", "main"), "the change did not start from the folder's main")
+    print("PASS with no GitHub login the ask finishes as a branch from the folder's main, the thread says Lattice could not sign in, and the worker is not paused")
+
+
+def prove_untracked(scratch):
+    """A new file the owner has not added is work left out; one their .gitignore names is not."""
+    world, root, folder = asked(scratch, "untracked", SCOPED, BUILD, CHECK, LIVE, PM)
+    (folder / "draft.txt").write_text("not added yet\n")
+    finish(world, root, folder)
+    ((_, said),) = started_notes(root)
+    require("Left out: uncommitted changes." in said, f"the thread says {said!r}")
+    print("PASS an untracked file alone is reported as uncommitted changes left out")
+
+
+def prove_question(scratch):
+    """A question's answer reads the commit its thread names, though GitHub moved after the scope session."""
+    cited = {"verdict": "answered", "findings": [], "answers": [{"index": 0, "answer": "As cited.", "evidence": []}]}
+    scoped = {**SCOPED, "output": {**SCOPE, "kind": "question", "done_when": []}}
+    world, root, folder = asked(scratch, "question", scoped, {"model": SCOPED["model"], "tools": list(ORACLE_TOOLS), "output": cited})
+    pinned = pushed(world, "before")
+    cited["answers"][0]["evidence"].append(f"before.txt:1@{pinned}")
+    sessions(world, scoped, {"model": SCOPED["model"], "tools": list(ORACLE_TOOLS), "output": cited})
+    lat = root.identifier
+    require(root.ticks(1) == [f"advance {lat} plan"], f"not scoped: {root.claims()}")
+    later = pushed(world, "later")
+    require_words(root.run("worker", "--repo", "lattice", "--until-idle"), f"done {lat} answer", "idle")
+    ((_, said),) = started_notes(root)
+    ((answered,),) = query(root, "SELECT result FROM claims WHERE stage = 'answer'")
+    require(pinned[:7] in said and json.loads(answered)["head"] == pinned and later not in answered, f"the thread says {said!r}; the answer read {answered}")
+    print("PASS a question is answered at the commit its thread names, though GitHub gained a commit after the scope session")
+
+
+PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_diverged, prove_pinned, prove_signed_out, prove_untracked, prove_question)
 
 
 if __name__ == "__main__":
