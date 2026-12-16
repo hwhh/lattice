@@ -313,7 +313,7 @@ def prove_lost_folders(scratch):
     require(not (world.scratch / "lazy/ran").exists(), "reading a folder ran the command its config names")
     root.require_clean("lost folders")
 
-    prove_after_loss(world, root, *shapes[0][:2])
+    prove_after_loss(world, root, *next(shape for shape in shapes if shape[0] == "plain")[:2])  # a folder with a GitHub remote starts from its default branch (folder_start)
     print("PASS a folder given by its path alone is answered from its checked-out commit (no remote, a foreign one, no origin/HEAD, detached, "
           "linked, after a switch, with objects that cannot be linked); a deleted, broken or damaged one parks its own asks with the reason, with no strike or pause, "
           "while the rest are answered, a stale run is recovered, the pause probe heals and the API starts")
