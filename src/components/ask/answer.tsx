@@ -1,5 +1,6 @@
 "use client";
 
+import { ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { Markdown } from "@/components/ai-elements/markdown";
@@ -86,6 +87,21 @@ function FixIt({ askRef, projectId, question, answers }: { askRef: string; proje
   </div>;
 }
 
+/** The answer's cited sources, folded into one line until opened. */
+function Sources({ sources }: { sources: string[] }) {
+  const [open, setOpen] = useState(false);
+  return <section aria-label="Sources">
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+      className="group flex min-h-8 items-center gap-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground">
+      <span>{sources.length} {sources.length === 1 ? "source" : "sources"}</span>
+      <ChevronRight aria-hidden className="size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-90" />
+    </button>
+    {open && <ol className="mt-1">
+      {sources.map((cite, i) => <li key={i} className="flex items-baseline gap-4 border-b py-3 text-[15px]"><Chip n={i + 1} /><code className="min-w-0 font-mono text-[13px] [overflow-wrap:anywhere]">{cite}</code></li>)}
+    </ol>}
+  </section>;
+}
+
 /** An answered question: the answer with its numbered sources, and the owner's way to act on it. */
 function Answered({ askRef, projectId, question, answers, owner }: { askRef: string; projectId: string; question: string; answers: Answers; owner: boolean }) {
   const first = answers.map((_, i) => answers.slice(0, i).reduce((sum, { evidence }) => sum + evidence.length, 0) + 1);
@@ -98,12 +114,7 @@ function Answered({ askRef, projectId, question, answers, owner }: { askRef: str
         {evidence.length > 0 && <p className="flex flex-wrap gap-1">{evidence.map((_, j) => <Chip key={j} n={first[i] + j} />)}</p>}
       </div>)}
     </div>
-    {sources.length > 0 && <section aria-label="Sources">
-      <h2 className="mb-2 text-[13px] font-medium text-muted-foreground">Sources</h2>
-      <ol>
-        {sources.map((cite, i) => <li key={i} className="flex items-baseline gap-4 border-b py-3 text-[15px]"><Chip n={i + 1} /><code className="min-w-0 font-mono text-[13px] [overflow-wrap:anywhere]">{cite}</code></li>)}
-      </ol>
-    </section>}
+    {sources.length > 0 && <Sources sources={sources} />}
     {owner && <FixIt askRef={askRef} projectId={projectId} question={question} answers={answers} />}
   </>;
 }
