@@ -35,6 +35,9 @@ _DELIVERY = frozenset({"installCmd", "gateCheck", "reviewerCheck", "mainWorkflow
 # the GitHub merge's owner approval.
 _GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "ownerPaths", "evalFixture", "goalFile", "hostedReviewRepoId")
 
+# Where a PR changes the checks it is judged by: `pr-ready` merges one only on the owner's approval, so a profile with no `ownerPaths` asks about these.
+GATE_FILES = (".github/workflows", ".github/actions", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
+
 
 class ProfileError(ValueError):
     """The selected profile cannot be used."""
@@ -42,7 +45,8 @@ class ProfileError(ValueError):
 
 @dataclass(frozen=True)
 class GithubSettings:
-    """The values only a GitHub repo has."""
+    """The values only a GitHub repo has. `gate_check`, `main_workflow` and `main_job` are all "" for a repo that names no gate: what GitHub
+    requires of its pull requests is then what holds a merge."""
 
     repo: str
     gate_check: str
@@ -57,7 +61,7 @@ class GithubSettings:
 class RepoProfile:
     origin: str  # what `rundir` clones from: owner/name, or the absolute path of a local folder
     base_branch: str  # "" for a folder delivered to `by_branch`, until a stage runs for an ask: then the ask's branch
-    install_cmd: str  # "" for such a folder
+    install_cmd: str  # "" when none is set: a session finds the repo's own
     path_prepend: tuple[str, ...]
     branch_prefix: str
     toolchain_check: str | None
@@ -237,7 +241,7 @@ def member_profile(data: dict, name: str, project: str, branch_prefix: str, ask_
     local = "local" in data
     hub = None if local else GithubSettings(
         repo=data["github"], gate_check=data["gateCheck"], reviewer_check=data.get("reviewerCheck"), main_workflow=data["mainWorkflow"],
-        main_job=data["mainJob"], owner_paths=tuple(data.get("ownerPaths", ())), eval_fixture=data.get("evalFixture", False),
+        main_job=data["mainJob"], owner_paths=tuple(data.get("ownerPaths", GATE_FILES)), eval_fixture=data.get("evalFixture", False),
     )
     return RepoProfile(
         origin=data["local"] if local else data["github"], base_branch=data["baseBranch"], install_cmd=data["installCmd"],

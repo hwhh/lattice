@@ -177,6 +177,8 @@ def view(state: dict, argv: list[str]) -> int:
 
 def listing(state: dict, argv: list[str]) -> int:
     """The eval's `pr list --repo <repo> --state open --limit <n> --json number`."""
+    if "--repo" in argv and argv[argv.index("--repo") + 1] != served(state):
+        return fail(f"GraphQL: Could not resolve to a Repository with the name '{argv[argv.index('--repo') + 1]}'. (repository)")
     opened = [pr for pr in state["prs"] if pr["state"] == "OPEN"]
     if argv[2:] == ["--repo", argv[3], "--state", "open", "--limit", argv[7], "--json", "number"]:
         print(json.dumps([{"number": pr["number"]} for pr in opened]))
@@ -677,8 +679,8 @@ def repo_reads(state: dict, path: str, argv: list[str], query: str) -> int | Non
         return branch(state, path)
     if re.fullmatch(r"repos/[^/]+/[^/]+/rulesets/\d+", path):
         return ruleset(state, argv)
-    if re.fullmatch(r"repos/[^/]+/[^/]+", path):
-        print("true")
+    if re.fullmatch(r"repos/[^/]+/[^/]+", path):  # `archived push squash` when asked for all three: "closed" gives a repository its own answer
+        print(state.get("closed", {}).get(path.removeprefix("repos/"), "false true true") if ".archived" in argv[-1] else "true")
         return 0
     return None
 

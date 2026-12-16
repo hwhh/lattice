@@ -108,7 +108,7 @@ def _current(members: list[Member]) -> dict[tuple[str, str | None], set[str]]:
     found: dict[tuple[str, str | None], set[str]] = {}
     for member in members:
         if not member.local:
-            found.setdefault((member.origin.casefold(), member.base_branch), set()).update({member.profile.gate_check} if member.profile else ())
+            found.setdefault((member.origin.casefold(), member.base_branch), set()).update({member.profile.gate_check} if member.profile and member.profile.gate_check else ())
     return found
 
 

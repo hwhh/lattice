@@ -82,6 +82,7 @@ REPORT_SECONDS = 15
 REPORTED_STATE = {"idle": "idle", "paused": "paused", "usage": "usage-hold"}
 # Pauses the worker clears by itself without a success in between; the streak is durable, so a restart cannot reset it.
 MAX_AUTO_RESUMES = 3
+_NO_REPO = "Could not resolve to a Repository"  # what `gh` says of one that is gone, or that this login cannot see
 FAILED_EXIT = 1
 # Exit after `deploy` moved the `current` link: any non-zero exit restarts the service, now through the new environment.
 RESTART_EXIT = 5
@@ -256,10 +257,19 @@ def resume_command(root: Path) -> str:
     return command(root, "resume")
 
 
+def _github_answers(controller: Controller, github: str) -> None:
+    """Raise unless GitHub answers about the repository; that it is gone is an answer, so one such repository holds no other project back."""
+    try:
+        open_pull_requests(controller, github)
+    except GithubError as error:
+        if _NO_REPO not in str(error):
+            raise
+
+
 def _git_probe(root: Path, controller: Controller, members: Sequence[tuple[str, str | None]], delivering: Sequence[str], reason: str) -> None:
     """Ask what failed: GitHub for the pause that names it, of each repo the worker delivers to (a folder has none to ask), else the
     git origin of every member (origin, base branch), read only ones too, and that the base branch is still there, as a claim needs it.
-    The pause is the worker's, so it clears only when all of them answer, git starts and has its login and the places it writes to take files; a
+    The pause is the worker's, so it clears only when GitHub or all of those origins answer, git starts and has its login and the places it writes to take files; a
     folder never causes one, so it is not asked."""
     if reason != INFRA_STREAK_GITHUB:
         try:
@@ -276,7 +286,7 @@ def _git_probe(root: Path, controller: Controller, members: Sequence[tuple[str, 
         return
     for origin in delivering:
         if not is_folder(origin):
-            open_pull_requests(controller, origin)
+            _github_answers(controller, origin)
 
 
 async def _probe(

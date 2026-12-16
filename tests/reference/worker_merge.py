@@ -31,7 +31,7 @@ from http_oracle import require
 from support.park import set_gh, stays
 from support.plan_world import GOAL, nominate
 from support.project_http import claim_cases, install_wheel, run_installed
-from support.worker_world import PROFILE, Root, World, amend_member, git, require_exit
+from support.worker_world import PROFILE, Root, World, amend_member, git, project_file, require_exit
 from worker_build import BRANCH, BUNDLE, COMMIT, OPENED, branch_head
 from worker_plan import local_queue
 from worker_scope import query
@@ -711,7 +711,7 @@ def merge_calls(world):
 def prove_no_ci(scratch):
     """A repo that declares no CI merges on the verifier's evidence alone: no ruleset, gate check, reviewer check or main run is
     read or needed, pr-ready runs with `--reviewer none` (the reviewer's check is missing, so any other argument waits for ever) and
-    the comment says no CI gate ran."""
+    the comment says no gate check was read."""
     world, root = ci_case(scratch, "no-ci", False, built(2), CI_ABSENT, live=True)
     require(root.ticks(3)[-1] == f"advance {root.identifier} verify", f"no-ci: verify did not finish: {root.claims()}")
     require(not any(claim[2] == "preverify-ci" for claim in root.claims()), f"no-ci: verify waited for a gate check: {root.claims()}")
@@ -720,12 +720,12 @@ def prove_no_ci(scratch):
     (call,) = merge_calls(world)
     require("--match-head-commit" in call and call[call.index("--match-head-commit") + 1] == head, f"no-ci: the merge call was {call}")
     (comment,) = gh(world)["comments"]
-    require("No CI gate ran" in comment["body"] and comment["body"].splitlines()[-1] == f"verdict: verified @ {head}", f"no-ci: the comment is {comment}")
+    require("No gate check was read" in comment["body"] and comment["body"].splitlines()[-1] == f"verdict: verified @ {head}", f"no-ci: the comment is {comment}")
     require(root.ticks(1) == [f"done {root.identifier} verify"], f"no-ci: the live check did not run without a main run: {root.claims()}")
     prompts = [Path(f"{world.claude}.prompt-{n}").read_text() for n in range(1, 9) if Path(f"{world.claude}.prompt-{n}").exists()]
     (before,), (live,) = ([text for text in prompts if marker in text] for marker in ("You verify PR #", "This is the live check of work that is merged"))
     for name, text in (("verify", before), ("live check", live)):
-        require("repository declares no CI" in text and "override" not in text.lower() and "do not apply" not in text,
+        require("this repository has no CI or names no gate check" in text and "override" not in text.lower() and "do not apply" not in text,
                 f"no-ci: the {name} prompt does not say no CI is declared, or cancels part of the skill")
     require("finished green" not in live and "cite main-gate" not in live, "no-ci: the live check's prompt names a main run to cite")
     require(not any(claim[2] == "prerequisites" for claim in root.claims()) and not gh(world).get("runs_reads"), f"no-ci: claims {root.claims()}")
@@ -733,7 +733,46 @@ def prove_no_ci(scratch):
     require(root.ticks(2) == ["idle", "idle"] and len(root.claims()) == settled, f"no-ci: the settled issue was claimed or requeued again: {root.claims()}")
     root.require_clean("no-ci")
     print("PASS a repo that declares no CI runs end to end with no gate check ever: verify starts with no wait, the PR merges on the verifier's evidence "
-          "with pr-ready --reviewer none, its comment says no CI gate ran, and the live check runs without a main run, told none exists")
+          "with pr-ready --reviewer none, its comment says no gate check was read, and the live check runs without a main run, told none exists")
+
+
+def bare_case(scratch, name, build=built(2), live=False, **merge):
+    """The merge stage's world for a repo whose project file gives only `github` and `baseBranch`: it has a main workflow, and a red main run nothing may read."""
+    world, root = case(scratch, name, build=build, live=live, merge={"checks": ["unit", "lint"], "main_runs": [RED], **merge})
+    (world.origin / "hooks/pre-receive").unlink(missing_ok=True)
+    path = root.path / "repos/lattice.json"
+    path.write_text(json.dumps(project_file({key: PROFILE[key] for key in ("github", "baseBranch")})))
+    return world, root
+
+
+def prove_bare(scratch):
+    """A repo with no settings at all: GitHub's own answer holds the merge. Its change waits while GitHub calls the PR blocked, merges once it is clean, and
+    is checked live with no main run; a red check sends it back; a change to a workflow asks the owner; an archived repo is never built on."""
+    name = "bare"
+    world, root = bare_case(scratch, name, live=True, merge_states=["BLOCKED", "BLOCKED", "CLEAN"])
+    require(root.ticks(4) == [f"advance {root.identifier} {stage}" for stage in ("plan", "build", "verify", "merge")], f"{name}: claims {root.claims()}")
+    state, head = gh(world), branch_head(world)
+    require(len(state["merges"]) == 1 and head in state["merges"][0] and state["ready_runs"] == 3, f"{name}: {state['ready_runs']} reads, merges {state['merges']}")
+    require("No gate check was read" in state["comments"][0]["body"] and not state.get("runs_reads"), f"{name}: the comment is {state['comments']}")
+    require("Find the repository's own in the checkout" in Path(f"{world.claude}.prompt-1").read_text(), f"{name}: the build was not told to find the install command")
+    require(root.ticks(1) == [f"done {root.identifier} verify"], f"{name}: the live check did not run: {root.claims()}")
+    root.require_clean(name)
+    name = "bare-red"
+    world, root = bare_case(scratch, name, check_fields={"lint": {"conclusion": "failure"}})
+    require(root.ticks(4)[-1] == f"advance {root.identifier} merge" and completed(root)[-1][1] == "build" and not merge_calls(world), f"{name}: runs {completed(root)}")
+    require("check-run lint failure" in completed(root)[-1][2]["reasons"], f"{name}: the build was not told which check failed: {completed(root)[-1]}")
+    root.require_clean(name)
+    name = "bare-workflow"
+    world, root = bare_case(scratch, name, build=DELETES, files=[[WORKFLOW, "calc.py"]])
+    parked_for_approval(root, name)
+    require(not merge_calls(world) and WORKFLOW in root.show(), f"{name}: the owner was not asked about the workflow: {root.show()!r}")
+    name = "bare-archived"
+    for said, reason in (("true true true", "archived on GitHub"), ("false false true", "cannot push to it")):
+        world, root = bare_case(scratch, f"{name}-{said.split()[0]}")
+        Path(f"{world.gh}.json").write_text(json.dumps({**gh(world), "closed": {PROFILE["github"]: said}}))
+        require(root.ticks(1) == [f"closed {root.identifier} plan"] and reason in root.show() and not gh(world)["prs"], f"{name}: {root.claims()} {root.show()!r}")
+    print("PASS a repo with no settings: its change waits while GitHub blocks the PR and merges once it is clean, with no main run read; a red check sends it back to build naming the "
+          "check, a workflow change asks the owner, and a repo that is archived or takes no push from this login is closed with that reason and nothing built")
 
 
 def approve(world, root, name, head):
@@ -758,7 +797,7 @@ def prove_first_ci(scratch):
     approve(world, root, name, head)
     require_exit(root.worker(), 0, name)
     (call,) = merge_calls(world)
-    require(call[call.index("--match-head-commit") + 1] == head and "No CI gate ran" not in gh(world)["comments"][0]["body"], f"{name}: the merge call was {call}")
+    require(call[call.index("--match-head-commit") + 1] == head and "No gate check was read" not in gh(world)["comments"][0]["body"], f"{name}: the merge call was {call}")
     require(root.claims()[-1][2:] == ("prerequisites", "parked:prerequisites:main-green") and Path(f"{world.claude}.taken").read_text() == "3",
             f"{name}: the live check of the first CI did not park on main-green with no session: {root.claims()}")
     root.require_clean(name)
@@ -926,7 +965,7 @@ def prove_stale_branch(scratch):
     git(world.home, work, "push", "origin", PROFILE["baseBranch"])
     printed = root.ticks(2)  # the live check that follows has no session in this world: stop at the merge
     require(printed[0].startswith(f"requeued {root.identifier} merge") and len(merge_calls(world)) == 1
-            and "No CI gate ran" in gh(world)["comments"][0]["body"], f"{name}: the park was not requeued and merged on evidence: {printed!r}")
+            and "No gate check was read" in gh(world)["comments"][0]["body"], f"{name}: the park was not requeued and merged on evidence: {printed!r}")
     root.require_clean(name)
     print("PASS a PR cut before the base gained CI, whose tree lacks the workflow but deletes nothing, is judged by CI's gates and not refused as a removal; the park clears and merges on evidence once the base declares none")
 
@@ -1089,7 +1128,7 @@ def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_redirect_merging, prove_loose, prove_strict_behind, prove_refused_merge, prove_required_checks, prove_stored_prerequisites, prove_merged, prove_live_check, prove_live_blocked,
                   prove_unverified, prove_moved_head, prove_no_gate_run, prove_goal_approval, prove_refused_path, prove_failed_checks,
-                  prove_no_ci, prove_first_ci, prove_ci_kept, prove_stale_branch, prove_retarget_in_mode_read, prove_ready_without_reviewer, prove_impostor_evidence, prove_foreign_evidence_status, prove_stale_evidence, prove_no_reviewer, prove_newest_check), scratch)
+                  prove_no_ci, prove_bare, prove_first_ci, prove_ci_kept, prove_stale_branch, prove_retarget_in_mode_read, prove_ready_without_reviewer, prove_impostor_evidence, prove_foreign_evidence_status, prove_stale_evidence, prove_no_reviewer, prove_newest_check), scratch)
 
 
 if __name__ == "__main__":

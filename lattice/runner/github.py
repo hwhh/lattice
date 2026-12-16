@@ -516,11 +516,31 @@ def runner_count(controller: Controller, github: str) -> int | None:
 Mode = Literal["ci", "first", "none", "removed"]
 
 
+def why_closed(controller: Controller, github: str) -> str | None:
+    """Why GitHub would let no change of this login land in the repository, or none. What GitHub leaves out of its answer closes nothing."""
+    try:
+        reply = _gh(controller, "api", f"repos/{github}", "--jq", "[.archived, .permissions.push, .allow_squash_merge] | map(tostring) | join(\" \")")
+    except GithubError as error:
+        if "HTTP 404" in str(error):
+            return "this GitHub login cannot see it"
+        raise
+    if len(said := reply.split()) != 3:
+        raise GithubError("gh api repository answered with an unexpected shape")
+    archived, push, squash = said
+    if archived == "true":
+        return "it is archived on GitHub"
+    if push == "false":
+        return "this GitHub login cannot push to it"
+    return "it allows no squash merge on GitHub" if squash == "false" else None
+
+
 def declared_mode(controller: Controller, github: str, base_branch: str, workflow: str, number: int, head: str) -> Mode:
     """Which gates PR `number` at `head` meets, read from the base branch's own tree (never the PR's, so a PR cannot pick a weaker
     gate): the base holds the main `workflow`, so CI is declared (the PR is "removed" only when it deletes the file: a branch cut
-    before the base had CI lacks it and deletes nothing); the PR adds it, the first CI; or none is declared. A tree that cannot be
-    read raises GithubError: never "none". Merge and verify both follow this one reading."""
+    before the base had CI lacks it and deletes nothing); the PR adds it, the first CI; or none is declared, as when no `workflow` is named. A tree
+    that cannot be read raises GithubError: never "none". Merge and verify both follow this one reading."""
+    if not workflow:
+        return "none"
     base = has_file(controller, github, f"heads/{base_branch}", workflow)
     held = file_at(controller, github, head, workflow)  # the base read above proved the repository visible; a head it lacks is the PR checks' to refuse
     if not base:

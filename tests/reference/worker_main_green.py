@@ -248,7 +248,7 @@ def prove_live_no_ci(scratch):
     require_exit(result, 0, "live-no-ci")
     require(f"done {lat} verify" in result.stdout and "prerequisites" not in json.dumps(root.claims()), f"live-no-ci: {result.stdout!r}, {root.claims()}")
     prompt = Path(f"{world.claude}.prompt-3").read_text()
-    require("declares no CI" in prompt and "finished green" not in prompt, "live-no-ci: the live check's prompt does not say no main gate exists")
+    require("this repository has no CI or names no gate check" in prompt and "finished green" not in prompt, "live-no-ci: the live check's prompt does not say no main gate exists")
     print("PASS a live check on a base with no main workflow runs with no main run and is told none exists, reading the workflow from the checked commit")
 
 
