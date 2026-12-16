@@ -7,7 +7,7 @@ import sqlite3
 from typing import Literal
 from uuid import uuid4
 
-from lattice.domain.graph import RESOLVED_STATUSES
+from lattice.domain.graph import RESOLVED_STATUSES, WorkGraph
 from lattice.domain.scrub import scrub
 
 from .board import history_by_issue, parked_at
@@ -16,7 +16,6 @@ from .events import ISSUES_TOPIC, emit, iso_timestamp, sqlite_text
 from .input_text import TRIM
 from .issues import update_issue_in_transaction
 from .planner import redirect, redirectable
-from .ownership import OWNED
 from .rows import get_issue, load_graph
 from .workflow import Context, write
 
@@ -30,25 +29,22 @@ MAX_CHANGE_CHARS = 1000
 NO_BUTTON = "I can't offer that change right now, so there is no button for it."
 # The comment `c` is an owner message that has no reply yet.
 _OWED = "c.reply_tries IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = c.id)"
-# The comment `c` sits on an ask or a part of one that is stopped or paused, even a part left `done` by the stop: its reply waits for a resume, or never comes.
-_HELD = f"""EXISTS (
-    WITH RECURSIVE {OWNED}, up(id) AS (SELECT i.id UNION SELECT a.parent_id FROM owned a JOIN up ON a.id = up.id WHERE a.parent_id IS NOT NULL)
-    SELECT 1 FROM issues h JOIN up ON h.id = up.id WHERE h.paused_at IS NOT NULL OR h.status = 'canceled')"""
 
 
 def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
     """Return all comments on `issue_id_or_ref`, oldest first."""
     issue = get_issue(db, issue_id_or_ref)
+    held = _held(*load_graph(db), issue["id"])
     rows = db.execute(
-        f"""SELECT c.id, c.issue_id, c.author_role, c.author, c.kind, c.body, c.notify_pm, c.pm_reviewed_at, c.created_at, c.reply_to, ({_OWED} AND NOT {_HELD}), c.change
-            FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE c.issue_id = ? ORDER BY c.created_at ASC, c.rowid ASC""",
+        f"""SELECT id, issue_id, author_role, author, kind, body, notify_pm, pm_reviewed_at, created_at, reply_to, {_OWED}, change
+            FROM issue_comments c WHERE issue_id = ? ORDER BY created_at ASC, rowid ASC""",
         (issue["id"],),
     ).fetchall()
     return [
         {
             "id": cid, "issueId": iid, "authorRole": role, "author": author, "kind": kind, "body": body,
             "notifyPm": bool(notify), "pmReviewedAt": reviewed, "createdAt": created,
-            "replyTo": reply_to, "replyOwed": bool(owed), "change": json.loads(change) if change else None,
+            "replyTo": reply_to, "replyOwed": bool(owed) and not held, "change": json.loads(change) if change else None,
         }
         for cid, iid, role, author, kind, body, notify, reviewed, created, reply_to, owed, change in rows
     ]
@@ -72,7 +68,7 @@ def insert_comment(
     issue = get_issue(tx.db, ref)
     comment_id = str(uuid4())
     now = iso_timestamp(tx.now())
-    held = tx.db.execute(f"SELECT {_HELD} FROM issues i WHERE i.id = ?", (issue["id"],)).fetchone()[0]
+    held = _held(*load_graph(tx.db), issue["id"])
     owed = (author_role, kind) == ("owner", "comment")
     tx.db.execute(
         """INSERT INTO issue_comments (id, issue_id, author_role, author, kind, body, notify_pm, created_at, reply_tries, reply_to, change)
@@ -98,16 +94,27 @@ def add_comment(
     )
 
 
+def _held(graph: WorkGraph, issues: Mapping[str, sqlite3.Row], issue_id: str) -> bool:
+    """The issue or an ask it is part of is paused or stopped, even a part left `done` by the stop: its reply waits for a resume, or never
+    comes."""
+    canceled = any(issues[id_]["status"] == "canceled" for id_ in (issue_id, *graph.owners(issue_id)))
+    return canceled or graph.paused_by(issue_id) is not None
+
+
 def owed_message(db: sqlite3.Connection, project_keys: Collection[str]) -> dict | None:
     """The oldest message in these projects still owed a reply, with the tries already spent on it. A message on a paused ask, or
     on a part of one, waits for its resume; one on a canceled issue is never answered."""
-    row = db.execute(
+    rows = db.execute(
         f"""SELECT c.id, c.issue_id, p.key || '-' || i.number, UPPER(p.key), c.body, c.reply_tries
             FROM issue_comments c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id
-            WHERE UPPER(p.key) IN (SELECT value FROM json_each(?)) AND {_OWED} AND NOT {_HELD}
-            ORDER BY c.created_at, c.rowid LIMIT 1""",
+            WHERE UPPER(p.key) IN (SELECT value FROM json_each(?)) AND {_OWED}
+            ORDER BY c.created_at, c.rowid""",
         (json.dumps([key.upper() for key in project_keys]),),
-    ).fetchone()
+    ).fetchall()
+    if not rows:
+        return None
+    graph, issues = load_graph(db)
+    row = next((row for row in rows if not _held(graph, issues, row[1])), None)
     return None if row is None else dict(zip(("id", "issueId", "identifier", "project", "body", "tries"), row, strict=True))
 
 
@@ -171,9 +178,11 @@ def reply_to_message(
     answered or gone, or its ask is held (paused, or stopped): a reply in flight when the owner pauses or stops adds nothing."""
     def mutate(tx: Context) -> dict | None:
         row = tx.db.execute(
-            f"SELECT c.issue_id FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE c.id = ? AND {_OWED} AND NOT {_HELD}", (message_id,),
+            f"SELECT c.issue_id FROM issue_comments c WHERE c.id = ? AND {_OWED}", (message_id,),
         ).fetchone()
         if row is None:
+            return None
+        if _held(*load_graph(tx.db), row[0]):
             return None
         offered = _offered(tx, row[0], change) if change else None
         text = f"{body} {NO_BUTTON}" if change and offered is None else body
