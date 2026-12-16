@@ -24,7 +24,7 @@ from lattice.worker.wire import HttpStatusError, Refused
 from .probe import PROVIDER_PAUSE, Held
 from .worker import Worker, command
 
-_PUBLICATION = ("children", "edges", "change", "assumption")
+_PUBLICATION = ("children", "edges", "change", "assumption", "start")
 def _closing(why: str, reply: str) -> dict[str, Any]:
     """The release that closes the ask as failed: the reply is its one question, which the queue stores as the closure comment."""
     return {"kind": "owner", "code": CLOSED, "reason": f"{CLOSED}:{why}", "questions": question(reply)}

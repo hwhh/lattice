@@ -6,7 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from lattice.runner.askbranch import ask_base
 from lattice.runner.github import why_closed
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
 from lattice.runner.rundir import (
@@ -14,6 +13,7 @@ from lattice.runner.rundir import (
 )
 from lattice.runner.service import AgentCall, AgentService
 from lattice.runner.session import Controller
+from lattice.runner.start import start_base
 from lattice.worker.oracle import OracleArtifact
 from lattice.worker.journal import new_request_id
 from lattice.worker.profile import RepoProfile
@@ -65,6 +65,7 @@ class MemberBase:
     clone: Path  # the controller's clone that `head` was read from: another ask may capture the folder again meanwhile
     head: str
     available: bool  # the goal file is a regular file at `head`
+    said: str = ""  # what the thread is told of where the folder's start was taken
 
     @property
     def goal(self) -> dict | None:
@@ -92,6 +93,10 @@ class ReadOnlyBase:
     @property
     def solo(self) -> bool:
         return self.members[0].target.key is None
+
+    @property
+    def said(self) -> str:
+        return "\n".join(member.said for member in self.members if member.said)
 
     @property
     def head(self) -> str:
@@ -165,12 +170,12 @@ class ReadOnlySession:
         AgentService(self.runner).check(self._call(run_at(self.root, self.controller.runs, "check"), "", "check"))
 
     def capture_base(self, ask: str | None = None) -> ReadOnlyBase:
-        """Each member's commit now. A folder's is what it has checked out, or with `ask`, that ask's branch, once it has one there."""
+        """Each member's commit now. A folder's is where `start_base` says, with `ask`, the ask's own."""
         members = []
         for target in self.targets:
-            clone, head = (ask_base(self.root, self.controller, target.origin, ask) if ask and target.branch is None
-                           else refreshed_base(self.root, self.controller, target.origin, target.branch))
-            members.append(MemberBase(target, clone, head, target.goal_file is not None and regular_file(clone, self.controller, head, target.goal_file)))
+            clone, head, said = (start_base(self.root, self.controller, target.origin, ask) if target.branch is None
+                                 else (*refreshed_base(self.root, self.controller, target.origin, target.branch), ""))
+            members.append(MemberBase(target, clone, head, target.goal_file is not None and regular_file(clone, self.controller, head, target.goal_file), said))
         return ReadOnlyBase(tuple(members), self.read_only)
 
     def writable(self, base: ReadOnlyBase) -> ReadOnlyBase:

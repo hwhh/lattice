@@ -64,6 +64,7 @@ class StageCompleteRequest(TypedDict):
     edges: NotRequired[list[PublishedEdge]]
     change: NotRequired[ChangeFiling]
     assumption: NotRequired[str]
+    start: NotRequired[str]
 
 
 class ReleaseQuestion(TypedDict):
@@ -260,6 +261,19 @@ def _post_assumption(tx: Context, claim: sqlite3.Row, request: StageCompleteRequ
     insert_comment(tx, claim["issue_id"], author_role="system", author="lattice", body=f"Assumed: {request['assumption']}", notify_pm=False)
 
 
+def _post_start(tx: Context, claim: sqlite3.Row, request: StageCompleteRequest) -> None:
+    """Where the folders' work starts from, posted on the root ask once however often its scope runs: a part's scope leaves it to the ask's."""
+    if "start" not in request:
+        return
+    if claim["stage"] != "plan":
+        raise conflict("invalid_transition", "Only a plan completion posts a start")
+    if get_issue(tx.db, claim["issue_id"])["parentId"] is not None:
+        return
+    said = tx.db.execute("SELECT 1 FROM issue_comments WHERE issue_id = ? AND author_role = 'system' AND body = ?", (claim["issue_id"], request["start"])).fetchone()
+    if said is None:
+        insert_comment(tx, claim["issue_id"], author_role="system", author="lattice", body=request["start"], notify_pm=False)
+
+
 def _settlement_claim(
     tx: Context, issue_ref: str, token: str, machine: tuple[DispatchConfig, QueueScope] | None,
 ) -> tuple[sqlite3.Row, set[str] | None]:
@@ -444,6 +458,7 @@ def complete_stage_job(
             _bind_native(tx, claim, request, native, ids, origins)
         _file_change(tx, claim, request)
         _post_assumption(tx, claim, request)
+        _post_start(tx, claim, request)
         if stage == "build" and "discovered" not in request and _has_legacy_discovery(result):
             emit(tx, ISSUES_TOPIC, issue_id, "issue.discovered_dropped", {
                 "issueId": issue_id, "claimId": claim_id, "reason": "legacy-output-discovered",
