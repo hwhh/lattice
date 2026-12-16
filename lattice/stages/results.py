@@ -16,7 +16,7 @@ from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.ladder import TURN_LIMIT, turn_limit_hit
 from lattice.worker.profile import RepoProfile
 
-from .anchors import MAX_ANCHORS, Line, refusal, rejected
+from .anchors import Line, first_anchors, refusal, rejected
 from .outcome import INFRA_STREAK_GITHUB, Closed, Outcome, Park, Retry
 
 
@@ -136,8 +136,7 @@ def admitted(
         if item.severity == "P2":
             kept.append(item)
             continue
-        quotes = [] if diff is None else item.quotes[:MAX_ANCHORS]
-        lines = item.lines[:MAX_ANCHORS - len(quotes)]
+        quotes, lines = first_anchors([] if diff is None else item.quotes, item.lines)
         why = refusal(quotes, lines, texts, lines_of)
         if why is None:
             kept.append(item.model_copy(update={"quotes": quotes, "lines": lines}))

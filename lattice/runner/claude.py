@@ -215,6 +215,8 @@ class _Research:
             self.receipts[identifier] = ResearchReceipt(identifier, prior.url, int(code), date if proven else None)  # ty: ignore[invalid-argument-type]
 
 
+# A tool name the transcript stores (`state.telemetry`'s pattern); a model can make up any other.
+_TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 TRANSCRIPT_CUT = "The rest of this session was not kept."
 
@@ -265,7 +267,7 @@ class _Transcript:
         for item in content:
             block = as_object(item)
             kind, name, text = block.get("type"), block.get("name"), block.get("text")
-            if kind == "tool_use" and isinstance(name, str):
+            if kind == "tool_use" and isinstance(name, str) and _TOOL_NAME.fullmatch(name):
                 self._keep({"kind": "assistant", "text": _detail(name, block.get("input"), self._root), "tool": name})
             elif kind == "text" and isinstance(text, str):
                 text = scrub(_CONTROL.sub("", text.encode("utf-8", "replace").decode("utf-8")))
@@ -281,6 +283,16 @@ class _Transcript:
             return
         self.rows.append(row)
         self._chars += len(row["text"])
+
+
+# How the CLI answers a call to a tool the session was not given. A tool that ran and failed is an error too, with other words.
+_NO_SUCH_TOOL = "<tool_use_error>Error: No such tool available: "
+
+
+def _unexpected(name: object) -> str:
+    """The failure for a tool the session was not given. The name is the model's text, so only a plain one is shown."""
+    shown = f" to {name}" if isinstance(name, str) and _TOOL_NAME.fullmatch(name) else ""
+    return f"Oracle reported an unexpected tool call{shown}"
 
 
 class OracleStream(LineStream):
@@ -299,6 +311,7 @@ class OracleStream(LineStream):
         self.quota: list[dict] | None = None
         self.quota_at = 0.0
         self._before_work = True
+        self._refusals_due: dict[str, str] = {}  # id: name of each call to a tool the session was not given
         self._research = _Research()
         self._transcript = _Transcript(self.rows, root)
 
@@ -406,6 +419,8 @@ class OracleStream(LineStream):
             subtype = event.get("subtype")
             kind = subtype if isinstance(subtype, str) else "no subtype"
             raise OracleProtocolError(f"Oracle CLI reported a failed result ({kind})")
+        if self._refusals_due:
+            raise OracleProtocolError(_unexpected(next(iter(self._refusals_due.values()))))
         native = as_object(event.get("structured_output"))
         if native.keys() != {"output"} or not isinstance(native["output"], dict):
             raise OracleSessionFailed("Oracle CLI omitted the native structured result")
@@ -420,11 +435,12 @@ class OracleStream(LineStream):
         content = message.get("content")
         if not isinstance(content, list):
             return
-        if kind == "assistant":
-            for item in content:
-                block = as_object(item)
-                if block.get("type") == "tool_use":
-                    self._require_tool(block.get("name"))
+        for item in content:
+            block = as_object(item)
+            if kind == "assistant" and block.get("type") == "tool_use":
+                self._tool_call(block)
+            elif kind == "user" and block.get("type") == "tool_result":
+                self._tool_answer(block)
         if message.get("role") != kind:
             return
         if event.get("parent_tool_use_id") is not None:
@@ -436,6 +452,24 @@ class OracleStream(LineStream):
         else:
             self._research.results(content, as_object(event.get("tool_use_result")), self._observed_at)
 
+    def _tool_call(self, block: dict) -> None:
+        """A model can name a tool it was not given. The CLI runs nothing and tells it so, and the session goes on; only that
+        answer clears the call (`_tool_answer`), so one the CLI ran, or left unanswered by the result, still fails the session."""
+        name, identifier = block.get("name"), block.get("id")
+        if isinstance(name, str) and name in self._native_tools:
+            return
+        if not isinstance(name, str) or not isinstance(identifier, str):
+            raise OracleProtocolError(_unexpected(name))
+        self._refusals_due[identifier] = name
+
+    def _tool_answer(self, block: dict) -> None:
+        identifier, text = block.get("tool_use_id"), block.get("content")
+        if not isinstance(identifier, str) or identifier not in self._refusals_due:
+            return
+        name = self._refusals_due.pop(identifier)
+        if block.get("is_error") is not True or not isinstance(text, str) or not text.startswith(_NO_SUCH_TOOL):
+            raise OracleProtocolError(_unexpected(name))
+
     def _require_tool(self, name: object) -> None:
         if not isinstance(name, str) or name not in self._native_tools:
-            raise OracleProtocolError("Oracle reported an unexpected tool call")
+            raise OracleProtocolError(_unexpected(name))
