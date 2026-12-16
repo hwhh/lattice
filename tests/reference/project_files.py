@@ -603,17 +603,28 @@ def prove_catalog(world):
     require("members.app.gateCheck" in result.stderr, f"gateCheck was not named: {result.stderr!r}")
     write(root, "duo", duo_file)
     prove_onboard_member(world, root)
-    # Bad input: a local member in a project of several cannot deliver; a project of one local member can.
-    local = {"local": "/x/one@2/app", "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []}
-    write(root, "duo", {**duo(), "members": {"app": local, "web": {**PROFILE, "github": "example-owner/web"}}})
-    result = root.run("init", "--repo", "duo")
-    require_exit(result, 0, "init of a local member beside a hosted one")
-    require(result.stdout.splitlines() == ["app  /x/one@2/app  main  can deliver: no (local member in a multi-member project)",
-                                           "web  example-owner/web  main  can deliver: yes"], f"init listed {result.stdout!r}")
-    write(root, "duo", {**duo(), "members": {"app": local}})
-    require(root.run("init", "--repo", "duo").stdout == "app  /x/one@2/app  main  can deliver: yes\n", "a one-member local project changed")
+    prove_local_members(root)
     print("PASS paths with members lists each member with can-deliver and names each child and override key it left out; an override "
-          "of github, baseBranch or local is refused naming the field; onboard --member reads that member; a local member beside others cannot deliver")
+          "of github, baseBranch or local is refused naming the field; onboard --member reads that member; a gated local member, or one beside a GitHub "
+          "repository, cannot deliver, while plain folders together can")
+
+
+def prove_local_members(root):
+    """Bad input: a gated local member in a project of several, and a plain folder beside a GitHub repository, cannot deliver; plain folders
+    together can; a project of one gated local member can."""
+    local = {"local": "/x/one@2/app", "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []}
+    hosted = {**PROFILE, "github": "example-owner/web"}
+    plain = {"local": "/x/one@2/app"}
+    for members, listed in (
+        ({"app": local, "web": hosted}, ["app  /x/one@2/app  main  can deliver: no (a folder with its own gate in a multi-member project)", "web  example-owner/web  main  can deliver: yes"]),
+        ({"app": plain, "web": hosted}, ["app  /x/one@2/app  HEAD  can deliver: no (a local folder beside a GitHub repository)", "web  example-owner/web  main  can deliver: yes"]),
+        ({"app": plain, "web": {"local": "/x/one@2/web"}}, ["app  /x/one@2/app  HEAD  can deliver: yes", "web  /x/one@2/web  HEAD  can deliver: yes"]),
+        ({"app": local}, ["app  /x/one@2/app  main  can deliver: yes"]),
+    ):
+        write(root, "duo", {**duo(), "members": members})
+        result = root.run("init", "--repo", "duo")
+        require_exit(result, 0, "init of local members")
+        require(result.stdout.splitlines() == listed, f"init listed {result.stdout!r}, not {listed}")
 
 
 def prove_restart_on_new_profile(world):

@@ -40,7 +40,7 @@ from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .prerequisites import Fact, park as park_prerequisites
 from .publication import parent_scope
-from .results import Finding, VerifyResult, admitted, branch_park, github_failed, on_branch, owner_park, park, placed, summarized
+from .results import Finding, Place, VerifyResult, admitted, branch_park, github_failed, on_branch, owner_park, park, placed, summarized
 
 
 def _discoveries_ok(claim: VerifyResult) -> bool:
@@ -136,11 +136,13 @@ def _failed_live(attempt: Attempt, findings: Sequence[Finding], head: str, rever
     return Repair(kept["listed"], kept["omitted"], reply)
 
 
-def _branch_failed(findings: Sequence[Finding], dropped: list[dict], head: str, branch: str) -> Park:
-    """The owner's park of a failed check of an ask's own branch. A change filed to fix it would start from what the folder has checked out,
-    not from this branch, so the fix is the owner's to place."""
+def _branch_failed(findings: Sequence[Finding], dropped: list[dict], places: Sequence[Place]) -> Park:
+    """The owner's park of a failed check of an ask's own branch, in one folder or in each of several. A change filed to fix it would start
+    from what the folder has checked out, not from this branch, so the fix is the owner's to place."""
     found = scrub("; ".join(f"{number}) [{item.criterion or 'none'}] {item.claim}" for number, item in enumerate(findings, 1)))
-    ask = (f"The check of {branch} at {head} found {len(findings)} defect(s). Commit a fix on {branch} yourself, or check it out in the folder, ask for "
+    branch = places[0][1]
+    at = "; ".join(f"{branch} at {head}" if len(places) == 1 else f"{branch} in {name} at {head}" for name, branch, head in places)
+    ask = (f"The check of {at} found {len(findings)} defect(s). Commit a fix on {branch} yourself, or check it out in the folder, ask for "
            f"the fix there and merge the branch that makes into it. Then answer, and Lattice checks {branch} again. Found: {found}")
     return owner_park("needs-input", with_drops(ask, dropped))
 
@@ -378,7 +380,8 @@ class VerifyStage(GuardedStage):
         checked = await self._session(attempt, scope, None, head, head, _launched(attempt.runs), run_url, gated=run_url is not None)
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
         if self.profile.by_branch:
-            outcome = await self._concluded(attempt, checked, scope, head, revert, {**merged, **on_branch(self.profile)}, f"{self.profile.base_branch}@{head}", lines_of)
+            places = [(Path(self.profile.origin).name, self.profile.base_branch, head)]
+            outcome = await self._concluded(attempt, checked, scope, head, revert, {**merged, **on_branch(self.profile)}, f"{self.profile.base_branch}@{head}", lines_of, places)
             if isinstance(outcome, Done):  # before the next part builds: the owner may have committed the fix a failed check asked for
                 await asyncio.to_thread(accept, self.root, self.controller, self.profile.origin, self.profile.base_branch, head)
             return outcome
@@ -389,7 +392,7 @@ class VerifyStage(GuardedStage):
         member's main-gate must be green at its head, else the park names that member's repository before any session starts."""
         checks = []
         for key, stage in members.items():
-            main = await stage._main()
+            main = await stage._main([leaf.merge for leaf in attempt.landed if leaf.origin == stage.profile.origin])
             if not isinstance(main, tuple):
                 return main
             head, run_url = main
@@ -399,11 +402,19 @@ class VerifyStage(GuardedStage):
         checked = await self._session(attempt, scope, None, head, head, _launched(attempt.runs), checks=checks,
                                       profiles=[stage.profile for stage in members.values()])
         live = {check.key: {"live": f"default-branch@{check.head}", "mainRun": check.main_run} for check in checks}
-        return await self._concluded(attempt, checked, scope, head, self._parts(attempt), {}, live, _member_lines(self.controller, self.root, checks))
+        folders = [(check, stage.profile) for check, stage in zip(checks, members.values(), strict=True) if stage.profile.by_branch]
+        places = [(Path(profile.origin).name, profile.base_branch, check.head) for check, profile in folders]
+        merged = on_branch(folders[0][1]) if folders else {}
+        outcome = await self._concluded(attempt, checked, scope, head, self._parts(attempt), merged, live, _member_lines(self.controller, self.root, checks), places)
+        if isinstance(outcome, Done):  # as a one-folder check does: what is delivered next stands on what was checked
+            for check, profile in folders:
+                await asyncio.to_thread(accept, self.root, self.controller, profile.origin, profile.base_branch, check.head)
+        return outcome
 
     async def _concluded(
         self, attempt: Attempt, checked: tuple[VerifyResult, Any, object] | Outcome, scope: Scope, head: str, revert: str, merged: Mapping[str, Any],
         live: str | Mapping[str, Any], lines_of: Callable[[str], int | None],
+        places: Sequence[Place] = (),
     ) -> Outcome:
         """The outcome of a live check's session: its failed check repaired when a finding cites a line of a file at the head (a
         live check has no diff to quote), a rework with none retried, an unproven result retried (a rework of P2 notes alone is
@@ -418,15 +429,15 @@ class VerifyStage(GuardedStage):
             kept, dropped = await asyncio.to_thread(admitted, claim.findings, None, lines_of)
             if not _blocking(kept):
                 return Retry(UNBLOCKED, record={"dropped": dropped})
-            if self.profile.by_branch:
-                return _branch_failed(kept, dropped, head, self.profile.base_branch)
+            if places:
+                return _branch_failed(kept, dropped, places)
             origin = self.profile.origin
             repo = "" if isinstance(live, Mapping) else Path(origin).name if self.profile.local else origin  # a folder's path is the owner's alone
             return _failed_live(attempt, kept, head, revert, repo)
         checked_criteria = criteria(scope)
         if (reason := _unproven(claim, head, [row["id"] for row in checked_criteria])) is not None:
             return Retry(f"verify result not proven: {reason}")
-        said = placed(self.profile, said) if self.profile.by_branch else said
+        said = placed(places, said) if places else said
         return Done(f"verified@{head}", _with_done_when({"output": summarized(output, said), "head": head, **merged, "live": live}, checked_criteria))
 
     @staticmethod

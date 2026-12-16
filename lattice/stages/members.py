@@ -85,7 +85,7 @@ class MemberRouter:
             return found
         if len(found) == 1:
             return await _for_ask(next(iter(found.values())), attempt.job).run(attempt)
-        stages = cast("Mapping[str, VerifyStage]", {self.keys[origin]: stage for origin, stage in found.items()})
+        stages = cast("Mapping[str, VerifyStage]", {self.keys[origin]: _for_ask(stage, attempt.job) for origin, stage in found.items()})
         return await next(iter(stages.values())).live_members(attempt, plan, stages)
 
     async def run(self, attempt: Attempt) -> Outcome:

@@ -23,7 +23,7 @@ _TOP = {"project", "name", "branchPrefix", "askTokenBudget", "members", "paths"}
 _IDENTITY = {"github", "baseBranch", "local"}
 # A GitHub repo needs no setting to be delivered to: the checks GitHub requires of a pull request hold its merge. One that names its gate
 # (or a reviewer, which is read beside it) names all three of these. A local folder sets all of its own or none, and with none is delivered to
-# on a branch of each ask (`RepoProfile.by_branch`).
+# on a branch of each ask (`RepoProfile.by_branch`), also among several plain folders; its own gate runs only when it is the project's one member, and a folder beside a GitHub repository is refused.
 _GATE = ("gateCheck", "mainWorkflow", "mainJob")
 _LOCAL_DELIVERY = ("baseBranch", "installCmd", "gateCmd", "pathPrepend")
 
@@ -103,12 +103,13 @@ _UNSET = {"installCmd": "", "gateCheck": "", "mainWorkflow": "", "mainJob": "", 
 _BY_BRANCH = {"baseBranch": "", "installCmd": "", "pathPrepend": []}
 
 
-def _member(member: dict, folder: str | None, many: bool, profile: Callable[[dict], RepoProfile]) -> Member:
+def _member(member: dict, folder: str | None, many: bool, hosted: bool, profile: Callable[[dict], RepoProfile]) -> Member:
     local = "local" in member
     needed = _LOCAL_DELIVERY if local else _GATE
     bare = member.keys().isdisjoint(needed if local else (*_GATE, "reviewerCheck"))
     missing = [] if bare else [field for field in needed if field not in member]
-    why = f"missing {', '.join(missing)}" if missing else "local member in a multi-member project" if local and many else None
+    why = (f"missing {', '.join(missing)}" if missing else "a folder with its own gate in a multi-member project" if "gateCmd" in member and many
+           else "a local folder beside a GitHub repository" if local and hosted else None)
     made = None if local and why else profile({**(_BY_BRANCH if local else _UNSET), **member})
     return Member(member.get("local") or member["github"], member.get("baseBranch"), local, why, None if why else made, member.get("goalFile"), folder, None if local else made)
 
@@ -213,7 +214,8 @@ def parse_project(path: Path, data: object) -> Project:
     def profile(member: dict) -> RepoProfile:
         return member_profile(member, name, data["project"], data["branchPrefix"], data.get("askTokenBudget"))
 
-    members = {key: _member(member, folder, len(raw) > 1, profile) for key, (folder, member) in raw.items()}
+    hosted = any("local" not in member for _, member in raw.values())  # a member found through `paths` is a GitHub one
+    members = {key: _member(member, folder, len(raw) > 1, hosted, profile) for key, (folder, member) in raw.items()}
     again = _again(members, data.get("members", {}))
     if paths:
         skipped += again.values()

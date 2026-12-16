@@ -224,9 +224,19 @@ def on_branch(profile: RepoProfile) -> dict[str, str]:
     return {"branch": profile.base_branch, "gate": "none ran"}
 
 
-def placed(profile: RepoProfile, said: object) -> str:
+Place = tuple[str, str, str]  # a folder's name, the ask's branch there and the commit it holds
+
+
+def places_of(places: Sequence[Place]) -> str:
+    """Where the change is, as a sentence part: one folder says its branch alone, several say each folder's branch and commit."""
+    if len(places) == 1:
+        return f"on the branch {places[0][1]} in {places[0][0]}"
+    return "; ".join(f"on the branch {branch} in {name} at {head}" for name, branch, head in places)
+
+
+def placed(places: Sequence[Place], said: object) -> str:
     """The agent's summary with where the change is, which the owner must see: alone when both do not fit."""
-    where = f"**Where:** on the branch {profile.base_branch} in {Path(profile.origin).name}. No gate ran: a separate session checked it."
+    where = f"**Where:** {places_of(places)}. No gate ran: a separate session checked it."
     both = f"{said}\n{where}" if isinstance(said, str) else where
     return both if summary_of(both) else where
 
