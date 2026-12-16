@@ -14,6 +14,7 @@ _CHILD_KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 # short header and an answer's stored result, which is at most MAX_RESULT_BYTES.
 MAX_CHANGE_TEXT = 20_000
 MAX_ASSUMPTION = 1_000  # of the reading a scope took of a vague ask, which settlement posts on the ask
+MAX_START = 1_000  # of the line saying where a folder's work starts from, which it posts too
 MAX_DESCRIPTION = 50_000  # of a published child
 MAX_CHANGE_DESCRIPTION = MAX_CHANGE_TEXT + MAX_RESULT_BYTES + 1_000
 
@@ -77,9 +78,17 @@ def _assumption(fields: dict) -> None:
     fields["assumption"] = request_text(fields["assumption"], MAX_ASSUMPTION, trim=True, field="assumption")
 
 
+def _start(fields: dict) -> None:
+    if "start" not in fields:
+        return
+    if fields["outcome"] != "advanced":
+        raise refuse("start", "requires outcome advanced")
+    fields["start"] = request_text(fields["start"], MAX_START, trim=True, field="start")
+
+
 def completion_input(value: object) -> StageCompleteRequest:
     """Validate a completion decoded by read_json, before state access."""
-    fields = request_fields(value, ("token", "outcome", "reason", "result"), ("nextStage", "children", "edges", "discovered", "change", "assumption"))
+    fields = request_fields(value, ("token", "outcome", "reason", "result"), ("nextStage", "children", "edges", "discovered", "change", "assumption", "start"))
     request_text(fields["token"], field="token")
     fields["reason"] = request_text(fields["reason"], 1000, trim=True, field="reason")
     outcome = fields["outcome"]
@@ -101,6 +110,7 @@ def completion_input(value: object) -> StageCompleteRequest:
         fields["discovered"] = discovery_items(fields["discovered"], followups_only=True)
     _change(fields)
     _assumption(fields)
+    _start(fields)
     fields["result"] = tidied_result(fields["result"])
     if _result_size(fields["result"]) > MAX_RESULT_BYTES:
         raise refuse("result", f"must be at most {MAX_RESULT_BYTES} bytes")

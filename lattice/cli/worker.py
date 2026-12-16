@@ -281,7 +281,7 @@ def _git_probe(root: Path, controller: Controller, members: Sequence[tuple[str, 
             if place.exists() and not takes_files(place):
                 raise RunDirError(f"{place} takes no files")
         for origin, branch in members:
-            if not is_folder(origin):
+            if branch and not is_folder(origin):
                 refreshed_base(root, controller, origin, branch)
         return
     for origin in delivering:
