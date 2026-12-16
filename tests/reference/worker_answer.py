@@ -81,7 +81,7 @@ def prove_answer(world):
             "the answer prompt still carries the old oracle's owner-only list")
     spans = recorded_spans(root)
     require([span[2:] for span in spans if span[2] == "session"] == [
-        ("session", "oracle", "ok", 1, "claude-sonnet-5-5", 6, 1243, 16830, 10769, 1)
+        ("session", "oracle", "ok", 1, "claude-opus-5-5", 6, 1243, 16830, 10769, 1)
     ], f"answer: recorded spans {spans}")
     root.require_clean("answer", seen)
     print(f"PASS a question is answered: worker prints done then idle, show prints done and {len(cites)} "

@@ -51,6 +51,8 @@ def _github_profile(args: argparse.Namespace, root: Path) -> RepoProfile:
     profile = load_repo(root, args.repo) if args.member is None else load_member(root, args.repo, args.member)
     if profile.local:
         raise Refused(f"profile {profile.name}: local: onboard reads a GitHub repo's CI, which a local folder has none of")
+    if not profile.gate_check:
+        raise Refused(f"profile {profile.name}: gateCheck: not set: onboard reads that check on the two pull requests")
     return profile
 
 

@@ -3,8 +3,8 @@ the files. `{project, branchPrefix, askTokenBudget?, members: {<key>: {github, b
 beside `members`: the members are the work trees found there (lattice/worker/discovery.py), and `members` then holds only what to set on
 each, keyed by the folder's key."""
 
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -21,10 +21,10 @@ _PROJECT_KEY = re.compile(r"[A-Za-z][A-Za-z0-9]{1,9}")
 _TOP = {"project", "name", "branchPrefix", "askTokenBudget", "members", "paths"}
 # What discovery decides for a member under `paths`, so an override may not set it.
 _IDENTITY = {"github", "baseBranch", "local"}
-# What a member needs for the worker to deliver a change to it: every setting the worker uses, which a local folder takes from
-# `gateCmd` where a GitHub repo takes the checks and workflow. `reviewerCheck` is not one: a repo with no CI review has none. A local
-# folder that sets none of its own is delivered to on a branch of each ask (`RepoProfile.by_branch`).
-_HUB_DELIVERY = ("installCmd", "gateCheck", "mainWorkflow", "mainJob", "pathPrepend")
+# A GitHub repo needs no setting to be delivered to: the checks GitHub requires of a pull request hold its merge. One that names its gate
+# (or a reviewer, which is read beside it) names all three of these. A local folder sets all of its own or none, and with none is delivered to
+# on a branch of each ask (`RepoProfile.by_branch`).
+_GATE = ("gateCheck", "mainWorkflow", "mainJob")
 _LOCAL_DELIVERY = ("baseBranch", "installCmd", "gateCmd", "pathPrepend")
 
 
@@ -39,7 +39,7 @@ class Member:
     profile: RepoProfile | None  # what delivering to it uses; none exactly when it is undeliverable
     goal_file: str | None = None  # the member's own goalFile: a read-only member keeps it, though it has no profile
     folder: str | None = None  # where it is on this Mac; none for a GitHub repo the file names
-    reading: RepoProfile | None = None  # a GitHub member as `onboard` reads it: the delivery settings it lacks are empty text
+    reading: RepoProfile | None = None  # a GitHub member as `onboard` reads it: the settings it lacks are empty text
 
 
 @dataclass(frozen=True)
@@ -105,11 +105,12 @@ _BY_BRANCH = {"baseBranch": "", "installCmd": "", "pathPrepend": []}
 
 def _member(member: dict, folder: str | None, many: bool, profile: Callable[[dict], RepoProfile]) -> Member:
     local = "local" in member
-    by_branch = local and member.keys().isdisjoint(_LOCAL_DELIVERY)
-    missing = [] if by_branch else [field for field in (_LOCAL_DELIVERY if local else _HUB_DELIVERY) if field not in member]
+    needed = _LOCAL_DELIVERY if local else _GATE
+    bare = member.keys().isdisjoint(needed if local else (*_GATE, "reviewerCheck"))
+    missing = [] if bare else [field for field in needed if field not in member]
     why = f"missing {', '.join(missing)}" if missing else "local member in a multi-member project" if local and many else None
-    return Member(member.get("local") or member["github"], member.get("baseBranch"), local, why, None if why else profile({**(_BY_BRANCH if by_branch else {}), **member}), member.get("goalFile"),
-                  folder, None if local else profile({**_UNSET, **member}))
+    made = None if local and why else profile({**(_BY_BRANCH if local else _UNSET), **member})
+    return Member(member.get("local") or member["github"], member.get("baseBranch"), local, why, None if why else made, member.get("goalFile"), folder, None if local else made)
 
 
 def _override_problems(key: str, override: object) -> list[str]:
@@ -169,6 +170,17 @@ def _discovered(paths: list[str], overrides: dict[str, dict], label: str) -> tup
     return merged, skipped, None
 
 
+def _again(members: dict[str, Member], set_up: Collection[str]) -> dict[str, str]:
+    """The members that are a repo or folder another member is already (letter case aside, as on the Mac's disk), each with that reason: the one
+    that can deliver is the member, then the one the file sets something on, else the first by key."""
+    held: dict[str, str] = {}
+    again = {}
+    for key, member in sorted(members.items(), key=lambda item: (item[1].profile is None, item[0] not in set_up, item[0])):
+        if (first := held.setdefault(member.origin.casefold(), key)) != key:
+            again[key] = f"members.{key}: {member.origin} is already members.{first}"
+    return again
+
+
 def read_project(path: Path) -> Project:
     name = path.stem
     if not NAME.fullmatch(name):
@@ -202,6 +214,14 @@ def parse_project(path: Path, data: object) -> Project:
         return member_profile(member, name, data["project"], data["branchPrefix"], data.get("askTokenBudget"))
 
     members = {key: _member(member, folder, len(raw) > 1, profile) for key, (folder, member) in raw.items()}
+    again = _again(members, data.get("members", {}))
+    if paths:
+        skipped += again.values()
+        members = {key: member for key, member in members.items() if key not in again}
+        if not members and fault is None:
+            fault = f"paths: no member is left ({'; '.join(skipped)})"
+    elif again:
+        raise ProfileError(f"{path.name}: {'; '.join(again.values())}, at {path.parent}")
     title = data["name"].strip(TRIM) if "name" in data else None
     return Project(name, title, data["project"], path, members, tuple(paths), tuple(skipped), data.get("askTokenBudget"), fault)
 
@@ -215,32 +235,7 @@ def clone_name(origin: str) -> str:
     name, which the disk lets be as long as a whole clone name, and a hash of its path."""
     if origin.startswith("/"):
         return f"local-{posixpath.basename(origin)[:48]}-{folder_hash(origin)}"
-    return origin.replace("/", "@", 1)
-
-
-def _holders(projects: list[Project]) -> dict[str, tuple[Project, str]]:
-    """Which member each repo or folder is, where several are the same one: one a file names itself, else a found one that can deliver, else the
-    first by file and key."""
-    held = [(bool(project.paths), member.profile is None, member.origin.casefold(), project, key) for project in projects for key, member in sorted(project.members.items())]
-    holders: dict[str, tuple[Project, str]] = {}
-    for *_, origin, project, key in sorted(held, key=lambda entry: entry[:2]):
-        holders.setdefault(origin, (project, key))
-    return holders
-
-
-def _with_its_own(project: Project, holders: dict[str, tuple[Project, str]]) -> Project:
-    """A project whose members were found, without those another member is already, as of a second clone of a repo. One left with none has a fault."""
-    if not project.paths or project.fault is not None:
-        return project
-    members, left = {}, []
-    for key, member in project.members.items():
-        holder, held_as = holders[member.origin.casefold()]
-        if (holder, held_as) == (project, key):
-            members[key] = member
-        else:
-            left.append(f"members.{key}: {member.origin} is already members.{held_as} in {holder.path.name}")
-    skipped = (*project.skipped, *left)
-    return replace(project, members=members, skipped=skipped, fault=None if members else f"paths: no member is left ({'; '.join(skipped)})")
+    return origin.replace("/", "@", 1).lower()  # GitHub ignores letter case, and two projects may spell one repo differently
 
 
 def read_projects(repos_dir: str | Path) -> list[Project]:
@@ -254,25 +249,13 @@ def load_projects(repos_dir: str | Path) -> list[Project]:
 
 
 def catalogue(projects: list[Project]) -> list[Project]:
-    """The projects as they stand beside each other; one whose folders give it no member has a `fault`, which is not the others'. A
-    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk), which `_holders` picks where
-    they were found under `paths`. Folders are
-    compared by path, not by what the disk holds there: two paths of one folder do no harm, as a delivery only ever moves a branch forward,
-    while a link made later must not stop the worker. A repeat names both files before their directory: a message is cut at 300 characters,
-    and the cut must leave the cause."""
-    holders = _holders(projects)
-    projects = [_with_its_own(project, holders) for project in projects]
+    """The projects as they stand beside each other: a project key belongs to one file. A repo or folder may be a member of several, as a folder
+    has whatever is in it: a run works in its own clone, a branch carries its issue's key, and the controller's clones are locked per use. A
+    repeat names both files before their directory: a message is cut at 300 characters, and the cut must leave the cause."""
     keys: dict[str, Project] = {}
-    repos: dict[str, tuple[Project, str]] = {}
     for project in projects:
-        file = project.path.name
         if (other := keys.setdefault(project.key.upper(), project)) is not project:
-            raise ProfileError(f"{file}: project: the key is also in {other.path.name}, at {project.path.parent}")
-        for key, member in project.members.items():
-            first_project, first_key = repos.setdefault(member.origin.casefold(), (project, key))
-            if (first_project, first_key) != (project, key):
-                raise ProfileError(f"{file}: members.{key}: {member.origin} is also members.{first_key} in "
-                                   f"{first_project.path.name}, at {project.path.parent}")
+            raise ProfileError(f"{project.path.name}: project: the key is also in {other.path.name}, at {project.path.parent}")
     return projects
 
 

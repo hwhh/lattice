@@ -1,17 +1,20 @@
 """The scope stage: a read-only session scopes a plan-stage issue, which is then built."""
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import replace
 import json
 from pathlib import Path
+from typing import Any
 
 from lattice.runner.askbranch import ask_branch
+from lattice.runner.github import GithubError
 from lattice.state.completion_inputs import MAX_ASSUMPTION, MAX_DESCRIPTION
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.team.decide import Decider
 from lattice.worker.oracle import MAX_QUESTION
 from lattice.worker.queue_models import Issue
-from lattice.worker.scope import InvalidScopeOutput, Scope, parse_scope_output, scope_prompt
+from lattice.worker.scope import InvalidScopeOutput, Scope, latest_scope, parse_scope_output, scope_prompt
 from lattice.worker.skills import READ_ONLY
 
 from . import mixed
@@ -23,8 +26,9 @@ from .outcome import Advance, Attempt, Closed, Outcome, Park, Retry
 from .plan import Parent, Planned, PlanStage, resumable, split_parent
 from .publication import published
 from .readonly import ReadOnlyBase, ReadOnlySession
+from .replan import pending, told
 from .resume import Kept
-from .results import displayed, owner_park, routed, summarized
+from .results import displayed, github_failed, owner_park, routed, summarized
 
 RESUME_HEADROOM = 16_384  # the owner's answers are stored beside the kept candidate
 
@@ -32,16 +36,16 @@ RESUME_HEADROOM = 16_384  # the owner's answers are stored beside the kept candi
 def _undeliverable(base: ReadOnlyBase) -> Closed | Park:
     """The remedy comes first and the members last, so the reply's clip only ever loses the tail of the member list."""
     if len(base.members) > 1:
-        return owner_park("blocked", "This asks for a change, and none of the several repositories here is set up for one. In the project file add the missing "
-                          "settings to the one to change (init --repo <key> lists them) and restart the worker, then answer. Or remove this folder from "
-                          f"Lattice, open that repository's own folder and ask there. Repositories: {'; '.join(base.read_only)}.")
+        return owner_park("blocked", "This asks for a change, and none of the several repositories here can take one. Put right what stands beside the one to "
+                          "change (a setting it lacks goes in the project file, then restart the worker), then answer. Or, for a folder on this Mac, open that "
+                          "repository's own folder and ask there. "
+                          f"Repositories: {'; '.join(base.read_only)}.")
     if base.captured:
         return owner_park("blocked", f"This asks for a change, and Lattice only reads a folder that has no git. In {base.captured[0]} run "
                           "`git init` and commit the files, then answer.")
-    return Closed("no member can deliver a change", "Closed as failed: this asks for a change, and no member of this project can deliver one yet. "
-                  "Add the missing settings to it in the project file (init --repo <key> lists them), restart the worker so it reads them "
-                  "(pause, then resume once it has stopped; a worker started by hand: run its command again), then file the ask again, or file it "
-                  f"as a question. Members: {'; '.join(base.read_only)}.")
+    return Closed("no member can deliver a change", "Closed as failed: this asks for a change, and the repository here cannot take one. Put right what stands "
+                  "beside it (a setting it lacks goes in the project file, then restart the worker: pause, then resume once it has stopped), then "
+                  f"file the ask again, or file it as a question. Repository: {'; '.join(base.read_only)}.")
 
 
 def _fitting(kind: str, skill: str) -> str:
@@ -104,17 +108,17 @@ class ScopeStage:
 
     async def _planned(
         self, attempt: Attempt, base: ReadOnlyBase, skill: str, forced: bool, parent: Parent | None = None,
-        scope: Scope | None = None, assumed: dict | None = None,
+        scope: Scope | None = None, assumed: dict | None = None, failure: str = "",
     ) -> Outcome:
         """The scope run's directory goes first: the planner's sessions reuse the claim's request id. `assumed` is the reading the
-        planner and critic plan for, and what a parked plan keeps for its resume."""
+        planner and critic plan for, and what a parked plan keeps for its resume; `failure` is what a failed build tells them."""
         if not base.can_deliver:
             return _undeliverable(base)
         await self._session.cleanup(attempt.state, attempt.request_id)
         try:
             planned = await self._planner.run(
                 attempt, repo=self._repo, ask=attempt.job.issue.description, base=base,
-                policy=attempt.scope_policy, parent=parent, reading=_told(assumed),
+                policy=attempt.scope_policy, parent=parent, reading="\n".join(filter(None, (_told(assumed), failure))),
             )
             record = {key: value for key, value in base.with_record(planned.plan).items() if key != "resumed"}  # only the controller says
             if planned.resumed:
@@ -153,6 +157,12 @@ class ScopeStage:
         if forced in READ_ONLY:
             return _forced_answer(issue, forced)
         base = await asyncio.to_thread(self._session.capture_base, ask_branch(attempt.job))
+        try:
+            base = await asyncio.to_thread(self._session.writable, base)
+        except GithubError as error:
+            return github_failed(error)
+        if (failed := pending(attempt.runs)) is not None:
+            return await self._replanned(attempt, base, forced, failed)
         if (parent := split_parent(issue.description)) is not None:
             return await self._planned(attempt, base, forced or _fitting("change", issue.inheritedSkill or ""), bool(forced),
                                        replace(parent, redirected=redirected(attempt.runs)))
@@ -161,6 +171,21 @@ class ScopeStage:
             return _posted(await self._planned(attempt, base, forced or _fitting("change", kept.skill), bool(forced), assumed=kept.assumption),
                            kept.assumption)
         return await self._scoped(attempt, base, forced)
+
+    async def _replanned(self, attempt: Attempt, base: ReadOnlyBase, forced: str, failed: Mapping[str, Any]) -> Outcome:
+        """The ticket's build could not finish: it is planned again from what failed, with no scope session. A part plans under its
+        parent as a split chunk does; an ask keeps the skill and reading of its latest scope, which is posted already."""
+        issue = attempt.job.issue
+        parent = split_parent(issue.description, replan=True)
+        latest = latest_scope(attempt.runs)
+        skill = forced or _fitting("change", issue.inheritedSkill or (latest.skill if latest else ""))
+        redone = redirected(attempt.runs)
+        carry = latest.done_when if latest and parent is None and not redone else ()
+        policy = replace(attempt.scope_policy, min_blocks=2, carry=tuple(carry))
+        return await self._planned(
+            replace(attempt, scope_policy=policy), base, skill, bool(forced), replace(parent, redirected=redone) if parent else None,
+            latest, _assumed(latest) if latest else None, told(failed),
+        )
 
     async def _scoped(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
         """One scope session routes the ask by its kind, or turns it down; a forced change skill holds the kind to change. An

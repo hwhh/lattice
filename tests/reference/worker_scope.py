@@ -21,6 +21,7 @@ from support.project_http import install_wheel
 from support.worker_world import Root, World, require_exit
 
 from lattice.cli import worker as cli_worker
+from lattice.state.try_again import TEXT_CHARS
 from lattice.worker.oracle import MAX_QUESTION, ORACLE_TOOLS
 from lattice.runner.guarded import TOOLS
 from lattice.worker.scope import SCOPE_TOOLS
@@ -136,7 +137,7 @@ def prove_ask_routes(world):
     """`ask` files at stage plan; scope's kind picks the route. Wiring only: a real model's choice of kind is not shown."""
     cited = {"verdict": "answered", "findings": [],
              "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
-    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited}
+    answer = {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited}
     root = asked(world, "ask-question", {**SCOPE, "kind": "question", "done_when": []}, "What does the database module check?", answer)
     lat = root.identifier
     result = root.worker()
@@ -177,7 +178,7 @@ def prove_mixed_route(world):
     change = "Add a cancellation check if the database module does not have one."
     scope = {**SCOPE, "kind": "mixed", "done_when": [], "change": change}
     cite = f"lattice/state/database.py:15@{world.head}"
-    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS),
+    answer = {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS),
               "output": {"verdict": "answered", "findings": [],
                          "answers": [{"index": 0, "answer": "There is no cancellation check.", "evidence": [cite]}]}}
     child = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS),
@@ -211,13 +212,22 @@ def prove_ask_refused(world):
     Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
     root = asked(world, "too-long", {**SCOPE, "kind": "question", "done_when": []}, "q" * (MAX_QUESTION + 1))
     require_closed(root, "too long", f"Closed as failed: this reads as a question and is over {MAX_QUESTION} characters")
+    # Tried again with the longest words a retry takes, it is still a question short enough to answer.
+    cited = {"verdict": "answered", "findings": [], "answers": [{"index": 0, "answer": "q.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
+    scripted(world, {**SCOPE, "kind": "question", "done_when": []})
+    sidecar = Path(f"{world.claude}.json")
+    sidecar.write_text(json.dumps({"sessions": [*json.loads(sidecar.read_text())["sessions"],
+                                                {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited}]}))
+    require_exit(root.run("followup", root.identifier, "w" * TEXT_CHARS), 0, "too long retried")
+    result = root.worker()
+    require(result.stdout == "advance LAT-2 plan\ndone LAT-2 answer\nidle\n", f"too long retried: the worker printed {result.stdout!r}")
     host = json.loads((root.path / "host.json").read_text())
     (root.path / "host.json").write_text(json.dumps({**host, "mixedAsk": True, "decide": True, "pm": True, "audit": True}))  # removed keys: the worker refuses to start
     result = root.worker()
     require(result.returncode == 2 and "host.json: mixedAsk" in result.stderr
             and all(f"host.json: {key}" in result.stderr for key in ("decide", "pm", "audit")), f"a host.json with a removed key started: {result.returncode} {result.stderr!r}")
     print("PASS a question scoped with a done_when and a scope with no kind are each released as a retry, and a question "
-          "over 4,000 characters closes the ask with a reply; none starts a second session or pauses the worker; a host.json "
+          "over 4,000 characters closes the ask with a reply, and tried again with 1500 characters of the owner's words is answered; none starts a second session or pauses the worker; a host.json "
           "that still carries the removed keys mixedAsk, decide, pm and audit is refused at worker start, naming it")
 
 
@@ -267,7 +277,7 @@ def prove_assumes(world):
     require(query(root, "SELECT count(*) FROM issue_comments") == [(0,)], "a retried scope posted an assumption")
     # A vague question is answered for the reading its Assumed: comment shows.
     cited = {"verdict": "answered", "findings": [], "answers": [{"index": 0, "answer": "Line 15.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
-    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited}
+    answer = {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited}
     root = asked(world, "assumes-question", {**SCOPE, "kind": "question", "done_when": [], "assumption": reading}, "is it ok?", answer)
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"done {root.identifier} answer"], "the vague question was not answered")
     require(query(root, "SELECT body FROM issue_comments") == [(f"Assumed: {reading}",)], "the vague question's comment was not its reading")
@@ -397,7 +407,7 @@ def prove_rule_alone(world):
     for kind, extra in (("question", {}), ("mixed", {"change": "Rename it"})):  # only a change can park for the owner: an answer would file past it
         Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
         root = asked(world, f"rule-on-{kind}", {**SCOPE, "kind": kind, "done_when": [], **extra, "question": rule}, gate,
-                     {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": {"verdict": "unknown", "findings": [], "answers": []}})
+                     {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": {"verdict": "unknown", "findings": [], "answers": []}})
         require(first_tick(root) == f"retry {root.identifier} plan", f"a {kind} with a rule question did not retry: {root.claims()}")
         require(not Path(f"{world.claude}.prompt-1").exists() and query(root, "SELECT count(*) FROM issues") == [(1,)]
                 and query(root, "SELECT count(*) FROM issue_comments") == [(0,)], f"a {kind} with a rule question started an answer or filed")
@@ -438,7 +448,7 @@ def prove_forced_read_only(world):
     split chunk's description; with no text to answer it closes."""
     cited = {"verdict": "answered", "findings": [],
              "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
-    answer = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited}
+    answer = {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited}
     split = json.dumps({"goal": "g", "plan": {"slug": "insights", "depth": 1}, "split": True, "scope": {**SCOPE, "skill": "debug"}})
     for name, skill, text in (("forced-audit", "audit", CHANGE), ("forced-answer-split", "answer", split)):
         Path(f"{world.claude}.taken").unlink(missing_ok=True)

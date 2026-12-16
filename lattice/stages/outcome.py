@@ -1,6 +1,7 @@
 """The one result a stage returns to the tick, and the shape every stage has."""
 
-from collections.abc import Mapping, Sequence
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -114,6 +115,12 @@ class TurnLimit(Exception):
 
 type Outcome = Advance | Done | Retry | Usage | Park | Blocked | Closed | Repair
 
+REPLY_PAUSE = 10  # seconds between asks to land while the owner waits for a reply
+
+
+async def _no_landing() -> bool:
+    raise RuntimeError("this attempt was given no landing gate")
+
 
 @dataclass(frozen=True, slots=True)
 class Attempt:
@@ -132,6 +139,14 @@ class Attempt:
     landed: tuple[Landed, ...] = ()  # a parent's landed descendant leaves, which its verify and park probe route by
     repair_of: str | None = None  # a verify's: the title of the issue whose failed live check filed this issue or an ancestor as its repair
     scope_policy: ScopePolicy = field(default_factory=ScopePolicy)
+    # Called by a merge stage right before its point of no return (`lattice.state.landing.begin_landing`): True marks the claim landing,
+    # False is not yet, while the owner waits for a reply whose change may stop the merge; a claim no longer live raises Fenced.
+    begin_landing: Callable[[], Awaitable[bool]] = _no_landing
+
+    async def land(self) -> None:
+        """Wait until the claim may land and is marked landing, for a stage that reads its target again after this."""
+        while not await self.begin_landing():
+            await asyncio.sleep(REPLY_PAUSE)
 
     def after_merge(self, outcome: Outcome) -> Outcome:
         """A merge that landed the change: a part of a split ask is done, its parent's verify covers it; an issue with no parent

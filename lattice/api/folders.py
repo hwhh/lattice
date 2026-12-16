@@ -194,22 +194,6 @@ def _retired(repos_dir: Path, folder: Path | None) -> tuple[set[str], set[str]]:
     return keys, stems
 
 
-def _beside(files: list[Project], opened: Project) -> Project:
-    """The project to open as it will stand beside the others, read in the order the next start reads them. Refused when it has no member of its
-    own, or when it would take one another project has."""
-    before = catalogue(files)
-    stand = {project.path: project for project in catalogue(sorted([*files, opened], key=lambda project: project.path))}
-    fault = stand[opened.path].fault
-    theirs = {member.origin.casefold() for member in opened.members.values()}
-    for project in before:
-        lost = project.members.keys() - stand[project.path].members.keys()
-        if shared := sorted(member.origin for key, member in project.members.items() if key in lost or (fault is not None and member.origin.casefold() in theirs)):
-            raise ProfileError(f"{', '.join(shared)} is already in {project.title or project.name}, which is open")
-    if fault is not None:
-        raise ProfileError(fault)
-    return stand[opened.path]
-
-
 @dataclass(frozen=True)
 class Folders:
     """The projects that have a file: each key's file stem, and its folder when it is of one on this Mac."""
@@ -254,7 +238,8 @@ class Folders:
                     keys, stems = _retired(root / "repos", folder)
                     project, data = _new(root / "repos", folder, {*rows, *keys, *(other.key.upper() for other in files)},
                                          {*stems, *(path.stem.casefold() for path in (root / "repos").iterdir())})
-                    project = _beside(files, project)
+                    if project.fault is not None:
+                        raise ProfileError(project.fault)
                 # A file with no row is what a kill before the commit leaves: opening the folder again finishes it.
                 row = rows.get(project.key.upper()) or insert_project(tx, {"name": project.title or project.name, "key": project.key})
                 if data is not None:

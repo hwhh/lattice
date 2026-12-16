@@ -158,4 +158,5 @@ class LocalMergeStage:
             return rework(self.profile, head, target)
         if (stop := await self._gate(attempt, head)) is not None:
             return stop
+        await attempt.land()
         return attempt.after_merge(await asyncio.to_thread(self._deliver, head))

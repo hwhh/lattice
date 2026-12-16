@@ -28,7 +28,9 @@ from lattice.worker.journal import update
 from lattice.worker.oracle import ORACLE_TOOLS
 from lattice.worker.scope import SCOPE_TOOLS
 
-READ_ONLY = {"github": DOCS, "baseBranch": "main"}  # a member with no delivery settings: Lattice reads it, never builds on it
+BARE = {"github": DOCS, "baseBranch": "main"}  # a member with no settings
+READ_ONLY = {**BARE, "gateCheck": "docs / gate"}  # one that names part of its gate: Lattice reads it, never builds on it
+ARCHIVED = "it is archived on GitHub"
 ONLY_B = "only-b-tool"
 
 
@@ -60,6 +62,14 @@ class Duo(Routed):
         for stale in (*self.world.claude.parent.glob("claude.taken*"), *self.world.claude.parent.glob("claude.prompt-*")):
             stale.unlink()
         Path(f"{self.world.claude}.json").write_text(json.dumps({"sessions": list(entries)}))
+
+    def archive(self, *repos):
+        """GitHub says these repositories, and no others, are archived."""
+        path = Path(f"{self.world.gh}.json")
+        state = json.loads(path.read_text())
+        for each in (state, *state["others"].values()):
+            each["closed"] = dict.fromkeys(repos, "true true true")
+        path.write_text(json.dumps(state))
 
     def worker(self, *argv, timeout=120):
         return self.root.run("worker", *argv, "--until-idle", timeout=timeout)
@@ -151,17 +161,18 @@ def prove_change(fixture):
 
 
 def prove_undeliverable(fixture):
-    (fixture.root.path / "repos/duo.json").unlink()  # one origin belongs to one project file
-    out = fixture.write("trio", {"a": fixture.member(GITHUB), "b": fixture.member(OTHER), "docs": READ_ONLY}, "TRI")
-    require("docs" in out and "can deliver: no" in out, f"init printed {out!r}")
+    (fixture.root.path / "repos/duo.json").unlink()
+    out = fixture.write("trio", {"a": fixture.member(GITHUB), "b": fixture.member(OTHER), "docs": BARE}, "TRI")
+    require("can deliver: no" not in out, f"init printed {out!r}")
+    fixture.archive(DOCS)
     plan = member_plan(("alpha", "a", ["lattice/alpha.py"]), ("beta", "docs", ["lattice/beta.py"]), repos=("a", "docs"))
     high = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "match": ""}  # every prompt holds "", so these go in order
     fixture.sessions({**high, "output": {**SCOPE, "plan": True}}, {**high, "output": plan}, {**high, "output": plan})
     require_exit(fixture.root.run("change", "--repo", "trio", "Insights page"), 0, "file")
     result = fixture.worker("--repo", "trio")
     claims = fixture.root.claims()
-    require("docs, which cannot deliver" in json.dumps(claims), f"the plan naming docs was not refused: {result.stdout!r} {claims}")
-    print("PASS a project of two members and one that cannot deliver is served on the two; init names the one that cannot, and a plan naming it is refused")
+    require(f"docs, which cannot deliver: {ARCHIVED}" in json.dumps(claims), f"the plan naming docs was not refused: {result.stdout!r} {claims}")
+    print("PASS a project of two members and one archived on GitHub is served on the two, and a plan naming the archived one is refused with that reason")
 
 
 def prove_one_deliverer(fixture):
@@ -202,16 +213,22 @@ def prove_github_recovery(fixture):
     state = json.loads(Path(f"{fixture.world.gh}.json").read_text())
     named = {repo for (command, _), (repo, _) in zip(state["calls"][before:], state["targets"][before:], strict=True) if command == "pr list"}
     require(named == {GITHUB}, f"the recovery listed pull requests of {named}")
-    print("PASS a GitHub pause heals by listing pull requests of the delivering member only")
+    # A delivering repo GitHub no longer knows does not keep every other project paused; any other failure of it does.
+    fixture.write("one", {"a": fixture.member(GITHUB), "docs": READ_ONLY, "gone": {"github": "example-owner/gone", "baseBranch": "main"}}, "ONE")
+    update(fixture.root.state / "journal.json", paused=True, pauseReason="infra-streak:github", infraStreak=3)
+    result = fixture.worker()
+    require("resumed\n" in result.stdout, f"a repo that is gone held the pause: {result.stdout!r} and {result.stderr!r}")
+    print("PASS a GitHub pause heals by listing pull requests of the delivering members only, and a repo GitHub cannot find holds nothing back")
 
 
 def prove_read_only_project(fixture):
-    """A project none of whose members can deliver: a question is answered over both, a change closes with a reply naming the
-    delivery settings each member lacks (also when the scope asked a question instead, or a split chunk was filed), the project's own
+    """A project whose repos are archived on GitHub: a question is answered over both, a change closes with a reply naming
+    why each member takes none (also when the scope asked a question instead, or a split chunk was filed), the project's own
     budget applies, and a member whose origin is gone fails the worker's probe."""
     (fixture.root.path / "repos/one.json").unlink()
     out = fixture.write("ro", {"a": {"github": GITHUB, "baseBranch": "main"}, "b": {"github": OTHER, "baseBranch": "main"}}, "RO", askTokenBudget=5000)
-    require(out.count("can deliver: no") == 2, f"init printed {out!r}")
+    require(out.count("can deliver: yes") == 2, f"init printed {out!r}")
+    fixture.archive(GITHUB, OTHER)
     a, b = main_of(fixture, GITHUB), main_of(fixture, OTHER)  # the earlier proofs merged leaves, so the members' heads moved
     evidence = [f"a/lattice/state/database.py:15@{a}", f"b/extra.txt:1@{b}"]
     entry = {"model": MODEL, "effort": EFFORT, "tools": list(ORACLE_TOOLS), "output": answer(evidence)}
@@ -225,9 +242,26 @@ def prove_read_only_project(fixture):
     shown = fixture.root.run("show", identifier).stdout.splitlines()
     require([line for line in shown if line.startswith("evidence: ")] == [f"evidence: {cite}" for cite in evidence], f"show printed {shown}")
     print("PASS a question on a project with no delivering member is answered with a citation of each member at its head")
+    prove_shared_repo(fixture)
     prove_change_parks(fixture)
     prove_budget(fixture)
     prove_unreadable_member(fixture)
+
+
+def prove_shared_repo(fixture):
+    """Two projects have one GitHub repo, spelled in two letter cases: one worker answers both from one clone."""
+    fixture.write("again", {"a": {"github": GITHUB.title(), "baseBranch": "main"}}, "AGN")
+    for name, folder in (("ro", "a/"), ("again", "")):  # a project of one member is cited by the repo's own paths
+        cited = [f"{folder}lattice/state/database.py:15@{main_of(fixture, GITHUB)}"]
+        fixture.sessions({"model": MODEL, "effort": EFFORT, "tools": list(ORACLE_TOOLS), "output": answer(cited)})
+        filed = fixture.root.run("question", "--repo", name, QUESTION)
+        require_exit(filed, 0, f"file the question of {name}")
+        result = fixture.worker()
+        require((result.returncode, result.stdout) == (0, f"done {filed.stdout.strip()} answer\nidle\n"), f"{name}: the worker printed {result.stdout!r} and {result.stderr!r}")
+    clones = [clone.name for clone in (fixture.root.path / "clones").iterdir() if clone.name.lower() == GITHUB.replace("/", "@").lower()]
+    require(len(clones) == 1, f"the repo has the clones {clones}")
+    (fixture.root.path / "repos/again.json").unlink()
+    print("PASS a GitHub repo that two projects spell in two letter cases is one clone, and one worker answers an ask of each")
 
 
 def launched(fixture):
@@ -235,17 +269,17 @@ def launched(fixture):
 
 
 def closed_of(fixture, identifier):
-    """What `show` says of an issue of one member closed for the owner: the settings it lacks, the remedy before the member."""
+    """What `show` says of an issue of one member closed for the owner: why it takes no change, the remedy before the member."""
     shown = fixture.root.run("show", identifier).stdout
-    require("status: canceled" in shown and "closed: Closed as failed" in shown and "a: missing installCmd" in shown, f"show printed {shown!r}")
-    require(shown.index("Add the missing settings") < shown.index("restart the worker") < shown.index("Members:"), f"the reply lists the member before the remedy: {shown!r}")
+    require("status: canceled" in shown and "closed: Closed as failed" in shown and f"{GITHUB}: {ARCHIVED}" in shown, f"show printed {shown!r}")
+    require(shown.index("Put right what stands") < shown.index("Repository:"), f"the reply lists the member before the remedy: {shown!r}")
 
 
 def parked_of(fixture, identifier):
-    """What `show` says of an issue of several members parked for the owner: what to do, then the settings each lacks."""
+    """What `show` says of an issue of several members parked for the owner: what to do, then why each takes no change."""
     shown = fixture.root.run("show", identifier).stdout
-    require("parked:blocked" in shown and "a: missing installCmd" in shown and "b: missing installCmd" in shown, f"show printed {shown!r}")
-    require(shown.index("add the missing settings") < shown.index("then answer") < shown.index("Repositories:"), f"the park lists the members before the remedy: {shown!r}")
+    require("parked:blocked" in shown and f"a: {ARCHIVED}" in shown and f"b: {ARCHIVED}" in shown, f"show printed {shown!r}")
+    require(shown.index("Put right what stands") < shown.index("then answer") < shown.index("Repositories:"), f"the park lists the members before the remedy: {shown!r}")
 
 
 def prove_change_parks(fixture):

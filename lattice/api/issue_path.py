@@ -8,9 +8,9 @@ ISSUE_PATH = ISSUE_LIST_PATH + "/"
 ISSUE_RETRY_PATH = ISSUE_PATH + "retry"
 ANSWERS_SUFFIX = "/answers"
 COMMENTS_SUFFIX = "/comments"
-CHANGE_SUFFIX = "/change"
 DEPENDENCIES_SUFFIX = "/dependencies"
 DUPLICATE_SUFFIX = "/duplicate"
+RETRY_SUFFIX = "/retry"
 _RAW_PREFIX = ISSUE_PATH.encode()
 _NATIVE_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}")
 
@@ -27,11 +27,6 @@ def is_issue_action_path(raw_path: bytes, ref: str, action: str) -> bool:
 def is_issue_dependency_path(raw_path: bytes, ref: str, depends_on: str) -> bool:
     first, separator, second = raw_path.partition((DEPENDENCIES_SUFFIX + "/").encode())
     return bool(separator and is_issue_reference(first, ref) and is_issue_reference(_RAW_PREFIX + second, depends_on))
-
-
-def is_comment_change_path(raw_path: bytes, ref: str, comment_id: str) -> bool:
-    first, separator, second = raw_path.partition((COMMENTS_SUFFIX + "/").encode())
-    return bool(separator and is_issue_reference(first, ref) and is_issue_action_path(_RAW_PREFIX + second, comment_id, CHANGE_SUFFIX))
 
 
 def is_native_issue_write_path(raw_path: bytes, ref: str, suffix: str = "") -> bool:

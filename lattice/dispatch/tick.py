@@ -10,7 +10,8 @@ from lattice.domain.scrub import one_line
 from lattice.localqueue.queue import LocalQueue
 from lattice.runner.rundir import FolderError, RunDirError, rename_paths, sweep
 from lattice.runner.service import NoConfiguredExecutor
-from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Outcome, Park, Retry, Stage, TurnLimit, Usage
+from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Closed, Outcome, Park, Retry, Stage, TurnLimit, Usage
+from lattice.stages.replan import TURN_LIMIT, exhausted, replan
 from lattice.state.assignments import NativeCompletion, origins_of
 from lattice.stages.results import folder_park, owner_park, turn_limit
 from lattice.worker.oracle import OracleProtocolError, OracleUsageLimit
@@ -131,12 +132,14 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         attempt = Attempt(
             job, run["requestId"], state, run["claimId"], runs, context, pictures,
             assignment=assignment, landed=landed, repair_of=repair_of, scope_policy=policy,
+            begin_landing=lambda: queue.begin_landing(run["issueId"], run["token"]),
         )
         started = monotonic()
         outcome = await run_with_lease(
             queue, run, work=lambda: with_live_telemetry(queue, run, attempt, started, lambda: _work(stage, attempt, worker)),
             cleanup=lambda: stage.cleanup(state, run["requestId"]),
         )
+        outcome = exhausted(attempt, outcome)
         if isinstance(outcome, Advance) and origins_of(queue.github, queue.members):
             outcome = replace(outcome, native=NativeCompletion(queue.github, job.issue.projectId, job.issue.title,
                                                                job.issue.description, assignment.id if assignment else None, queue.members))
@@ -197,7 +200,8 @@ async def _outcome(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
     except OracleUsageLimit:
         return Usage()
     except TurnLimit as hit:
-        return turn_limit(attempt.runs, attempt.claim_id, stage.stage, hit.limit)
+        stopped = turn_limit(attempt.runs, attempt.claim_id, stage.stage, hit.limit)
+        return replan(attempt, stopped, TURN_LIMIT) if isinstance(stopped, Closed) else stopped
     except NoConfiguredExecutor as error:
         return owner_park("needs-input", f"{error}. Configure an eligible executor, then resume this issue.")
     except InvalidOracleOutput:

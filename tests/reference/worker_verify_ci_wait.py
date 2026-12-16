@@ -323,6 +323,7 @@ def prove_ci_wait(scratch):
 def prove_ci_after_wait(scratch):
     for name in ("ci-replacement-head", "ci-confirmed-red"):
         world, root = case(scratch, name, [built(3), built(2), built(4)], scoped=TWO, merge=ABSENT_GATE)
+        root.one_block()
         require_exit(root.worker(), 0, name)
         taken = Path(f"{world.claude}.taken")
         if name == "ci-replacement-head":

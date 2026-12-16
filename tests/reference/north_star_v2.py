@@ -6,7 +6,7 @@
 
 import asyncio
 from contextlib import closing
-from dataclasses import asdict, astuple, replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 import json
 import os
@@ -53,7 +53,7 @@ from lattice.runner.rundir import remove, run_at
 from lattice.runner.service import FAILURE_THRESHOLD, AgentCall, AgentService, NoConfiguredExecutor
 from lattice.runner.session import Controller, Host
 from lattice.team.decide import LATE, Decider
-from lattice.state.comments import NO_BUTTON, notify_backlog_overlap
+from lattice.state.comments import NOT_CHANGED, notify_backlog_overlap
 from lattice.stages.consult import OWNER_ONLY
 from lattice.state.database import open_db
 from lattice.state.executors import write_quota_cache
@@ -398,7 +398,7 @@ TOKEN = "gh" + "p_" + "A1b2" * 9
 
 
 def replying(text: str, change: object = None, **entry) -> dict:
-    return {"match": "You answer one message from the owner", "model": "claude-sonnet-5-5", "tools": list(SCOPE_TOOLS),
+    return {"match": "You answer one message from the owner", "model": "claude-opus-5-5", "tools": list(SCOPE_TOOLS),
             "output": {"reply": text, "change": change}, **entry}
 
 
@@ -691,8 +691,9 @@ def prove_reply_about_an_answer(scratch: Path) -> None:
 
 
 def prove_reply_offers_a_change(scratch: Path) -> None:
-    """A reply on an ask under way keeps the one change it offers, scrubbed, when the change names this ask's work and fits; any other
-    is dropped and the text kept, and a change of the wrong shape is a failed try. A plain question gets no change."""
+    """A reply on an ask under way makes the one change it carries, scrubbed, when the change names this ask's work and fits; any other
+    is dropped, the text kept with the sentence that nothing was changed, and a change of the wrong shape is a failed try. A plain question
+    gets no change."""
     world, root, other = quiet_root(scratch, "reply-change")
     queue = local_queue(root)
     ask = queue.file("LAT", stage="build", title="Export the invoices", description="As JSON.")
@@ -710,13 +711,16 @@ def prove_reply_offers_a_change(scratch: Path) -> None:
     asyncio.run(post_messages(root, ask, *offers))
     out = ended_with(quick_worker(root, "--until-idle"), 0, "replies that offer changes")
     require(out.count("InvalidOracleOutput") == 2, f"a change of the wrong shape was not a failed try: {out}")
-    said = [(body, "pm", f"About {body}" + (f" {NO_BUTTON}" if 2 <= at < 7 else "")) for at, body in enumerate(offers)]  # the five that are dropped
-    require(replies(root) == said, f"a text reply was lost with its change, or still speaks of a button: {replies(root)}")
-    offered = [row["change"] for row in queue.comments(ask) if row["replyTo"]]
-    kept = [{"part": ask, "direction": direction, "appliedAt": None} for direction in ("Export CSV, not JSON. [hidden]", "x" * 1000)]
-    require(offered == [*kept, *[None] * 6], f"the replies offer {offered}")
-    require(TOKEN not in str([*query(root, "SELECT change FROM issue_comments"), *query(root, "SELECT payload FROM outbox")]), "a token was stored or emitted with a change")
-    require(root.claims() == [] and queue.show(ask)["stage"] == "build", "an offered change was made without a click")
+    said = [(body, "pm", f"About {body}" + (f" {NOT_CHANGED}" if 2 <= at < 7 else "")) for at, body in enumerate(offers)]  # the five that are dropped
+    require(replies(root) == said, f"a text reply was lost with its change, or does not say nothing was changed: {replies(root)}")
+    made = [row["change"] for row in queue.comments(ask) if row["replyTo"]]
+    kept = [{"part": ask, "direction": direction} for direction in ("Export CSV, not JSON. [hidden]", "x" * 1000)]
+    require([change and {key: change[key] for key in ("part", "direction")} for change in made] == [*kept, *[None] * 6]
+            and all(change["appliedAt"] for change in made[:2]), f"the replies hold {made}")
+    require(TOKEN not in str([*query(root, "SELECT change FROM issue_comments"), *query(root, "SELECT payload FROM outbox"),
+                              *query(root, "SELECT result FROM claims")]), "a token was stored or emitted with a change")
+    redirects = query(root, "SELECT json_extract(result, '$.redirect') FROM claims WHERE code = 'redirected' ORDER BY rowid")
+    require(redirects == [(change["direction"],) for change in kept] and queue.show(ask)["stage"] == "plan", f"the kept changes made {redirects}")
     prompts = [launched(world, 2).read_text()]
     reply_script(world, *shapeless)
     asyncio.run(post_messages(root, ask, "never in shape"))
@@ -730,8 +734,9 @@ def prove_reply_offers_a_change(scratch: Path) -> None:
     require([f'"changeable": {named}' in prompt for named, prompt in zip((json.dumps([ask]), "[]"), prompts)] == [True, True],
             "the prompt does not say what can be changed")
     root.require_clean("reply-change")
-    print("PASS replies: a change that names this ask's open work in 1 to 1000 characters is kept, scrubbed; an unknown part, another ask, an empty, "
-          "long or NUL direction and unstarted work are dropped with the text kept; a question offers none; a misshapen one is a failed try")
+    print("PASS replies: a change that names this ask's open work in 1 to 1000 characters is made, scrubbed; an unknown part, another ask, an empty, "
+          "long or NUL direction and unstarted work are dropped with the text kept and the sentence that nothing was changed; a question carries none; "
+          "a misshapen one is a failed try")
 
 
 def _five_chunk_plan() -> dict:
@@ -829,7 +834,7 @@ async def _check_forced_skill(client: httpx.AsyncClient, db_file: Path) -> None:
             f"set-up failed: {child.text} {wide.text} {under.text}")
     queue = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"), github=GITHUB)
     made = [root, child.json()["issue"], wide.json()["issue"], under.json()["issue"]]
-    policies = [astuple(await queue.scope_policy(one["id"])) for one in made]
+    policies = [tuple((await queue.scope_policy(one["id"])).as_dict().values()) for one in made]
     require(policies == [("fixed", 1, 1), ("fixed", 1, 1), ("auto", 5, 3), ("auto", 5, 3)],  # a sizing row is the whole policy, as before
             f"a skill-only row overrode the project's or its parent's sizing, or a skill beside maxBlocks lost it: {policies}")
     for one in reversed(made):
@@ -933,7 +938,7 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     asyncio.run(_check_forced_patch(patched))
     cited = {"verdict": "answered", "findings": [],
              "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
-    scripted(world, {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited})
+    scripted(world, {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited})
     answered = patched.worker()
     require_exit(answered, 0, "forced-patched")
     require(answered.stdout == "advance LAT-1 plan\ndone LAT-1 answer\nidle\n"
@@ -1196,6 +1201,8 @@ async def _run_pillar4(scratch: Path) -> None:
     )
     q_route, _ = service.resolve_route(plan_call)
     require(q_route.provider == "antigravity" and q_route.model == "gemini-4-hydrogen-high", f"quota route mismatch: {q_route}")
+    asked, _ = service.resolve_route(replace(plan_call, role="oracle"))  # a question or reply, with only antigravity left, is still at its high tier
+    require(asked.provider == "antigravity" and asked.model == "gemini-4-hydrogen-high", f"an answer routed to {asked}")
     sessions: list[Session] = []
     art_agy = await service.execute(plan_call, root / "state", sessions)
     require(json.loads(art_agy.output) == {"from": "antigravity"} and sessions[-1].usage is not None

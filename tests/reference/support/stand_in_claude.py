@@ -3,6 +3,7 @@
 A proof installs this file as the executable (a shebang line for its own Python prepended) with a JSON sidecar named
 after it: `<executable>.json`. Keys, all data, none a production path:
   recording  the file to replay to stdout            head   the commit to put where the recording cites its own
+  model      the model the recording's session ran as (claude-sonnet-5-5), replaced by this one: the tier the role now routes to
   record     file to write the environment, working directory, argv, prompt, settings file and process group to,
              once planted
   plant      {"link": name, "target": path}: a symlink in the working directory, and a background process that
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import time
 
+RECORDED_MODEL = b"claude-sonnet-5-5"
 RECORDED_HEAD = b"cd9daaac081274fcdce217ae3d17c7dd58713d80"
 # Added by this Python (locale coercion) and by macOS to every process it starts, so not by the session's own environment.
 STARTUP_ADDED = ("LC_CTYPE", "__CF_USER_TEXT_ENCODING")
@@ -111,7 +113,8 @@ def main() -> None:
     if config.get("hold"):
         time.sleep(60)
     replay = Path(config["recording"]).read_bytes()
-    sys.stdout.buffer.write(replay.replace(RECORDED_HEAD, config.get("head", RECORDED_HEAD.decode()).encode()))
+    replay = replay.replace(RECORDED_HEAD, config.get("head", RECORDED_HEAD.decode()).encode())
+    sys.stdout.buffer.write(replay.replace(RECORDED_MODEL, config.get("model", RECORDED_MODEL.decode()).encode()))
     sys.exit(config.get("exit", 0))
 
 

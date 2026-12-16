@@ -85,7 +85,7 @@ def _ci_fact(controller: Controller, profile: RepoProfile, base: str, workflows:
     """Whether the base branch holds the main workflow, or, with none named in the project file, any workflow at all (`workflows` is
     None when they could not be read). A failed read is `unknown`, so the other facts still print."""
     if not profile.main_workflow:
-        return Fact("ci", "unknown" if workflows is None else "missing")
+        return Fact("ci", "unknown" if workflows is None else "present" if workflows else "missing")
     try:
         return Fact("ci", "present" if file_at(controller, profile.github, base, profile.main_workflow) else "missing")
     except GithubError:
@@ -101,27 +101,27 @@ def facts_report(controller: Controller, profile: RepoProfile, undeliverable: st
     """Every fact about the repo, one line each with the owner's steps when it is not present, then the runner facts, which are
     information only. `undeliverable` is why the project file leaves the worker unable to deliver to it, if it does. The second value
     is whether any fact is missing or could not be read. A repo that cannot be read raises GithubError, before anything is printed.
-    `main-green` has nothing to judge when the repo has no CI."""
+    `main-green` has nothing to judge when the repo has no CI, or names no main workflow."""
     base = commit_sha(controller, profile.github, f"heads/{profile.base_branch}")
     try:
         workflows = workflow_texts(controller, profile.github, profile.base_branch)
     except GithubError:
         workflows = None
     ci = _ci_fact(controller, profile, base, workflows)
-    has_ci = bool(profile.main_workflow) and ci.state != "missing"
-    read_facts = {fact.name: fact for fact in read(controller, profile, ("ruleset", "main-green", "workflow-push") if has_ci else ("ruleset", "workflow-push"))}
+    has_main = bool(profile.main_workflow) and ci.state != "missing"
+    read_facts = {fact.name: fact for fact in read(controller, profile, ("ruleset", "main-green", "workflow-push") if has_main else ("ruleset", "workflow-push"))}
     delivery = Fact("delivery-settings", "present" if undeliverable is None else "missing")
     lines = [f"{profile.github} ({profile.base_branch})"]
-    facts = [ci, read_facts["ruleset"], read_facts.get("main-green"), read_facts["workflow-push"], delivery]  # no main-green without CI
+    facts = [ci, read_facts["ruleset"], read_facts.get("main-green"), read_facts["workflow-push"], delivery]  # no main-green without a main workflow
     for fact in facts:
         if fact is None:
-            lines.append("main-green: not applicable (no CI)")
+            lines.append("main-green: not applicable (no main workflow)")
             continue
         lines.append(f"{fact.name}: {'could not read' if fact.state == 'unknown' else fact.state}")
         if fact.state == "present":
             continue
         if fact.name == "ci":
-            steps = _ci_missing_steps(profile, stack, workflows) if fact.state == "missing" else [f"read `{profile.main_workflow or 'the workflows'}` on `{profile.base_branch}` again once GitHub answers"]
+            steps = _ci_steps(profile, stack) if fact.state == "missing" else [f"read `{profile.main_workflow or 'the workflows'}` on `{profile.base_branch}` again once GitHub answers"]
         elif fact.name == "delivery-settings":
             steps = [f"{undeliverable}; set them in the project file"]
         else:
@@ -136,10 +136,3 @@ def facts_report(controller: Controller, profile: RepoProfile, undeliverable: st
     missing = [fact.name for fact in facts if fact and fact.state != "present"]
     lines.append(f"missing: {', '.join(missing)}" if missing else "all facts present")
     return lines, bool(missing)
-
-
-def _ci_missing_steps(profile: RepoProfile, stack: str | None, workflows: list[str] | None) -> list[str]:
-    """The steps to add CI when the repo is confirmed to have no CI; when it has workflows the project file does not name, the owner names the gate."""
-    if profile.main_workflow or not workflows:
-        return _ci_steps(profile, stack)
-    return ["set `mainWorkflow`/`mainJob` to your gate workflow in the project file"]

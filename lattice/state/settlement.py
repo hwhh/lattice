@@ -5,6 +5,7 @@ import json
 import sqlite3
 from typing import Literal, NotRequired, TypedDict
 
+from ..domain.merged import LANDING
 from ..domain.planning import MAX_PLAN_DEPTH, plan_depth
 from ..domain.scrub import named
 from ..domain.timeline import assess_plan_timeline
@@ -422,7 +423,7 @@ def complete_stage_job(
         stored = "".join(iter_result_json(result))
         tx.db.execute(
             """UPDATE claims SET state = 'completed', end_reason = ?, ended_at = ?,
-                      outcome = ?, next_stage = ?, result = ? WHERE id = ?""",
+                      outcome = ?, next_stage = ?, result = ?, code = NULL WHERE id = ?""",  # a merge's landing mark goes: its result says what landed
             (sqlite_text(request["reason"]), now, outcome, next_stage, stored, claim_id),
         )
         close_open_spans(tx, claim_id)
@@ -532,7 +533,9 @@ def release_stage_job(
 
         reason = request["reason"]
         kind = request["kind"]
-        code = request["code"] if request["kind"] in ("owner", "wait") else None  # ty: ignore[invalid-typed-dict-key]
+        # A merge's landing mark outlives a retry (its merge call may have landed); a park or wait is decided on a fresh read and names its own code.
+        kept = LANDING if claim["code"] == LANDING else None
+        code = request["code"] if request["kind"] in ("owner", "wait") else kept  # ty: ignore[invalid-typed-dict-key]
         if request["kind"] == "blocked":
             kind, code = _blocked_release(tx, claim, request["blocked"]), tabled("blocked")
         elif request["kind"] == "repair":

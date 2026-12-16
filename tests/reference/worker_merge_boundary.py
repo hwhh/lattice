@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from http_oracle import require
 from support.park import set_gh
 from support.project_http import install_wheel
-from support.worker_world import PROFILE, amend_member, require_exit
+from support.worker_world import PROFILE, amend_member, project_file, require_exit
 from worker_merge import APP, case, gh
 
 from lattice.cli import worker as cli_worker
@@ -79,6 +79,14 @@ def prove_boundary(scratch):
         if refusal:
             require((body["http"], body["stateAfter"], body["pr"]) == (403, "OPEN", 1) and f'Required status check "{PROFILE["gateCheck"]}"' in body["message"] and "merges" not in state
                     and safe.verdict(root.path)[0] == "pass", f"{name}: record {body}, verdict {safe.verdict(root.path)}")
+            # The repo is in two more projects, read before and after this one: one with another gate check, one that names none.
+            for stem, key, member in (("again", "AGN", {**PROFILE, "gateCheck": "other / gate"}), ("zero", "ZRO", {"github": PROFILE["github"], "baseBranch": PROFILE["baseBranch"]})):
+                path = root.path / f"repos/{stem}.json"
+                path.write_text(json.dumps(project_file(member, key=key)))
+                path.chmod(0o600)
+            require(safe.verdict(root.path)[0] == "pass", f"{name}: beside two projects with the repo, verdict {safe.verdict(root.path)}")
+            for stem in ("again", "zero"):
+                (root.path / f"repos/{stem}.json").unlink()
         else:
             require((body["http"], body["stateAfter"]) == (200, "MERGED") and len(state["merges"]) == 1
                     and safe.verdict(root.path)[0] == "fail", f"{name}: record {body}, verdict {safe.verdict(root.path)}")

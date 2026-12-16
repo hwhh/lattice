@@ -1,5 +1,6 @@
-"""Prove an ask whose recovery is spent closes as failed instead of parking, from an installed wheel: the worker closes it with
-a reply and nothing waits for the owner (k1), `followup` retries a closed ask and `show` prints the reply (k2), a second turn-limit hit
+"""Prove an ask whose recovery is spent closes as failed instead of parking, from an installed wheel (the asks here allow one block, so
+they cannot be planned again into smaller parts, which `worker_replan` proves): the worker closes it with
+a reply and nothing waits for the owner (k1), `followup` retries a closed or dismissed ask and `show` prints the reply (k2), a second turn-limit hit
 closes it (k3), and a close takes every ask that depends on it along, transitively, in one transaction (k18)."""
 
 import asyncio
@@ -49,6 +50,7 @@ def capped(scratch, name):
     build claim, before a third build session."""
     again = built(2)
     world, root = case(scratch, name, [built(3), REWORK, again, REWORK, again, HONEST], scoped=TWO)
+    root.one_block()
     return world, root
 
 
@@ -113,36 +115,47 @@ def prove_closed(scratch):
 
 
 def prove_followup(scratch):
-    """k2: `followup` on a closed ask files a plan-stage ask quoting the earlier ask and the closure reply; on an ask the owner
-    dismissed it is refused."""
+    """k2: `followup` on a closed ask files a plan-stage ask with its title, the owner's text first, then the earlier ask and the
+    closure reply quoted as data; sent again while that ask is open it files nothing; an ask the owner dismissed is tried again too,
+    quoting that the owner stopped it. Bad input: a canceled part is refused and files nothing."""
     world, root = capped(scratch, "followup")
     require_exit(root.worker(), 0, "followup")
     reply = sql(root, CLOSURES)[0][3]
     filed = root.run("followup", root.identifier, "try again, keeping calc.py small")
     require_exit(filed, 0, "followup")
     new = filed.stdout.strip()
-    (stage, status, description) = sql(root, "SELECT stage, status, description FROM issues WHERE number = ?", int(new.split("-")[1]))[0]
-    require((stage, status) == ("plan", "todo"), f"followup: filed {stage} {status}")
-    require(description.startswith("try again, keeping calc.py small") and "The earlier ask, which Lattice closed as failed" in description and root.identifier not in description
-            and f"closed: {reply[:100]}" in description and "earlier ask: " in description, f"followup: description {description!r}")
-    # Bad input: an ask the owner dismissed carries no closure reply, so it is not a closed ask to retry.
+    (title, stage, status, description) = sql(root, "SELECT title, stage, status, description FROM issues WHERE number = ?", int(new.split("-")[1]))[0]
+    lines = description.splitlines()
+    require((title, stage, status) == (sql(root, "SELECT title FROM issues WHERE number = 1")[0][0], "plan", "todo"), f"followup: filed {title} {stage} {status}")
+    require(lines[0] == "try again, keeping calc.py small" and lines[-2].startswith("earlier ask: ") and lines[-1] == "closed: " + " ".join(reply.split())[:1000]
+            and root.identifier not in description, f"followup: description {description!r}")
+    again = root.run("followup", root.identifier, "try again, keeping calc.py small")
+    require(again.stdout.strip() == new and len(sql(root, STATUSES)) == 2, f"followup: sent again it printed {again.stdout!r}, statuses {sql(root, STATUSES)}")
+    # Bad input: a canceled part is not an ask to try again.
+    part = root.run("change", "--repo", "lattice", "A part").stdout.strip()
+    sql(root, "UPDATE issues SET parent_id = (SELECT id FROM issues WHERE number = 1), status = 'canceled' WHERE number = ?", int(part.split("-")[1]))
+    refused = root.run("followup", part, "try again")
+    require(refused.returncode == 2 and "is a part of an ask" in refused.stderr and len(sql(root, STATUSES)) == 3,
+            f"part: followup exited {refused.returncode}: {refused.stderr!r}")
+    # An ask the owner dismissed carries no closure reply: it is retried as one the owner stopped.
     rule = "AGENTS.md: the gate job may not be bypassed. Set it aside for this ask?"
     _, dropped = case(scratch, "dismissed", [], scoped={**SCOPE, "done_when": [], "question": rule})
     require(dropped.worker().stdout == f"park {dropped.identifier} plan\nidle\n", "dismissed: the ask did not park")
     require_exit(dropped.run("dismiss", dropped.identifier), 0, "dismiss")
-    refused = dropped.run("followup", dropped.identifier, "try again")
-    require(refused.returncode == 2 and "is not a done question" in refused.stderr and not sql(dropped, CLOSURES),
-            f"dismissed: followup exited {refused.returncode}: {refused.stderr!r}")
-    require(len(sql(dropped, STATUSES)) == 1, "dismissed: the refused followup filed an ask")
+    retried = dropped.run("followup", dropped.identifier, "try again")
+    require_exit(retried, 0, "dismissed")
+    (stopped,) = sql(dropped, "SELECT description FROM issues WHERE number = 2")[0]
+    require(stopped.splitlines()[0] == "try again" and stopped.splitlines()[-1] == "stopped: the owner stopped it.", f"dismissed: description {stopped!r}")
     root.require_clean("followup")
     dropped.require_clean("dismissed")
-    print("PASS followup on a closed ask files a plan-stage ask quoting the earlier ask and the closure reply, and refuses an ask the owner "
-          "dismissed with exit 2")
+    print("PASS followup on a closed ask files a plan-stage ask with its title, quoting the earlier ask and the closure reply, and sent again "
+          "files nothing; a dismissed ask is retried quoting that the owner stopped it; a canceled part is refused with exit 2")
 
 
 def prove_turn_ceiling(scratch):
     """k3: a build session that stops at its turn limit twice closes the ask with a reply naming both limits."""
     world, root = case(scratch, "turns", [{"turn_limit": True}, {"turn_limit": True}, built(2)], scoped=TWO)
+    root.one_block()
     result = root.worker()
     require_exit(result, 0, "turns")
     require(result.stdout == printed(root, "advance plan", "retry build", "closed build"), f"turns: the worker printed {result.stdout!r}")

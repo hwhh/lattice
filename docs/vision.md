@@ -79,7 +79,7 @@ The first four rows are one block each: one PR, built, tested and verified on it
 
 **Incremental progress.** Each merged block leaves main working, and each wave builds on proven blocks. A subgraph that delivers an outcome a person can see is a milestone, and it is audited before the next one starts.
 
-**Changing the graph.** A builder that finds a missing foundation doesn't build it in passing. It reports a blocker; the planner adds a new block and an edge, and the original waits on it.
+**Changing the graph.** A builder that finds a missing foundation doesn't build it in passing. It reports a blocker; the planner adds a new block and an edge, and the original waits on it. A block whose build cannot finish (it hits its turn limit twice, or keeps being sent back with no progress) is planned again, once, into smaller blocks that must still deliver what it was to; its siblings go on, and it is verified when its new blocks are merged.
 
 The same rule applies to Lattice itself and to everything Lattice builds: small, well-engineered blocks put together like building blocks, never one large piece. A block that can't be tested, audited and verified on its own is a planning defect, and it is split.
 

@@ -99,7 +99,7 @@ class World:
         self.host.mkdir()
         self.claude, self.gh, self.impeccable = self.host / "claude", self.host / "gh", self.host / "impeccable"
         self.claude.write_text(f"#!{sys.executable}\n{STAND_IN.read_text()}")
-        self.gh.write_text(f'#!/bin/sh\necho "$@" >> {self.gh_calls}\n')
+        self.gh.write_text(f'#!/bin/sh\necho "$@" >> {self.gh_calls}\ncase "$*" in *.archived*) echo "false true true";; esac\n')  # every repository is open to this login
         self.impeccable.write_text(f"#!{sys.executable}\n{IMPECCABLE.read_text()}")
         for tool in (self.claude, self.gh, self.impeccable):
             tool.chmod(0o700)
@@ -113,7 +113,7 @@ class World:
         """The next stand-in runs replay this recording, record where they ran (named by return), and may hold."""
         self.seen += 1
         seen = self.scratch / f"seen-{self.seen}.json"
-        sidecar = {"recording": str(recording), "head": self.head, "record": str(seen), **config}
+        sidecar = {"recording": str(recording), "head": self.head, "model": "claude-opus-5-5", "record": str(seen), **config}
         Path(f"{self.claude}.json").write_text(json.dumps(sidecar))
         return seen
 
@@ -208,6 +208,11 @@ class Root:
 
     def show(self):
         return self.run("show", self.identifier).stdout
+
+    def one_block(self):
+        """The ask's plan may hold one block, so a build that cannot finish is not planned again into smaller parts: it closes."""
+        with closing(sqlite3.connect(self.path / "db/lattice.sqlite")) as db, db:
+            db.execute("UPDATE issues SET execution_settings = ? WHERE number = 1", (json.dumps({"maxBlocks": 1}),))
 
     def claims(self):
         """Each claim's (state, kind, code, end_reason), oldest first."""

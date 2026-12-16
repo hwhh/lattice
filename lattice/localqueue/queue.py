@@ -29,6 +29,7 @@ from lattice.state.entry_inputs import entry_input, role_kinds
 from lattice.state.errors import DomainError
 from lattice.state.issue_detail import stage_answers
 from lattice.state.issue_runs import list_runs
+from lattice.state.landing import begin_landing
 from lattice.state.planner import send_to_planner
 from lattice.state.issues import CreateIssueInput, create_issue
 from lattice.state.decisions import decision_summary
@@ -37,11 +38,12 @@ from lattice.state.projects import ProjectInput, create_project, get_project, up
 from lattice.state.queue import DispatchConfig, QueueScope, claim_next, heartbeat
 from lattice.state.queue_inputs import claim_input, heartbeat_input
 from lattice.state.release_inputs import release_input
-from lattice.state.rows import get_issue, load_graph
+from lattice.state.rows import closing_reply, get_issue, load_graph
 from lattice.state.settlement import complete_stage_job, release_stage_job, settlement_receipt
 from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.token_counts import session_counts
 from lattice.state.trace import get_trace
+from lattice.state.try_again import try_again
 from lattice.state.ownership import OWNED
 from lattice.state.workflow import Actor, Context, closing_verdict
 from lattice.worker import wire
@@ -141,6 +143,10 @@ class LocalQueue:
         return HeartbeatResponse.model_validate(await self._call(lambda ctx: heartbeat(
             ctx, self._config, self._scope, issue_id, token, fields["leaseSeconds"],
         )))
+
+    async def begin_landing(self, issue_id: str, token: str) -> bool:
+        """`lattice.state.landing.begin_landing`: True when the claim is marked landing, False for not yet; a claim no longer live is fenced."""
+        return await self._call(lambda ctx: begin_landing(ctx, self._config, self._scope, issue_id, token))
 
     async def complete(
         self, issue_id: str, token: str, outcome: Literal["advanced", "done"], reason: str, result: Any, *,
@@ -271,12 +277,12 @@ class LocalQueue:
 
     def closure(self, identifier: str) -> str | None:
         """The reply Lattice closed the ask with (its latest system closure comment), None when Lattice did not close it."""
-        def read(ctx: Context) -> str | None:
-            replies = [comment["body"] for comment in list_comments(ctx.db, identifier)
-                       if (comment["kind"], comment["authorRole"]) == ("closure", "system")]
-            return replies[-1] if replies else None
+        return self._run(lambda ctx: closing_reply(ctx.db, get_issue(ctx.db, identifier)["id"]))
 
-        return self._run(read)
+    def try_again(self, identifier: str, text: str) -> str:
+        """Try a failed or stopped ask again, for the command line: the identifier of the ask filed, or of the open one an identical
+        retry filed. State errors propagate as they are."""
+        return self._run(lambda ctx: try_again(ctx, identifier, text), "owner")["identifier"]
 
     def answer(self, identifier: str, text: str) -> dict | None:
         """Answer the issue's park with one text, given to every question, for the command line, and requeue it: the issue's

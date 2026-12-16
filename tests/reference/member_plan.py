@@ -53,7 +53,7 @@ class Trio(Pair):
 
     def __init__(self, scratch):
         super().__init__(scratch)
-        self.trio = self.project("trio", "TRI", {"a": self.member(GITHUB), "b": self.member(OTHER), "docs": {"github": DOCS, "baseBranch": "main"}})
+        self.trio = self.project("trio", "TRI", {"a": self.member(GITHUB), "b": self.member(OTHER), "docs": {"github": DOCS, "baseBranch": "main", "gateCheck": "docs / gate"}})
         self.config = DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, "lattice")
         self.queue = self.queue_of(MEMBERS)
         targets, read_only = member_targets(self.trio, goal=True)

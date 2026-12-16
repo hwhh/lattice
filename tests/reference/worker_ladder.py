@@ -6,7 +6,7 @@ from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.worker.ladder import (
     BACKSTOP_CAP, SAME_CAP, UNDECIDED, FailureOutcome, asked_before,
     BUILD_INFRA_BLOCK, VERIFY_INFRA_BLOCK, criteria_signature, failure_outcome, failure_signature, failure_window, infra_question,
-    infra_reporters, infra_said, signature, spent, stalled_send_back, turn_limit_hit,
+    infra_reporters, infra_said, is_replan, signature, spent, stalled_send_back, turn_limit_hit,
 )
 
 CLAIM = "claim-now"
@@ -130,8 +130,8 @@ ROWS = [
     ("reworded findings failing the same criteria text repeat",
      lambda: repeat_by(history(rework("a", "x", "y"), rework("b", "y", "x"))) is not None, True),
     ("other criteria texts do not repeat", lambda: repeat_by(history(rework("a", "tests pass"), rework("b", "docs added"))), None),
-    ("a replan reusing an id for another text is another signature",
-     lambda: repeat_by(history(rework("a", "tests pass"), REPLANNED, rework("b", "login works"))), None),
+    ("a plan reusing an id for another text is another signature",
+     lambda: repeat_by(history(rework("a", "tests pass"), PLANNED, rework("b", "login works"))), None),
     ("one send-back does not repeat", lambda: repeat_by(history(rework("a", "tests pass"))), None),
     ("a retry between send-backs is no repeat of the send-back",
      lambda: repeat_by(history(rework("a", "tests pass"), rework("b", "tests pass"), retry())), None),
@@ -186,9 +186,14 @@ ROWS = [
     # Audit case: two failures of different kinds with the same reason text.
     ("different kinds with the same finding differ", lambda: same_failure(GATE) == same_failure(OTHER_KIND), False),
     ("different kinds as recorded runs differ", lambda: signature(retry(GATE)) == signature(retry(OTHER_KIND)), False),
+    # A merge's landing mark outlives its retry: it says nothing of how the merge failed.
+    ("a marked merge retry is the failure its reason names",
+     lambda: signature({**retry(GATE, "merge"), "code": "landing"}) == failure_signature("merge", GATE), True),
+    ("marked merge retries with different reasons differ",
+     lambda: signature({**retry(GATE, "merge"), "code": "landing"}) == signature({**retry(OTHER_KIND, "merge"), "code": "landing"}), False),
     ("different kinds never spend the same-failure cap",
      lambda: spent_by(history(retry(GATE), retry(GATE)), same_failure(OTHER_KIND)), None),
-    # Window reset: only the owner's answer to a park that asks for one starts a new window; a plan or replan never does.
+    # Window reset: only the owner's answer to a park that asks for one starts a new window; a plan never does; a re-plan of the ticket ends it too.
     ("an answered needs-input park resets the window", lambda: failure_window(history(retry(), retry(), OWNER), CLAIM), []),
     ("an owner answer to the second question alone resets the window",
      lambda: failure_window(history(retry(), retry(), SECOND_OWNER), CLAIM), []),
@@ -201,10 +206,21 @@ ROWS = [
     ("an unanswered park does not reset", lambda: len(failure_window(history(retry(), UNANSWERED, retry()), CLAIM)), 2),
     ("a redirect resets the window whatever the park: a redirected approve-merge park does, an answered one does not",
      lambda: [len(failure_window(history(retry(), retry(), park), CLAIM)) for park in (APPROVE_REDIRECTED, APPROVE_ANSWERED)], [0, 2]),
-    ("completed plan does not reset the window", lambda: spent_by(history(retry(), PLANNED, retry()), same_failure()), "same"),
-    ("completed replan does not reset the window", lambda: spent_by(history(retry(), REPLANNED, retry()), same_failure()), "same"),
-    ("six mixed failures spanning a replan hit the backstop",
-     lambda: spent_by(history(*[retry(f"gate-red:{n}") for n in range(3)], REPLANNED, *[retry(f"gate-red:{n}") for n in range(3, BACKSTOP_CAP - 1)])), "backstop"),
+    ("a completed plan does not reset the window", lambda: spent_by(history(retry(), PLANNED, retry()), same_failure()), "same"),
+    ("six mixed failures spanning a plan hit the backstop",
+     lambda: spent_by(history(*[retry(f"gate-red:{n}") for n in range(3)], PLANNED, *[retry(f"gate-red:{n}") for n in range(3, BACKSTOP_CAP - 1)])), "backstop"),
+    # k4: a re-plan ends the window, so the failures before it do not spend the planner's retries.
+    ("a re-plan ends the window", lambda: [item["stage"] for item in failure_window(history(retry(), retry(), REPLANNED, retry("plan-check: rules [x]", "plan")), CLAIM)], ["plan"]),
+    ("failures before a re-plan spend none of the planner's retries",
+     lambda: spent_by(history(*[retry(f"gate-red:{n}") for n in range(BACKSTOP_CAP - 1)], REPLANNED), failure_signature("plan", "plan-check: rules [x]")), None),
+    ("the planner's retries after a re-plan still count",
+     lambda: spent_by(history(REPLANNED, *[retry("plan-check: rules [x]", "plan")]), failure_signature("plan", "plan-check: rules [x]")), "same"),
+    # A build to plan is a re-plan unless it is the intake's own hand-over; an old one may hold no usable result.
+    ("an intake hand-over is no re-plan", lambda: is_replan({**REPLANNED, "result": {"trigger": "intake"}}), False),
+    ("a build to plan with no usable result is a re-plan", lambda: [is_replan({**REPLANNED, "result": result}) for result in (None, "x", [])], [True] * 3),
+    ("only a completed build to plan is a re-plan", lambda: [is_replan(run) for run in (PLANNED, {**REPLANNED, "state": "released"}, {**REPLANNED, "stage": "verify"})], [False] * 3),
+    # k5: expired and revoked runs are no failures, so six of them leave the first turn-limit stop a retry.
+    ("six expired builds leave no failure", lambda: (spent_by(history(*[EXPIRED] * 6)), turn_limit_hit(history(*[EXPIRED] * 6), CLAIM, "build")), (None, None)),
     ("reset clears reworks", lambda: reworks(history(rework("a"), rework("b"), OWNER, rework("c"))), 1),
     ("an automated CI wait preserves reworks and does not count as a failure",
      lambda: [item["stage"] for item in failure_window(history(rework("a"), CI_WAIT, rework("b")), CLAIM)], ["verify", "verify"]),
