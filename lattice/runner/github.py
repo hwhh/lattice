@@ -529,7 +529,7 @@ def why_closed(controller: Controller, github: str) -> str | None:
     archived, push, squash = said
     if archived == "true":
         return "it is archived on GitHub"
-    if push == "false":
+    if push == "false" and controller.app is None:  # a user's permission: GitHub answers an App false whatever it may do
         return "this GitHub login cannot push to it"
     return "it allows no squash merge on GitHub" if squash == "false" else None
 

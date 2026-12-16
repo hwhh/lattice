@@ -8,7 +8,7 @@ Lattice uses CI when a repo has it and never requires it. What the merge stage d
 
 - **The base holds `mainWorkflow`.** Everything below applies: the ruleset, the gate check, the reviewer check and a green main. The pull request's head must still hold `mainWorkflow`: one that deletes it closes the ask as failed, with or without the owner's approval.
 - **The base lacks it and the head adds it (the first CI).** The pull request needs the owner's `approve <head>` and its own `gateCheck`, one completed green run at the head, which is also the check `pr-ready` waits for in place of `reviewerCheck`. The ruleset and a green main are not read: neither can exist yet.
-- **Neither has it.** The pull request merges on the verifier's evidence alone: `pr-ready` runs with `--reviewer none`, no ruleset, gate check or main run is read, and the evidence comment says no CI gate ran.
+- **Neither has it.** The pull request merges on the verifier's evidence alone: `pr-ready` runs with `--reviewer none`, no ruleset, gate check or main run is read, and the evidence comment says no gate check was read.
 
 The mode is read again just before the merge call: a base that gained CI meanwhile is judged by the first mode. A change to `.github/workflows/` still needs the owner's approval in every mode (section 2). `gateCheck`, `mainWorkflow` and `mainJob` are named together or not at all; a profile with `reviewerCheck`, which hosted review (`hostedReviewRepoId`) requires, names them too.
 

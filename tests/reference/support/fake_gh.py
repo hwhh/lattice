@@ -680,7 +680,8 @@ def repo_reads(state: dict, path: str, argv: list[str], query: str) -> int | Non
     if re.fullmatch(r"repos/[^/]+/[^/]+/rulesets/\d+", path):
         return ruleset(state, argv)
     if re.fullmatch(r"repos/[^/]+/[^/]+", path):  # `archived push squash` when asked for all three: "closed" gives a repository its own answer
-        print(state.get("closed", {}).get(path.removeprefix("repos/"), "false true true") if ".archived" in argv[-1] else "true")
+        open_to = "false false null" if "app-gh" in os.environ.get("GH_CONFIG_DIR", "") else "false true true"  # GitHub gives an App no user permissions
+        print(state.get("closed", {}).get(path.removeprefix("repos/"), open_to) if ".archived" in argv[-1] else "true")
         return 0
     return None
 
