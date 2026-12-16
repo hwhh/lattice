@@ -55,6 +55,7 @@ from lattice.runner.session import Controller, Host
 from lattice.team.decide import LATE, Decider
 from lattice.state.comments import NOT_CHANGED, notify_backlog_overlap
 from lattice.stages.consult import OWNER_ONLY
+from lattice.stages.plan import plan_schema
 from lattice.state.database import open_db
 from lattice.state.executors import write_quota_cache
 from lattice.state.queue import DispatchConfig, QueueScope
@@ -963,6 +964,8 @@ def flag(key):
     return args[args.index(key) + 1]
 
 assert flag("--input-format") == flag("--output-format") == "stream-json"
+if json.loads(Path(flag("--json-schema")).read_bytes()).get("type") != "object":  # as the real CLI 1.5.20 does, before init
+    sys.exit('Error: invalid --json-schema: schema root must specify "type": "object"')
 if "lattice-tools" in args:  # a tool session: the CLI's own sandbox applies, so only the stream shape matters here
     prompt = json.loads(sys.stdin.read())["message"]["content"].splitlines()[0]
     if prompt == "quota before init":
@@ -1361,6 +1364,8 @@ async def _check_native_errors(root: Path, db_file: Path, host_cfg: Path, runner
     for grant in ({"tools": ("Read",)}, {"add_dirs": (call.run.pictures,)}, {"access": "write"}):
         served = await service.execute(replace(call, **grant), root / "state", [])
         require(json.loads(served.output) == {"from": "antigravity-sandbox"}, f"Antigravity did not serve {grant} on its sandbox")
+    # The CLI takes the planner's schema, so the session fails only on the stand-in's answer, which is no plan.
+    await _refused(service, replace(call, tools=SCOPE_TOOLS, schema=plan_schema()), OracleSessionFailed, launches=1)
     result = await service.execute(replace(call, prompt="denied read"), root / "state", [])
     require(json.loads(result.output) == {"from": "antigravity"}, "missing canonical tool-free answer")
     invalid = ("unexpected tool", "unfinished tool", "unconfirmed denial", "failed with output", "wrong mode", "error could not read quota")

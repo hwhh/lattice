@@ -41,13 +41,17 @@ def _unescaped(quote: str) -> str:
         return quote
 
 
+def first_anchors(quotes: Sequence[str], lines: Sequence[Line]) -> tuple[list[str], list[Line]]:
+    """The anchors of a claim that count: its first four, quotes before lines. A claim that cites more is checked on these."""
+    kept = list(quotes[:MAX_ANCHORS])
+    return kept, list(lines[:MAX_ANCHORS - len(kept)])
+
+
 def refusal(quotes: Sequence[str], lines: Sequence[Line], texts: Sequence[str], lines_of: Callable[[str], int | None]) -> str | None:
     """Why the claim's anchors do not check, else None. Every quote, as written or JSON-unescaped, must sit inside one of
     `texts`; every line must be within the file `lines_of` counts for its path, which is asked only of a plain path."""
     if not quotes and not lines:
         return "no quotes or lines"
-    if len(quotes) + len(lines) > MAX_ANCHORS:
-        return f"more than {MAX_ANCHORS} quotes and lines"
     haystacks = [normal(text) for text in texts]
     for raw in quotes:
         forms = {normal(raw), normal(_unescaped(raw))}

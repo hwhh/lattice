@@ -12,7 +12,7 @@ from lattice.domain.scrub import cut, scrub, scrub_all
 from lattice.domain.summary import DISPLAY_FORMAT_RULE
 from lattice.worker.skills import SKILLS, PinError
 
-from .anchors import Line, refusal, rejected, with_drops
+from .anchors import Line, first_anchors, refusal, rejected, with_drops
 from .bounds import QUESTION_CHARS
 from .prompts import transport
 
@@ -249,6 +249,11 @@ def _item(block: dict, siblings: list[dict]) -> str:
     return json.dumps(block, indent=2, ensure_ascii=False) + ("," if block is not siblings[-1] else "")
 
 
+def _anchored[Claim: (_Finding, _Challenge)](one: Claim) -> Claim:
+    quotes, lines = first_anchors(one.quotes, one.lines)
+    return one.model_copy(update={"quotes": quotes, "lines": lines})
+
+
 def _unevidenced(one: _Finding, prose: str, plan: dict, lines_of: Callable[[str], int | None]) -> str | None:
     if one.sev == "P2":
         return None
@@ -262,10 +267,11 @@ def _unevidenced(one: _Finding, prose: str, plan: dict, lines_of: Callable[[str]
 def admitted(
     review: Review, prose: str, plan: dict, lines_of: Callable[[str], int | None], round_: int,
 ) -> tuple[Review, list[dict], bool]:
-    """The admitted claims, rejected claims (blocking ones first), and whether a blocking citation leaves the review incomplete."""
+    """The admitted claims, rejected claims (blocking ones first), and whether a blocking citation leaves the review incomplete.
+    Each claim is checked on, and admitted holding, its first four anchors."""
     everything = [text for name in ("prose", *(key for key in plan if key != "critic")) for text in _passages(name, prose, plan)]
-    findings = [(one, _unevidenced(one, prose, plan, lines_of)) for one in review.findings]
-    challenges = [(one, refusal(one.quotes, one.lines, everything, lines_of)) for one in review.challenges]
+    findings = [(one, _unevidenced(one, prose, plan, lines_of)) for one in map(_anchored, review.findings)]
+    challenges = [(one, refusal(one.quotes, one.lines, everything, lines_of)) for one in map(_anchored, review.challenges)]
     blockers = [{"round": round_, **rejected(one.sev, one.claim, why)} for one, why in findings if why]
     rejected_challenges = [{"round": round_, **rejected("P1", f"challenge: {one.claim}", why)} for one, why in challenges if why]
     kept = Review(verdict=review.verdict, findings=[one for one, why in findings if why is None],
