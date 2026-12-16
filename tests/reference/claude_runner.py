@@ -119,6 +119,32 @@ async def prove_preinit_events():
     print("PASS a system notice before init is ignored; an assistant event before init is rejected")
 
 
+async def prove_missing_tool_call():
+    """A call to a tool the session was not given is the CLI's to refuse: the session goes on only when it did."""
+    path = RECORDINGS / "claude-build-tools.jsonl"
+    init, *rest = path.read_bytes().splitlines(True)
+    session = json.loads(init)["session_id"]
+
+    def message(role, **block):
+        return json.dumps({"type": role, "session_id": session, "message": {"role": role, "content": [block]}}).encode() + b"\n"
+
+    call = message("assistant", type="tool_use", id="t1", name="bash", input={"command": "ls"})
+    refusal = "<tool_use_error>Error: No such tool available: bash. Tool names are case-sensitive.</tool_use_error>"
+    stream = RecordedStream(path)
+    stream.feed(b"".join((init, call, message("user", type="tool_result", tool_use_id="t1", is_error=True, content=refusal), *rest)),
+                observed_at=datetime.now(UTC))
+    require(stream.finish(0).output and stream.rows[0]["tool"] == "bash", "the refused call ended the session or left no transcript row")
+    for name, answer in (("ran", {"is_error": False, "content": refusal}), ("ran and failed", {"is_error": True, "content": "Exit code 1"}), ("unanswered", None)):
+        answered = (message("user", type="tool_result", tool_use_id="t1", **answer),) if answer else ()
+        try:
+            RecordedStream(path).feed(b"".join((init, call, *answered, *rest)), observed_at=datetime.now(UTC))
+        except OracleProtocolError as error:
+            require(str(error) == "Oracle reported an unexpected tool call to bash", f"{name}: {error}")
+        else:
+            raise AssertionError(f"a call to a missing tool that {name} was accepted")
+    print("PASS a call to a tool the session lacks is survived when the CLI refused it, and fails the session when it ran or went unanswered")
+
+
 async def prove_recordings(scratch):
     paths = sorted(RECORDINGS.glob("claude-*.jsonl"))
     require(len(paths) == 4, "expected four Claude recordings")
@@ -132,6 +158,7 @@ async def prove_recordings(scratch):
     require(not (state / "oracle-process-process-1.json").exists(), "a process record was left behind")
     print(f"PASS {path.name} parses through the real process entry point")
     await prove_preinit_events()
+    await prove_missing_tool_call()
 
 
 def make_repo(scratch):
