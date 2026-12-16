@@ -50,12 +50,12 @@ def prove(directory):
                         checkouts=checkouts, question_indexes=(0,), receipts=())
     require(good.verdict == "answered" and good.followup == "Switch truncate() to code points.",
             f"valid followup was not preserved: {good.followup!r}")
-    for bad in ("", "   ", "a\x00b", "x" * (FOLLOWUP_CHARS + 1)):
+    for bad in ("", "   ", "a\x00b", "x" * (FOLLOWUP_CHARS + 1), 5, ["Cap retries."]):
         dropped = judge_oracle(json.dumps({**base, "followup": bad}).encode(),
                                checkouts=checkouts, question_indexes=(0,), receipts=())
         require(dropped.verdict == "answered" and dropped.followup is None,
-                f"invalid followup {bad[:20]!r} was not dropped cleanly: {dropped!r}")
-    print("PASS oracle followup is preserved when valid and dropped cleanly without failing the answer when blank, oversized or containing control chars")
+                f"invalid followup {str(bad)[:20]!r} was not dropped cleanly: {dropped!r}")
+    print("PASS oracle followup is preserved when valid and dropped cleanly without failing the answer when blank, oversized, not text or containing control chars")
 
 
 if __name__ == "__main__":

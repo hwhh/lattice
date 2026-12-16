@@ -43,7 +43,8 @@ function followupText(text: string, question: string, answers: QuestionAnswer[])
   return whole.length <= MAX_CHARS ? whole : `${whole.slice(0, MAX_CHARS - 1)}…`;
 }
 
-/** A recommended follow-up offered by the answer: send as written, edit before sending, or show the ask already started. */
+/** A recommended follow-up offered by the answer: send as written, edit before sending, or show the ask already started. It is drawn as
+ * written, not as Markdown, which hides some of its source: a click files these words as the owner's own. */
 function FollowupCard({ askRef, projectId, question, answers, followup }: {
   askRef: string; projectId: string; question: string; answers: QuestionAnswer[]; followup: string;
 }) {
@@ -72,7 +73,7 @@ function FollowupCard({ askRef, projectId, question, answers, followup }: {
   return <section ref={card} tabIndex={-1} aria-label="Recommended follow-up"
     className="flex max-w-[60ch] flex-col items-start gap-3 rounded-[20px] border px-5 py-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
     <p className="text-sm text-muted-foreground">Recommended follow-up</p>
-    {!editing && <div className="min-w-0 [overflow-wrap:anywhere]"><Markdown>{followup}</Markdown></div>}
+    {!editing && <p className="min-w-0 [overflow-wrap:anywhere] whitespace-pre-wrap">{followup}</p>}
     {filed ? <FollowupRow newRef={filed} /> : editing ? (
       <form onSubmit={(event) => { event.preventDefault(); send(draft); }} aria-label="Edit follow-up" className="grid w-full gap-3">
         <Textarea aria-label="Follow-up ask" rows={3} autoFocus value={draft} readOnly={ask.isPending} placeholder="What should change?"

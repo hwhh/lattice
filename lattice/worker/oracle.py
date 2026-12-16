@@ -442,7 +442,9 @@ def followup_of(value: object) -> str | None:
 def _parse(raw: bytes) -> _Output:
     try:
         value, said = decode_output(raw)
-        return _Output.model_validate(value).model_copy(update={"summary": said})
+        # Taken out as the summary is: a bad one is dropped, never the answer beside it.
+        followup = followup_of(value.pop("followup", None)) if isinstance(value, dict) else None
+        return _Output.model_validate(value).model_copy(update={"summary": said, "followup": followup})
     except (ValueError, RecursionError):
         raise InvalidOracleOutput("Invalid oracle structured output") from None
 
@@ -607,4 +609,4 @@ def judge_oracle(
     for index in question_indexes:
         if index not in answers:
             return _unknown(findings, f"no answer for question index {index}")
-    return AnswerDecision("answered", tuple(answers.values()), findings, summary=output.summary, followup=followup_of(output.followup))
+    return AnswerDecision("answered", tuple(answers.values()), findings, summary=output.summary, followup=output.followup)
