@@ -23,7 +23,7 @@ _TOP = {"project", "name", "branchPrefix", "askTokenBudget", "members", "paths"}
 _IDENTITY = {"github", "baseBranch", "local"}
 # A GitHub repo needs no setting to be delivered to: the checks GitHub requires of a pull request hold its merge. One that names its gate
 # (or a reviewer, which is read beside it) names all three of these. A local folder sets all of its own or none, and with none is delivered to
-# on a branch of each ask (`RepoProfile.by_branch`).
+# on a branch of each ask (`RepoProfile.by_branch`), also among several members; its own gate runs only when it is the project's one member.
 _GATE = ("gateCheck", "mainWorkflow", "mainJob")
 _LOCAL_DELIVERY = ("baseBranch", "installCmd", "gateCmd", "pathPrepend")
 
@@ -108,7 +108,7 @@ def _member(member: dict, folder: str | None, many: bool, profile: Callable[[dic
     needed = _LOCAL_DELIVERY if local else _GATE
     bare = member.keys().isdisjoint(needed if local else (*_GATE, "reviewerCheck"))
     missing = [] if bare else [field for field in needed if field not in member]
-    why = f"missing {', '.join(missing)}" if missing else "local member in a multi-member project" if local and many else None
+    why = f"missing {', '.join(missing)}" if missing else "a folder with its own gate in a multi-member project" if "gateCmd" in member and many else None
     made = None if local and why else profile({**(_BY_BRANCH if local else _UNSET), **member})
     return Member(member.get("local") or member["github"], member.get("baseBranch"), local, why, None if why else made, member.get("goalFile"), folder, None if local else made)
 
