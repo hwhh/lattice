@@ -59,6 +59,10 @@ async def move_while_read(world, stage, attempt, path, state):
     git(world.home, world.origin, "update-ref", branch, before)
 
 
+async def land_now():
+    return True
+
+
 async def refuse(world, root, base):
     require_pinned_skills()  # worker startup checks the installed readiness script before using it
     queue = local_queue(root)
@@ -68,7 +72,8 @@ async def refuse(world, root, base):
     source = await queue.assignment(issue["id"], "merge", runs)
     claimed = {key: issue[key] for key in ("id", "identifier", "title", "description", "projectId")}
     job = Job.model_validate({"issue": {**claimed, "stage": "merge"}, "ancestors": [], "children": []})
-    attempt = Attempt(job, "hosted-proof", root.state, "proof", runs, assignment=source)
+    # The stage is driven here without a claim, so the queue's landing gate (proven in worker_owner_answer) always says land.
+    attempt = Attempt(job, "hosted-proof", root.state, "proof", runs, assignment=source, begin_landing=land_now)
     controller = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host))
     stage = MergeStage(controller, load_repo(root.path, "lattice"), pause_seconds=0.01, deadline_seconds=10)
     path = Path(f"{world.gh}.json")

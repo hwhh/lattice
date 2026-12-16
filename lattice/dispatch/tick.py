@@ -132,6 +132,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         attempt = Attempt(
             job, run["requestId"], state, run["claimId"], runs, context, pictures,
             assignment=assignment, landed=landed, repair_of=repair_of, scope_policy=policy,
+            begin_landing=lambda: queue.begin_landing(run["issueId"], run["token"]),
         )
         started = monotonic()
         outcome = await run_with_lease(

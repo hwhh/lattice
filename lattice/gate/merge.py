@@ -277,8 +277,20 @@ class MergeStage:
         return prerequisites.park(absent, self.controller, f"{self.profile.github} {self.profile.base_branch}") if absent else None
 
     async def _merge(
-        self, number: int, head: str, rows: Sequence[Mapping], fixed: bool, assignment: int | None, approved: bool, hosted: HostedCheck | None,
+        self, attempt: Attempt, number: int, head: str, rows: Sequence[Mapping], fixed: bool, assignment: int | None, approved: bool,
+        hosted: HostedCheck | None,
     ) -> Outcome:
+        """Land once every read says so; while the owner waits for a reply (`Attempt.begin_landing`), read it all again after a pause."""
+        while (stop := await self._judged(number, head, rows, fixed, assignment, approved, hosted)) is None:
+            if (landed := await self._land(attempt, number, head, hosted)) is not None:
+                return landed
+            await asyncio.sleep(self.pause_seconds)
+        return stop
+
+    async def _judged(
+        self, number: int, head: str, rows: Sequence[Mapping], fixed: bool, assignment: int | None, approved: bool, hosted: HostedCheck | None,
+    ) -> Outcome | None:
+        """What stops the merge, or None when the PR may land now."""
         if (settled := await self._standing(number, head)) is not None:
             return settled
         mode = await self._mode(number, head)
@@ -306,18 +318,19 @@ class MergeStage:
         # The merge call pins the head (a push in the instant after this read fails it) but cannot pin the target branch, so
         # the decision to merge is made on a PR read in the same breath: open, at the head, targeting the base branch.
         if await self._mode(number, head) != mode:  # the base gained or lost CI while the PR waited: judge it again by the gates it now declares
-            return await self._merge(number, head, rows, fixed, assignment, approved, hosted)
-        if (settled := await self._standing(number, head)) is not None:  # the last read before the merge call
-            return settled
-        return await self._land(number, head, hosted)
+            return await self._judged(number, head, rows, fixed, assignment, approved, hosted)
+        return await self._standing(number, head)  # the last read before the merge call
 
-    async def _land(self, number: int, head: str, hosted: HostedCheck | None) -> Outcome:
+    async def _land(self, attempt: Attempt, number: int, head: str, hosted: HostedCheck | None) -> Outcome | None:
+        """Merge, or None, marking nothing, while the owner waits for a reply (`Attempt.begin_landing`)."""
         controller, github = self.controller, self.profile.github
         if hosted is not None:
             github = f"github.com/{github}"
             await asyncio.to_thread(review_target, controller, self.profile, number, head)
             if await asyncio.to_thread(hosted.inspect, controller, self.profile, number, head, wake=False) != "passed":
                 raise ReviewMismatch("the protected review changed before merge")
+        if not await attempt.begin_landing():
+            return None
         await asyncio.to_thread(merge, controller, github, number, head)
         return await self._standing(number, head) or Retry("the merge call did not merge the PR")
 
@@ -352,7 +365,7 @@ class MergeStage:
             return hosted
         try:
             assignment = verified.get("assignment")
-            outcome = await self._merge(number, head, verified["output"]["evidence"], fix_round_done(attempt.runs, number), assignment,
+            outcome = await self._merge(attempt, number, head, verified["output"]["evidence"], fix_round_done(attempt.runs, number), assignment,
                                         _approved(attempt.runs, number, head, assignment), hosted)
             if isinstance(outcome, Done):
                 if hosted is not None:

@@ -6,6 +6,7 @@ import sqlite3
 from uuid import uuid4
 
 from ..domain.graph import RESOLVED_STATUSES
+from ..domain.merged import LANDING
 from ..domain.planning import is_plannable
 from .errors import conflict
 from .events import iso_timestamp, sqlite_text
@@ -55,14 +56,22 @@ def _merged(db: sqlite3.Connection, issue_id: str) -> bool:
 
 
 def _may_have_merged(db: sqlite3.Connection, issue_id: str) -> bool:
-    """Whether the latest run is a merge that is under way or ended without saying the pull request was still open: it may
-    have landed. A merge that was sent back, or that closed the ask, did not; an ask closed because its pull request landed elsewhere
-    and then reopened by hand is new work, so it may be redirected."""
+    """Whether a merge run may have landed the issue's change: one marked landing, whose merge call may have been made
+    (`landing.begin_landing`), active, expired, revoked or released as a retry, which keeps the mark. A completed verify or a merge parked
+    for the owner settles the marks before it: the merge had found the change not landed. A merge that still waits, or ended before it
+    marked, did not land it; one that completed says what it did, and `_merged` reads a landed one."""
     return db.execute(
-        """SELECT 1 FROM (SELECT stage, state, kind FROM claims WHERE issue_id = ? ORDER BY rowid DESC LIMIT 1)
-           WHERE stage = 'merge' AND (state IN ('active', 'expired', 'revoked') OR (state = 'released' AND kind = 'retry'))""",
-        (issue_id,),
+        """SELECT 1 FROM claims WHERE issue_id = ? AND stage = 'merge' AND code IS ?
+           AND rowid > COALESCE((SELECT max(rowid) FROM claims WHERE issue_id = ? AND ((stage = 'verify' AND state = 'completed')
+                                 OR (stage = 'merge' AND state = 'released' AND kind = 'owner'))), 0)
+           LIMIT 1""",
+        (issue_id, LANDING, issue_id),
     ).fetchone() is not None
+
+
+def too_late(db: sqlite3.Connection, issue_id: str) -> bool:
+    """Whether the issue's change has landed or may have: a change to it is too late."""
+    return _merged(db, issue_id) or _may_have_merged(db, issue_id)
 
 
 def _plannable(tx: Context, issue_id: str) -> bool:

@@ -11,11 +11,11 @@ from lattice.domain.graph import RESOLVED_STATUSES, WorkGraph
 from lattice.domain.scrub import scrub
 
 from .board import history_by_issue, parked_at
-from .errors import conflict, invalid_request
+from .errors import DomainError, invalid_request
 from .events import ISSUES_TOPIC, emit, iso_timestamp, sqlite_text
 from .input_text import TRIM
 from .issues import update_issue_in_transaction
-from .planner import redirect, redirectable
+from .planner import redirect, redirectable, too_late
 from .rows import get_issue, load_graph
 from .workflow import Context, write
 
@@ -25,8 +25,9 @@ TRIAGE_ACTIONS = ("promote", "comment", "defer", "close")
 RESOLUTIONS = ("completed", "duplicate", "superseded", "stale", "wontfix")
 MAX_COMMENT_CHARS = 16_000
 MAX_CHANGE_CHARS = 1000
-# Ends a reply whose change was dropped: its text may speak of a button. A reply is at most 400 characters, far under MAX_COMMENT_CHARS.
-NO_BUTTON = "I can't offer that change right now, so there is no button for it."
+# End a reply whose change was not made. A reply is at most 400 characters, far under MAX_COMMENT_CHARS.
+NOT_CHANGED = "Nothing was changed: that change can't be made to this work now, so file a new ask for it."
+TOO_LATE = "Nothing was changed: this work is already merging or merged, so it is too late; file a new ask for the change."
 # The comment `c` is an owner message that has no reply yet.
 _OWED = "c.reply_tries IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = c.id)"
 
@@ -139,43 +140,41 @@ def changeable(tx: Context, ref: str) -> dict[str, list[str]]:
             for name, id_ in found.items() if redirectable(tx, get_issue(tx.db, id_))}
 
 
-def _offered(tx: Context, issue_id: str, change: Mapping[str, str]) -> dict | None:
-    """The change as it is stored, its direction scrubbed; None, which drops it, unless it names work that can be changed and
-    says in 1 to 1000 characters how."""
+def owes_reply(db: sqlite3.Connection, issue_id: str, since: str) -> bool:
+    """Whether an owner message sent after `since` on the issue, or on an ask that contains it, is still owed a reply; one held (see `_held`) is not."""
+    graph, issues = load_graph(db)
+    rows = db.execute(
+        f"""SELECT DISTINCT c.issue_id FROM issue_comments c
+            WHERE c.issue_id IN (SELECT value FROM json_each(?)) AND c.created_at > ? AND {_OWED}""",
+        (json.dumps([issue_id, *graph.ancestors(issue_id)]), since),
+    ).fetchall()
+    return any(not _held(graph, issues, owed) for owed, in rows)
+
+
+def _applied(tx: Context, issue_id: str, change: Mapping[str, str]) -> tuple[dict | None, str]:
+    """Make the change a reply carries, in the reply's own transaction: redirect the part it names with its direction, and return the change as
+    it is stored, its direction scrubbed and `appliedAt` set. When it names no part of this ask, its direction is not 1 to 1000 characters, or
+    `redirect` refuses, nothing of it is written and the sentence that ends the reply says so."""
     direction = scrub(sqlite_text(change["direction"])).strip(TRIM)
     part = _ask_and_parts(tx.db, issue_id).get(change["part"])
-    if not 1 <= len(direction) <= MAX_CHANGE_CHARS or "\0" in direction or part is None or not redirectable(tx, get_issue(tx.db, part)):
-        return None
-    return {"part": change["part"], "direction": direction, "appliedAt": None}
-
-
-def make_change(ctx: Context, ref: str, comment_id: str) -> dict:
-    """The owner's click on a reply's change: redirect the part it names with its direction and mark it applied, or refuse and
-    write nothing."""
-    def mutate(tx: Context) -> dict:
-        issue = get_issue(tx.db, ref)
-        row = tx.db.execute("SELECT change FROM issue_comments WHERE id = ? AND issue_id = ?", (comment_id, issue["id"])).fetchone()
-        if row is None or row[0] is None:
-            raise conflict("no_change", "That message offers no change")
-        change = json.loads(row[0])
-        if change["appliedAt"] is not None:
-            raise conflict("already_changed", "This change was already made")
-        part = _ask_and_parts(tx.db, issue["id"]).get(change["part"])
-        if part is None:
-            raise conflict("not_a_part", f'{change["part"]} is no longer part of {issue["identifier"]}')
-        redirected = redirect(tx, part, None, change["direction"])
-        tx.db.execute("UPDATE issue_comments SET change = ? WHERE id = ?",
-                      (json.dumps({**change, "appliedAt": iso_timestamp(tx.now())}), comment_id))
-        return redirected
-
-    return write(ctx, mutate)
+    if not 1 <= len(direction) <= MAX_CHANGE_CHARS or "\0" in direction or part is None:
+        return None, NOT_CHANGED
+    tx.db.execute("SAVEPOINT change")
+    try:
+        redirect(tx, part, None, direction)
+    except DomainError:
+        tx.db.execute("ROLLBACK TO change")
+        tx.db.execute("RELEASE change")
+        return None, TOO_LATE if too_late(tx.db, part) else NOT_CHANGED
+    tx.db.execute("RELEASE change")
+    return {"part": change["part"], "direction": direction, "appliedAt": iso_timestamp(tx.now())}, ""
 
 
 def reply_to_message(
     ctx: Context, message_id: str, body: str, *, author_role: str, change: Mapping[str, str] | None = None,
 ) -> dict | None:
-    """Write the message's one reply, with the change it offers, or words that there is none when it cannot be made; None when it is already
-    answered or gone, or its ask is held (paused, or stopped): a reply in flight when the owner pauses or stops adds nothing."""
+    """Write the message's one reply and make the change it carries (see `_applied`); None when it is already answered or gone, or its ask is
+    held (paused, or stopped): a reply in flight when the owner pauses or stops adds nothing."""
     def mutate(tx: Context) -> dict | None:
         row = tx.db.execute(
             f"SELECT c.issue_id FROM issue_comments c WHERE c.id = ? AND {_OWED}", (message_id,),
@@ -184,9 +183,9 @@ def reply_to_message(
             return None
         if _held(*load_graph(tx.db), row[0]):
             return None
-        offered = _offered(tx, row[0], change) if change else None
-        text = f"{body} {NO_BUTTON}" if change and offered is None else body
-        return insert_comment(tx, row[0], author_role=author_role, author="lattice", body=text, notify_pm=False, reply_to=message_id, change=offered)
+        applied, note = _applied(tx, row[0], change) if change else (None, "")
+        text = f"{body} {note}" if note else body
+        return insert_comment(tx, row[0], author_role=author_role, author="lattice", body=text, notify_pm=False, reply_to=message_id, change=applied)
 
     return write(ctx, mutate)
 

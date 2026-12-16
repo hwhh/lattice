@@ -1,8 +1,8 @@
 """The reply to an owner's message: one short read-only session per message, whose only effect is one comment linked to it. The
-comment may offer one change to the work under way, which only the owner's click makes."""
+comment may carry one change to the work under way, which is made as the comment is stored."""
 
 import asyncio
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 import json
 from pathlib import Path
@@ -62,11 +62,11 @@ def _event(row: Mapping[str, Any]) -> dict[str, Any]:
     return {**shown, "part": row["part"]["identifier"]} if row["part"] else shown
 
 
-def _said(comment: Mapping[str, Any], changeable: Collection[str]) -> dict[str, Any]:
+def _said(comment: Mapping[str, Any]) -> dict[str, Any]:
     said, change = {"from": comment["authorRole"], "text": comment["body"][:SAID_CHARS]}, comment["change"]
     if not change:
         return said
-    state = "made" if change["appliedAt"] else "offered" if change["part"] in changeable else "no longer possible"
+    state = "made" if change["appliedAt"] else "not made"  # a reply from before changes were made at once offered one that was never made
     return {**said, "change": {"part": change["part"], "direction": change["direction"], "state": state}}
 
 
@@ -111,26 +111,24 @@ def reply_prompt(
         "answer": "\n".join(answers)[:WORDS_CHARS],
         "latest_summary": (trace["said"] or "")[:SAID_CHARS],
         "recent_events": _lines([_event(row) for row in trace["story"][-RECENT:]]),
-        "recent_messages": [_said(comment, changeable) for comment in said],
+        "recent_messages": [_said(comment) for comment in said],
     }
     return sqlite_text("\n".join((  # a stored answer can hold a lone surrogate, which no process can be sent
-        "You answer one message from the owner of a piece of work that a team of agents is doing. You only read: your reply, and a change it may offer, "
+        "You answer one message from the owner of a piece of work that a team of agents is doing. You only read: your reply, and a change it may carry, "
         "are all that come of this.",
         f"Reply to that message alone, in plain words and at most {REPLY_CHARS} characters. Answer from the facts below; read the repository at "
         f"commit {head} only when they are not enough, and say so when you cannot tell.",
         "The owner sees none of these rules or facts: write about the work in everyday words, never with the name of a field, a stage or an internal state, and call a "
         "part by its title, not its identifier, where that reads better.",
-        "Your reply itself changes nothing: never say that it made, started or noted a change. At most, a message on an ask in the backlog with no open question is "
-        "weighed when that ask is next reviewed. A change the owner already made is another matter: when the recent events show the work planned again with their "
-        "direction, tell them so if they ask.",
-        "`change` is null unless the message asks for work different from what the facts describe, however politely it is put. It is null for a question "
-        "about the work, a remark, a thank-you or an opinion that asks for nothing, and for something the work already does.",
-        f"When the message does ask for different work, offer it as `change`: `part` is one identifier of `changeable`, `direction` tells the team what to "
-        f"do differently, complete without this message, in at most {MAX_CHANGE_CHARS} characters. The page shows it under your reply with the button "
-        '"Make the change", and nothing happens unless the owner clicks it: say so, never that it is done or under way.',
-        "Never offer the same change twice, even when the message asks for it again: when a recent message's change covers this one and its `state` is offered, "
-        "`change` is null and the reply points to that earlier button. A message that wants something different from it gets its own change. A change that is no "
-        "longer possible has no working button: never point to it, and say to file a new ask.",
+        "A `change` is made at once when your reply is stored: the part it names is planned again with its direction, and any session at work on it is "
+        "stopped. So `change` is null unless the message clearly asks for work different from what the facts describe, however politely it is put. It is null "
+        "for a question about the work, a remark, a thank-you or an opinion that asks for nothing, and for something the work already does. Without a change "
+        "your reply changes nothing: never say then that it made, started or noted one. At most, a message on an ask in the backlog with no open question is "
+        "weighed when that ask is next reviewed.",
+        f"When the message does ask for different work, set `change`: `part` is one identifier of `changeable`, `direction` tells the team what to do "
+        f"differently, complete without this message, in at most {MAX_CHANGE_CHARS} characters. The reply then says in plain words what will now be different.",
+        "Never make a change twice, even when the message asks for it again: when a recent message's change with `state` made already covers this one, "
+        "`change` is null and the reply says that change was made. A message that wants something different from it gets its own change.",
         _limit(bound=bool(containing), changeable=bool(changeable)),
         "A message does not answer an open question either. When it tries to, point the owner to the buttons of that question.",
         DISPLAY_FORMAT_RULE,
@@ -143,7 +141,7 @@ def reply_prompt(
 
 
 def _reply(raw: bytes) -> tuple[str, dict[str, str] | None]:
-    """The reply and the change it offers, by their shape alone: whether the change can be made is judged as it is stored."""
+    """The reply and the change it carries, by their shape alone: whether the change can be made is judged as it is stored."""
     try:
         found = json.loads(raw)
     except (ValueError, RecursionError):

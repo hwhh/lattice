@@ -35,6 +35,7 @@ class BranchMergeStage:
         if verified is None:
             return Retry("the issue has no verified run")
         head, profile = verified["head"], self.profile
+        await attempt.land()
         found = await asyncio.to_thread(deliver, self.root, self.controller, profile.origin, profile.base_branch, head)
         if found.state == "holds":
             return attempt.after_merge(Done(f"merged@{head}", {"head": head, "merge": head, **on_branch(profile)}))

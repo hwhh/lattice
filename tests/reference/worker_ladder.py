@@ -186,6 +186,11 @@ ROWS = [
     # Audit case: two failures of different kinds with the same reason text.
     ("different kinds with the same finding differ", lambda: same_failure(GATE) == same_failure(OTHER_KIND), False),
     ("different kinds as recorded runs differ", lambda: signature(retry(GATE)) == signature(retry(OTHER_KIND)), False),
+    # A merge's landing mark outlives its retry: it says nothing of how the merge failed.
+    ("a marked merge retry is the failure its reason names",
+     lambda: signature({**retry(GATE, "merge"), "code": "landing"}) == failure_signature("merge", GATE), True),
+    ("marked merge retries with different reasons differ",
+     lambda: signature({**retry(GATE, "merge"), "code": "landing"}) == signature({**retry(OTHER_KIND, "merge"), "code": "landing"}), False),
     ("different kinds never spend the same-failure cap",
      lambda: spent_by(history(retry(GATE), retry(GATE)), same_failure(OTHER_KIND)), None),
     # Window reset: only the owner's answer to a park that asks for one starts a new window; a plan never does; a re-plan of the ticket ends it too.
