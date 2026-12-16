@@ -14,7 +14,8 @@ from member_plan import member_plan
 from parent_verify import block
 from support.published import publish
 from support.worker_world import Root, git, project_file, require_exit
-from worker_verify import report, row
+from worker_scope import query
+from worker_verify import finding, report, row
 
 from lattice.runner.rundir import composite_head
 
@@ -28,6 +29,7 @@ def two_folders(scratch, name):
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
     folders = {key: worked_in(world, f"{name}-{key}") for key in ("a", "b")}
+    folders["b"] = folders["b"].rename(folders["b"].with_name("web"))  # the two are told apart by name
     file = project_file({"local": str(folders["a"])})
     file["members"] = {key: {"local": str(folder)} for key, folder in folders.items()}
     (root.path / "repos/lattice.json").write_text(json.dumps(file))
@@ -55,6 +57,8 @@ def prove_delivers_each(scratch):
     last = results(root, "LAT-1")[-1][2]
     require(last["head"] == composite_head(tips) and {key: part["live"] for key, part in last["live"].items()} == {key: f"default-branch@{head}" for key, head in tips.items()},
             f"the parent was not checked on both ask branches: {last}")
+    said = last["output"]["summary"]
+    require(f"on the branch {branch} in app at {tips['a']}" in said and f"on the branch {branch} in web at {tips['b']}" in said, f"the owner is told {said!r}")
     root.require_clean("both folders")
     print("PASS a project of two plain folders delivers a split ask as one branch in each, the parent's live check reads both, and nothing else in either folder moves")
 
@@ -69,10 +73,42 @@ def prove_one_checked_out(scratch):
     result = root.worker()
     require_exit(result, 0, "the worker")
     require("done LAT-2 merge" in result.stdout or "done LAT-3 merge" in result.stdout, f"neither part landed: {result.stdout!r}")
-    require_parked_last(root, "LAT-3", f"app already has a branch {branch}", f"git branch -m {branch}")
+    require_parked_last(root, "LAT-3", f"web already has a branch {branch}", f"git branch -m {branch}")
     require(tip(world, folders["a"], branch) and names_at(world, folders["a"], branch) == {"note.txt", "alpha.txt"}, "the other folder did not land")
     require(as_left(folders["b"], branch) == left, "the checked-out folder was touched")
     print("PASS a folder that has the ask branch checked out stops its part and says so, and the other folder lands")
+
+
+def prove_failed_check(scratch):
+    """A parent's check that finds a defect parks the owner naming each folder with its own commit."""
+    world, root, folders = two_folders(scratch, "failed")
+    (alpha, alpha_check), (beta, beta_check) = BUILDS
+    found = {"commands": ["true"], "output": {**report("rework", findings=[finding("it says one line", lines=[("a/alpha.txt", 1)])]), "head": "@COMPOSITE"}}
+    sessions(world, alpha, alpha_check, beta, beta_check, found, PM)
+    branch = branch_of(root, "LAT-1")
+    require_exit(root.worker(), 0, "the worker")
+    ((code, result),) = query(root, "SELECT code, result FROM claims WHERE kind = 'owner'")
+    asked = json.loads(result)["questions"][0]["q"]
+    tips = {key: tip(world, folder, branch) for key, folder in folders.items()}
+    require(code == "needs-input" and f"{branch} in app at {tips['a']}" in asked and f"{branch} in web at {tips['b']}" in asked and "it says one line" in asked,
+            f"parked {code}: {asked!r}")
+    print("PASS a parent's failed check over two folders parks the owner naming each folder's branch and its own commit")
+
+
+def prove_rewritten_branch(scratch):
+    """The ask branch of one folder is rewritten after its part landed: the parent's check parks naming that folder, before any session."""
+    world, root, folders = two_folders(scratch, "rewritten")
+    (alpha, alpha_check), (beta, beta_check) = BUILDS
+    sessions(world, alpha, alpha_check, beta, beta_check, PARENT, PM)
+    branch = branch_of(root, "LAT-1")
+    require(root.ticks(6)[-1] == "done LAT-3 merge", f"the parts did not land: {root.claims()}")
+    landed = tip(world, folders["b"], branch)
+    git(world.home, folders["b"], "branch", "-f", branch, git(world.home, folders["b"], "commit-tree", "-m", "unrelated", git(world.home, folders["b"], "rev-parse", "HEAD^{tree}")))
+    left = as_left(folders["a"], branch)
+    require_exit(root.worker(), 0, "the worker")
+    require_parked_last(root, "LAT-1", f"{branch} in web is at", f"Lattice left it at {landed}")
+    require(as_left(folders["a"], branch) == left and Path(f"{world.claude}.taken").read_text() == "4", "the other folder moved or a session ran")
+    print("PASS an ask branch rewritten in one folder after its part landed parks the parent's check naming that folder, with no session")
 
 
 def prove_gated_refused(scratch):
@@ -90,7 +126,7 @@ def prove_gated_refused(scratch):
     print("PASS a folder with its own gate among several is refused by name while the plain folder beside it delivers")
 
 
-PROOFS = (prove_delivers_each, prove_one_checked_out, prove_gated_refused)
+PROOFS = (prove_delivers_each, prove_failed_check, prove_rewritten_branch, prove_one_checked_out, prove_gated_refused)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-members-") as scratch:
