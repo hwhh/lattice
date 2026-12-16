@@ -43,11 +43,11 @@ def _cell(value: object) -> str:
 
 def _comment(head: str, rows: Sequence[Mapping], mode: str) -> str:
     """The verifier's rows are quoted as data, each on its own table line: none can be, or end, the verdict line, which is the
-    controller's own and last. A repo that declares no CI is told no CI gate ran."""
+    controller's own and last. A repo that names no gate, or has no CI, is told no gate check was read."""
     table = [f"| {_cell(row.get('criterion'))} | {_cell(row.get('check'))} | {_cell(row.get('result'))} |" for row in rows[:30]]
     lead = "Independent verify. The rows are the verifier's own words, quoted as data."
     if mode == "none":
-        lead += " No CI gate ran: this repo declares none, so this merge rests on the verifier's evidence alone."
+        lead += " No gate check was read: this merge rests on the verifier's evidence and on the checks GitHub ran on the pull request, if any."
     return "\n".join([lead, "", "| criterion | check | result |", "|---|---|---|", *table, "", f"verdict: verified @ {head}"])
 
 

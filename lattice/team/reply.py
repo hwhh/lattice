@@ -141,7 +141,7 @@ def reply_prompt(
 
 
 def _reply(raw: bytes) -> tuple[str, dict[str, str] | None]:
-    """The reply and the change it offers, by their shape alone: whether the change can be made is judged as it is stored."""
+    """The reply and the change it carries, by their shape alone: whether the change can be made is judged as it is stored."""
     try:
         found = json.loads(raw)
     except (ValueError, RecursionError):

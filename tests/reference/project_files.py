@@ -1,5 +1,5 @@
 """Prove the project file form through the real commands: an old-form file is refused naming the file and what to do, a project of
-two members that cannot deliver is initialised and served for read-only work, a folder of members takes an override block, a bad file anywhere in the root stops `init` before it writes, and the API names a
+two members with no settings is initialised and served, a folder of members takes an override block, a bad file anywhere in the root stops `init` before it writes, and the API names a
 project by its file's stem.
 
 No model runs; the commands that start a worker only reach an idle queue."""
@@ -105,7 +105,7 @@ def prove_two_members(world):
     require(keys(root) == ["DUO", "LAT"], f"init filed {keys(root)}")
     for argv in (("worker", "--repo", "duo", "--until-idle"), ("worker", "--until-idle")):
         result = root.run(*argv)
-        require_exit(result, 0, "the worker with a project of two members that cannot deliver")
+        require_exit(result, 0, "the worker with a project of two members with no settings")
         require("not served" not in result.stderr, f"the project was refused as not served: {result.stderr!r}")
     port = available_port()
     command, env, owner, session, _ = api_start(root, world.scratch, port)
@@ -146,7 +146,7 @@ def prove_one_repo_commands(world):
 
 
 def prove_undeliverable(world):
-    """A one-member project may leave out the delivery settings: `init` lists it as unable to deliver and the worker serves it for
+    """A repo that names part of its gate cannot be delivered to: `init` lists it as unable to deliver and the worker serves it for
     read-only work; its top-level askTokenBudget is the project's own."""
     root = Root(world, "undeliverable", kind=None)
     bare = {key: value for key, value in PROFILE.items() if key not in ("installCmd", "gateCheck")}
@@ -154,7 +154,7 @@ def prove_undeliverable(world):
     require(project_named("bare", root.path / "repos").ask_token_budget == 5000, "the file's askTokenBudget did not reach the project")
     result = root.run("init", "--repo", "bare")
     require_exit(result, 0, "init of a member that cannot deliver")
-    require(result.stdout == f"bare  example-owner/bare  {PROFILE['baseBranch']}  can deliver: no (missing installCmd, gateCheck)\n", f"init listed {result.stdout!r}")
+    require(result.stdout == f"bare  example-owner/bare  {PROFILE['baseBranch']}  can deliver: no (missing gateCheck)\n", f"init listed {result.stdout!r}")
     require(keys(root) == ["BARE", "LAT"], f"init filed {keys(root)}")
     for argv in (("worker", "--repo", "bare", "--until-idle"), ("worker", "--until-idle")):
         result = root.run(*argv)
@@ -235,8 +235,7 @@ def prove_naming(world):
     write(root, "duo", {**duo(), "name": "Duo Team"})
     result = root.run("init", "--repo", "duo")
     require_exit(result, 0, "init of a named project")
-    delivery = "installCmd, gateCheck, mainWorkflow, mainJob, pathPrepend"
-    expected = [f"{key}  example-owner/{key}  main  can deliver: no (missing {delivery})" for key in ("alpha", "beta")]
+    expected = [f"{key}  example-owner/{key}  main  can deliver: yes" for key in ("alpha", "beta")]
     require(result.stdout.splitlines() == expected, f"init listed {result.stdout!r}")
     require(dict((key, name) for key, _, name in rows(root)) == {"DUO": "Duo Team", "LAT": "lattice"}, f"names: {rows(root)}")
 
@@ -279,10 +278,9 @@ def prove_discovery(world):
     (fixture / "linked/.git").write_text("gitdir: /nonexistent\n")
     beta = {"project": "BET", "name": "Beta", "paths": [str(fixture)], "branchPrefix": "work/"}
     write(root, "beta", beta)
-    delivery = "installCmd, gateCheck, mainWorkflow, mainJob, pathPrepend"
     result = root.run("init", "--repo", "beta")
     require_exit(result, 0, "init of discovered members")
-    expected = [f"{name.lower()}  example-owner/{name}  main  can deliver: no (missing {delivery})" for name in ("Alpha", "BetaApp", "gamma")]
+    expected = [f"{name.lower()}  example-owner/{name}  main  can deliver: yes" for name in ("Alpha", "BetaApp", "gamma")]
     require(sorted(result.stdout.splitlines()) == expected, f"init listed {result.stdout!r}")
     require(dict((key, name) for key, _, name in rows(root))["BET"] == "Beta", f"names: {rows(root)}")
     # A paths entry that is itself a work tree is one member.
@@ -434,7 +432,7 @@ def prove_onboard_member(world, root):
     result = root.run(*check, "--member", "app")
     require_exit(result, 2, "onboard of a member whose break PR is green")
     require("PR #2" in result.stderr and "ended success, not failure" in result.stderr, f"the green break PR was not refused: {result.stderr!r}")
-    for member, named in (("beta", "cannot deliver (missing installCmd"), ("nope", "no member nope")):
+    for member, named in (("beta", "gateCheck: not set"), ("nope", "no member nope")):
         result = root.run(*check, "--member", member)
         require_exit(result, 2, f"onboard --member {member}")
         require(named in result.stderr, f"{named} not in {result.stderr!r}")
@@ -451,8 +449,7 @@ def prove_shared_member(world):
     delivery = {field: value for field, value in PROFILE.items() if field not in ("github", "baseBranch")}
     write(root, "disc", {"project": "DISC", "paths": [str(fixture)], "branchPrefix": "work/", "members": {"beta": delivery}})
     write(root, "mine", project_file({**PROFILE, "github": "example-owner/alpha"}, key="MINE", name="alpha"))
-    lacks = "can deliver: no (missing installCmd, gateCheck, mainWorkflow, mainJob, pathPrepend)"
-    for name, members in (("disc", [f"alpha  example-owner/alpha  main  {lacks}", "beta  example-owner/beta  main  can deliver: yes"]),
+    for name, members in (("disc", ["alpha  example-owner/alpha  main  can deliver: yes", "beta  example-owner/beta  main  can deliver: yes"]),
                           ("mine", ["alpha  example-owner/alpha  main  can deliver: yes"])):
         result = root.run("init", "--repo", name)
         require_exit(result, 0, f"init of {name}")
@@ -473,7 +470,7 @@ def prove_shared_member(world):
 
 
 def prove_second_clone(world):
-    """A repo cloned twice in one opened folder is a member of it once, as the clone that can deliver, and a folder that holds another clone of
+    """A repo cloned twice in one opened folder is a member of it once, as the clone the file sets up, and a folder that holds another clone of
     it has it too: none stops the worker or takes it from another."""
     root = Root(world, "second-clone", kind=None)
     place = world.scratch / "second-clone-fixture"
@@ -498,7 +495,7 @@ def prove_second_clone(world):
         api.open(place / "early")
     require([line.split()[0] for line in root.run("init", "--repo", "early").stdout.splitlines()] == ["delta", "gamma"], "a folder opened after another lacks the repo they share")
     require([line.split()[0] for line in root.run("init", "--repo", "w").stdout.splitlines()] == ["alpha", "gamma"], "the folder opened last took the repo")
-    print("PASS a repo cloned twice in one opened folder is a member of it once, as the clone that can deliver; folders that hold a clone of one repo "
+    print("PASS a repo cloned twice in one opened folder is a member of it once, as the clone the file sets up; folders that hold a clone of one repo "
           "each have it, the one opened last too, and the worker serves them all")
 
 
@@ -581,19 +578,19 @@ def prove_catalog(world):
     require_exit(result, 0, "init of paths with members")
     require(result.stdout.splitlines() == [
         "app  example-owner/lattice  main  can deliver: yes",
-        "beta  example-owner/beta  main  can deliver: no (missing installCmd, gateCheck, mainWorkflow, mainJob, pathPrepend)",
+        "beta  example-owner/beta  main  can deliver: yes",
     ], f"init listed {result.stdout!r}")
     prove_left_out(world, root, fixture, duo_file, result)
     write(root, "duo", duo_file)
-    # Bad input: an override that leaves out one delivery field cannot deliver, naming it.
+    # Bad input: an override that names part of the gate cannot deliver, naming what it left out.
     short = {key: value for key, value in delivery.items() if key != "mainJob"}
     write(root, "duo", {**duo_file, "members": {"app": short}})
     require(root.run("init", "--repo", "duo").stdout.splitlines()[0] == "app  example-owner/lattice  main  can deliver: no (missing mainJob)",
             "an override without mainJob was not named")
     write(root, "duo", duo_file)
-    # The worker serves its one member that can deliver.
+    # The worker serves the member with settings and the one with none.
     served = root.run("worker", "--repo", "duo", "--until-idle")
-    require((served.returncode, served.stdout) == (0, "idle\n"), f"the worker did not serve the one member that can deliver: {served.stdout!r} {served.stderr!r}")
+    require((served.returncode, served.stdout) == (0, "idle\n"), f"the worker did not serve the two members: {served.stdout!r} {served.stderr!r}")
     # Bad input: an override that sets what discovery decides is refused naming the field; a key that is no name is refused.
     for field, value in (("github", "example-owner/x"), ("baseBranch", "main"), ("local", "/x/app")):
         write(root, "duo", {**duo_file, "members": {"app": {**delivery, field: value}}})

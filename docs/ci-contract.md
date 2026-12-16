@@ -4,21 +4,21 @@ What a repo must have before Lattice can merge its pull requests. It lists only 
 
 ## 0. CI is optional
 
-Lattice uses CI when a repo has it and never requires it. What the merge stage demands depends on the base branch's own tree, read live (never the pull request's), for the profile's `mainWorkflow` file:
+Lattice uses CI when a repo has it and never requires it. What the merge stage demands depends on the base branch's own tree, read live (never the pull request's), for the profile's `mainWorkflow` file. A profile that names no gate (`gateCheck`, `mainWorkflow` and `mainJob` all left out) has none to read: it merges as a base with no CI does, held by `pr-ready`, which waits while GitHub calls the pull request blocked or a check is unfinished and refuses any red check:
 
 - **The base holds `mainWorkflow`.** Everything below applies: the ruleset, the gate check, the reviewer check and a green main. The pull request's head must still hold `mainWorkflow`: one that deletes it closes the ask as failed, with or without the owner's approval.
 - **The base lacks it and the head adds it (the first CI).** The pull request needs the owner's `approve <head>` and its own `gateCheck`, one completed green run at the head, which is also the check `pr-ready` waits for in place of `reviewerCheck`. The ruleset and a green main are not read: neither can exist yet.
-- **Neither has it.** The pull request merges on the verifier's evidence alone: `pr-ready` runs with `--reviewer none`, no ruleset, gate check or main run is read, and the evidence comment says no CI gate ran.
+- **Neither has it.** The pull request merges on the verifier's evidence alone: `pr-ready` runs with `--reviewer none`, no ruleset, gate check or main run is read, and the evidence comment says no gate check was read.
 
-The mode is read again just before the merge call: a base that gained CI meanwhile is judged by the first mode. A change to `.github/workflows/` still needs the owner's approval in every mode (section 2). The profile still names `gateCheck`, `mainWorkflow` and `mainJob`, and `reviewerCheck`, which hosted review (`hostedReviewRepoId`) requires and any other GitHub profile may set to require its own reviewer check; a repo with no CI names the ones it will have.
+The mode is read again just before the merge call: a base that gained CI meanwhile is judged by the first mode. A change to `.github/workflows/` still needs the owner's approval in every mode (section 2). `gateCheck`, `mainWorkflow` and `mainJob` are named together or not at all; a profile with `reviewerCheck`, which hosted review (`hostedReviewRepoId`) requires, names them too.
 
 Verify follows the same reading (`declared_mode` in `lattice/runner/github.py`, the one copy merge and verify both call). Where no CI is declared, verify starts with no wait for a gate check, and the live check after the merge runs with no main run and is told no main gate exists. Where the base holds `mainWorkflow` (every other mode, a first CI included once it has merged), verify waits for the gate check at the head and the live check requires a green main run at the base head. A tree that cannot be read is never read as no CI: the stage retries, or for the live check parks `prerequisites` naming `main-green`.
 
 ## 1. The gate
 
-The profile's `gateCheck` is the name of one CI check. It is a name, not a command: Lattice never runs the gate itself. Build and verify sessions run `installCmd` and focused checks of their own change, and are told not to run the gate locally, because CI owns it.
+The profile's optional `gateCheck` is the name of one CI check. It is a name, not a command: Lattice never runs the gate itself. Build and verify sessions run `installCmd` and focused checks of their own change, and are told not to run the gate locally, because CI owns it.
 
-So the repo needs one CI job that runs the whole gate on every pull request and shows up as a check run named exactly `gateCheck`. How the job is written is not checked: that the command exits non-zero on any failure, runs from a clean clone after `installCmd` and needs no secret are not checked: `onboard` reads that the gate was green on one pull request and red on another (section 5). It cannot tell why the red run failed, so you confirm it failed at the planted break; open the break PR as one commit on top of the base the passing PR was green on.
+So a repo whose profile names one needs one CI job that runs the whole gate on every pull request and shows up as a check run named exactly `gateCheck`. How the job is written is not checked: that the command exits non-zero on any failure, runs from a clean clone after `installCmd` and needs no secret are not checked: `onboard` reads that the gate was green on one pull request and red on another (section 5). It cannot tell why the red run failed, so you confirm it failed at the planted break; open the break PR as one commit on top of the base the passing PR was green on.
 
 ## 2. The checks on a pull request
 
@@ -34,7 +34,7 @@ So the repo needs one CI job that runs the whole gate on every pull request and 
 
 ## 3. The main workflow
 
-The profile requires `mainWorkflow` (a file under `.github/workflows/`) and `mainJob` (a job name): the workflow and job that say whether the base branch is green.
+A profile that names a `gateCheck` also names `mainWorkflow` (a file under `.github/workflows/`) and `mainJob` (a job name): the workflow and job that say whether the base branch is green.
 
 The worker reads them before every merge: the newest push run of that workflow on the base branch at its head must be completed and successful, and exactly one job of that name in it must be successful, or the merge parks `prerequisites` naming `main-green` (see `docs/python-mvp.md`). A run that finished and is not green, or is green without exactly one green `mainJob`, parks it as `main-green!` at P0, and the owner is pushed. A run still going waits as `main-green`. So the workflow must run on every push to the base branch, or merging stops; a red run on another branch or event is not read. `mainJob` must be the job's plain name, a job that runs on every push (a skipped one reads as failed): a matrix job (`name (x)`) never matches. A job inside a reusable workflow is named `caller / name` and must be given as that full name. Merging stops on a name that does not match. The file and job are not looked for when a profile is loaded: the first merge claim finds out.
 

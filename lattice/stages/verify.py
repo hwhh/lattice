@@ -355,8 +355,8 @@ class VerifyStage(GuardedStage):
         if profile.local:
             return head, None
         # Read from the fetched commit itself (no API call): the mode and the checked tree cannot differ.
-        if not await asyncio.to_thread(regular_file, clone, self.controller, head, profile.main_workflow):
-            return head, None  # no CI at the checked head: no main gate exists
+        if not profile.main_workflow or not await asyncio.to_thread(regular_file, clone, self.controller, head, profile.main_workflow):
+            return head, None  # none named, or no CI at the checked head: no main gate exists
         try:
             run_url = await asyncio.to_thread(main_run, self.controller, profile.github, profile.base_branch,
                                               profile.main_workflow, profile.main_job, head)

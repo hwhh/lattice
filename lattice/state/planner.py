@@ -56,12 +56,14 @@ def _merged(db: sqlite3.Connection, issue_id: str) -> bool:
 
 
 def _may_have_merged(db: sqlite3.Connection, issue_id: str) -> bool:
-    """Whether a merge run since the issue's latest completed verify may have landed its change: one marked landing, whose merge call
-    may have been made (`landing.begin_landing`), or one released as a retry, which keeps no mark. A merge that still waits, or ended
-    before it marked, did not; one that completed says what it did, and `_merged` reads a landed one."""
+    """Whether a merge run may have landed the issue's change: one marked landing, whose merge call may have been made
+    (`landing.begin_landing`), active, expired, revoked or released as a retry, which keeps the mark. A completed verify or a merge parked
+    for the owner settles the marks before it: the merge had found the change not landed. A merge that still waits, or ended before it
+    marked, did not land it; one that completed says what it did, and `_merged` reads a landed one."""
     return db.execute(
-        """SELECT 1 FROM claims WHERE issue_id = ? AND stage = 'merge' AND (code IS ? OR (state = 'released' AND kind = 'retry'))
-           AND rowid > COALESCE((SELECT max(rowid) FROM claims WHERE issue_id = ? AND stage = 'verify' AND state = 'completed'), 0)
+        """SELECT 1 FROM claims WHERE issue_id = ? AND stage = 'merge' AND code IS ?
+           AND rowid > COALESCE((SELECT max(rowid) FROM claims WHERE issue_id = ? AND ((stage = 'verify' AND state = 'completed')
+                                 OR (stage = 'merge' AND state = 'released' AND kind = 'owner'))), 0)
            LIMIT 1""",
         (issue_id, LANDING, issue_id),
     ).fetchone() is not None

@@ -36,6 +36,7 @@ from lattice.state.planner import send_to_planner
 from lattice.state.projects import create_project
 from lattice.state.release_inputs import release_input
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
+from lattice.state.landing import begin_landing
 from lattice.state.queue import DispatchConfig, QueueScope, claim_next
 from lattice.state.settlement import complete_stage_job, release_stage_job
 from lattice.state.telemetry import record_telemetry, telemetry_input
@@ -1228,8 +1229,8 @@ def prove_redirected_running(ctx):
 def prove_redirect_after_clock_steps_back(ctx):
     """The clock steps back, as a host's can; a claim is still stamped after the issue's latest, so history stays in insertion order:
     (a) a redirect of a queued approved leaf clears the trace's proof at once; (b) a merge parked, requeued, claimed with the clock
-    behind and moved to the backlog by hand is a revoked merge, not the old park: the redirect is refused and writes nothing, as it is
-    during an active merge; (c) the plan after a redirect is after the old verify, so its approval is not reused at the same head."""
+    behind, marked landing and moved to the backlog by hand is a revoked merge, not the old park: the redirect is refused and writes nothing, as it is
+    while a merge lands; (c) the plan after a redirect is after the old verify, so its approval is not reused at the same head."""
     now = [datetime(2026, 11, 16, 10, tzinfo=UTC)]
     ctx = replace(ctx, now=lambda: now[0])
     create_project(ctx, {"name": "Trace", "key": "LAT"})
@@ -1265,7 +1266,8 @@ def prove_redirect_after_clock_steps_back(ctx):
 
     merging = approved("merging")
     now[0] -= timedelta(seconds=60)
-    require(claim(ctx, "merge")[0] == merging, "the merge was not claimed")
+    identifier, token = claim(ctx, "merge")
+    require(identifier == merging and begin_landing(ctx, *MACHINE, merging, token), "the merge was not claimed and marked landing")
     refused(merging, "merging")
     update_issue(ctx, merging, {"status": "canceled"})  # frees the merge slot
 
@@ -1279,7 +1281,8 @@ def prove_redirect_after_clock_steps_back(ctx):
                                 (int(parked.rsplit("-", 1)[1]),)).fetchall()
     require(requeue_cleared(ctx, parked, park), "the park was not requeued")
     now[0] -= timedelta(seconds=60)
-    require(claim(ctx, "merge")[0] == parked, "the requeued merge was not claimed")
+    identifier, token = claim(ctx, "merge")
+    require(identifier == parked and begin_landing(ctx, *MACHINE, parked, token), "the requeued merge was not claimed and marked landing")
     update_issue(ctx, parked, {"status": "backlog"})  # revokes the claim: the latest run is a revoked merge, not the old park
     refused(parked, "merging")  # a revoked merge, not the old park
     # Rows written before `claim_stamp` existed: the revoked merge claim sorts before the old park by time, as no clock can make it now.

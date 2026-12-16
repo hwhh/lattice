@@ -56,7 +56,7 @@ class Fixture:
                                     codex_bin=self.touch("codex"))
         self.solo = self.project("solo", "SOL", {"lattice": self.member(GITHUB)})
         self.duo = self.project("duo", "DUO", {
-            "api": self.member(GITHUB), "web": self.member(OTHER), "docs": {"github": DOCS, "baseBranch": "main", "goalFile": GOAL},
+            "api": self.member(GITHUB), "web": self.member(OTHER), "docs": {"github": DOCS, "baseBranch": "main", "goalFile": GOAL, "gateCheck": "docs / gate"},
         })
         self.seen = 0
 
@@ -78,7 +78,7 @@ class Fixture:
         return git(world.home, work, "rev-parse", "HEAD")
 
     def add_docs(self):
-        """A third repo at the world's head, which the duo project has no delivery settings for."""
+        """A third repo at the world's head, which the duo project names only part of the gate of."""
         world = self.world
         git(world.home, world.scratch, "clone", "--bare", str(world.origin), str(world.scratch / f"github/{DOCS}.git"))
 

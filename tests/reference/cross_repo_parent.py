@@ -342,12 +342,12 @@ def prove_no_ci_member(fixture, routers):
     prompt = found[0].read_text()
     require("No main gate exists for a" in prompt and "runs (b " in prompt and "a http" not in prompt and "cite main-gate's run either way" in prompt,
             "the parent's prompt hands a member with no CI a run to cite, or says nothing of its having none")
-    require("No main gate exists for a: each declares no CI" in prompt and "override" not in prompt.lower(), "the parent's prompt does not say a member declares no CI, or cancels part of the skill")
+    require("No main gate exists for a: each has no CI or names no main workflow" in prompt and "override" not in prompt.lower(), "the parent's prompt does not say a member declares no CI, or cancels part of the skill")
     # A parent whose members all lack CI is told of no run to judge from, and the skill's CI steps are off for each.
     plan = {"goal": "g", "done_when": ["d1"], "out_of_scope": [], "chunks": [{"files": ["x.py"]}]}
     bare = members_verify_prompt(protocol="p", title="t", description="d", scope=parent_scope(plan), head="h",
                                  members=[MemberCheck("a", "o/a", "main", "1" * 40, "i", None), MemberCheck("b", "o/b", "main", "2" * 40, "i", None)])
-    require("main-gate's runs below" not in bare and "Checks: main-gate's" not in bare and "No main gate exists for a, b: each declares no CI" in bare, "an all-no-CI parent prompt still points at main-gate's runs")
+    require("main-gate's runs below" not in bare and "Checks: main-gate's" not in bare and "No main gate exists for a, b: each has no CI or names no main workflow" in bare, "an all-no-CI parent prompt still points at main-gate's runs")
     print("PASS a parent over a member with no CI and one whose main was red is held by the red main alone, requeued once it is green, and verified with no main run for the member that has none")
 
 

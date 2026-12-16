@@ -99,7 +99,7 @@ class World:
         self.host.mkdir()
         self.claude, self.gh, self.impeccable = self.host / "claude", self.host / "gh", self.host / "impeccable"
         self.claude.write_text(f"#!{sys.executable}\n{STAND_IN.read_text()}")
-        self.gh.write_text(f'#!/bin/sh\necho "$@" >> {self.gh_calls}\n')
+        self.gh.write_text(f'#!/bin/sh\necho "$@" >> {self.gh_calls}\ncase "$*" in *.archived*) echo "false true true";; esac\n')  # every repository is open to this login
         self.impeccable.write_text(f"#!{sys.executable}\n{IMPECCABLE.read_text()}")
         for tool in (self.claude, self.gh, self.impeccable):
             tool.chmod(0o700)

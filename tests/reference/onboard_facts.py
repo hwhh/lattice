@@ -87,7 +87,7 @@ def prove_facts(world):
     result = onboard(root, {"ci": False, "ruleset": False})
     require_exit(result, 1, "onboard of a repo with no CI")
     for wanted in ("ci: missing", f"add a gate workflow on a GitHub-hosted runner whose job is `{PROFILE['gateCheck']}`",
-                   f"create a ruleset on `main` requiring the check `{PROFILE['gateCheck']}` and `evidence/verified`", f"green run of `{PROFILE['mainJob']}`", "ruleset: missing", "main-green: not applicable (no CI)", "missing: ci, ruleset\n"):
+                   f"create a ruleset on `main` requiring the check `{PROFILE['gateCheck']}` and `evidence/verified`", f"green run of `{PROFILE['mainJob']}`", "ruleset: missing", "main-green: not applicable (no main workflow)", "missing: ci, ruleset\n"):
         require(wanted in result.stdout, f"{wanted!r} not in {result.stdout!r}")
     result = onboard(root, {"ci": False}, "--stack", "expo-yarn")
     require_exit(result, 1, "onboard of a repo with no CI and a stack")
@@ -158,7 +158,7 @@ def prove_refusals(world, root):
 
 
 def prove_greenfield(world, root):
-    """A member with only `github` and `baseBranch` has nothing the worker delivers with, which is what onboarding is for."""
+    """A member with only `github` and `baseBranch` can be delivered to; its report says what its repo lacks."""
     bare = Root(world, "facts-bare", kind=None)
     (bare.path / "host.json").write_text((root.path / "host.json").read_text())
     member = {"github": PROFILE["github"], "baseBranch": "main"}
@@ -176,18 +176,17 @@ def prove_greenfield(world, root):
     result = run({"ci": False, "workflows": {}})
     require_exit(result, 1, "onboard of a member with only github and baseBranch and a repo with no workflows")
     require(result.stdout.startswith("example-owner/lattice (main)\nci: missing\n") and "add a gate workflow on a GitHub-hosted runner" in result.stdout and "ruleset: present" in result.stdout
-            and "main-green: not applicable (no CI)" in result.stdout and "workflow-push: present" in result.stdout
-            and "delivery-settings: missing\n  1. missing installCmd, gateCheck, mainWorkflow, mainJob, pathPrepend; set them in the project file" in result.stdout
-            and "missing: ci, delivery-settings\n" in result.stdout, f"the bare member got no report: {result.stdout!r} {result.stderr!r}")
+            and "main-green: not applicable (no main workflow)" in result.stdout and "workflow-push: present" in result.stdout
+            and "delivery-settings: present" in result.stdout and "missing: ci\n" in result.stdout, f"the bare member got no report: {result.stdout!r} {result.stderr!r}")
 
     result = run({"ci": False})  # the repo has a workflow (pr.yml), only the project file does not name it
-    require_exit(result, 1, "onboard of a member that does not name the workflow its repo has")
-    require("bootstrap" not in result.stdout and "Shipyard" not in result.stdout and "preset" not in result.stdout and "set `mainWorkflow`/`mainJob` to your gate workflow" in result.stdout,
-            f"a repo with workflows was told to bootstrap CI: {result.stdout!r}")
+    require_exit(result, 0, "onboard of a member that does not name the workflow its repo has")
+    require("ci: present" in result.stdout and "all facts present" in result.stdout, f"a repo with workflows was told something is missing: {result.stdout!r}")
 
     result = run({"ci": False}, "--passing-pr", "1", "--break-pr", "2")
-    require_exit(result, 2, "the two-PR contract of a member that cannot deliver")
-    print("PASS an identity-only member is refused when its repo cannot be read, gets the generic steps only when the repo has no workflow, and is told its missing delivery settings")
+    require_exit(result, 2, "the two-PR contract of a member that names no gate")
+    require("gateCheck: not set" in result.stderr, f"the refusal does not name gateCheck: {result.stderr!r}")
+    print("PASS an identity-only member is refused when its repo cannot be read, gets the generic steps only when the repo has no workflow, and is refused the two-PR contract naming gateCheck")
 
 
 def prove_reviewer_step(world, root):
@@ -210,13 +209,13 @@ def prove_reviewer_step(world, root):
 def prove_partly_configured(world, root):
     partly = Root(world, "facts-partly", kind=None)
     (partly.path / "host.json").write_text((root.path / "host.json").read_text())
-    member = {key: value for key, value in PROFILE.items() if key not in ("installCmd", "pathPrepend")}
+    member = {key: value for key, value in PROFILE.items() if key != "gateCheck"}
     (partly.path / "repos/lattice.json").write_text(json.dumps(project_file(member)))
     (partly.path / "repos/lattice.json").chmod(0o600)
     Path(f"{world.host}/onboard-gh.json").write_text(json.dumps(WELL))
     result = partly.run("onboard", "--repo", "lattice")
-    require_exit(result, 1, "onboard of a member missing installCmd and pathPrepend")
-    require("ci: present" in result.stdout and "delivery-settings: missing\n  1. missing installCmd, pathPrepend; set them in the project file" in result.stdout
+    require_exit(result, 1, "onboard of a member missing gateCheck")
+    require("ci: present" in result.stdout and "delivery-settings: missing\n  1. missing gateCheck; set them in the project file" in result.stdout
             and "missing: delivery-settings\n" in result.stdout and "all facts present" not in result.stdout, f"the missing settings passed: {result.stdout!r}")
     print("PASS a member missing delivery settings is not reported as all facts present")
 
