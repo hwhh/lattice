@@ -30,6 +30,7 @@ from support.project_http import claim_cases, install_wheel, run_installed
 from support.published import PLAN, publish, rows, two
 from support.worker_world import PROFILE, git, require_exit
 from worker_build import BRANCH, BUNDLE, OPENED, blocked, branch_head, case
+from worker_lease import Waketime
 from worker_merge import GREEN, LIVE_ROWS, case as merge_case, ended, gh, with_live
 from worker_scope import SCOPE, query, scripted as scope_scripted
 from worker_plan import asking, building, child, deciding, local_queue, planning, prompt as planner_prompt, scope as scoping, scripted, world_and_root
@@ -46,6 +47,7 @@ from lattice.cli.printable import printable_line
 from lattice.dispatch.tick import Tick
 from lattice.stages.handoff import with_owner_answers
 from lattice.stages.publication import parent_scope
+from lattice.state import wake
 from lattice.state.database import open_db
 from lattice.state.result_json import MAX_RESULT_BYTES
 from lattice.state.comments import NOT_CHANGED, TOO_LATE, notify_backlog_overlap
@@ -659,10 +661,19 @@ def fenced(queue, claimed):
     return False
 
 
+def prove_wait_awake(root, queue, claimed):
+    """A message sent 21 minutes ago holds the merge while the Mac woke less than 20 minutes ago, and no longer."""
+    libc, wake._LIBC = wake._LIBC, Waketime(5)
+    require(landing(queue, claimed) is False and root.claims()[-1][2] is None, "a message sent before a sleep did not hold the merge after the wake")
+    wake._LIBC = Waketime(21 * 60)
+    require(landing(queue, claimed) is True and root.claims()[-1][2] == "landing", "a message owed for over 20 minutes awake still held the merge")
+    wake._LIBC = libc
+
+
 def prove_change_made(scratch):
     """A reply's change is made in the reply's own write, and a reply with none writes nothing (north_star_v2 drops the changes that do not
     fit). A merge claim that waits is stopped by a change; once it is marked landing, or after a marked one expired, a change is too late and the reply says so. Landing
-    waits while a message is owed a reply, for 20 minutes at most, and a claim no longer live is fenced."""
+    waits while a message is owed a reply, for 20 minutes awake at most, and a claim no longer live is fenced."""
     world, root = world_and_root(scratch, "change-made")
     pause_stages(root)
     queue = local_queue(root)
@@ -698,7 +709,7 @@ def prove_change_made(scratch):
     with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE issue_comments SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-21 minutes') WHERE reply_tries IS NOT NULL "
                    "AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = issue_comments.id)")
-    require(landing(queue, after) is True and root.claims()[-1][2] == "landing", "a message owed for over 20 minutes still held the merge")
+    prove_wait_awake(root, queue, after)
     asyncio.run(queue.release(after.job.issue.id, after.claim.token, {"kind": "retry", "reason": "the merge call did not merge the PR"}))
     require(root.claims()[-1][:3] == ("released", "retry", "landing"), f"a retry after the mark dropped it: {root.claims()}")
     scripted(world, {key: value for key, value in REPLYING.items() if key != "match"})
@@ -715,7 +726,7 @@ def prove_change_made(scratch):
             f"a mark from before the latest verify still refused the change: {again}")
     print("PASS a reply's change is made in its own write and a reply with none writes nothing; a change stops a waiting merge, whose claim is then "
           "fenced; after the landing mark, after a marked claim expired or was released as a retry, a change is too late and the reply says so, "
-          "until a new verify completes; landing waits for an owed reply for 20 minutes at most")
+          "until a new verify completes; landing waits for an owed reply for 20 minutes awake at most")
 
 
 def prove_change_bound(scratch):
