@@ -145,7 +145,8 @@ def _native(name: str) -> dict:
 
 
 def plan_schema() -> dict:
-    return _native("plan-result")
+    # The pinned root is a union of objects with no `type` of its own, and a provider's CLI may refuse a root without one.
+    return {"type": "object", **_native("plan-result")}
 
 
 def critic_schema() -> dict:
