@@ -2,15 +2,20 @@
 that the thread says so: through the real worker with the stand-in model CLI, the remote a local bare repository behind an insteadOf. The folder's own
 files, index and refs stay as they were; the start is pinned once per ask, so every part of a split ask and a worker killed after the pin read the same one."""
 
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Thread
 
 from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, branch_of, require_done, require_words, results, sessions
 from folder_projects import held, session_world, started
 from http_oracle import require
+from lattice.stages.readonly import MemberBase, ReadOnlyBase
+from lattice.state.completion_inputs import MAX_START, completion_input
 from lattice.worker.oracle import ORACLE_TOOLS
 from parent_verify import block
 from support.plan_world import CONTRACT, chunk, plan, review
@@ -75,13 +80,14 @@ def prove_behind_on_a_side_branch(scratch):
     (folder / "src/server/db.ts").write_text("staged\n")
     git(world.home, folder, "add", "src/server/db.ts")
     (folder / "lattice/state/database.py").write_text("dirty\n")
+    os.utime(folder / "ci.txt", (0, 0))  # its stat no longer matches the index, its content does: a status that may lock rewrites the index, which `finish` sees
     lat = finish(world, root, folder)
     require(base_of(root, lat) == tip, f"the change was built on {base_of(root, lat)}, not GitHub's main {tip}")
     ((_, said),) = started_notes(root)
-    require(f"Started from main at {tip[:7]}" in said and "fetched from GitHub" in said and "your checked-out branch ci/x" in said
-            and "uncommitted changes" in said, f"the thread says {said!r}")
-    print("PASS a folder three commits behind GitHub with a side branch checked out and uncommitted work is built on GitHub's main tip; one comment names main, the commit and what "
-          "was left out; the folder's files, index and refs are as they were")
+    require(said == f"Started from main at {tip[:7]}, fetched from GitHub. Left out: your checked-out branch ci/x and uncommitted changes.",
+            f"the thread says {said!r}")
+    print("PASS a folder three commits behind GitHub with a side branch checked out and uncommitted work is built on GitHub's main tip; one comment, whole, names main, the commit and what "
+          "was left out and claims no commit of the folder's missing from GitHub; the folder's files, index (a stat-dirty file included) and refs are as they were")
 
 
 def prove_unreachable(scratch):
@@ -98,20 +104,29 @@ def prove_unreachable(scratch):
     print("PASS with GitHub unreachable the change starts from the newer of the folder's main and its last-fetched origin/main, the thread says GitHub could not be reached, and the ask finishes")
 
 
-def prove_diverged(scratch):
-    """The folder's main is 1 ahead and 2 behind GitHub's, and it has no origin/HEAD."""
+def diverged(scratch, ahead, plural):
+    """The folder's main is `ahead` commits ahead of GitHub's and 2 behind it, and it has no origin/HEAD."""
     world, root, folder = asked(scratch, "diverged", SCOPED, BUILD, CHECK, LIVE, PM)
-    (folder / "mine.txt").write_text("mine\n")
-    git(world.home, folder, "add", ".")
-    git(world.home, folder, "commit", "-q", "-m", "mine")
+    for name in ("mine", "mine too")[:ahead]:
+        (folder / f"{name}.txt").write_text("mine\n")
+        git(world.home, folder, "add", ".")
+        git(world.home, folder, "commit", "-q", "-m", name)
     git(world.home, folder, "remote", "set-head", "origin", "-d")
     pushed(world, "one")
     tip = pushed(world, "two")
     lat = finish(world, root, folder)
     require(base_of(root, lat) == tip, f"the change was built on {base_of(root, lat)}, not GitHub's main {tip}")
     ((_, said),) = started_notes(root)
-    require("1 commit on your main that GitHub does not have" in said, f"the thread says {said!r}")
-    print("PASS a main one commit ahead and two behind starts from GitHub's, naming the commit left out, in a folder with no origin/HEAD")
+    require(said == f"Started from main at {tip[:7]}, fetched from GitHub. Left out: {plural} on your main that GitHub does not have.", f"the thread says {said!r}")
+    print(f"PASS a main {plural} ahead and two behind starts from GitHub's, naming the commit{'s' * (ahead > 1)} left out in the whole comment, in a folder with no origin/HEAD")
+
+
+def prove_diverged_by_one(scratch):
+    diverged(scratch, 1, "1 commit")
+
+
+def prove_diverged_by_two(scratch):
+    diverged(scratch, 2, "2 commits")
 
 
 def prove_pinned(scratch):
@@ -176,13 +191,71 @@ def prove_signed_out(scratch):
 
 
 def prove_untracked(scratch):
-    """A new file the owner has not added is work left out; one their .gitignore names is not."""
-    world, root, folder = asked(scratch, "untracked", SCOPED, BUILD, CHECK, LIVE, PM)
+    """A new file the owner has not added is work left out; one their .gitignore names is not. The ask is planned a second time, as a build that cannot finish
+    sends it back to: the thread still holds one comment of where it started."""
+    world, root, folder = asked(scratch, "untracked", SCOPED, SCOPED, BUILD, CHECK, LIVE, PM)
     (folder / "draft.txt").write_text("not added yet\n")
+    require(root.ticks(1) == [f"advance {root.identifier} plan"], f"not planned: {root.claims()}")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE issues SET stage = 'plan' WHERE number = 1")
     finish(world, root, folder)
+    notes = started_notes(root)
+    require(len(notes) == 1 and "Left out: uncommitted changes." in notes[0][1], f"the thread says {notes}")
+    print("PASS an untracked file alone is reported as uncommitted changes left out, and an ask planned twice has one comment of where it started")
+
+
+def prove_filters(scratch):
+    """Everything in the folder's config that would run a command during `git status` stays off, though status must re-hash each tracked file. The filters are a
+    plain one, a required process one, one named `a=b` (which `-c` splits at the `=`), one with dots and a space in its name, and ones that arrive through
+    `include.path`, an `includeIf` and `config.worktree`; and a fsmonitor and a hook."""
+    world, root, folder = asked(scratch, "filters", SCOPED, BUILD, CHECK, LIVE, PM)
+    ran = world.scratch / "ran"
+    ran.mkdir()
+    filters = {"plain": "plain", "proc": "proc", "eq": "a=b", "dotted": "dotted.name with space", "included": "included", "conditional": "conditional",
+               "worktree": "worktree"}  # tracked file to the filter its attributes name
+    names = tuple(filters)
+    for name in names:
+        pushed(world, name)
+    git(world.home, folder, "pull", "-q", "--ff-only", "origin", "main")
+
+    def on(name):
+        return f"touch {ran}/{name}; cat"
+
+    git_dir = folder / ".git"
+    (git_dir / "extra.config").write_text(f'[filter "included"]\n\tclean = {on("included")}\n')
+    (git_dir / "config.worktree").write_text(f'[filter "worktree"]\n\tclean = {on("worktree")}\n')
+    with (git_dir / "config").open("a") as config:
+        config.write(f'[extensions]\n\tworktreeConfig = true\n[core]\n\tfsmonitor = touch {ran}/fsmonitor; exit 1\n[include]\n\tpath = extra.config\n')
+        config.write(f'[includeIf "gitdir:{git_dir}"]\n\tpath = conditional.config\n')
+        config.write(f'[filter "plain"]\n\tclean = {on("plain")}\n[filter "proc"]\n\tprocess = touch {ran}/proc; exit 1\n\trequired = true\n')
+        config.write(f'[filter "a=b"]\n\tclean = {on("eq")}\n[filter "dotted.name with space"]\n\tclean = {on("dotted")}\n')
+    (git_dir / "conditional.config").write_text(f'[filter "conditional"]\n\tclean = {on("conditional")}\n')
+    hook = git_dir / "hooks/post-index-change"
+    hook.write_text(f"#!/bin/sh\ntouch {ran}/hook\n")
+    hook.chmod(0o755)
+    (git_dir / "info").mkdir(exist_ok=True)
+    (git_dir / "info/attributes").write_text("".join(f"{name}.txt filter={chosen}\n" for name, chosen in filters.items()))
+    for name in names:
+        os.utime(folder / f"{name}.txt", (0, 0))  # each is stat-dirty and unchanged, so status hashes it through its filter
+    try:
+        finish(world, root, folder)
+    finally:  # what ran is the finding, whatever else the start did
+        require(not os.listdir(ran), f"the folder's config ran {sorted(os.listdir(ran))} during the start")
     ((_, said),) = started_notes(root)
-    require("Left out: uncommitted changes." in said, f"the thread says {said!r}")
-    print("PASS an untracked file alone is reported as uncommitted changes left out")
+    require("uncommitted" not in said, f"the thread says {said!r}")
+    print("PASS filters, a fsmonitor and a hook in the folder's config, named plainly, with `=`, dots and a space, or through include.path, includeIf and config.worktree, "
+          "run nothing while status re-hashes every tracked file, and the unchanged files are not called uncommitted changes")
+
+
+def prove_unchecked(scratch):
+    """Status cannot read the folder's index: the thread says Lattice could not check, and the ask goes on."""
+    world, root, folder = asked(scratch, "unchecked", SCOPED, BUILD, CHECK, LIVE, PM)
+    (folder / ".git/index").write_bytes(b"not an index")
+    lat = finish(world, root, folder)
+    ((_, said),) = started_notes(root)
+    require(said == f"Started from main at {base_of(root, lat)[:7]}, from your folder, which has all of GitHub's. Lattice could not check for uncommitted changes.",
+            f"the thread says {said!r}")
+    print("PASS a folder whose status fails is not told to be clean: the comment says Lattice could not check for uncommitted changes, and the ask finishes")
 
 
 def prove_question(scratch):
@@ -203,7 +276,16 @@ def prove_question(scratch):
     print("PASS a question is answered at the commit its thread names, though GitHub gained a commit after the scope session")
 
 
-PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_diverged, prove_pinned, prove_signed_out, prove_untracked, prove_question)
+def prove_bounded(_):
+    """A project of many folders says where each started, in one text the queue takes: whole, or cut, never refused."""
+    members = tuple(MemberBase(None, Path("/"), "0" * 40, False, f"Started from main at {number:07}, " + "fetched from GitHub. " * 40) for number in range(5))
+    said = ReadOnlyBase(members).said
+    require(len(said) == MAX_START and said.startswith("Started from main at 0000000"), f"the text is {len(said)} characters")
+    completion_input({"token": "t", "outcome": "advanced", "nextStage": "build", "reason": "r", "result": {}, "start": said})
+    print("PASS the start of a project of many folders is one text no longer than the queue takes, and the queue takes it")
+
+
+PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_diverged_by_one, prove_diverged_by_two, prove_pinned, prove_signed_out, prove_untracked, prove_filters, prove_unchecked, prove_bounded, prove_question)
 
 
 if __name__ == "__main__":

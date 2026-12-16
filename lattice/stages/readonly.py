@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from lattice.domain.scrub import cut
 from lattice.runner.github import why_closed
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
 from lattice.runner.rundir import (
@@ -14,6 +15,7 @@ from lattice.runner.rundir import (
 from lattice.runner.service import AgentCall, AgentService
 from lattice.runner.session import Controller
 from lattice.runner.start import start_base
+from lattice.state.completion_inputs import MAX_START
 from lattice.worker.oracle import OracleArtifact
 from lattice.worker.journal import new_request_id
 from lattice.worker.profile import RepoProfile
@@ -96,7 +98,7 @@ class ReadOnlyBase:
 
     @property
     def said(self) -> str:
-        return "\n".join(member.said for member in self.members if member.said)
+        return cut("\n".join(member.said for member in self.members if member.said), MAX_START)
 
     @property
     def head(self) -> str:
