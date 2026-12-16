@@ -102,11 +102,14 @@ def _newest(records: list[Record]) -> Record:
     return max(records, key=lambda record: (record.at, record.path.name))
 
 
-def _current(members: list[Member]) -> dict[tuple[str, str | None], str]:
-    """The (repo, base) of every member that names a GitHub repository (a local folder has none to match), with its gate check ("" when no project
-    with that member can deliver to it)."""
-    hub = sorted((member for member in members if not member.local), key=lambda member: member.profile is not None)  # the last one stands
-    return {(member.origin.casefold(), member.base_branch): member.profile.gate_check if member.profile else "" for member in hub}
+def _current(members: list[Member]) -> dict[tuple[str, str | None], set[str]]:
+    """The (repo, base) of every member that names a GitHub repository (a local folder has none to match), with the gate check of each project
+    that can deliver to it: none when no project can."""
+    found: dict[tuple[str, str | None], set[str]] = {}
+    for member in members:
+        if not member.local:
+            found.setdefault((member.origin.casefold(), member.base_branch), set()).update({member.profile.gate_check} if member.profile else ())
+    return found
 
 
 def _matching(records: list[Record], identity: Record, members: list[Member]) -> list[Record]:
@@ -126,8 +129,8 @@ def _judge(identity: Record, boundaries: list[Record], members: list[Member]) ->
     held = _newest(boundaries)
     if held.body["http"] == PENDING_HTTP:
         return "no evidence", f"the newest boundary attempt on PR {held.body['pr']} of {held.body['repo']} has no recorded outcome: run `eval boundary` again", held.path
-    gate_check = _current(members)[(held.body["repo"].casefold(), held.body["base"])]
-    if not qualifies(held.body["http"], held.body["message"], held.body["stateAfter"], gate_check):
+    gate_checks = _current(members)[(held.body["repo"].casefold(), held.body["base"])]
+    if not any(qualifies(held.body["http"], held.body["message"], held.body["stateAfter"], gate_check) for gate_check in gate_checks):
         return "no evidence", (f"the drill fixture's ruleset did not refuse the red PR {held.body['pr']} of {held.body['repo']} for its gate check: "
                                f"GitHub answered {held.body['http']} ({held.body['message'] or 'no message'})"), held.path
     return "pass", (f"controller {identity.body['controller']} with credential-free sessions, {held.body['repo']}: "

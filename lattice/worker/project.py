@@ -234,7 +234,7 @@ def clone_name(origin: str) -> str:
     name, which the disk lets be as long as a whole clone name, and a hash of its path."""
     if origin.startswith("/"):
         return f"local-{posixpath.basename(origin)[:48]}-{folder_hash(origin)}"
-    return origin.replace("/", "@", 1)
+    return origin.replace("/", "@", 1).lower()  # GitHub ignores letter case, and two projects may spell one repo differently
 
 
 def read_projects(repos_dir: str | Path) -> list[Project]:

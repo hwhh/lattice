@@ -151,7 +151,7 @@ def prove_change(fixture):
 
 
 def prove_undeliverable(fixture):
-    (fixture.root.path / "repos/duo.json").unlink()  # one origin belongs to one project file
+    (fixture.root.path / "repos/duo.json").unlink()
     out = fixture.write("trio", {"a": fixture.member(GITHUB), "b": fixture.member(OTHER), "docs": READ_ONLY}, "TRI")
     require("docs" in out and "can deliver: no" in out, f"init printed {out!r}")
     plan = member_plan(("alpha", "a", ["lattice/alpha.py"]), ("beta", "docs", ["lattice/beta.py"]), repos=("a", "docs"))
@@ -225,9 +225,26 @@ def prove_read_only_project(fixture):
     shown = fixture.root.run("show", identifier).stdout.splitlines()
     require([line for line in shown if line.startswith("evidence: ")] == [f"evidence: {cite}" for cite in evidence], f"show printed {shown}")
     print("PASS a question on a project with no delivering member is answered with a citation of each member at its head")
+    prove_shared_repo(fixture)
     prove_change_parks(fixture)
     prove_budget(fixture)
     prove_unreadable_member(fixture)
+
+
+def prove_shared_repo(fixture):
+    """Two projects have one GitHub repo, spelled in two letter cases: one worker answers both from one clone."""
+    fixture.write("again", {"a": {"github": GITHUB.title(), "baseBranch": "main"}}, "AGN")
+    entry = {"model": MODEL, "effort": EFFORT, "tools": list(ORACLE_TOOLS), "output": answer([f"a/lattice/state/database.py:15@{main_of(fixture, GITHUB)}"])}
+    for name in ("ro", "again"):
+        fixture.sessions(entry)
+        filed = fixture.root.run("question", "--repo", name, QUESTION)
+        require_exit(filed, 0, f"file the question of {name}")
+        result = fixture.worker()
+        require((result.returncode, result.stdout) == (0, f"done {filed.stdout.strip()} answer\nidle\n"), f"{name}: the worker printed {result.stdout!r} and {result.stderr!r}")
+    clones = [clone.name for clone in (fixture.root.path / "clones").iterdir() if clone.name.lower() == GITHUB.replace("/", "@").lower()]
+    require(len(clones) == 1, f"the repo has the clones {clones}")
+    (fixture.root.path / "repos/again.json").unlink()
+    print("PASS a GitHub repo that two projects spell in two letter cases is one clone, and one worker answers an ask of each")
 
 
 def launched(fixture):

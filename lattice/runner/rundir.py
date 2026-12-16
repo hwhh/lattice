@@ -419,7 +419,7 @@ def _fetch(controller: Controller, url: str, clone: Path) -> None:
         _git(controller, clone.parent, "clone", "--quiet", "--bare", "--no-local", url, clone.name)
         return
     remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
-    if remote != url:
+    if remote != url and (is_folder(url) or remote.lower() != url.lower()):
         raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
     _git(controller, clone, "fetch", "--update-shallow", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone)  # else git keeps the old commit of a shallow folder, and says nothing
 
