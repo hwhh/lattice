@@ -19,7 +19,7 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from time import time
+from time import monotonic, sleep, time
 
 from support.agent_host import agent_in
 from support.api_server import available_port, request, serve
@@ -698,6 +698,46 @@ def prove_cut_out_deep(scratch):
     require(f"chunk deep lists {CONTRACT[0]}, which contract" in root.claims()[-1][3], f"the refusal is {root.claims()[-1]}")
     root.require_clean("cut-out-deep")
     print("PASS a depth-3 plan listing the file of a depth-1 sibling its grandparent split chunk could not list is refused naming it")
+
+
+def prove_parallel(scratch):
+    """Two parts of one ask that do not wait on each other are planned at once; a part that depends on one of them is not."""
+    world, root = world_and_root(scratch, "parallel")
+    parts = {name: {**chunk(name, [f"lattice/{name}.py"], depends), "split": True, "size": "XL", "est_loc": 1500}
+             for name, depends in (("alpha", ()), ("beta", ()), ("gamma", ("alpha",)))}
+    scripted(world, scope(), planning(plan(*parts.values())), planning(review("pass")))
+    require(root.ticks(1) == ["advance LAT-1 plan"], f"the split plan did not publish: {root.claims()}")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE stages SET paused = 1 WHERE name = 'build'")  # only planning is under test
+    host = root.path / "host.json"
+    host.write_text(json.dumps({**json.loads(host.read_text()), "slots": 3}))
+    sessions = []
+    for name in ("alpha", "beta"):
+        made = sub_plan(f"insights-{name}", chunk(f"{name}-leaf", [f"lattice/{name}.py"]), done_when=[f"check {name}"])
+        sessions += [{**planning(made), "match": f"demo of {name}", "hold": True}, {**planning(review("pass")), "match": f"demo of {name}"}]
+    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": sessions}))
+
+    def plans():
+        return rows(root, "SELECT i.number, c.state FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number > 1 ORDER BY i.number")
+
+    held = [Path(f"{world.claude}.held-{entry}-0") for entry in (0, 2)]
+    with subprocess.Popen(root.command("worker", "--repo", "lattice", "--until-idle"), cwd=world.scratch, env=root.env(),
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as worker:
+        try:
+            deadline = monotonic() + 30
+            while worker.poll() is None and not all(path.exists() for path in held) and monotonic() < deadline:
+                sleep(0.05)
+            together = plans()
+        finally:
+            for entry in (0, 2):
+                Path(f"{world.claude}.release-{entry}-0").touch()
+        out, _ = worker.communicate(timeout=60)
+    require(together == [(2, "active"), (3, "active")], f"the two free parts were not planned at once, or the waiting one was: {together} {out}")
+    require(worker.returncode == 0 and plans() == [(2, "completed"), (3, "completed")], f"the parallel plans ended as {plans()}: {out}")
+    parents = rows(root, "SELECT p.number, i.title FROM issues i JOIN issues p ON p.id = i.parent_id WHERE p.number > 1 ORDER BY p.number")
+    require(parents == [(2, "Block alpha-leaf"), (3, "Block beta-leaf")], f"the parallel plans published {parents}")
+    root.require_clean("parallel")
+    print("PASS two independent parts of one ask are planned at once and each publishes its own block; the part waiting on one of them is not planned")
 
 
 def prove_cut_out_parks(scratch):
@@ -1864,7 +1904,7 @@ def prove_redirect_fresh(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    claim_cases((prove_planned, prove_replanned, prove_open_must_fix, prove_cut_out, prove_cut_out_edge, prove_cut_out_deep,
+    claim_cases((prove_planned, prove_replanned, prove_open_must_fix, prove_cut_out, prove_cut_out_edge, prove_cut_out_deep, prove_parallel,
                  prove_cut_out_parks, prove_cut_out_capped, prove_refused, prove_repair_fixed, prove_anchors,
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,
