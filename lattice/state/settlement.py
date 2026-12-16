@@ -422,7 +422,7 @@ def complete_stage_job(
         stored = "".join(iter_result_json(result))
         tx.db.execute(
             """UPDATE claims SET state = 'completed', end_reason = ?, ended_at = ?,
-                      outcome = ?, next_stage = ?, result = ? WHERE id = ?""",
+                      outcome = ?, next_stage = ?, result = ?, code = NULL WHERE id = ?""",  # a merge's landing mark goes: its result says what landed
             (sqlite_text(request["reason"]), now, outcome, next_stage, stored, claim_id),
         )
         close_open_spans(tx, claim_id)

@@ -29,6 +29,7 @@ from lattice.state.entry_inputs import entry_input, role_kinds
 from lattice.state.errors import DomainError
 from lattice.state.issue_detail import stage_answers
 from lattice.state.issue_runs import list_runs
+from lattice.state.landing import begin_landing
 from lattice.state.planner import send_to_planner
 from lattice.state.issues import CreateIssueInput, create_issue
 from lattice.state.decisions import decision_summary
@@ -141,6 +142,10 @@ class LocalQueue:
         return HeartbeatResponse.model_validate(await self._call(lambda ctx: heartbeat(
             ctx, self._config, self._scope, issue_id, token, fields["leaseSeconds"],
         )))
+
+    async def begin_landing(self, issue_id: str, token: str) -> bool:
+        """`lattice.state.landing.begin_landing`: True when the claim is marked landing, False for not yet; a claim no longer live is fenced."""
+        return await self._call(lambda ctx: begin_landing(ctx, self._config, self._scope, issue_id, token))
 
     async def complete(
         self, issue_id: str, token: str, outcome: Literal["advanced", "done"], reason: str, result: Any, *,

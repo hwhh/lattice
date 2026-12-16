@@ -168,11 +168,11 @@ export interface IssueComment {
   replyTo: string | null;
   /** An owner's message still waiting for its one reply. */
   replyOwed: boolean;
-  /** The one change a reply offers; null when it offers none. */
+  /** The one change a reply carries, made as it was stored; null when it carries none. */
   change: OfferedChange | null;
 }
 
-/** What would change, in the part it names (the ask itself when it is not split), and when the owner made it. */
+/** What changed, in the part it names (the ask itself when it is not split), and when; null on a reply from before changes were made at once. */
 export interface OfferedChange {
   part: string;
   direction: string;

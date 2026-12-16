@@ -191,8 +191,9 @@ def merging_refused(root, name):
 
 
 def prove_redirect_merging(scratch):
-    """A redirect while the merge claim is active, after it expired, was revoked or ended in a retry, is refused, and the pull request lands once:
-    the worker that made the merge call dies before settling, the redirect is refused, and the restart records it merged."""
+    """A redirect after a merge claim ended in a retry, and while one marked landing is active or after it expired, even on a new merge claim,
+    is refused, and the pull request lands once: the worker that made the merge call dies before settling, the redirect is refused, and the
+    restart records it merged."""
     world, root = case(scratch, "redirect-retry", merge={"base_moves_at_view": 4})
     require(root.ticks(4)[-1] == f"retry {root.identifier} merge" and root.claims()[-1][:2] == ("released", "retry"), f"claims {root.claims()}")
     merging_refused(root, "redirect after a retry")
@@ -225,15 +226,21 @@ def prove_redirect_merging(scratch):
         db.commit()
     with closing(open_db(root.path / "db/lattice.sqlite")) as db:
         refresh(Context(db, lambda: datetime.now(UTC), "system"))  # a write: the lease sweep runs inside it
-    require(root.claims()[-1][0] == "expired", f"the merge claim is {root.claims()[-1]}, not expired")
+    require(root.claims()[-1][:3] == ("expired", None, "landing"), f"the merge claim is {root.claims()[-1]}, not expired and marked landing")
     merging_refused(root, "redirect after the merge claim expired")
+    again = asyncio.run(local_queue(root).claim("merge", LOCAL_AGENT, 60, "again", repo="lattice"))
+    require(again.job is not None and root.claims()[-1][:3] == ("active", None, None), f"no new merge claim: {root.claims()}")
+    merging_refused(root, "redirect on a new merge claim after a marked one expired")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db:
+        db.execute("UPDATE claims SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE state = 'active'")
+        db.commit()
     result = root.worker()
     require_exit(result, 0, "recover")
     require(result.stdout.splitlines()[-2:] == [f"done {root.identifier} verify", "idle"] and len(gh(world)["merges"]) == 1, f"the restart printed {result.stdout!r}")
     require(f"merged: {merge_commit(world)}" in root.show(), f"show printed {root.show()!r}")
     root.require_clean("redirect merging")
-    print("PASS a redirect while a merge claim is active, after it expired, was revoked or ended in a retry is refused with nothing written; a pull request "
-          "that landed before the worker settled is recorded merged on the restart, once")
+    print("PASS a redirect after a merge retry, while a merge claim marked landing is active, after it expired and on a new merge claim after it is refused "
+          "with nothing written; a pull request that landed before the worker settled is recorded merged on the restart, once")
 
 
 def prove_unverified(scratch):

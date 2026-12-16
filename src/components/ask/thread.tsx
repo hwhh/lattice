@@ -17,7 +17,6 @@ import { WaitingCard } from "@/components/workspace/waiting-card";
 import { useIssue, useLayoutWork, useRuns, useSession, useUpdateIssue, type IssueComment, type Trace } from "@/lib/api";
 import type { TracePark } from "@/lib/api-types";
 import { checklist, type Checklist as Card } from "@/lib/domain/checklist";
-import { isResolvedStatus } from "@/lib/domain/model";
 import { parkWord } from "@/lib/domain/story";
 import { threadRows, type ThreadRow } from "@/lib/domain/thread";
 import { teamHalted } from "@/lib/domain/work-view";
@@ -173,7 +172,7 @@ function MarkdownNote({ text, className }: { text: string; className?: string })
 const Bubble = ({ children }: { children: ReactNode }) => <div className="ml-auto w-fit max-w-[85%] rounded-[20px] bg-muted px-4 py-2.5">{children}</div>;
 
 /** The owner's message, the reply to one with the change it offers, or a quiet note from anyone else. `owed` stands under a message still owed its reply. */
-function Message({ comment, owed, trace, owner, stale }: Pick<View, "owed" | "trace" | "owner" | "stale"> & { comment: IssueComment }) {
+function Message({ comment, owed, trace }: Pick<View, "owed" | "trace"> & { comment: IssueComment }) {
   const when = new Date(comment.createdAt).toLocaleString();
   if (comment.authorRole === "owner") return <div title={when} data-mine={comment.id}>
     <Bubble><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{comment.body}</p></Bubble>
@@ -181,8 +180,7 @@ function Message({ comment, owed, trace, owner, stale }: Pick<View, "owed" | "tr
   </div>;
   if (comment.replyTo) return <div title={when}>
     <Markdown className="[&>p]:max-w-[60ch]">{comment.body}</Markdown>
-    {comment.change && <ChangeCard issueRef={trace.issue.identifier} commentId={comment.id} change={comment.change} stale={stale}
-      title={trace.leaves.find((leaf) => leaf.identifier === comment.change!.part)?.title} open={owner && !isResolvedStatus(trace.issue.status)} />}
+    {comment.change && <ChangeCard change={comment.change} title={trace.leaves.find((leaf) => leaf.identifier === comment.change!.part)?.title} />}
   </div>;
   return <div title={when} className="text-sm text-muted-foreground">
     <span className="font-medium">{comment.authorRole === "pm" ? "PM" : <span className="capitalize">{comment.authorRole}</span>}</span>
