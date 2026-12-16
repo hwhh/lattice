@@ -92,7 +92,7 @@ def repo_facts(facts: Mapping[str, Mapping[str, str]]) -> tuple[str, ...]:
     if not facts:
         return ()
     return ("Repo facts, read by the controller at this session's start: `ci` is `ci` when the base branch holds the main workflow, "
-            "`none` when it declares no CI; `ruleset` and `main-green` are each present, missing or (main-green only) failed, its run finished red; `unknown` "
+            "`none` when it holds none or none is named, whatever other checks its pull requests have; `ruleset` and `main-green` are each present, missing or (main-green only) failed, its run finished red; `unknown` "
             f"means the read failed and is never a pass: {json.dumps(facts)}",)
 
 
@@ -107,7 +107,7 @@ def check_runs(runs: Sequence[CheckRun]) -> tuple[str, ...]:
             f"then for the first {SHOWN_FINDINGS} title, summary, URL): {json.dumps(lines)}",)
 
 
-_NO_INSTALL = ("Install: this folder names no install command, toolchain or gate. Find its own in the checkout (the README, package and build files, "
+_NO_INSTALL = ("Install: no install command, toolchain or gate is named here. Find the repository's own in the checkout (the README, package and build files, "
                "scripts, CI files): install what its checks need, inside the checkout only, and run the checks it has.")
 
 
@@ -136,10 +136,11 @@ def _build_rules(gate_check: str | None, base: str, base_head: str, gated: bool)
     """The checks and freshness rules: CI for GitHub, the controller's own gate for a folder that has one."""
     if gate_check is None:
         return (_local_checks("what you changed", gated),)
+    rest = (f"CI owns the full gate (`{gate_check}`): do not run it locally, and" if gate_check
+            else "Whatever checks the repository runs on a pull request run after you finish:")
     return (
         f"Checks: where these instructions say to run the gate, run focused checks of what you changed and a bad input, "
-        f"and report each command and its actual exit. CI owns the full gate (`{gate_check}`): do not run it locally, "
-        "and never report a check you did not run as passed.",
+        f"and report each command and its actual exit. {rest} never report a check you did not run as passed.",
         f"Freshness: {base} is at {base_head}. Before finishing, run `git merge --no-edit {base_head}` (never rebase or "
         "force-push), resolve any conflicts or return needs-input, and re-run the focused checks. A same-head rebuttal on a PR "
         f"that contains {base_head} needs no new commit: follow the Shipyard rework instructions and do not create a commit "
@@ -218,8 +219,8 @@ class MemberCheck:
     main_run: str | None
 
 
-_NO_CI_CHECKS = ("Checks: this repository declares no CI, so no gate runs on this commit and no main-gate run exists: the controller reads no CI "
-                 "result and you cite none. Run focused checks of each criterion and a bad input, and report each command and its actual "
+_NO_CI_CHECKS = ("Checks: this repository has no CI or names no gate check, so the controller reads no CI "
+                 "result for this commit and you cite none. Run focused checks of each criterion and a bad input, and report each command and its actual "
                  "exit. Never report a check you did not run as passed.")
 
 
@@ -234,9 +235,9 @@ def _members_subject(members: Sequence[MemberCheck], head: str) -> tuple[str, ..
         "include one bad input and its outcome in the evidence, and change nothing. Stay on each member's commit: never check out, "
         "commit, push or merge in any of them, and change no file in any: the controller compares every tree to its commit after you "
         f"finish, and any difference voids your result. {head} is not a commit: never check it out, and report it only as `head`.",
-        *(f"Install in {member.key}: {member.install_cmd}" for member in members),
+        *(f"In {member.key}: {_install(member.install_cmd)}" for member in members),
         *((_main_checks(f"runs ({runs})", "at its member's head above") + " This holds only for the members it names.",) if runs else ()),
-        *((f"No main gate exists for {ungated}: each declares no CI, so there is no run to cite and none finished green. For each, run focused runtime "
+        *((f"No main gate exists for {ungated}: each has no CI or names no main workflow, so there is no run to cite and none finished green. For each, run focused runtime "
            "checks of the criteria it carries and a bad input, report each command and its actual exit, and never report a check you did not run as passed.",) if ungated else ()),
         "A criterion that spans members (one calling another) is not proven by each member's green run: check it with a focused command "
         "run against the checked-out clones together. The per-member runs do not evidence it.",

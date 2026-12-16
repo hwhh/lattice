@@ -135,9 +135,9 @@ class BuildStage(GuardedStage):
         return Advance("verify", f"built@{head}", {**handoff, "pr": pr, **({"push": push} if push else {})})
 
     def _review_ids(self, head: str) -> set[int]:
-        """The ids of the runs of the reviewer check (the gate check when the profile names no reviewer) that count at `head`."""
+        """The ids of the runs of the reviewer check (the gate check when the profile names no reviewer, any check when it names neither) that count at `head`."""
         name = self.profile.reviewer_check or self.profile.gate_check
-        return {run.id for run in check_runs(self.controller, self.profile.github, head) if run.name == name}
+        return {run.id for run in check_runs(self.controller, self.profile.github, head) if not name or run.name == name}
 
     async def _replied(self, claim: BuildResult, threads: list[dict[str, object]], number: int | None, link: bool, head: str) -> None:
         """Post the session's replies on their threads; when `link`, the ones on Shipyard's findings go into the PR's description.

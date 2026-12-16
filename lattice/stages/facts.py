@@ -18,8 +18,8 @@ def _ruleset(controller: Controller, profile: RepoProfile) -> bool | None:
 
 
 def _main_green(controller: Controller, profile: RepoProfile) -> bool | RunFailed:
-    """The base's declared main gate is green (`RunFailed` when its run finished and is not): a base that holds no main workflow (a confirmed 404; any other failure raises, so unknown) declares none."""
-    if not has_file(controller, profile.github, f"heads/{profile.base_branch}", profile.main_workflow):
+    """The base's declared main gate is green (`RunFailed` when its run finished and is not): a base that holds no main workflow (a confirmed 404; any other failure raises, so unknown), or a profile that names none, declares none."""
+    if not profile.main_workflow or not has_file(controller, profile.github, f"heads/{profile.base_branch}", profile.main_workflow):
         return True
     found = main_green(controller, profile.github, profile.base_branch, profile.main_workflow, profile.main_job)
     return found if isinstance(found, RunFailed) else found is not None
@@ -59,14 +59,14 @@ async def read_async(controller: Controller, profile: RepoProfile, names: Iterab
 
 
 def block(controller: Controller, profiles: Iterable[RepoProfile]) -> dict[str, dict[str, str]]:
-    """What a session is told each repo declares, read at its start: `ci` (the base branch holds the main workflow) or `none`, and
+    """What a session is told each repo declares, read at its start: `ci` (the base branch holds the main workflow the profile names) or `none`, and
     each fact of `_TOLD`. A read that fails is `unknown`, never a pass, and never stops the session. A local folder has no GitHub to read."""
     return {profile.github: _declared(controller, profile) for profile in profiles if not profile.local}
 
 
 def _declared(controller: Controller, profile: RepoProfile) -> dict[str, str]:
     try:
-        ci = "ci" if has_file(controller, profile.github, f"heads/{profile.base_branch}", profile.main_workflow) else "none"
+        ci = "ci" if profile.main_workflow and has_file(controller, profile.github, f"heads/{profile.base_branch}", profile.main_workflow) else "none"
     except GithubError:
         ci = "unknown"
     return {"ci": ci, **{fact.name: fact.state for fact in read(controller, profile, _TOLD)}}

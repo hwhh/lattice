@@ -173,7 +173,7 @@ def prove_unsplit(scratch):
     require(f"\nbranch: {branch}\ngate: none ran\n" in shown, f"show said {shown!r}")
     for number in (1, 2, 3):
         prompt = Path(f"{world.claude}.prompt-{number}").read_text()
-        require("names no install command, toolchain or gate" in prompt and "run the checks it has" in prompt and "owner's own gate" not in prompt and "\nInstall: \n" not in prompt,
+        require("no install command, toolchain or gate is named here" in prompt and "run the checks it has" in prompt and "owner's own gate" not in prompt and "\nInstall: \n" not in prompt,
                 f"session {number} was not told plainly that the folder has no settings")
     require_no_paths(root, [lat])
     require_words(root.run("worker", "--repo", project["repo"], "--until-idle"), "idle")
@@ -434,7 +434,7 @@ def prove_no_git(scratch):
         git(world.home, world.scratch, "clone", "-q", "--bare", str(world.origin), str(world.scratch / f"github/example-owner/{name}.git"))
         git(world.home, world.scratch, "clone", "-q", str(world.origin), str(clones / name))
         git(world.home, clones / name, "config", "remote.origin.url", f"https://github.com/example-owner/{name}.git")
-    write(root, "several", {"project": "MANY", "branchPrefix": "lattice", "paths": [str(clones)]})
+    write(root, "several", {"project": "MANY", "branchPrefix": "lattice", "paths": [str(clones)], "members": {name: {"gateCheck": "ci / gate"} for name in ("one", "two")}})
     require_exit(root.run("init", "--repo", "several"), 0, "init several")
     many = root.run("change", "--repo", "several", "Add it").stdout.strip()
     sessions(world, SCOPED)
@@ -448,7 +448,7 @@ def prove_no_git(scratch):
     sessions(world, SCOPED)
     require_words(root.run("worker", "--repo", "mixed", "--until-idle"), f"park {both} plan", "idle")
     require_parked(root, both, "none of the several repositories here", "open that repository's own folder")
-    print("PASS a change in a folder with no git parks naming git init, and is delivered once there is a commit and an answer; a folder of several clones parks with what to do")
+    print("PASS a change in a folder with no git parks naming git init, and is delivered once there is a commit and an answer; a folder of several clones that each name part of their gate parks with what to do")
 
 
 def prove_push(scratch):
