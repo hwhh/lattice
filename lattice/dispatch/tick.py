@@ -138,10 +138,11 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
             queue, run, work=lambda: with_live_telemetry(queue, run, attempt, started, lambda: _work(stage, attempt, worker)),
             cleanup=lambda: stage.cleanup(state, run["requestId"]),
         )
+        outcome = exhausted(attempt, outcome)
         if isinstance(outcome, Advance) and origins_of(queue.github, queue.members):
             outcome = replace(outcome, native=NativeCompletion(queue.github, job.issue.projectId, job.issue.title,
                                                                job.issue.description, assignment.id if assignment else None, queue.members))
-        outcome = admitted(exhausted(attempt, outcome), run["token"])
+        outcome = admitted(outcome, run["token"])
         await record_sessions(queue, run, attempt, outcome, started)
         return Tick(await settle(queue, worker, path, run, outcome), run)
     except Fenced:
