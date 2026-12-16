@@ -191,7 +191,8 @@ def merging_refused(root, name):
 
 
 def unmarked_redirect(scratch):
-    """Merge claims that retried and parked before marking themselves landing leave the ask's redirect free."""
+    """Merge claims that retried and parked before marking themselves landing leave the ask's redirect free, and so does a park after a
+    marked one: that merge had found the change not landed."""
     world, root = case(scratch, "redirect-unmarked")
     require(root.ticks(3)[-1] == f"advance {root.identifier} verify", f"claims {root.claims()}")
     queue = local_queue(root)
@@ -201,6 +202,16 @@ def unmarked_redirect(scratch):
         asyncio.run(queue.release(before.job.issue.id, before.claim.token, release))
     require([claim[:3] for claim in root.claims()[-2:]] == [("released", "retry", None), ("released", "owner", "full-ci-not-green")], f"claims {root.claims()}")
     require_exit(root.run("redirect", root.identifier, "change course"), 0, "redirect after a merge that retried and parked before its mark")
+    world, root = case(scratch, "redirect-parked")
+    require(root.ticks(3)[-1] == f"advance {root.identifier} verify", f"claims {root.claims()}")
+    queue = local_queue(root)
+    marked = asyncio.run(queue.claim("merge", LOCAL_AGENT, 60, "marked", repo="lattice"))
+    require(asyncio.run(queue.begin_landing(marked.job.issue.id, marked.claim.token)), "the claim was not marked landing")
+    asyncio.run(queue.release(marked.job.issue.id, marked.claim.token, {"kind": "retry", "reason": "the merge call failed"}))
+    merging_refused(root, "redirect after a marked retry")
+    parked = asyncio.run(queue.claim("merge", LOCAL_AGENT, 60, "parked", repo="lattice"))
+    asyncio.run(queue.release(parked.job.issue.id, parked.claim.token, {"kind": "owner", "code": "full-ci-not-green", "reason": "CI is not green"}))
+    require_exit(root.run("redirect", root.identifier, "change course"), 0, "redirect after a marked retry and then a park")
 
 
 def prove_redirect_merging(scratch):
