@@ -13,6 +13,7 @@ from .dropped import dropped_dependents, noted
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp
 from .ownership import OWNED
 from .rows import get_issue, load_graph
+from .wake import last_wake
 
 type Actor = Literal["owner", "dispatcher", "system", "oracle"]
 type ClaimEnd = Literal["completed", "released", "expired", "revoked"]
@@ -26,12 +27,26 @@ class Context:
     actor_account_id: str | None = None
 
 
+# A lease counts only time since the Mac last woke: a claim made before the last wake expires no sooner than its own lease after
+# it. Every such claim, not only one alive when the Mac slept, since a dark wake with no write can come between two sleeps.
+KEPT_EXPIRY = """max(lease_expires_at, CASE WHEN claimed_at < :wake
+                     THEN strftime('%Y-%m-%dT%H:%M:%fZ', :wake, '+' || lease_seconds || ' seconds') ELSE '' END)"""
+
+
+def wake_param(now: datetime) -> dict[str, str | None]:
+    """The `:wake` of KEPT_EXPIRY: None (nothing kept) without a wake, or with one after the clock."""
+    wake = last_wake()
+    return {"wake": iso_timestamp(wake) if wake is not None and wake <= now else None}
+
+
 @contextmanager  # ty: ignore[deprecated]
 def writer_transaction(ctx: Context) -> Iterator[Context]:
-    """Hold the writer lock and one frozen clock until the caller finishes."""
+    """Hold the writer lock and one frozen clock until the caller finishes, with each lease kept through the last sleep."""
     ctx.db.execute("BEGIN IMMEDIATE")
     try:
         frozen = ctx.now()
+        ctx.db.execute(f"UPDATE claims SET lease_expires_at = {KEPT_EXPIRY} WHERE state = 'active' AND claimed_at < :wake",
+                       wake_param(frozen))
         yield replace(ctx, now=lambda: frozen)
         ctx.db.execute("COMMIT")
     except BaseException:
