@@ -1,6 +1,6 @@
 """Publishing a finished ask: the owner's press files one publish part per repo the ask delivered to, and the worker pushes, opens, waits for and
 merges each (lattice/gate/publish.py). A part is linked to its ask by `issues.publish_for`, never a child of it: filing a child under a finished
-ask would reopen it. Nothing is stored for "finished, not published": it is a done ask whose delivered repos have no done part."""
+ask would reopen it. Nothing is stored for "finished, not published": it is a done ask whose delivered repos have no part that merged."""
 
 import json
 import sqlite3
@@ -69,11 +69,17 @@ def _landings(db: sqlite3.Connection, issue_ids: list[str]) -> dict[str | None, 
     return repos
 
 
-def _parts(db: sqlite3.Connection, ask: str) -> list[tuple[str, str | None]]:
-    """The status of each publish part of the ask, with the repo it publishes (None where it was never bound)."""
-    return db.execute(
-        "SELECT i.status, (SELECT a.github FROM leaf_assignments a WHERE a.leaf = i.id) FROM issues i WHERE i.publish_for = ? ORDER BY i.number", (ask,),
-    ).fetchall()
+def _parts(db: sqlite3.Connection, ask: str) -> list[tuple[str, str | None, bool]]:
+    """The status of each publish part of the ask, the repo it publishes (None where it was never bound), and whether it merged a pull request: a part
+    that ended kept on its branch (no GitHub remote then) published nothing."""
+    return [(status, origin, bool(merged)) for status, origin, merged in db.execute(
+        """SELECT i.status, (SELECT a.github FROM leaf_assignments a WHERE a.leaf = i.id),
+                  EXISTS (SELECT 1 FROM claims c WHERE c.issue_id = i.id AND c.state = 'completed' AND json_extract(c.result, '$.pr') IS NOT NULL)
+           FROM issues i WHERE i.publish_for = ? ORDER BY i.number""", (ask,))]
+
+
+def _published(db: sqlite3.Connection, ask: str) -> set[str | None]:
+    return {origin for _, origin, merged in _parts(db, ask) if merged}
 
 
 def _file_part(tx: Context, ask: dict, head: str, assignment: int | None, previous: str | None) -> dict:
@@ -100,12 +106,12 @@ def _press(tx: Context, ref: str) -> list[str]:
     if ask["status"] != "done":
         raise conflict("not_finished", f"{label} is {ask['status']}: only a finished ask can be published")
     parts = _parts(db, ask["id"])
-    if any(status not in RESOLVED_STATUSES for status, _ in parts):
+    if any(status not in RESOLVED_STATUSES for status, _, _ in parts):
         raise conflict("publishing", f"{label} is being published")
     repos = _landings(db, _branch_issues(db, graph, ask["id"]))
     if not repos:
         raise conflict("nothing_to_publish", f"{label} left no change on a branch to publish")
-    published = {origin for status, origin in parts if status == "done"}
+    published = _published(db, ask["id"])
     filed: list[dict] = []
     for origin, (head, assignment) in repos.items():
         if origin not in published:
@@ -121,7 +127,7 @@ def publish(ctx: Context, ref: str) -> list[str]:
 
 
 def unpublished(db: sqlite3.Connection, project_id: str) -> list[dict]:
-    """The finished asks of the project whose change sits on a branch no part has published to every repo it was delivered to, newest first:
+    """The finished asks of the project whose change sits on a branch no part has merged to every repo it was delivered to, newest first:
     what a change started now does not contain."""
     graph, rows = load_graph(db)
     found = []
@@ -129,7 +135,7 @@ def unpublished(db: sqlite3.Connection, project_id: str) -> list[dict]:
         if row["project_id"] != project_id or row["status"] != "done" or _belongs_to(db, graph, rows, issue_id) is not None:
             continue
         repos = _landings(db, _branch_issues(db, graph, issue_id))
-        if set(repos) - {origin for status, origin in _parts(db, issue_id) if status == "done"}:
+        if set(repos) - _published(db, issue_id):
             found.append(get_issue(db, issue_id))
     return sorted(found, key=lambda issue: issue["completedAt"] or "", reverse=True)
 
@@ -141,4 +147,4 @@ def unpublished_note(db: sqlite3.Connection, project_id: str) -> str:
         return ""
     listed = ", ".join(f"{issue['identifier']} {named(issue['title'])}" for issue in found[:LISTED])
     more = f" and {len(found) - LISTED} more" if len(found) > LISTED else ""
-    return f" Finished but not published yet, so not in it: {listed}{more}."
+    return f" Finished but not published from Lattice, so it may not be included: {listed}{more}."

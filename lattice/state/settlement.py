@@ -272,7 +272,8 @@ def _post_start(tx: Context, claim: sqlite3.Row, request: StageCompleteRequest) 
     if issue["parentId"] is not None:
         return
     body = request["start"] + unpublished_note(tx.db, issue["projectId"])
-    said = tx.db.execute("SELECT 1 FROM issue_comments WHERE issue_id = ? AND author_role = 'system' AND body = ?", (issue["id"], body)).fetchone()
+    said = tx.db.execute("SELECT 1 FROM issue_comments WHERE issue_id = ? AND author_role = 'system' AND substr(body, 1, ?) = ?",
+                         (issue["id"], len(request["start"]), request["start"])).fetchone()
     if said is None:
         insert_comment(tx, issue["id"], author_role="system", author="lattice", body=body, notify_pm=False)
 

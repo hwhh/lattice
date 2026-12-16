@@ -4,12 +4,14 @@ waits for the checks without holding the merge slot, and squash-merges the commi
 what cannot be published is refused or parked with a reason and merges nothing."""
 
 import asyncio
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 
-from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, asked as plain, branch_of, results, sessions, tip, verified
+from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, branch_of, results, sessions, tip, verified
 from folder_delivery import require_parked_last
 from folder_projects import session_world
 from folder_start import LIVE, asked, started_notes
@@ -134,9 +136,12 @@ def prove_refusals(scratch):
     world, root, folder, branch = one_repo(scratch, "refused", SCOPED, BUILD, CHECK, LIVE, PM)
     left, head = as_left(folder, branch), tip(world, folder, branch)
     root.run("change", "--repo", "lattice", "Another change")
+    root.run("change", "--repo", "lattice", "An unfinished change")
     api = FolderApi(root)
     with api.running():
         api.send("PATCH", "/api/issues/LAT-2", 200, {"status": "canceled"})
+        api.send("PATCH", "/api/issues/LAT-3", 200, {"paused": True})  # the worker leaves it unrun, as an ask not finished
+        require("LAT-3 is todo" in say(api, "LAT-3", 409)["error"]["message"], "an ask that was not run was published")
         say(api, "LAT-999", 404)
         require("only a finished ask" in say(api, "LAT-2", 409)["error"]["message"], "a canceled ask was published")
         say(api, "LAT-1", 403, who=api.member())
@@ -194,7 +199,7 @@ def prove_waiting(scratch):
     require_exit(result, 0, "the worker with a later ask")
     require(f"done {later} verify" in result.stdout.splitlines() and not merged(world, GITHUB)[0], f"{result.stdout!r}: the later ask was not delivered while the part waited")
     ((_, note),) = started_notes(root)[-1:]
-    require("not published yet" in note and 'LAT-1 "Add the change file"' in note, f"the later ask starts with {note!r}")
+    require("not published from Lattice" in note and 'LAT-1 "Add the change file"' in note, f"the later ask starts with {note!r}")
     settle_state(world, {**PENDING, "workflows_fail": True})
     result = root.worker()
     require_exit(result, 0, "the worker with a failing read of GitHub")
@@ -208,7 +213,7 @@ def prove_waiting(scratch):
         last = api.send("POST", "/api/issues", 201, {"projectId": project, "title": "Add a third file", "description": "Add it", "stage": "plan"})["issue"]["identifier"]
     require_exit(root.worker(), 0, "the worker with a third ask")
     notes = [text for name, text in started_notes(root) if name == last]
-    require(len(notes) == 1 and "not published yet" in notes[0] and 'LAT-1 "' not in notes[0] and later in notes[0], f"the third ask starts with {notes}")
+    require(len(notes) == 1 and "not published from Lattice" in notes[0] and 'LAT-1 "' not in notes[0] and later in notes[0], f"the third ask starts with {notes}")
     print("PASS a part waiting for pending checks holds no merge slot, so the ask that depends on its ask is delivered meanwhile and its start comment names the unpublished change; a paused part "
           "is not claimed; a failing read of GitHub leaves it waiting with the worker running; once the checks finish it merges, and the next start comment stops naming it")
 
@@ -271,10 +276,11 @@ def prove_head_moved(scratch):
 
 
 def prove_no_remote(scratch):
-    """A folder with no GitHub remote is named as kept on its branch: the part ends done with no push, no pull request and no merge."""
-    world, root, folder = plain(scratch, "kept", SCOPED, BUILD, CHECK, LIVE, PM)
-    require("done LAT-1 verify" in root.worker().stdout.splitlines(), f"the ask did not finish: {root.claims()}")
-    branch = branch_of(root, "LAT-1")
+    """A folder with no GitHub remote is named as kept on its branch: the part ends done with no push, no pull request and no merge, and does not count as published:
+    once the owner gives the folder its remote the next press publishes."""
+    world, root, folder, branch = one_repo(scratch, "kept", SCOPED, BUILD, CHECK, LIVE, PM)
+    head = tip(world, folder, branch)
+    git(world.home, folder, "remote", "remove", "origin")
     left = as_left(folder, branch)
     api = FolderApi(root)
     with api.running():
@@ -282,11 +288,42 @@ def prove_no_remote(scratch):
     require_exit(root.worker(), 0, "the worker")
     ((_, _, last),) = results(root, part)[-1:]
     require(query(root, "SELECT status FROM issues WHERE number = 2") == [("done",)] and "no GitHub remote" in last["kept"] and branch in last["kept"], f"the part ended {last}")
-    require(not world.gh_calls.exists() and as_left(folder, branch) == left, "gh was called, or something moved")
-    print("PASS a folder with no GitHub remote is published as a part that ends done naming that the change is kept on its branch there, with no pull request and nothing moved")
+    require(not json.loads(Path(f"{world.gh}.json").read_text())["prs"] and as_left(folder, branch) == left, "a pull request was opened, or something moved")
+    git(world.home, folder, "remote", "add", "origin", f"https://github.com/{GITHUB}.git")
+    with api.running():
+        again = say(api, "LAT-1")["parts"]
+    require(len(again) == 1, f"a change kept on its branch was taken as published: {again}")
+    require_exit(root.worker(), 0, "the worker with a remote")
+    pulls, pins = merged(world, GITHUB)
+    require(len(pulls) == 1 and pins == [head], f"merged {pulls} {pins}")
+    print("PASS a folder with no GitHub remote is published as a part that ends done naming that the change is kept on its branch there, with no pull request and nothing moved; "
+          "that part is not a publication, so once the folder has its remote the next press merges the change")
 
 
-PROOFS = (prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_no_remote)
+def prove_replanned(scratch):
+    """An ask planned a second time after another ask finished still has one start comment, though the note on unpublished changes has changed since."""
+    world, root, folder, branch = one_repo(scratch, "replanned", SCOPED, BUILD, CHECK, LIVE, PM)
+    sessions(world, SCOPED, SCOPED, BUILD, CHECK, LIVE, PM)
+    api = FolderApi(root)
+    with api.running():
+        project = api.listed()["LAT"]["id"]
+        later = api.send("POST", "/api/issues", 201, {"projectId": project, "title": "Add a second file", "description": "Add it", "stage": "plan"})["issue"]["identifier"]
+    require(root.ticks(1) == [f"advance {later} plan"], f"not planned: {root.claims()}")
+    with api.running():
+        api.send("PATCH", f"/api/issues/{later}", 200, {"paused": True})
+        say(api, "LAT-1")
+    require_exit(root.worker(), 0, "the worker publishing the first ask")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE issues SET stage = 'plan' WHERE number = 2 OR title = 'Add a second file'")
+    with api.running():
+        api.send("PATCH", f"/api/issues/{later}", 200, {"paused": False})
+    require_exit(root.worker(), 0, "the worker with the ask planned again")
+    notes = [text for name, text in started_notes(root) if name == later]
+    require(len(notes) == 1 and "not published from Lattice" in notes[0], f"the ask has {notes}")
+    print("PASS an ask planned a second time after another ask was published has one start comment, not one for each note")
+
+
+PROOFS = (prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_no_remote, prove_replanned)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-publish-") as scratch:
