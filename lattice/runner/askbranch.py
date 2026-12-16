@@ -9,7 +9,7 @@ from typing import Literal
 from lattice.worker.queue_models import Job
 
 from .rundir import (
-    _CHECKED_OUT, PushResult, RunDirError, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, folder_failures, in_history, push_branch,
+    PushResult, RunDirError, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, folder_failures, in_history, push_branch,
     refresh_clone,
 )
 from .session import Controller, config_env
@@ -35,13 +35,6 @@ def ask_branch(job: Job) -> str:
     """The branch of the whole ask: every part of a split one builds on it, and so does a prerequisite a part found missing. The id's start keeps it apart from a branch of another queue."""
     root = job.issue.prerequisiteOf or (job.ancestors[0] if job.ancestors else job.issue)
     return f"lattice/{root.identifier.lower()}-{root.id[:4]}"
-
-
-def ask_base(root: Path, controller: Controller, folder: str, branch: str) -> tuple[Path, str]:
-    """The folder's clone and the commit the ask's work stands on: its branch, or before there is one what the folder has checked out."""
-    clone = refresh_clone(root, controller, folder, checked_out=True)
-    with folder_failures(folder):
-        return clone, branch_tip(controller, clone, branch) or _tip(controller, clone, _CHECKED_OUT)
 
 
 def holding(root: Path, controller: Controller, folder: str, branch: str, landed: Sequence[str]) -> AskBranch:

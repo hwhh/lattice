@@ -49,11 +49,11 @@ class AgentUser:
 _AGENT_GIT = (("safe.directory", "*"), ("user.name", "Lattice"), ("user.email", "lattice@localhost"))
 
 
-def _with_agent_git(env: Mapping[str, str]) -> dict[str, str]:
-    """`env` with `_AGENT_GIT` after the git settings it already has."""
+def with_git_config(env: Mapping[str, str], entries: Sequence[tuple[str, str]]) -> dict[str, str]:
+    """`env` with `entries` after the git settings it already has; key and value travel apart, so a key may hold any character git allows."""
     first = int(env.get("GIT_CONFIG_COUNT", "0"))
-    added = {"GIT_CONFIG_COUNT": str(first + len(_AGENT_GIT))}
-    for index, (key, value) in enumerate(_AGENT_GIT, first):
+    added = {"GIT_CONFIG_COUNT": str(first + len(entries))}
+    for index, (key, value) in enumerate(entries, first):
         added |= {f"GIT_CONFIG_KEY_{index}": key, f"GIT_CONFIG_VALUE_{index}": value}
     return {**env, **added}
 
@@ -61,7 +61,7 @@ def _with_agent_git(env: Mapping[str, str]) -> dict[str, str]:
 def agent_argv(agent: AgentUser, argv: Sequence[str], env: Mapping[str, str]) -> tuple[str, ...]:
     """`argv` as the agent user with `env` and the agent's git settings: sudo clears nothing we rely on, `env -i` sets what the session sees."""
     return (
-        str(agent.sudo), "-n", "-u", agent.name, "--", "/usr/bin/env", "-i", *(f"{key}={value}" for key, value in _with_agent_git(env).items()),
+        str(agent.sudo), "-n", "-u", agent.name, "--", "/usr/bin/env", "-i", *(f"{key}={value}" for key, value in with_git_config(env, _AGENT_GIT).items()),
         "/bin/sh", "-c", _LAUNCH, "sh", *argv,
     )
 

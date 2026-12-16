@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
+from lattice.runner.askbranch import ask_branch
 from lattice.runner.github import GithubError, pull_request, workflow_run_commit
 from lattice.runner.rundir import folder_failures, history, in_history, is_folder
 from lattice.runner.session import Controller
@@ -57,7 +58,7 @@ class ReadOnlyAnswerActor:
     async def answer(self, attempt: Attempt) -> AnswerAttempt:
         issue = attempt.job.issue
         session = self.session
-        base = await asyncio.to_thread(session.capture_base)
+        base = await asyncio.to_thread(session.capture_base, ask_branch(attempt.job))
         run, head, artifact = await session.run(attempt, lambda head: oracle_prompt(
             protocol=self.protocol, ask=issue.title, questions=[issue.description], decisions=[], head=head,
             date=datetime.now(UTC).date().isoformat(), history=self._history(base),

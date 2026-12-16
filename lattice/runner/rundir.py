@@ -175,7 +175,7 @@ def github_url(github: str) -> str:
 
 def _git(
     controller: Controller, cwd: Path, verb: str, *args: str, git_dir: Path | None = None, work_tree: Path | None = None,
-    config: Sequence[str] = (), env: Mapping[str, str] | None = None, strip: bool = True,
+    config: Sequence[str] = (), env: Mapping[str, str] | None = None, strip: bool = True, deadline_ms: int = _GIT_DEADLINE_MS,
 ) -> str:
     """Controller git with its own fixed environment. Given a repository, git is told which and never searches for one.
     `strip` False keeps the output byte for byte."""
@@ -184,7 +184,7 @@ def _git(
     where += () if work_tree is None else (f"--work-tree={work_tree}",)
     try:
         result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env={**controller_env(controller), **(env or {})},
-                             deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
+                             deadline_ms=deadline_ms, max_output_bytes=_GIT_OUTPUT_BYTES)
     except AppTokenError as error:
         raise GitLoginError(f"git {verb} could not run: {error}") from error
     except ProcessSpawnError as error:
@@ -197,7 +197,7 @@ def _git(
         if any(line.rstrip(" .").endswith((full, "Out of diskspace")) for line in told):  # the reason ends a line; a folder's own name is quoted in one
             raise ControllerGitError(f"git {verb} failed: {full}")
         reason = "\n".join(line for line in told if not line.removeprefix("remote: ").startswith("warning: "))  # a partial clone's failure starts with one
-        why = f"it was not done in {_GIT_DEADLINE_MS // 1000} seconds" if result.timed_out else cut(reason, 300)
+        why = f"it was not done in {deadline_ms // 1000} seconds" if result.timed_out else cut(reason, 300)
         raise RunDirError(f"git {verb} failed: {why}")
     return result.stdout.strip() if strip else result.stdout
 
@@ -467,11 +467,11 @@ def base_head(clone: Path, controller: Controller, branch: str, *, cwd: Path | N
     return head
 
 
-def refreshed_base(root: Path, controller: Controller, origin: str, branch: str | None) -> tuple[Path, str]:
-    """The refreshed clone and the commit to work from: the head of `branch`, or with none what the folder has checked out."""
-    clone = refresh_clone(root, controller, origin, checked_out=branch is None)
+def refreshed_base(root: Path, controller: Controller, origin: str, branch: str) -> tuple[Path, str]:
+    """The refreshed clone and the head of `branch`. A folder with no branch named starts as `start_base` says."""
+    clone = refresh_clone(root, controller, origin)
     with folder_failures(origin):
-        return clone, _tip(controller, clone, _CHECKED_OUT) if branch is None else base_head(clone, controller, branch)
+        return clone, base_head(clone, controller, branch)
 
 
 def _entry(clone: Path, controller: Controller, head: str, path: str) -> tuple[str, str]:

@@ -75,6 +75,13 @@ def _posted(outcome: Outcome, assumed: dict | None) -> Outcome:
     return replace(outcome, publication={**(outcome.publication or {}), "assumption": assumed["reading"]})
 
 
+def _started(outcome: Outcome, said: str) -> Outcome:
+    """An advance carries where the folders' work starts from, which settlement posts on the ask once."""
+    if not isinstance(outcome, Advance) or not said:
+        return outcome
+    return replace(outcome, publication={**(outcome.publication or {}), "start": said})
+
+
 def _stored(record: dict, skill: str, forced: bool, planned: Planned) -> dict:
     """The plan's result with its route, summary and display record. A corrected review's receipt (its rounds) is required, so
     the summary, then the route, yield to it; the result without the rounds parks."""
@@ -161,6 +168,10 @@ class ScopeStage:
             base = await asyncio.to_thread(self._session.writable, base)
         except GithubError as error:
             return github_failed(error)
+        return _started(await self._advanced(attempt, base, forced), base.said)
+
+    async def _advanced(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
+        issue = attempt.job.issue
         if (failed := pending(attempt.runs)) is not None:
             return await self._replanned(attempt, base, forced, failed)
         if (parent := split_parent(issue.description)) is not None:
