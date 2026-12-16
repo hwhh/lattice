@@ -7,8 +7,8 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from folder_delivery import PM, as_left, branch_of, names_at, require_parked_last, results, sessions, tip, worked_in
-from folder_projects import session_world
+from folder_delivery import PM, answer, as_left, branch_of, controller_of, names_at, require_parked_last, results, SCOPED, sessions, tip, worked_in
+from folder_projects import commit, require_parked, session_world
 from http_oracle import require
 from member_plan import member_plan
 from parent_verify import block
@@ -17,6 +17,7 @@ from support.worker_world import Root, git, project_file, require_exit
 from worker_scope import query
 from worker_verify import finding, report, row
 
+from lattice.runner.askbranch import deliver
 from lattice.runner.rundir import composite_head
 
 BUILDS = (block("alpha.txt"), block("beta.txt"))
@@ -84,7 +85,7 @@ def prove_failed_check(scratch):
     world, root, folders = two_folders(scratch, "failed")
     (alpha, alpha_check), (beta, beta_check) = BUILDS
     found = {"commands": ["true"], "output": {**report("rework", findings=[finding("it says one line", lines=[("a/alpha.txt", 1)])]), "head": "@COMPOSITE"}}
-    sessions(world, alpha, alpha_check, beta, beta_check, found, PM)
+    sessions(world, alpha, alpha_check, beta, beta_check, found, PARENT, PM)
     branch = branch_of(root, "LAT-1")
     require_exit(root.worker(), 0, "the worker")
     ((code, result),) = query(root, "SELECT code, result FROM claims WHERE kind = 'owner'")
@@ -92,7 +93,23 @@ def prove_failed_check(scratch):
     tips = {key: tip(world, folder, branch) for key, folder in folders.items()}
     require(code == "needs-input" and f"{branch} in app at {tips['a']}" in asked and f"{branch} in web at {tips['b']}" in asked and "it says one line" in asked,
             f"parked {code}: {asked!r}")
-    print("PASS a parent's failed check over two folders parks the owner naming each folder's branch and its own commit")
+    for key, folder in folders.items():  # the owner commits the fix on each folder's ask branch, as the park asked
+        tree = world.scratch / f"fixing-{key}"
+        git(world.home, folder, "worktree", "add", "-q", str(tree), branch)
+        commit(world, tree, f"fixed {key}")
+        git(world.home, folder, "worktree", "remove", "--force", str(tree))
+    fixed = {key: tip(world, folder, branch) for key, folder in folders.items()}
+    answer(root, "LAT-1")
+    result = root.worker()
+    require_exit(result, 0, "the worker after the fix")
+    require("done LAT-1 verify" in result.stdout.splitlines(), f"the fixed branches were not accepted: {result.stdout!r} {result.stderr!r}")
+    controller = controller_of(world, root)
+    for key, folder in folders.items():  # what is delivered next stands on the fix that was checked: without the record it reads as a foreign commit
+        later = git(world.home, folder, "commit-tree", "-p", fixed[key], "-m", "later", f"{fixed[key]}^{{tree}}")
+        git(world.home, folder, "branch", "later", later)  # a ref, so that the controller's clone fetches it
+        left = deliver(root.path, controller, str(folder), branch, later)
+        require(left.state == "holds" and left.tip == later, f"a commit after the owner's fix in {key} was {left}")
+    print("PASS a parent's failed check over two folders parks the owner naming each folder's branch and its own commit, and once the owner's fix in each is checked what is delivered next stands on it")
 
 
 def prove_rewritten_branch(scratch):
@@ -121,9 +138,17 @@ def prove_gated_refused(scratch):
     (root.path / "repos/lattice.json").write_text(json.dumps(file))
     result = root.run("init", "--repo", "lattice")
     require_exit(result, 0, "init")
-    require(result.stdout.splitlines() == [f"a  {a}  HEAD  can deliver: yes", f"b  {b}  main  can deliver: no (a folder with its own gate in a multi-member project)"],
+    reason = "a folder with its own gate in a multi-member project"
+    require(result.stdout.splitlines() == [f"a  {a}  HEAD  can deliver: yes", f"b  {b}  main  can deliver: no ({reason})"],
             f"init listed {result.stdout!r}")
-    print("PASS a folder with its own gate among several is refused by name while the plain folder beside it delivers")
+    file["members"] = {"a": {**gated, "local": str(a)}, "b": gated}  # every folder has its own gate: none can deliver, so the ask stops with each reason
+    (root.path / "repos/lattice.json").write_text(json.dumps(file))
+    asked = root.run("change", "--repo", "lattice", "Add the change files").stdout.strip()
+    sessions(world, SCOPED)
+    result = root.run("worker", "--repo", "lattice", "--until-idle")
+    require(result.stdout.splitlines() == [f"park {asked} plan", "idle"], f"the worker printed {result.stdout!r} {result.stderr!r}")
+    require_parked(root, asked, "none of the several repositories here", f"a: {reason}", f"b: {reason}")
+    print("PASS a folder with its own gate among several is refused by name while the plain folder beside it delivers, and several that each have one stop the ask with each reason")
 
 
 PROOFS = (prove_delivers_each, prove_failed_check, prove_rewritten_branch, prove_one_checked_out, prove_gated_refused)

@@ -82,8 +82,8 @@ class ReadOnlyBase:
 
     @property
     def can_deliver(self) -> bool:
-        unserved = {item.partition(":")[0] for item in self.read_only}
-        return any(member.target.key not in unserved and not is_capture(member.clone) for member in self.members)
+        unserved = {item.partition(": ")[0] for item in self.read_only}
+        return any((member.target.key or member.target.origin) not in unserved and not is_capture(member.clone) for member in self.members)
 
     @property
     def captured(self) -> list[str]:
