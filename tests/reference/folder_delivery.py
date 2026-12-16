@@ -173,7 +173,7 @@ def prove_unsplit(scratch):
     require(f"\nbranch: {branch}\ngate: none ran\n" in shown, f"show said {shown!r}")
     for number in (1, 2, 3):
         prompt = Path(f"{world.claude}.prompt-{number}").read_text()
-        require("names no install command, toolchain or gate" in prompt and "run the checks it has" in prompt and "owner's own gate" not in prompt and "\nInstall: \n" not in prompt,
+        require("no install command, toolchain or gate is named here" in prompt and "run the checks it has" in prompt and "owner's own gate" not in prompt and "\nInstall: \n" not in prompt,
                 f"session {number} was not told plainly that the folder has no settings")
     require_no_paths(root, [lat])
     require_words(root.run("worker", "--repo", project["repo"], "--until-idle"), "idle")
