@@ -10,7 +10,7 @@ from ..domain.waits import milliseconds, run_interval
 from ..worker.scope import carried_scope
 from ..worker.scope_playback import _playback_body, played_back
 from .board import _clean, _park_reason
-from .park import _TRIM, CLOSED, REDIRECTED, is_park, parse_park_record
+from .park import _TRIM, CLOSED, REDIRECTED, is_park, park_kind, park_priority, parse_park_record
 from .ownership import LIVE_CHECK_FAILED
 from .result_json import iter_result_json
 from .worker_history import decided_whys, redirect_of
@@ -181,7 +181,12 @@ def _park_event(run, part, at):
     if answered:
         return event | {"kind": "answered", "at": record["answeredAt"]}
     reason = classify_run(run)["label"].removeprefix("Needs you · ")
-    return event | {"kind": "asked", "why": None if items else _sentence(reason[:1].upper() + reason[1:])}
+    reason = _sentence(reason[:1].upper() + reason[1:])
+    if park_priority(run["code"], run["stage"], run["endReason"]) == "P3":
+        return {"at": at, "part": part, "runId": run["id"], "stage": run["stage"], "kind": "waiting", "why": reason}
+    if park_kind(run["code"]).cls == "cause-clears":  # its cause was cleared, not its question answered
+        items = event["items"] = []
+    return event | {"kind": "asked", "why": None if items else reason}
 
 
 def duration(run, now):

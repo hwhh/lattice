@@ -864,6 +864,30 @@ def grouped(tab, world):
     until(tab, f"{THREAD}.querySelector('#recent-steps')?.innerText.includes('Switch the ledger')", True, "the group's live check is not named on its parent's page")
 
 
+def waited(tab, world, shoot):
+    """Waits on CI that cleared by themselves are one row naming each cause once, and main's failed run between them says so. Bad input: a
+    question sent back to the queue with no answer is still a question."""
+    seed = world.seed
+    ask = seed.ask(seed.project("TIDE", "Tide"), "Predict the tides", "build")
+    queue = LocalQueue(seed.issue_db, seed.config, QueueScope(LOCAL_AGENT, "tide"))
+
+    def cleared(stage, code, reason, q="How should it proceed? The repo is missing prerequisites."):
+        claim = seed.park(ask, stage, code, reason, [{"q": q, "options": [], "recommendation": "", "blocking": True}] if q else None)
+        require(queue.requeue_cleared(ask["identifier"], claim), f"the {code} park was not requeued")
+
+    cleared("build", "needs-input", "One question", QUESTION)
+    seed.advance(ask, "build", "verify", {"pr": 91})
+    cleared("verify", "preverify-ci", "Waiting for main-gate on PR 91", None)
+    seed.advance(ask, "verify", "merge", {"pr": 91, "output": PROOF})
+    for mark in ("", "", "!", ""):
+        cleared("merge", "prerequisites", f"parked:prerequisites:main-green{mark}")
+    opened(tab, ask, "Main's CI failed")
+    rows = lines(tab, f"[...{THREAD}.querySelectorAll('[data-row=event]')].map((row) => row.innerText.split('\\n').filter(Boolean).join(' | '))")
+    require(rows == [f"Asked | {QUESTION}", "Waiting for CI before verification · Waiting for main's CI | 3 times", "Stopped | Main's CI failed", "Waiting for main's CI"],
+            f"an ask that waited on CI reads {rows}")
+    shoot(tab, "waited")
+
+
 def dropped(tab, world, shoot):
     """k1 on a canceled ask: no list of steps that will not happen, the history says what did; reopened, the list is back."""
     seed = world.seed
@@ -1208,6 +1232,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 other_asks(tab, world, proxy, owner, shoot)
                 at_work(tab, world, proxy, shoot)
                 stages(tab, world, shoot)
+                waited(tab, world, shoot)
                 dropped(tab, world, shoot)
                 many(tab, world, shoot)
                 folding(tab, world, proxy, shoot)

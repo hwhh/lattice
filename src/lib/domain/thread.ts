@@ -36,6 +36,19 @@ function eventRow(event: StoryEvent, answer: StoryEvent | undefined): ThreadRow 
 const shown = (event: StoryEvent, plan: StoryEvent | undefined) =>
   event.kind === "attempt" || event.kind === "merged" || event === plan || (!!event.part && (event.kind === "planned" || event.kind === "done")) || (event.kind === "live-check" && event.outcome !== "failed");
 
+/** Consecutive waits of the ask, or of one part, as one row on the latest of them; the row keeps the first one's key. */
+function foldWaits(rows: readonly ThreadRow[]): ThreadRow[] {
+  const folded: ThreadRow[] = [];
+  for (const row of rows) {
+    const last = folded.at(-1);
+    if (row.kind === "event" && row.event.kind === "waiting" && last?.kind === "event" && last.event.kind === "waiting" && last.event.part?.identifier === row.event.part?.identifier) {
+      const whys = [...new Set([...(last.event.whys ?? [last.event.why]), row.event.why])];
+      folded[folded.length - 1] = { ...last, event: { ...row.event, whys, count: (last.event.count ?? 1) + 1 } };
+    } else folded.push(row);
+  }
+  return folded;
+}
+
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** A done ask's one line: the time its runs took (the parts' too), its parts and the answers the owner gave. */
@@ -50,6 +63,7 @@ function foldLabel({ effort, children, decisions }: Pick<Trace, "effort" | "chil
  * Everything that happened on an ask in one time order; rows of the same moment keep the order event, answered question, open question, comment.
  * Each question has one row: an answered park's story event gives way to its decision, an open park's to the card that answers it.
  * With a checklist (`card`), it comes last before the result and the events it shows go (while the ask is planned again it shows only "Plan", so they stay); the parks the owner can act on come after it, so the last row is what waits for them; one that clears by itself keeps its time.
+ * Waits with nothing shown between them are one row.
  * A done ask folds everything before its result under one line.
  */
 export function threadRows(trace: Pick<Trace, "story" | "decisions" | "parks" | "now" | "issue" | "effort" | "children" | "leaf">, comments: readonly IssueComment[], card: boolean): ThreadRow[] {
@@ -62,12 +76,12 @@ export function threadRows(trace: Pick<Trace, "story" | "decisions" | "parks" | 
   // A question ask ends with its answer, so being done as well says nothing new.
   const events = story.filter((event) => !answered(event) && !open.has(runOf(event) ?? "") && !(answer && event.kind === "done" && !event.part) && !(hides && shown(event, plan)));
   const parked = parks.map((park) => ({ acts: parkWord(park) !== "Waiting", row: { key: `question:${park.claimId}`, at: asked(park.claimId) ?? now, kind: "question", park } satisfies ThreadRow }));
-  const rows: ThreadRow[] = [
+  const rows = foldWaits([
     ...events.map((event) => eventRow(event, answer)),
     ...decisions.map((decision): ThreadRow => ({ key: `answered:${decision.identifier}:${decision.stage}:${decision.answeredAt}`, at: decision.answeredAt, kind: "answered", decision })),
     ...parked.filter(({ acts }) => !acts).map(({ row }) => row),
     ...comments.map((comment): ThreadRow => ({ key: `message:${comment.id}`, at: comment.createdAt, kind: "message", comment })),
-  ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)));
   const questions = parked.filter(({ acts }) => acts).map(({ row }) => row).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const result = rows.findIndex((row) => row.kind === "end" || row.kind === "answer");
   const before = result < 0 ? rows : rows.slice(0, result);

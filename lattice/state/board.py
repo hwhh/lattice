@@ -34,7 +34,7 @@ def _clean(text: str, limit: int = 120) -> str:
 def _park_reason(run) -> dict:
     if run["code"] == CLOSED:  # a closure is an outcome with a reply, never a question to answer
         return {"class": "closed", "label": "Closed as failed", "action": None}
-    label, action, question = park_remedy(run["code"], parse_park_record(run["result"]))
+    label, action, question = park_remedy(run["code"], parse_park_record(run["result"]), run["end_reason"])
     if label is None:
         label = _clean(run["end_reason"] or "") or "parked"
     question = _clean(question, 200) if question is not None else None
