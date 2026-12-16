@@ -489,7 +489,7 @@ async def _requeue_cleared(root: Path, worker: Worker, queue: LocalQueue, stages
     requeued = False
     for issue in await asyncio.to_thread(queue.open_issues):
         park, identifier = issue.get("park"), issue["identifier"]
-        if not park or park["class"] != "cause-clears" or identifier.partition("-")[0] != merge.project:  # the queue lists the whole root; another project's parks are its own worker's
+        if not park or park["class"] != "cause-clears" or identifier.partition("-")[0] != merge.project:  # the queue lists the whole root; another project's parks are checked with its own stages
             continue
         try:
             runs = await queue.runs(identifier)
