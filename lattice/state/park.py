@@ -129,10 +129,21 @@ def tabled(code: str) -> str:
     return code
 
 
-def park_remedy(code: str | None, record: dict | None) -> tuple[str | None, str, str | None]:
+def _park_label(code: str | None, reason: str | None) -> str | None:
+    """The cause in words: the code's, or what main's CI did when that is all a `prerequisites` park's reason names."""
+    if code == "prerequisites":
+        facts = prerequisite_facts(reason or "")
+        if facts == [("main-green", "")]:
+            return "Waiting for main's CI"
+        if facts == [("main-green", FAILED)]:
+            return "Main's CI failed"
+    return park_kind(code).label or None
+
+
+def park_remedy(code: str | None, record: dict | None, reason: str | None = None) -> tuple[str | None, str, str | None]:
     """Return the cause label, owner action, and first relevant unanswered question."""
     kind = park_kind(code)
-    label = kind.label or None
+    label = _park_label(code, reason)
     if record is not None and "answers" not in record:
         questions = record["questions"]
         question = next((item for item in questions if item["blocking"]), questions[0])

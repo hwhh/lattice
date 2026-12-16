@@ -50,7 +50,7 @@ def _open_parks(ctx: Context) -> list[dict]:
         if not runs or not parked_at(row, runs[0]):
             continue
         latest = runs[0]
-        label, remedy, question = park_remedy(latest["code"], parse_park_record(latest["result"]))
+        label, remedy, question = park_remedy(latest["code"], parse_park_record(latest["result"]), latest["end_reason"])
         summary.append({
             "priority": park_priority(latest["code"], latest["stage"], latest["end_reason"]), "identifier": f'{row["project_key"]}-{row["number"]}',
             "issueId": id_, "stage": latest["stage"], "decision": label or latest["code"] or remedy,

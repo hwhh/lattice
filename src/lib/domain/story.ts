@@ -37,6 +37,8 @@ export type StoryEvent = {
       /** Consecutive answered parks of the same step, folded into this one. */
       count?: number;
     }
+  /** A wait that cleared by itself (CI, GitHub), never a question; `threadRows` folds consecutive ones into the latest, each cause named once. */
+  | { kind: "waiting"; at: string; part: StoryPart; runId: string; whys: string[]; count?: number }
   | { kind: "planned"; at: string; part: StoryPart; runId: string; parts: string[] }
   | {
       kind: "attempt";
@@ -98,7 +100,7 @@ export const partPark = ({ parks }: Pick<Trace, "parks">, part: WorkLeaf) => par
 export const asksOwner = (trace: Pick<Trace, "parks">, part: WorkLeaf) => part.state === "needs-you" && parkWord(partPark(trace, part)) === "Needs you";
 
 /** The text of a parked line, "Needs you · why", reworded for a park that waits ("Waiting") or is stopped ("Stopped"). */
-export const reworded = (label: string, word: string) => label.replace(/^Needs you · /, `${word} · `);
+export const reworded = (label: string, word: ParkWord | "Waiting for you") => label.replace(/^Needs you · /, label.startsWith(`Needs you · ${word} `) ? "" : `${word} · `);
 
 /**
  * The ask's status line: its parts counted by where they stand, then how the ask itself stands once they are all done; with no parts, only the latter.
