@@ -79,7 +79,7 @@ def prove_boundary(scratch):
         if refusal:
             require((body["http"], body["stateAfter"], body["pr"]) == (403, "OPEN", 1) and f'Required status check "{PROFILE["gateCheck"]}"' in body["message"] and "merges" not in state
                     and safe.verdict(root.path)[0] == "pass", f"{name}: record {body}, verdict {safe.verdict(root.path)}")
-            # The repo is in two more projects, read before and after this one: one with another gate check, one that cannot deliver to it.
+            # The repo is in two more projects, read before and after this one: one with another gate check, one that names none.
             for stem, key, member in (("again", "AGN", {**PROFILE, "gateCheck": "other / gate"}), ("zero", "ZRO", {"github": PROFILE["github"], "baseBranch": PROFILE["baseBranch"]})):
                 path = root.path / f"repos/{stem}.json"
                 path.write_text(json.dumps(project_file(member, key=key)))
