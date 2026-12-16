@@ -44,7 +44,7 @@ function FolderAsks({ project, work, pathname, onNavigate }: Props & { project: 
   const rows: Row[] = [...open.map(rowOf), ...backlog.map((issue) => asRow(issue)), ...done.slice(0, all ? undefined : DONE_SHOWN).map(finishedRow)];
   const loading = !board && !failed;
   return (
-    <SidebarMenu className="ml-4 gap-0.5 border-l pl-1.5">
+    <SidebarMenu className="ml-4 w-auto gap-0.5 border-l pl-1.5">
       {rows.map((ask) => <AskRow key={ask.identifier} ask={ask} pathname={pathname} onNavigate={onNavigate} />)}
       {done.length > DONE_SHOWN && !all && (
         <SidebarMenuItem><Button variant="ghost" size="sm" className="h-8 w-full justify-start px-2.5 text-[13px] font-normal text-muted-foreground" onClick={() => setAll(true)}>Show more</Button></SidebarMenuItem>
