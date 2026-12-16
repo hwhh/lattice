@@ -57,8 +57,8 @@ ONE_SLOT_EACH = MappingProxyType(dict.fromkeys(("plan", "build", "verify", "merg
 
 
 def capacity_for(slots: int) -> Mapping[str, int]:
-    """Plan and merge stay one at a time; the stages that run in their own checkout take one claim per slot."""
-    return MappingProxyType({**ONE_SLOT_EACH, "build": slots, "verify": slots, "answer": slots})
+    """Merge stays one at a time; every other stage takes one claim per slot."""
+    return MappingProxyType({**dict.fromkeys(ONE_SLOT_EACH, slots), "merge": 1})
 
 
 def _failure(error: DomainError, refusable: bool) -> wire.WorkerQueueError:
