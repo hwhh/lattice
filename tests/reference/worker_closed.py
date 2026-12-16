@@ -45,18 +45,12 @@ def sql(root, statement, *values):
         return db.execute(statement, values).fetchall()
 
 
-def one_block(root):
-    """The ask's policy allows one block, so a failed build cannot be planned again into smaller parts: it closes (a re-plan is
-    proven in worker_replan)."""
-    sql(root, "UPDATE issues SET execution_settings = ? WHERE number = 1", json.dumps({"maxBlocks": 1}))
-
-
 def capped(scratch, name):
     """A build sent back twice for the same verify finding: the second send-back is the same failure, so the ask closes at its next
     build claim, before a third build session."""
     again = built(2)
     world, root = case(scratch, name, [built(3), REWORK, again, REWORK, again, HONEST], scoped=TWO)
-    one_block(root)
+    root.one_block()
     return world, root
 
 
@@ -151,7 +145,7 @@ def prove_followup(scratch):
 def prove_turn_ceiling(scratch):
     """k3: a build session that stops at its turn limit twice closes the ask with a reply naming both limits."""
     world, root = case(scratch, "turns", [{"turn_limit": True}, {"turn_limit": True}, built(2)], scoped=TWO)
-    one_block(root)
+    root.one_block()
     result = root.worker()
     require_exit(result, 0, "turns")
     require(result.stdout == printed(root, "advance plan", "retry build", "closed build"), f"turns: the worker printed {result.stdout!r}")
