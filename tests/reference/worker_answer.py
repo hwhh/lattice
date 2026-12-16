@@ -112,7 +112,7 @@ def prove_codex_only_answer(world):
     root = Root(world, "codex-only")
     codex = world.host / "codex-answer"
     cite = f"lattice/state/database.py:15@{world.head}"
-    answer = {"verdict": "answered", "answers": [{"index": 0, "answer": "open_db", "evidence": [cite]}], "findings": []}
+    answer = {"verdict": "answered", "answers": [{"index": 0, "answer": "open_db", "evidence": [cite]}], "findings": [], "followup": "Rename open_db."}
     events = [{"type": "thread.started"},
               {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(answer)}},
               {"type": "turn.completed"}]
@@ -129,6 +129,8 @@ def prove_codex_only_answer(world):
     require(result.stdout.splitlines() == [f"done {root.identifier} answer", "idle"], f"codex-only answer: {result.stdout}, {root.claims()}")
     require(f"evidence: {cite}" in root.show() and not seen.exists(), "Codex did not complete the question alone")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        ((stored,),) = db.execute("SELECT result FROM claims WHERE result IS NOT NULL").fetchall()
+        require(json.loads(stored).get("followup") == "Rename open_db.", f"the recommended follow-up was not stored: {stored}")
         db.execute("UPDATE executor_tiers SET enabled = 0 WHERE provider = 'codex'")
     refused = root.worker()
     require_exit(refused, 2, "no read executor")
