@@ -47,12 +47,12 @@ def _apart(plan: Mapping[str, Any], chunk: Chunk, inherited: Mapping[str, Sequen
 def _child(plan: Mapping[str, Any], chunk: Chunk, inherited: Mapping[str, Sequence[str]], skill: str) -> dict[str, Any]:
     """A chunk marked split is planned by itself, any other is built. Its description is the chunk (with any `blocking`
     findings a cut-out left it) with the criteria it cites, the plan's goal, the plan's slug and depth, which a plan of a split
-    chunk names as its parent, a split chunk's unordered siblings' files, and the scope a build reads when no scope session ran
+    chunk (or of a part planned again) names as its parent, the chunk's unordered siblings' files, and the scope a build reads when no scope session ran
     on the child, with the ask's effective `skill`."""
     scope = Scope(chunk["title"], tuple(_done_when(plan, chunk)), ", ".join(chunk["files"]), tuple(plan["out_of_scope"]),
                   False, DEFAULT_BUILD, DEFAULT_BUILD, skill=skill)
     above = {"slug": plan["slug"], "depth": plan["depth"]}
-    apart = {"siblingFiles": _apart(plan, chunk, inherited)} if chunk.get("split") else {}
+    apart = {"siblingFiles": _apart(plan, chunk, inherited)}
     description = json.dumps(
         {"goal": plan["goal"], "plan": above, **chunk, "criteria": _criteria(plan, chunk), **apart, "scope": scope.as_wire()},
         indent=2)

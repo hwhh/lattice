@@ -6,7 +6,7 @@
 
 import asyncio
 from contextlib import closing
-from dataclasses import asdict, astuple, replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 import json
 import os
@@ -829,7 +829,7 @@ async def _check_forced_skill(client: httpx.AsyncClient, db_file: Path) -> None:
             f"set-up failed: {child.text} {wide.text} {under.text}")
     queue = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"), github=GITHUB)
     made = [root, child.json()["issue"], wide.json()["issue"], under.json()["issue"]]
-    policies = [astuple(await queue.scope_policy(one["id"])) for one in made]
+    policies = [tuple((await queue.scope_policy(one["id"])).as_dict().values()) for one in made]
     require(policies == [("fixed", 1, 1), ("fixed", 1, 1), ("auto", 5, 3), ("auto", 5, 3)],  # a sizing row is the whole policy, as before
             f"a skill-only row overrode the project's or its parent's sizing, or a skill beside maxBlocks lost it: {policies}")
     for one in reversed(made):
