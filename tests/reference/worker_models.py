@@ -85,17 +85,17 @@ def prove_wrong_family(scratch):
 
 
 def prove_oracle_tier(scratch):
-    """The oracle session runs at the low tier: a saved low row is what its next launch carries."""
+    """The oracle session (a question) runs at the high tier: a saved high row is what its next launch carries."""
     (scratch / "oracle").mkdir()
     world = World(scratch / "oracle")
     world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
     Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [
         {"model": "claude-haiku-5-5", "effort": "low", "tools": list(ORACLE_TOOLS), "die": True}]}))
     root = Root(world, "root", "question")
-    patch(world, root, difficulty="low", model="haiku", effort="low")
+    patch(world, root, difficulty="high", model="haiku", effort="low")
     root.ticks(1)
     require(launched(world, 0) == ("haiku", "low"), f"the oracle launched {launched(world, 0)}")
-    print("PASS after an owner's PATCH of low to haiku at low the next oracle session launches --model haiku --effort low")
+    print("PASS after an owner's PATCH of high to haiku at low the next oracle session launches --model haiku --effort low")
 
 
 def corrupt(root, statement):

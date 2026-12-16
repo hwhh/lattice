@@ -113,7 +113,7 @@ class World:
         """The next stand-in runs replay this recording, record where they ran (named by return), and may hold."""
         self.seen += 1
         seen = self.scratch / f"seen-{self.seen}.json"
-        sidecar = {"recording": str(recording), "head": self.head, "record": str(seen), **config}
+        sidecar = {"recording": str(recording), "head": self.head, "model": "claude-opus-5-5", "record": str(seen), **config}
         Path(f"{self.claude}.json").write_text(json.dumps(sidecar))
         return seen
 

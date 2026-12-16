@@ -181,7 +181,7 @@ def _replies(root: Path, host: HostConfig, project: Project, controller: Control
     # Its own provider health: a usage limit or a failure a reply meets holds replies, never a stage.
     runner = session_runner(root, host, project.profiles, controller)
     return ReadOnlySession(root=root, controller=controller, runner=runner, targets=targets, read_only=read_only, role="oracle",
-                           difficulty="low", tools=SCOPE_TOOLS, schema=reply.SCHEMA, deadline_ms=reply.DEADLINE_MS)
+                           difficulty="high", tools=SCOPE_TOOLS, schema=reply.SCHEMA, deadline_ms=reply.DEADLINE_MS)
 
 
 def _stages(
@@ -204,7 +204,7 @@ def _stages(
     session = partial(ReadOnlySession, root=root, controller=controller, runner=runner, targets=targets, read_only=read_only)
     protocol = _protocol()
     autopilot = Autopilot(root, host.autopilot)
-    answer = session(role="oracle", difficulty="low", tools=ORACLE_TOOLS,
+    answer = session(role="oracle", difficulty="high", tools=ORACLE_TOOLS,
                      schema=ORACLE_OUTPUT_SCHEMA)
     scope = session(role="scope", difficulty="high", tools=SCOPE_TOOLS, schema=scope_transport_schema(), targets=goals)
     planner = PlanStage(session(role="plan", difficulty="high", tools=SCOPE_TOOLS, schema=plan_schema(), targets=goals), merge_path(controller), profiles)
