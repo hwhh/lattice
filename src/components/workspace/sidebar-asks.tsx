@@ -24,8 +24,8 @@ export const DROP = "data-drop:shadow-[inset_0_2px_0_var(--sidebar-ring)]";
 export const issueHref = (identifier: string) => `/issues/${encodeURIComponent(identifier)}`;
 export const projectHref = (key: string) => `/projects/${encodeURIComponent(key)}`;
 
-/** An ask as the sidebar shows it. Without a state (known only from this browser's memory) it has no glyph. */
-export type Row = { identifier: string; title: string; state?: LeafState; line?: string; progress?: string | null; parts?: boolean };
+/** An ask as the sidebar shows it. Without a state (known only from this browser's memory) it has no glyph; one that failed or was stopped says so instead. */
+export type Row = { identifier: string; title: string; state?: LeafState; ended?: "failed" | "stopped"; line?: string; progress?: string | null; parts?: boolean };
 
 export const rowOf = (ask: WorkAsk): Row => ({
   ...ask,
@@ -69,11 +69,11 @@ export function AskRow({ ask, pathname, onNavigate, drag }: { ask: Row; pathname
     <AskMenu ask={ask} pinned={pinned}>
       <SidebarMenuItem {...drag} className={cn(drag && DROP)}>
         <Collapsible>
-          <SidebarMenuButton asChild isActive={current} className={cn(ROW, ask.parts && "pr-9", ask.state === "done" && !current && "text-muted-foreground")}>
+          <SidebarMenuButton asChild isActive={current} className={cn(ROW, ask.parts && "pr-9", (ask.state === "done" || ask.ended) && !current && "text-muted-foreground")}>
             <Link href={issueHref(ask.identifier)} onNavigate={onNavigate} aria-current={current ? "page" : undefined} title={ask.title}>
               <span className="min-w-0 flex-1 truncate">{ask.title}</span>
               {ask.progress && <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">{ask.progress}</span>}
-              <Mark state={ask.state} />
+              {ask.ended ? <span className="shrink-0 text-[11px] text-muted-foreground">{ask.ended === "failed" ? "Failed" : "Stopped"}</span> : <Mark state={ask.state} />}
               {ask.line && <span className="sr-only">, {ask.line}</span>}
             </Link>
           </SidebarMenuButton>

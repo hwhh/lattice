@@ -510,6 +510,15 @@ export const useSendBack = () =>
     true,
   );
 
+/** Tries a failed or stopped ask again as a new ask, with the owner's words if any: the new ask, or the open one the same retry already filed. A refused write is shown inline. */
+export const useTryAgain = () =>
+  useApiMutation(
+    ({ ref, text }: { ref: string; text: string }) =>
+      request<{ issue: IssueDetail["issue"] }>(`/issues/${encodeURIComponent(ref)}/retry`, { method: "POST", body: { text } }).then((r) => r.issue),
+    undefined,
+    true,
+  );
+
 /** An issue's pictures, without their bytes; `attachmentUrl` serves those. */
 export function useAttachments(ref: string | null) {
   return useQuery({

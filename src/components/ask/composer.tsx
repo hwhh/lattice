@@ -9,6 +9,10 @@ import { entersSubmit } from "@/lib/enter-submits";
 import { readStored, store, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
+/** The box's shell and its text field, shared by every box under an ask. */
+export const BOX = "flex items-end gap-2 rounded-3xl border bg-background py-1.5 pr-1.5 pl-4 shadow-[0_1px_2px_rgba(13,13,13,0.04),0_12px_32px_rgba(13,13,13,0.06)] has-[textarea:focus-visible]:border-ring";
+export const FIELD = "max-h-[30vh] min-h-9 resize-none rounded-none border-0 bg-transparent px-0 py-1.5 shadow-none focus-visible:ring-0 md:text-base dark:bg-transparent";
+
 /** The owner's message box. The draft is kept per ask in this browser until its message is saved. */
 export function Composer({ issueRef, onSent }: { issueRef: string; onSent: (comment: IssueComment) => void }) {
   const key = `lattice.draft.${issueRef}`;
@@ -38,7 +42,7 @@ export function Composer({ issueRef, onSent }: { issueRef: string; onSent: (comm
   };
 
   return <form onSubmit={submit} aria-label="Message" className="flex flex-col gap-2">
-    <div className="flex items-end gap-2 rounded-3xl border bg-background py-1.5 pr-1.5 pl-4 shadow-[0_1px_2px_rgba(13,13,13,0.04),0_12px_32px_rgba(13,13,13,0.06)] has-[textarea:focus-visible]:border-ring">
+    <div className={BOX}>
       <Textarea
         ref={box}
         aria-label="Message the team"
@@ -46,7 +50,7 @@ export function Composer({ issueRef, onSent }: { issueRef: string; onSent: (comm
         value={draft}
         readOnly={sending}
         placeholder="Message the team"
-        className="max-h-[30vh] min-h-9 resize-none rounded-none border-0 bg-transparent px-0 py-1.5 shadow-none focus-visible:ring-0 md:text-base dark:bg-transparent"
+        className={FIELD}
         onChange={(event) => store(key, event.target.value)}
         onKeyDown={(event) => { if (!event.shiftKey && entersSubmit(event)) submit(event); }}
       />

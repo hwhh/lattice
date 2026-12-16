@@ -21,6 +21,7 @@ from support.project_http import install_wheel
 from support.worker_world import Root, World, require_exit
 
 from lattice.cli import worker as cli_worker
+from lattice.state.try_again import TEXT_CHARS
 from lattice.worker.oracle import MAX_QUESTION, ORACLE_TOOLS
 from lattice.runner.guarded import TOOLS
 from lattice.worker.scope import SCOPE_TOOLS
@@ -211,13 +212,22 @@ def prove_ask_refused(world):
     Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
     root = asked(world, "too-long", {**SCOPE, "kind": "question", "done_when": []}, "q" * (MAX_QUESTION + 1))
     require_closed(root, "too long", f"Closed as failed: this reads as a question and is over {MAX_QUESTION} characters")
+    # Tried again with the longest words a retry takes, it is still a question short enough to answer.
+    cited = {"verdict": "answered", "findings": [], "answers": [{"index": 0, "answer": "q.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
+    scripted(world, {**SCOPE, "kind": "question", "done_when": []})
+    sidecar = Path(f"{world.claude}.json")
+    sidecar.write_text(json.dumps({"sessions": [*json.loads(sidecar.read_text())["sessions"],
+                                                {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited}]}))
+    require_exit(root.run("followup", root.identifier, "w" * TEXT_CHARS), 0, "too long retried")
+    result = root.worker()
+    require(result.stdout == "advance LAT-2 plan\ndone LAT-2 answer\nidle\n", f"too long retried: the worker printed {result.stdout!r}")
     host = json.loads((root.path / "host.json").read_text())
     (root.path / "host.json").write_text(json.dumps({**host, "mixedAsk": True, "decide": True, "pm": True, "audit": True}))  # removed keys: the worker refuses to start
     result = root.worker()
     require(result.returncode == 2 and "host.json: mixedAsk" in result.stderr
             and all(f"host.json: {key}" in result.stderr for key in ("decide", "pm", "audit")), f"a host.json with a removed key started: {result.returncode} {result.stderr!r}")
     print("PASS a question scoped with a done_when and a scope with no kind are each released as a retry, and a question "
-          "over 4,000 characters closes the ask with a reply; none starts a second session or pauses the worker; a host.json "
+          "over 4,000 characters closes the ask with a reply, and tried again with 1500 characters of the owner's words is answered; none starts a second session or pauses the worker; a host.json "
           "that still carries the removed keys mixedAsk, decide, pm and audit is refused at worker start, naming it")
 
 
