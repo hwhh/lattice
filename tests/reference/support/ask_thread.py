@@ -633,7 +633,7 @@ def held_asks(tab, world, running_ask):
 
 
 def other_asks(tab, world, proxy, owner, shoot):
-    """k6: a backlog ask's buttons (none for a member), then finished questions' answers (no Fix it for a member) and a finished change, each in its thread."""
+    """k6: a backlog ask's buttons (none for a member), then finished questions' answers (no follow-up card when none recommended) and a finished change, each in its thread."""
     seed = world.seed
     saved = seed.ask(world.folder, "Add a dark theme", "build", status="backlog")
     opened(tab, saved, "Add a dark theme")
@@ -666,6 +666,8 @@ def other_asks(tab, world, proxy, owner, shoot):
     for width, height in ((1440, 900), (375, 812)):
         size(tab, width, height)
         opened(tab, finished, "The sidebar reads one shared list")
+        require(tab.evaluate(f"!{THREAD}.querySelector('section[aria-label=\"Recommended follow-up\"]') && !({TEXT}).includes('Fix it')"),
+                "an answer with no recommended follow-up showed a follow-up card or Fix it button")
         shoot(tab, f"answered-{width}")
         opened(tab, changed, "Every invoice now adds up")
         shoot(tab, f"finished-{width}")
@@ -1148,6 +1150,66 @@ def changed(tab, world, proxy, shoot):
     require(tab.evaluate("document.activeElement.innerText.startsWith('Add a date column.')"), "the keyboard's place was lost with the button")
 
 
+def recommended_followup(tab, world, proxy, shoot):
+    """An answer with a recommended follow-up shows a card for the owner (hidden for members) that can be sent directly or edited first."""
+    seed = world.seed
+    folder = world.folder
+    card = f"{THREAD}.querySelector('section[aria-label=\"Recommended follow-up\"]')"
+    suggestion = "Replace the paid vendor with **free market data** in `sources.py`."
+    direct = seed.ask(folder, "Which data source does the pipeline use?", "answer")
+    seed.finish(direct, "answer", {"verdict": "answered", "answers": [
+        {"answer": "The pipeline uses a paid vendor.", "evidence": ["src/sources.py:25"]}], "followup": suggestion})
+    # A member sees the answer, never the follow-up card or action buttons.
+    proxy.session, owner = proxy.member, proxy.session
+    size(tab, 1440, 900)
+    opened(tab, direct, "The pipeline uses a paid vendor.")
+    require(tab.evaluate(f"!{card} && ({ACTIONS}).length === 0"), "a member was shown the recommended follow-up card")
+    proxy.session = owner
+    # Owner sees the rendered Markdown card with Start follow-up and Edit; one click files the follow-up ask.
+    opened(tab, direct, "Recommended follow-up")
+    require(tab.evaluate(f"(() => {{ const c = {card}; return !!c && [...c.querySelectorAll('[data-streamdown=strong]')].some((n) => n.innerText === 'free market data') "
+                         "&& !c.innerText.includes('**free market data**'); })()"),
+            "recommended follow-up did not render markdown")
+    shoot(tab, "followup-card-1440")
+    size(tab, 375, 812)
+    settled(tab)
+    require(tab.evaluate("document.documentElement.scrollWidth") <= 375, "recommended follow-up overflows sideways at 375 px")
+    size(tab, 1440, 900)
+    tab.evaluate(f"[...{card}.querySelectorAll('button')].find((b) => b.innerText === 'Start follow-up').click()")
+    until(tab, f"{card}?.innerText.includes('Started in')", True, "clicking Start follow-up did not show the started ask")
+    direct_href = tab.evaluate(f"{card}?.querySelector('a')?.getAttribute('href')")
+    require(bool(direct_href and direct_href.startswith("/issues/")), f"missing follow-up link: {direct_href!r}")
+    created = seed.call("GET", f"/api/issues/{direct_href.rsplit('/', 1)[1]}")["issue"]
+    require(created["projectId"] == folder and created["description"].startswith(suggestion)
+            and "The pipeline uses a paid vendor." in created["description"],
+            f"direct follow-up filed unexpected issue: {created!r}")
+    # Edit flow: pre-filled draft, bad input (503) keeps the draft and shows an alert, then submitting files the edited ask.
+    editable = seed.ask(folder, "Are retries bounded?", "answer")
+    seed.finish(editable, "answer", {"verdict": "answered", "answers": [
+        {"answer": "Retries currently have no cap.", "evidence": ["src/retry.py:12"]}], "followup": "Cap retries at 3 attempts."})
+    opened(tab, editable, "Cap retries at 3 attempts.")
+    tab.evaluate(f"[...{card}.querySelectorAll('button')].find((b) => b.innerText === 'Edit').click()")
+    field = f"{card}.querySelector('textarea[aria-label=\"Follow-up ask\"]')"
+    until(tab, f"{field}?.value", "Cap retries at 3 attempts.", "Edit did not pre-fill the follow-up textarea")
+    tab.evaluate(f"{field}.focus(); {field}.select()")
+    tab.call("Input.insertText", text="Cap retries at 5 attempts with backoff.")
+    proxy.options.failing = ("POST", re.compile(r"/api/issues$"))
+    tab.evaluate(f"[...{card}.querySelectorAll('button')].find((b) => b.innerText === 'Start follow-up').click()")
+    until(tab, f"{card}.querySelector('[role=alert]')?.innerText.includes('Preview fault') ?? false", True,
+          "a failed follow-up send did not show an inline error")
+    require(tab.evaluate(f"{field}?.value") == "Cap retries at 5 attempts with backoff.", "a 503 lost the edited follow-up draft")
+    proxy.options.failing = None
+    tab.evaluate(f"[...{card}.querySelectorAll('button')].find((b) => b.innerText === 'Start follow-up').click()")
+    until(tab, f"{card}?.innerText.includes('Started in')", True, "sending the edited follow-up did not finish")
+    edited_href = tab.evaluate(f"{card}?.querySelector('a')?.getAttribute('href')")
+    require(bool(edited_href and edited_href.startswith("/issues/")), f"missing edited follow-up link: {edited_href!r}")
+    edited_created = seed.call("GET", f"/api/issues/{edited_href.rsplit('/', 1)[1]}")["issue"]
+    require(edited_created["projectId"] == folder
+            and edited_created["description"].startswith("Cap retries at 5 attempts with backoff.")
+            and "Retries currently have no cap." in edited_created["description"],
+            f"edited follow-up filed unexpected issue: {edited_created!r}")
+
+
 def markdown_and_mermaid(tab, world, shoot):
     """Agent answers and replies render Markdown and Mermaid diagrams; bad Mermaid syntax degrades quietly and raw HTML/images stay inert."""
     seed = world.seed
@@ -1239,6 +1301,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 many(tab, world, shoot)
                 folding(tab, world, proxy, shoot)
                 changed(tab, world, proxy, shoot)
+                recommended_followup(tab, world, proxy, shoot)
                 markdown_and_mermaid(tab, world, shoot)
         finally:
             proxy.shutdown()
@@ -1257,5 +1320,6 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
           "reader did not move them, and the owner's own message and answer came into view")
     print("PASS a reply's change was one card with one button, named its part on a split ask, and read Changed after one click, which planned the ask again; a plain "
           "reply had no card, a click on work that was merging or merged said why in the thread, and a member's card and a done ask's had no button")
+    print("PASS a recommended follow-up rendered only when present and for the owner, supported direct send and edit-before-send with error recovery, and omitted Fix it otherwise")
     print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came, and none said it on a paused ask, a part of one or a stopped ask; a member saw no message box or action buttons and its POST was a 403")
     print("PASS markdown and mermaid rendered in answers and replies; malformed mermaid fell back cleanly and raw script/img stayed inert")

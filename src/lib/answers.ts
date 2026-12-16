@@ -3,23 +3,37 @@ import { z } from "zod";
 import { type AnswerRequest, type RunHistoryEntry } from "@/contract/dispatch";
 import { ApiError, request, useApiMutation } from "@/lib/api";
 
-interface QuestionAnswer {
+export interface QuestionAnswer {
   answer: string;
   evidence: string[];
 }
 
-const answeredResult = z.object({ verdict: z.literal("answered"), answers: z.array(z.object({ answer: z.string().min(1), evidence: z.array(z.string().min(1)).default([]) })) });
+export interface AnswerRecord {
+  answers: QuestionAnswer[];
+  followup: string | null;
+}
+
+const answeredResult = z.object({
+  verdict: z.literal("answered"),
+  answers: z.array(z.object({ answer: z.string().min(1), evidence: z.array(z.string().min(1)).default([]) })),
+  followup: z.string().nullish(),
+});
 
 /**
- * The answers (text and the cites the oracle recorded) of the latest completed `answer`-stage run, as written. Null unless that run's result is
- * `{verdict: "answered", answers: [{index, answer}]}`: an unanswered verdict, a park or a malformed result shows nothing.
+ * The answers (text and the cites the oracle recorded) and optional recommended follow-up of the latest completed `answer`-stage run.
+ * Null unless that run's result is `{verdict: "answered", answers: [{answer, evidence}]}`: an unanswered verdict, a park or a malformed
+ * result shows nothing.
  */
-export function questionAnswers(runs: readonly RunHistoryEntry[] | undefined): QuestionAnswer[] | null {
+export function questionAnswers(runs: readonly RunHistoryEntry[] | undefined): AnswerRecord | null {
   const latest = (runs ?? [])
     .filter((run) => run.stage === "answer" && run.state === "completed")
     .sort((a, b) => Date.parse(b.claimedAt) - Date.parse(a.claimedAt))[0];
   const parsed = answeredResult.safeParse(latest?.result);
-  return parsed.success && parsed.data.answers.length > 0 ? parsed.data.answers.map(({ answer, evidence }) => ({ answer, evidence })) : null;
+  if (!parsed.success || parsed.data.answers.length === 0) return null;
+  return {
+    answers: parsed.data.answers.map(({ answer, evidence }) => ({ answer, evidence })),
+    followup: parsed.data.followup?.trim() || null,
+  };
 }
 
 /**

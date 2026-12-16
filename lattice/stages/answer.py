@@ -144,6 +144,7 @@ def _answered(issue: Issue, runs: Sequence[Mapping[str, Any]], head: str, decisi
         "answers": [{"index": answer.index, "answer": answer.answer, "evidence": list(answer.evidence)}
                     for answer in decision.answers],
         "head": head,
+        **({"followup": decision.followup} if decision.followup is not None else {}),
     }
     return mixed.answered(issue, runs, f"answered@{head}", result, decision.summary)
 

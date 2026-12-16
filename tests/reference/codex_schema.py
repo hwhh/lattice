@@ -139,7 +139,7 @@ HONEST = {
     "pm": {"proposals": [{"kind": "k", "title": "t", "why": "w", "evidence": ["e"]}]},
     "pm-triage": {"decisions": [{"identifier": "LAT-1", "action": "close", "why": "w", "priority": None, "resolution": "stale"}]},
     "reply": {"reply": "r", "change": None}, "probe": {"ok": True},
-    "oracle": {"verdict": "answered", "answers": [{"index": 0, "answer": "a", "evidence": ["e"]}], "findings": [], "summary": None},
+    "oracle": {"verdict": "answered", "answers": [{"index": 0, "answer": "a", "evidence": ["e"]}], "findings": [], "followup": None, "summary": None},
 }
 
 
@@ -159,6 +159,9 @@ def prove_checked():
     require(finished("plan", PLAN)["status"] == "candidate", "a valid plan with a prose was refused")
     offer = {"reply": "r", "change": {"part": "LAT-1", "direction": "d"}}
     require(finished("reply", offer) == offer, "a reply that offers a change was refused or lost it")
+    oracle_followup = {**HONEST["oracle"], "followup": "Remove the unused cache path."}
+    require(finished("oracle", oracle_followup).get("followup") == "Remove the unused cache path.",
+            "an oracle answer with a followup was refused or lost it")
     refused("reply", {"reply": "r", "change": {"part": "LAT-1", "direction": None}}, "offers a change with no direction")
     refused("plan", {**PLAN, "prose": "  "}, "has a blank prose")
     refused("scope", {**HONEST["scope"], "skill": "deploy"}, "names a skill outside the six")

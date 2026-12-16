@@ -9,7 +9,7 @@ from http_oracle import require
 
 from lattice.cli.listing import outcome_lines
 from lattice.eval.asks import load_ask
-from lattice.worker.oracle import Checkout, Records, judge_oracle
+from lattice.worker.oracle import FOLLOWUP_CHARS, Checkout, Records, judge_oracle
 
 FIXTURES = Path(__file__).parent / "fixtures" / "eval-answers"
 HEAD = "a" * 40
@@ -44,6 +44,18 @@ def prove(directory):
             require(grade.returncode == expected,
                     f"{ask_id}: {answer!r} citing {source}:{line} returned {grade.returncode}, expected {expected}")
         print(f"PASS {ask_id} grades answers citing {source}:{line} as expected")
+    citation = f"src/truncate.js:5@{HEAD}"
+    base = {"verdict": "answered", "findings": [], "answers": [{"index": 0, "answer": "UTF-16", "evidence": [citation]}]}
+    good = judge_oracle(json.dumps({**base, "followup": "  Switch truncate() to code points.  "}).encode(),
+                        checkouts=checkouts, question_indexes=(0,), receipts=())
+    require(good.verdict == "answered" and good.followup == "Switch truncate() to code points.",
+            f"valid followup was not preserved: {good.followup!r}")
+    for bad in ("", "   ", "a\x00b", "x" * (FOLLOWUP_CHARS + 1)):
+        dropped = judge_oracle(json.dumps({**base, "followup": bad}).encode(),
+                               checkouts=checkouts, question_indexes=(0,), receipts=())
+        require(dropped.verdict == "answered" and dropped.followup is None,
+                f"invalid followup {bad[:20]!r} was not dropped cleanly: {dropped!r}")
+    print("PASS oracle followup is preserved when valid and dropped cleanly without failing the answer when blank, oversized or containing control chars")
 
 
 if __name__ == "__main__":
