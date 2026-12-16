@@ -171,7 +171,7 @@ function MarkdownNote({ text, className }: { text: string; className?: string })
 
 const Bubble = ({ children }: { children: ReactNode }) => <div className="ml-auto w-fit max-w-[85%] rounded-[20px] bg-muted px-4 py-2.5">{children}</div>;
 
-/** The owner's message, the reply to one with the change it offers, or a quiet note from anyone else. `owed` stands under a message still owed its reply. */
+/** The owner's message, the reply to one with the change it made, or a quiet note from anyone else. `owed` stands under a message still owed its reply. */
 function Message({ comment, owed, trace }: Pick<View, "owed" | "trace"> & { comment: IssueComment }) {
   const when = new Date(comment.createdAt).toLocaleString();
   if (comment.authorRole === "owner") return <div title={when} data-mine={comment.id}>

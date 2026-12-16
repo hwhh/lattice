@@ -6,6 +6,7 @@ from hashlib import sha256
 import re
 from typing import Any, Literal
 
+from lattice.domain.merged import LANDING
 from lattice.domain.scrub import cut, scrub
 from lattice.state.park import ANSWER, PREVERIFY_WAITS, park_kind
 from lattice.state.worker_history import owner_pairs, redirect_of, was_decided
@@ -131,8 +132,9 @@ def signature(run: Run) -> Signature:
         # recorded none (an older run, or verify findings naming no criterion) has its end reason's key.
         recorded = _object(run.get("result")).get("signature")
         return Signature(stage, "rework", recorded if isinstance(recorded, str) else _hash(_reason_key(run.get("endReason")) or "rework"))
+    code = None if run.get("code") == LANDING else run.get("code")  # a merge's landing mark says nothing of how it failed
     kind = "retry" if _paused_failure(run) else next(
-        (value for value in (run.get("code"), run.get("kind"), run["state"]) if value is not None),
+        (value for value in (code, run.get("kind"), run["state"]) if value is not None),
     )
     return Signature(stage, kind, _hash(_reason_key(run.get("endReason")) or kind))
 

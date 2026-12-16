@@ -57,10 +57,11 @@ def _merged(db: sqlite3.Connection, issue_id: str) -> bool:
 
 def _may_have_merged(db: sqlite3.Connection, issue_id: str) -> bool:
     """Whether a merge run since the issue's latest completed verify may have landed its change: one marked landing, whose merge call
-    may have been made (`landing.begin_landing`), or one released as a retry, which keeps no mark. A merge that still waits, or ended
-    before it marked, did not; one that completed says what it did, and `_merged` reads a landed one."""
+    may have been made (`landing.begin_landing`), active, expired, revoked or released as a retry, which keeps the mark. A merge that
+    still waits, ended before it marked, or parked on a fresh read did not; one that completed says what it did, and `_merged` reads a
+    landed one."""
     return db.execute(
-        """SELECT 1 FROM claims WHERE issue_id = ? AND stage = 'merge' AND (code IS ? OR (state = 'released' AND kind = 'retry'))
+        """SELECT 1 FROM claims WHERE issue_id = ? AND stage = 'merge' AND code IS ?
            AND rowid > COALESCE((SELECT max(rowid) FROM claims WHERE issue_id = ? AND stage = 'verify' AND state = 'completed'), 0)
            LIMIT 1""",
         (issue_id, LANDING, issue_id),

@@ -47,6 +47,7 @@ from lattice.dispatch.tick import Tick
 from lattice.stages.handoff import with_owner_answers
 from lattice.stages.publication import parent_scope
 from lattice.state.database import open_db
+from lattice.state.result_json import MAX_RESULT_BYTES
 from lattice.state.comments import NOT_CHANGED, TOO_LATE, notify_backlog_overlap
 from lattice.state.dependencies import add_dependency
 from lattice.state.issues import create_issue, delete_issue, update_issue
@@ -698,9 +699,23 @@ def prove_change_made(scratch):
         db.execute("UPDATE issue_comments SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-21 minutes') WHERE reply_tries IS NOT NULL "
                    "AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = issue_comments.id)")
     require(landing(queue, after) is True and root.claims()[-1][2] == "landing", "a message owed for over 20 minutes still held the merge")
+    asyncio.run(queue.release(after.job.issue.id, after.claim.token, {"kind": "retry", "reason": "the merge call did not merge the PR"}))
+    require(root.claims()[-1][:3] == ("released", "retry", "landing"), f"a retry after the mark dropped it: {root.claims()}")
+    scripted(world, {key: value for key, value in REPLYING.items() if key != "match"})
+    require_exit(root.worker(), 0, "the reply to the message still owed")
+    before = work(root)
+    (late,) = offered(world, root, "LAT-1", ("LAT-1", "Export TOML."))
+    require(late["change"] is None and late["body"].endswith(TOO_LATE) and work(root) == before, f"a change after a marked retry was made: {late}")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE stages SET paused = 0")
+    settled(root, queue, 1, "verify", {"pr": 1, "head": "a" * 40}, "merge")  # verified again, as after a rework
+    pause_stages(root)
+    (again,) = offered(world, root, "LAT-1", ("LAT-1", "Export INI."))
+    require(again["change"] and again["change"]["appliedAt"] and rows(root, REDIRECTS)[-1] == (1, "Export INI."),
+            f"a mark from before the latest verify still refused the change: {again}")
     print("PASS a reply's change is made in its own write and a reply with none writes nothing; a change stops a waiting merge, whose claim is then "
-          "fenced; after the landing mark, or after a marked claim expired, a change is too late and the reply says so; landing waits for an "
-          "owed reply for 20 minutes at most")
+          "fenced; after the landing mark, after a marked claim expired or was released as a retry, a change is too late and the reply says so, "
+          "until a new verify completes; landing waits for an owed reply for 20 minutes at most")
 
 
 def prove_change_bound(scratch):
@@ -764,8 +779,19 @@ def prove_change_parked(scratch):
     scripted(world, scoping(), planning(asking("x" * 600)))
     require(root.worker().stdout == "park LAT-1 plan\nidle\n", f"the question did not park: {root.claims()}")
     held = "SELECT id, result FROM claims WHERE kind = 'owner'"
-    ((parked, _),) = rows(root, held)
+    ((parked, record),) = rows(root, held)
     pause_stages(root)
+    # A park so full that the answer fits beside it and the direction then does not: `redirect` answers it, then raises.
+    first = json.loads(record)["questions"][:1]
+    full = json.dumps({"questions": first, "blocked": "p" * (MAX_RESULT_BYTES - len(json.dumps({"questions": first})) - 1600)})
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE claims SET result = ? WHERE id = ?", (full, parked))
+    before = work(root)
+    (refused_card,) = offered(world, root, "LAT-1", ("LAT-1", "z" * 1000))
+    require(refused_card["change"] is None and refused_card["body"].endswith(NOT_CHANGED) and work(root) == before,
+            f"a redirect that raised after answering the park left its answer, or the reply was lost: {refused_card}")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE claims SET result = ? WHERE id = ?", (record, parked))
     (card,) = offered(world, root, "LAT-1", ("LAT-1", ANSWER))
     ((same, answered),) = rows(root, held)
     answered = json.loads(answered)
@@ -777,7 +803,8 @@ def prove_change_parked(scratch):
     scripted(world, scoping(), planning(asking("y" * 600)))
     require(root.ticks(1) == ["park LAT-1 plan"], f"the ask was not planned again: {root.claims()}")
     direction_in(Path(f"{world.claude}.prompt-0").read_text(), ANSWER)
-    print("PASS on an ask parked on a question the reply's change answers it once with the direction and plans the ask again with it")
+    print("PASS on an ask parked on a question the reply's change answers it once with the direction and plans the ask again with it; a redirect "
+          "that answered the park and then raised left the park and the ask as they were, and the reply said nothing was changed")
 
 
 DIRECTION = "Also add triple(x), which returns three times x."
