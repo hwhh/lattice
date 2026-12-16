@@ -603,17 +603,20 @@ def prove_catalog(world):
     require("members.app.gateCheck" in result.stderr, f"gateCheck was not named: {result.stderr!r}")
     write(root, "duo", duo_file)
     prove_onboard_member(world, root)
-    # Bad input: a local member in a project of several cannot deliver; a project of one local member can.
+    # Bad input: a gated local member in a project of several cannot deliver, a plain one can; a project of one gated local member can.
     local = {"local": "/x/one@2/app", "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []}
     write(root, "duo", {**duo(), "members": {"app": local, "web": {**PROFILE, "github": "example-owner/web"}}})
     result = root.run("init", "--repo", "duo")
     require_exit(result, 0, "init of a local member beside a hosted one")
-    require(result.stdout.splitlines() == ["app  /x/one@2/app  main  can deliver: no (local member in a multi-member project)",
+    require(result.stdout.splitlines() == ["app  /x/one@2/app  main  can deliver: no (a folder with its own gate in a multi-member project)",
                                            "web  example-owner/web  main  can deliver: yes"], f"init listed {result.stdout!r}")
+    write(root, "duo", {**duo(), "members": {"app": {"local": "/x/one@2/app"}, "web": {**PROFILE, "github": "example-owner/web"}}})
+    require(root.run("init", "--repo", "duo").stdout.splitlines() == ["app  /x/one@2/app  HEAD  can deliver: yes", "web  example-owner/web  main  can deliver: yes"],
+            "a plain folder beside a hosted member cannot deliver")
     write(root, "duo", {**duo(), "members": {"app": local}})
     require(root.run("init", "--repo", "duo").stdout == "app  /x/one@2/app  main  can deliver: yes\n", "a one-member local project changed")
     print("PASS paths with members lists each member with can-deliver and names each child and override key it left out; an override "
-          "of github, baseBranch or local is refused naming the field; onboard --member reads that member; a local member beside others cannot deliver")
+          "of github, baseBranch or local is refused naming the field; onboard --member reads that member; a gated local member beside others cannot deliver, a plain one can")
 
 
 def prove_restart_on_new_profile(world):
