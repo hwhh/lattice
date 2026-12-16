@@ -350,7 +350,8 @@ def docked(tab):
     tab.evaluate("""(function frame(before) { const width = document.querySelector('[role=log]').clientWidth;
   window.__landed = innerHeight === 300 && width === before; if (!window.__landed) requestAnimationFrame(() => frame(width)); })()""")
     until(tab, "window.__landed", True, "the page did not take the 300 px window")
-    scrolled = tab.evaluate("""document.querySelector('a[href*="part="]').scrollIntoView({ block: "end" }); scrollTo(0, 40); Math.round(scrollY)""")
+    ask_thread.scrolled(tab, """document.querySelector('a[href*="part="]').scrollIntoView({ block: "end" }); scrollTo(0, 40)""")
+    scrolled = tab.evaluate("Math.round(scrollY)")
     require(scrolled == 40, "the page did not scroll in a 300 px window")
     press(tab, 'a[href*="part="]')
     until(tab, "!!document.querySelector('aside')", True, "a click on a part did not open the pane")
