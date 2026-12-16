@@ -606,7 +606,7 @@ def prove_gated(scratch):
 
 def prove_held(scratch):
     """A message sent before the change is delivered holds the move of its branch while its reply is owed; a reply that asks for nothing lets it go on."""
-    reply = {"match": "You answer one message from the owner", "model": "claude-sonnet-5-5", "tools": list(SCOPE_TOOLS), "output": {"reply": "Glad it helps."},
+    reply = {"match": "You answer one message from the owner", "model": "claude-opus-5-5", "tools": list(SCOPE_TOOLS), "output": {"reply": "Glad it helps."},
              "hold": True}
     world, root, folder = asked(scratch, "held", reply, *({**entry, "match": ""} for entry in (SCOPED, BUILD, CHECK, CHECK)))
     lat, branch = root.identifier, branch_of(root, root.identifier)
