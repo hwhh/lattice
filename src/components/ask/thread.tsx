@@ -62,7 +62,7 @@ function settle(thread: HTMLElement, place: RefObject<Place | null>, ready: bool
     const [moved] = past < 8 ? [pastEnd(thread) - (past > -8 ? 0 : past)] : rows.filter(({ row }) => row.isConnected).map(({ row, at }) => row.getBoundingClientRect().top - at.top).sort((a, b) => Math.abs(a) - Math.abs(b));
     if (moved) window.scrollBy(0, moved);
     // A result that lands under a reader at the thread's end (not below it, in a stacked panel) is read from its start, when it is too long to fit.
-    // One they are acting in (its Fix it form opened) grows by their doing. Keeping the end may have moved its start by those 8 px: that is not past it.
+    // One they are acting in (its follow-up form opened) grows by their doing. Keeping the end may have moved its start by those 8 px: that is not past it.
     const result = resultIn(thread), before = was.rows.find(({ row }) => row === result);
     if (Math.abs(past) < 8 && (drew || was.said !== saidIn(thread)) && result && !result.contains(document.activeElement) && result.getBoundingClientRect().top < TOP && !(before && before.at.top < TOP - 8)) result.scrollIntoView({ block: "start" });
   } else if (ready) {
