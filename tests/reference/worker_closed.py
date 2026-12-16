@@ -127,7 +127,7 @@ def prove_followup(scratch):
     (title, stage, status, description) = sql(root, "SELECT title, stage, status, description FROM issues WHERE number = ?", int(new.split("-")[1]))[0]
     lines = description.splitlines()
     require((title, stage, status) == (sql(root, "SELECT title FROM issues WHERE number = 1")[0][0], "plan", "todo"), f"followup: filed {title} {stage} {status}")
-    require(lines[0] == "try again, keeping calc.py small" and lines[-2].startswith("earlier ask: ") and lines[-1] == "closed: " + " ".join(reply.split())
+    require(lines[0] == "try again, keeping calc.py small" and lines[-2].startswith("earlier ask: ") and lines[-1] == "closed: " + " ".join(reply.split())[:1000]
             and root.identifier not in description, f"followup: description {description!r}")
     again = root.run("followup", root.identifier, "try again, keeping calc.py small")
     require(again.stdout.strip() == new and len(sql(root, STATUSES)) == 2, f"followup: sent again it printed {again.stdout!r}, statuses {sql(root, STATUSES)}")
