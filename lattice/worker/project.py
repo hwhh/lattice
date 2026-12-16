@@ -4,7 +4,7 @@ beside `members`: the members are the work trees found there (lattice/worker/dis
 each, keyed by the folder's key."""
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -169,6 +169,17 @@ def _discovered(paths: list[str], overrides: dict[str, dict], label: str) -> tup
     return merged, skipped, None
 
 
+def _again(members: dict[str, Member]) -> dict[str, str]:
+    """The members that are a repo or folder another member is already (letter case aside, as on the Mac's disk), each with that reason: the one
+    that can deliver is the member, else the first by key."""
+    held: dict[str, str] = {}
+    again = {}
+    for key, member in sorted(members.items(), key=lambda item: (item[1].profile is None, item[0])):
+        if (first := held.setdefault(member.origin.casefold(), key)) != key:
+            again[key] = f"members.{key}: {member.origin} is already members.{first}"
+    return again
+
+
 def read_project(path: Path) -> Project:
     name = path.stem
     if not NAME.fullmatch(name):
@@ -202,6 +213,14 @@ def parse_project(path: Path, data: object) -> Project:
         return member_profile(member, name, data["project"], data["branchPrefix"], data.get("askTokenBudget"))
 
     members = {key: _member(member, folder, len(raw) > 1, profile) for key, (folder, member) in raw.items()}
+    again = _again(members)
+    if paths:
+        skipped += again.values()
+        members = {key: member for key, member in members.items() if key not in again}
+        if not members and fault is None:
+            fault = f"paths: no member is left ({'; '.join(skipped)})"
+    elif again:
+        raise ProfileError(f"{path.name}: {'; '.join(again.values())}, at {path.parent}")
     title = data["name"].strip(TRIM) if "name" in data else None
     return Project(name, title, data["project"], path, members, tuple(paths), tuple(skipped), data.get("askTokenBudget"), fault)
 
@@ -218,31 +237,6 @@ def clone_name(origin: str) -> str:
     return origin.replace("/", "@", 1)
 
 
-def _holders(projects: list[Project]) -> dict[str, tuple[Project, str]]:
-    """Which member each repo or folder is, where several are the same one: one a file names itself, else a found one that can deliver, else the
-    first by file and key."""
-    held = [(bool(project.paths), member.profile is None, member.origin.casefold(), project, key) for project in projects for key, member in sorted(project.members.items())]
-    holders: dict[str, tuple[Project, str]] = {}
-    for *_, origin, project, key in sorted(held, key=lambda entry: entry[:2]):
-        holders.setdefault(origin, (project, key))
-    return holders
-
-
-def _with_its_own(project: Project, holders: dict[str, tuple[Project, str]]) -> Project:
-    """A project whose members were found, without those another member is already, as of a second clone of a repo. One left with none has a fault."""
-    if not project.paths or project.fault is not None:
-        return project
-    members, left = {}, []
-    for key, member in project.members.items():
-        holder, held_as = holders[member.origin.casefold()]
-        if (holder, held_as) == (project, key):
-            members[key] = member
-        else:
-            left.append(f"members.{key}: {member.origin} is already members.{held_as} in {holder.path.name}")
-    skipped = (*project.skipped, *left)
-    return replace(project, members=members, skipped=skipped, fault=None if members else f"paths: no member is left ({'; '.join(skipped)})")
-
-
 def read_projects(repos_dir: str | Path) -> list[Project]:
     """Every project file in the directory, each valid on its own."""
     return [read_project(path) for path in sorted(Path(repos_dir).glob("*.json"))]
@@ -254,25 +248,13 @@ def load_projects(repos_dir: str | Path) -> list[Project]:
 
 
 def catalogue(projects: list[Project]) -> list[Project]:
-    """The projects as they stand beside each other; one whose folders give it no member has a `fault`, which is not the others'. A
-    project key may belong to one file, and one repo or folder to one member (letter case aside, as on the Mac's disk), which `_holders` picks where
-    they were found under `paths`. Folders are
-    compared by path, not by what the disk holds there: two paths of one folder do no harm, as a delivery only ever moves a branch forward,
-    while a link made later must not stop the worker. A repeat names both files before their directory: a message is cut at 300 characters,
-    and the cut must leave the cause."""
-    holders = _holders(projects)
-    projects = [_with_its_own(project, holders) for project in projects]
+    """The projects as they stand beside each other: a project key belongs to one file. A repo or folder may be a member of several, as a folder
+    has whatever is in it: a run works in its own clone, a branch carries its issue's key, and the controller's clones are locked per use. A
+    repeat names both files before their directory: a message is cut at 300 characters, and the cut must leave the cause."""
     keys: dict[str, Project] = {}
-    repos: dict[str, tuple[Project, str]] = {}
     for project in projects:
-        file = project.path.name
         if (other := keys.setdefault(project.key.upper(), project)) is not project:
-            raise ProfileError(f"{file}: project: the key is also in {other.path.name}, at {project.path.parent}")
-        for key, member in project.members.items():
-            first_project, first_key = repos.setdefault(member.origin.casefold(), (project, key))
-            if (first_project, first_key) != (project, key):
-                raise ProfileError(f"{file}: members.{key}: {member.origin} is also members.{first_key} in "
-                                   f"{first_project.path.name}, at {project.path.parent}")
+            raise ProfileError(f"{project.path.name}: project: the key is also in {other.path.name}, at {project.path.parent}")
     return projects
 
 

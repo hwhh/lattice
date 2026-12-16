@@ -103,8 +103,10 @@ def _newest(records: list[Record]) -> Record:
 
 
 def _current(members: list[Member]) -> dict[tuple[str, str | None], str]:
-    """The (repo, base) of every member that names a GitHub repository (a local folder has none to match), with its gate check ("" when the member cannot deliver)."""
-    return {(member.origin.casefold(), member.base_branch): member.profile.gate_check if member.profile else "" for member in members if not member.local}
+    """The (repo, base) of every member that names a GitHub repository (a local folder has none to match), with its gate check ("" when no project
+    with that member can deliver to it)."""
+    hub = sorted((member for member in members if not member.local), key=lambda member: member.profile is not None)  # the last one stands
+    return {(member.origin.casefold(), member.base_branch): member.profile.gate_check if member.profile else "" for member in hub}
 
 
 def _matching(records: list[Record], identity: Record, members: list[Member]) -> list[Record]:
