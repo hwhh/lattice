@@ -26,6 +26,7 @@ from ..state.planner import reply_to_park, send_to_planner
 from ..state.projects import get_project, list_projects, update_project
 from ..state.retry import retry_issues
 from ..state.similar import similar_issues
+from ..state.try_again import try_again
 from ..state.workflow import Context
 from ..worker.project import Project
 from .activity import (
@@ -39,9 +40,9 @@ from .dispatcher import create_dispatcher_router
 from .http import read_json
 from ..state.queue_inputs import STAGES
 from .insights import create_insights_router
-from .issue_inputs import issue_create, issue_link, issue_retry, issue_update
+from .issue_inputs import issue_create, issue_link, issue_retry, issue_try_again, issue_update
 from .issue_path import (
-    ANSWERS_SUFFIX, COMMENTS_SUFFIX, DEPENDENCIES_SUFFIX, DUPLICATE_SUFFIX, ISSUE_PATH, ISSUE_RETRY_PATH,
+    ANSWERS_SUFFIX, COMMENTS_SUFFIX, DEPENDENCIES_SUFFIX, DUPLICATE_SUFFIX, ISSUE_PATH, ISSUE_RETRY_PATH, RETRY_SUFFIX,
     is_issue_action_path, is_issue_dependency_path, is_issue_reference, is_native_issue_write_path,
 )
 from .finder import browse, finder_input
@@ -371,6 +372,15 @@ def create_app(
         await run_in_threadpool(owner, request)
         original = issue_link(await read_json(request), "duplicateOf", trim=True)
         return await run_in_threadpool(mutate, request, lambda ctx: {"issue": mark_duplicate(ctx, ref, original)})
+
+    @app.post(ISSUE_PATH + "{ref:path}" + RETRY_SUFFIX)
+    async def issue_try_again_post(request: Request, ref: str) -> Response:
+        if not is_issue_action_path(request.scope.get("raw_path") or b"", ref, RETRY_SUFFIX):
+            return _route_not_found()
+        require_origin(request)
+        await run_in_threadpool(owner, request)
+        text = issue_try_again(await read_json(request))
+        return await run_in_threadpool(mutate, request, lambda ctx: {"issue": try_again(ctx, ref, text)})
 
     @app.delete(ISSUE_PATH + "{ref:path}")
     def issue_delete(request: Request, ref: str) -> Response:

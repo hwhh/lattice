@@ -47,6 +47,15 @@ def get_issue(db: sqlite3.Connection, ref: str) -> dict:
     return _issue(row)
 
 
+def closing_reply(db: sqlite3.Connection, issue_id: str) -> str | None:
+    """The reply Lattice closed the issue with (its latest system closure comment), None when Lattice did not close it."""
+    row = db.execute(
+        "SELECT body FROM issue_comments WHERE issue_id = ? AND kind = 'closure' AND author_role = 'system' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (issue_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def get_issues_by_id(db: sqlite3.Connection, issue_ids: list[str]) -> dict[str, dict]:
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row

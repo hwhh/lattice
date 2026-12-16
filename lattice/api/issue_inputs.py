@@ -187,6 +187,14 @@ def issue_retry(value: object) -> list[tuple[str, str]]:
     return result
 
 
+def issue_try_again(value: object) -> str:
+    """The owner's optional words for trying an ask again; their length is the state's to check."""
+    text = request_fields(value, (), ("text",), label="retry").get("text", "")
+    if not isinstance(text, str):
+        raise refuse("text", "must be text", label="retry")
+    return _SURROGATE.sub("\ufffd", text)
+
+
 def issue_link(value: object, key: str, *, trim: bool = False) -> str:
     request_fields(value, (key,), (), label="issue reference")
     if not isinstance(value[key], str):  # ty: ignore[not-subscriptable]

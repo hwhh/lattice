@@ -11,6 +11,7 @@ import { EventLine } from "@/components/ask/event-line";
 import { LiveLine } from "@/components/ask/live-line";
 import { ParkAnswer } from "@/components/ask/park-answer";
 import { Tldr } from "@/components/ask/tldr";
+import { TryAgain } from "@/components/ask/try-again";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { WaitingCard } from "@/components/workspace/waiting-card";
@@ -312,7 +313,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
       {failed && <p role="alert" className="px-2 text-sm text-destructive">Couldn’t load the messages.</p>}
       {notice && <p role="alert" className="px-2 text-sm text-destructive [overflow-wrap:anywhere]">{notice}</p>}
       <LiveLine trace={trace} owner={owner} />
-      {owner && <Composer issueRef={trace.issue.identifier} onSent={sent} />}
+      {owner && (trace.issue.status === "canceled" && !trace.issue.parentId ? <TryAgain issueRef={trace.issue.identifier} /> : <Composer issueRef={trace.issue.identifier} onSent={sent} />)}
     </div>
   </section>;
 }

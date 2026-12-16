@@ -10,6 +10,7 @@ ANSWERS_SUFFIX = "/answers"
 COMMENTS_SUFFIX = "/comments"
 DEPENDENCIES_SUFFIX = "/dependencies"
 DUPLICATE_SUFFIX = "/duplicate"
+RETRY_SUFFIX = "/retry"
 _RAW_PREFIX = ISSUE_PATH.encode()
 _NATIVE_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,99}")
 

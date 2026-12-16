@@ -51,12 +51,14 @@ export function openAsks(work: Pick<Work, "asks" | "desk" | "lanes">): (AskRow &
 }
 
 /**
- * A project's done asks from its own board, newest first: every done root that went to agents (it has a stage, or
- * was claimed). The work view's done list is the newest few across all projects, so a quiet project would drop out of it.
+ * A project's finished asks from its own board, newest first: every done root that went to agents (it has a stage, or
+ * was claimed), and every canceled root that agents worked on, failed or stopped (`closed`). The work view's done list is
+ * the newest few across all projects, so a quiet project would drop out of it.
  */
-export function doneAsks<T extends Pick<Board["issues"][number], "parentId" | "status" | "stage" | "leaf" | "completedAt" | "updatedAt">>(issues: T[]): T[] {
+export function finishedAsks<T extends Pick<Board["issues"][number], "parentId" | "status" | "stage" | "leaf" | "closed" | "completedAt" | "updatedAt">>(issues: T[]): T[] {
   const at = (issue: T) => Date.parse(issue.completedAt ?? issue.updatedAt);
-  return issues.filter((issue) => issue.parentId === null && issue.status === "done" && (issue.stage !== null || issue.leaf?.claimed === true)).sort((a, b) => at(b) - at(a));
+  const done = (issue: T) => issue.status === "done" && (issue.stage !== null || issue.leaf?.claimed === true);
+  return issues.filter((issue) => issue.parentId === null && (done(issue) || issue.closed !== null)).sort((a, b) => at(b) - at(a));
 }
 
 /** Open asks with work actually running, not merely queued, blocked or paused. */

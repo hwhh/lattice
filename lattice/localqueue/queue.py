@@ -38,11 +38,12 @@ from lattice.state.projects import ProjectInput, create_project, get_project, up
 from lattice.state.queue import DispatchConfig, QueueScope, claim_next, heartbeat
 from lattice.state.queue_inputs import claim_input, heartbeat_input
 from lattice.state.release_inputs import release_input
-from lattice.state.rows import get_issue, load_graph
+from lattice.state.rows import closing_reply, get_issue, load_graph
 from lattice.state.settlement import complete_stage_job, release_stage_job, settlement_receipt
 from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.token_counts import session_counts
 from lattice.state.trace import get_trace
+from lattice.state.try_again import try_again
 from lattice.state.ownership import OWNED
 from lattice.state.workflow import Actor, Context, closing_verdict
 from lattice.worker import wire
@@ -276,12 +277,12 @@ class LocalQueue:
 
     def closure(self, identifier: str) -> str | None:
         """The reply Lattice closed the ask with (its latest system closure comment), None when Lattice did not close it."""
-        def read(ctx: Context) -> str | None:
-            replies = [comment["body"] for comment in list_comments(ctx.db, identifier)
-                       if (comment["kind"], comment["authorRole"]) == ("closure", "system")]
-            return replies[-1] if replies else None
+        return self._run(lambda ctx: closing_reply(ctx.db, get_issue(ctx.db, identifier)["id"]))
 
-        return self._run(read)
+    def try_again(self, identifier: str, text: str) -> str:
+        """Try a failed or stopped ask again, for the command line: the identifier of the ask filed, or of the open one an identical
+        retry filed. State errors propagate as they are."""
+        return self._run(lambda ctx: try_again(ctx, identifier, text), "owner")["identifier"]
 
     def answer(self, identifier: str, text: str) -> dict | None:
         """Answer the issue's park with one text, given to every question, for the command line, and requeue it: the issue's

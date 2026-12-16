@@ -8,17 +8,17 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useBoard, type RepoProject, type Work } from "@/lib/api";
-import { doneAsks, openAsks, projectKeyOf } from "@/lib/domain/work-view";
+import { finishedAsks, openAsks, projectKeyOf } from "@/lib/domain/work-view";
 import { folderHint } from "@/lib/folder-hint";
 import { cn } from "@/lib/utils";
 import { AskRow, QUIET, ROW, projectHref, rowOf, type Row } from "./sidebar-asks";
 
-/** A project's done asks shown before "Show more". */
+/** A project's finished asks shown before "Show more". */
 const DONE_SHOWN = 5;
 
 type Props = { work: Work; pathname: string; onNavigate: () => void };
 
-/** The project's asks: those open now, its backlog, then its done asks from its board, which lists them all. Fetched only once the folder is open. */
+/** The project's asks: those open now, its backlog, then its finished asks from its board, which lists them all. Fetched only once the folder is open. */
 function FolderAsks({ project, work, pathname, onNavigate }: Props & { project: RepoProject }) {
   const query = useBoard(project.key);
   const [all, setAll] = useState(false);
@@ -38,8 +38,10 @@ function FolderAsks({ project, work, pathname, onNavigate }: Props & { project: 
   const open = mine.filter((ask) => !queued.has(ask.identifier));
   // The work view and the board poll separately: an ask finished between polls is open in one and done in the other, and is listed as open.
   const openIds = new Set(mine.map((ask) => ask.identifier));
-  const done = doneAsks(board?.issues ?? []).filter((issue) => !openIds.has(issue.identifier));
-  const rows: Row[] = [...open.map(rowOf), ...backlog.map((issue) => asRow(issue)), ...done.slice(0, all ? undefined : DONE_SHOWN).map((issue) => asRow(issue, "done"))];
+  const done = finishedAsks(board?.issues ?? []).filter((issue) => !openIds.has(issue.identifier));
+  // A failed or stopped ask says so in place of a glyph.
+  const finishedRow = (issue: (typeof done)[number]): Row => (issue.closed ? { ...asRow(issue), ended: issue.closed } : asRow(issue, "done"));
+  const rows: Row[] = [...open.map(rowOf), ...backlog.map((issue) => asRow(issue)), ...done.slice(0, all ? undefined : DONE_SHOWN).map(finishedRow)];
   const loading = !board && !failed;
   return (
     <SidebarMenu className="ml-4 gap-0.5 border-l pl-1.5">

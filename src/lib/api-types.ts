@@ -132,6 +132,8 @@ interface BoardIssue extends IssueView {
     /** Claimed at least once, released or not. */
     claimed: boolean;
   } | null;
+  /** How a canceled ask that agents worked on ended: Lattice closed it as failed, or the owner stopped it. Null for any other issue. */
+  closed: "failed" | "stopped" | null;
 }
 
 /** `GET /api/projects/:key/board`: a project's issues, their dependencies, and linked issues in other projects. */

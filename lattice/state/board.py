@@ -16,7 +16,7 @@ from .park import _TRIM, CLOSED, is_park, park_remedy, parse_park_record
 from .projects import get_project
 from .queue import _rank
 from .result_json import MAX_RESULT_BYTES
-from .rows import get_issues_by_id, load_graph
+from .rows import closing_reply, get_issues_by_id, load_graph
 from .workflow import Context, refresh
 
 _VERBS = {"plan": "planning", "build": "building", "verify": "verifying", "merge": "merging",
@@ -162,6 +162,13 @@ def paused_stages(db) -> set[str]:
     return {stage for stage, in db.execute("SELECT name FROM stages WHERE paused=1") if stage in STAGES}
 
 
+def _closed(db, issue, history) -> str | None:
+    """How a canceled ask that went to agents ended: "failed" when Lattice closed it, else "stopped"; None for any other issue."""
+    if issue["status"] != "canceled" or issue["parentId"] is not None or not history:
+        return None
+    return "failed" if closing_reply(db, issue["id"]) is not None else "stopped"
+
+
 def _board(ctx: Context, ref: str) -> dict:
     db = ctx.db
     project = get_project(db, ref)
@@ -191,7 +198,8 @@ def _board(ctx: Context, ref: str) -> dict:
             leaf = {key: full_leaf[key] for key in ("state", "stage", "reason", "pr", "blockedBy")}
             leaf["claimed"] = bool(history)
         return {**issue, "readiness": {"state": readiness.state, "reasons": readiness.reasons,
-                                      "blockerIds": readiness.blocker_ids}, "parked": parked, "leaf": leaf}
+                                      "blockerIds": readiness.blocker_ids}, "parked": parked, "leaf": leaf,
+                "closed": _closed(db, issue, history)}
 
     return {"project": project, "issues": [view(issue_id) for issue_id in inside],
             "external": [view(issue_id) for issue_id in external], "dependencies": linked}
