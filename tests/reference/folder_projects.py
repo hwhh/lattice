@@ -45,7 +45,7 @@ def session_world(scratch):
 def script(world, *entries):
     """The sessions to come, each `(question, evidence, more)`: taken by its question, and answered with that citation, which the worker
     checks against the commit it gave the session."""
-    sessions = [{"model": "claude-sonnet-5-5", "tools": list(ORACLE_TOOLS), "match": question, "output": {
+    sessions = [{"model": "claude-opus-5-5", "tools": list(ORACLE_TOOLS), "match": question, "output": {
         "verdict": "answered", "answers": [{"index": 0, "answer": "As cited.", "evidence": [evidence]}], "findings": []}, **more}
         for question, evidence, more in entries]
     for taken in world.host.glob("claude.taken-*"):

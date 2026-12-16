@@ -1062,8 +1062,8 @@ def counted(tab, world, shoot, fold):
 
 
 
-CHANGES = f"[...{THREAD}.querySelectorAll('section[aria-label=\"Suggested change\"]')].map((card) => card.innerText.split('\\n').filter(Boolean))"
-CARD_BUTTONS = f"{THREAD}.querySelectorAll('section[aria-label=\"Suggested change\"] button').length"
+CHANGES = f"[...{THREAD}.querySelectorAll('section[aria-label=\"Change\"]')].map((card) => card.innerText.split('\\n').filter(Boolean))"
+CARD_BUTTONS = f"{THREAD}.querySelectorAll('section[aria-label=\"Change\"] button').length"
 
 
 def offer(world, ask, message, text, part, direction):

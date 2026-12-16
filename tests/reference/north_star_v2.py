@@ -398,7 +398,7 @@ TOKEN = "gh" + "p_" + "A1b2" * 9
 
 
 def replying(text: str, change: object = None, **entry) -> dict:
-    return {"match": "You answer one message from the owner", "model": "claude-sonnet-5-5", "tools": list(SCOPE_TOOLS),
+    return {"match": "You answer one message from the owner", "model": "claude-opus-5-5", "tools": list(SCOPE_TOOLS),
             "output": {"reply": text, "change": change}, **entry}
 
 
@@ -938,7 +938,7 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     asyncio.run(_check_forced_patch(patched))
     cited = {"verdict": "answered", "findings": [],
              "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
-    scripted(world, {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited})
+    scripted(world, {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited})
     answered = patched.worker()
     require_exit(answered, 0, "forced-patched")
     require(answered.stdout == "advance LAT-1 plan\ndone LAT-1 answer\nidle\n"
@@ -1201,6 +1201,8 @@ async def _run_pillar4(scratch: Path) -> None:
     )
     q_route, _ = service.resolve_route(plan_call)
     require(q_route.provider == "antigravity" and q_route.model == "gemini-4-hydrogen-high", f"quota route mismatch: {q_route}")
+    asked, _ = service.resolve_route(replace(plan_call, role="oracle"))  # a question or reply, with only antigravity left, is still at its high tier
+    require(asked.provider == "antigravity" and asked.model == "gemini-4-hydrogen-high", f"an answer routed to {asked}")
     sessions: list[Session] = []
     art_agy = await service.execute(plan_call, root / "state", sessions)
     require(json.loads(art_agy.output) == {"from": "antigravity"} and sessions[-1].usage is not None

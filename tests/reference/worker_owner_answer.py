@@ -294,7 +294,7 @@ def grooming(*decisions):
             "output": {"decisions": [{"identifier": ref, "action": action, "why": "Not needed."} for ref, action in decisions]}}
 
 
-REPLYING = {"match": "You answer one message from the owner", "model": "claude-sonnet-5-5", "tools": list(SCOPE_TOOLS), "output": {"reply": "It waits."}}
+REPLYING = {"match": "You answer one message from the owner", "model": "claude-opus-5-5", "tools": list(SCOPE_TOOLS), "output": {"reply": "It waits."}}
 
 
 def prove_groom_refused(scratch):
