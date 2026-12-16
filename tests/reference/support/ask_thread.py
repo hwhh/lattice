@@ -345,7 +345,7 @@ def arriving(tab, world):
     until(tab, f"({TEXT}).includes('Loading answer…')", True, "the finished question is not loading its answer")
     settled(tab)
     tab.evaluate("window.__go()")
-    until(tab, f"({TEXT}).includes('src/refunds.ts:1')", True, "the answer never arrived")
+    until(tab, f"({TEXT}).includes('1 source')", True, "the answer never arrived")
     until(tab, f"document.querySelector('section[aria-label=Answer]').getBoundingClientRect().bottom <= {BOX}.getBoundingClientRect().top", True,
           "a reader at the end did not follow the answer")
     world.say(ask, "After the answer")
@@ -355,7 +355,7 @@ def arriving(tab, world):
     opened(tab, long, "How do refunds work at year end?")
     settled(tab)
     asyncio.run(queue.complete(long["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": LONG_REPLY * 8, "evidence": ["src/refunds.ts:2"]}]}))
-    until(tab, f"({TEXT}).includes('src/refunds.ts:2')", True, "the long answer never arrived")
+    until(tab, f"({TEXT}).includes('1 source')", True, "the long answer never arrived")
     settled(tab)
     top = tab.evaluate(ANSWER_TOP)
     require(60 < top < 120, f"a long answer arrived with its start at {top}")
@@ -382,7 +382,7 @@ def drawn_late(tab, world):
         opened(tab, coded, "Sum 2")
         require(settled(tab) > 0, "the thread is not taller than the window")
         asyncio.run(queue.complete(coded["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": code, "evidence": ["src/refunds.ts:3"]}]}))
-        until(tab, f"({TEXT}).includes('src/refunds.ts:3')", True, "the answer with code never arrived")
+        until(tab, f"({TEXT}).includes('1 source')", True, "the answer with code never arrived")
         place = (f"document.querySelector('section[aria-label=Answer]').getBoundingClientRect().bottom <= {BOX}.getBoundingClientRect().top"
                  if width == 1440 else "(({ top }) => top > 60 && top < 120)(document.querySelector('section[aria-label=Answer]').getBoundingClientRect())")
         until(tab, place, True, f"a reader at the end did not see an answer whose code was drawn after it, at {width} px")
@@ -403,7 +403,7 @@ def drawn_late(tab, world):
     tabs = "document.querySelector('[role=tablist]').getBoundingClientRect().top"
     before = tab.evaluate(tabs)
     asyncio.run(queue.complete(paneled["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": f"{LONG_REPLY * 8}\n\n{code}", "evidence": ["src/refunds.ts:4"]}]}))
-    until(tab, f"({TEXT}).includes('src/refunds.ts:4')", True, "the answer under the panel never arrived")
+    until(tab, f"({TEXT}).includes('1 source')", True, "the answer under the panel never arrived")
     settled(tab)
     require(abs(tab.evaluate(tabs) - before) <= 2, f"a long answer took a reader in the work panel from {before} to {tab.evaluate(tabs)}")
     # A phone turned and back keeps a reader at the start of an answer with code blocks: they scroll inside it, never widening the page.
@@ -414,7 +414,7 @@ def drawn_late(tab, world):
     settled(tab)
     block = "```ts\n" + "".join(f"total += rows[{i}].amount; // the refund of row {i}, once\n" for i in range(20)) + "```\n\n"
     asyncio.run(queue.complete(turning["id"], claim.token, "done", "done", {"verdict": "answered", "answers": [{"answer": "Then:\n\n" + block * 4, "evidence": ["src/refunds.ts:5"]}]}))
-    until(tab, f"({TEXT}).includes('src/refunds.ts:5')", True, "the answer with code blocks never arrived")
+    until(tab, f"({TEXT}).includes('1 source')", True, "the answer with code blocks never arrived")
     settled(tab)
     for width, height in ((812, 375), (375, 812)):
         size(tab, width, height)
@@ -641,18 +641,20 @@ def other_asks(tab, world, proxy, owner, shoot):
     require(tab.evaluate(BUTTONS) == [], "a member was offered the backlog buttons")
     long = seed.ask(world.folder, "How does billing work?", "answer")
     seed.finish(long, "answer", {"verdict": "answered", "answers": [{"answer": LONG_REPLY * 8, "evidence": ["src/billing.ts:1"]}]})
-    opened(tab, long, "src/billing.ts:1")
+    opened(tab, long, "1 source")
     settled(tab)
-    require(tab.evaluate(BUTTONS) == [], f"a member was offered {tab.evaluate(BUTTONS)!r} on a finished question")
+    require("src/billing.ts:1" not in tab.evaluate(TEXT), "sources were not collapsed by default")
+    require(tab.evaluate(ACTIONS) == [], f"a member was offered {tab.evaluate(ACTIONS)!r} on a finished question")
     top = tab.evaluate(ANSWER_TOP)
     require(60 < top < 120, f"a long answer opened with its start at {top}")
+    tab.evaluate("document.querySelector('section[aria-label=Sources] button').click()")
+    until(tab, f"({TEXT}).includes('src/billing.ts:1')", True, "clicking sources did not expand them")
     marked = seed.ask(world.folder, "Where does the total come from?", "answer")
     seed.finish(marked, "answer", {"verdict": "answered", "answers": [{"answer": MARKED, "evidence": ["src/total.ts:1"]}]})
-    opened(tab, marked, "src/total.ts:1")
+    opened(tab, marked, "1 source")
     drawn = tab.evaluate("""(() => { const answer = document.querySelector('section[aria-label=Answer]');
       return [...['h3', 'li', 'code', 'script', 'img'].map((tag) => answer.querySelectorAll(tag).length), /\\*\\*|###/.test(answer.innerText), window.__ran ?? null]; })()""")
-    # The one source is a list item with its own code.
-    require(drawn == [1, 2 + 1, 1 + 1, 0, 0, False, None], f"an answer's markdown was not drawn, or its markup ran: {drawn!r}")
+    require(drawn == [1, 2, 1, 0, 0, False, None], f"an answer's markdown was not drawn, or its markup ran: {drawn!r}")
     require("It returns Promise<void>." in tab.evaluate("document.querySelector('section[aria-label=Answer]').innerText"), "an answer's angle brackets were lost")
     proxy.session = owner
     finished = seed.ask(world.folder, "Which cache does the sidebar read?", "answer")
@@ -1056,7 +1058,7 @@ def counted(tab, world, shoot, fold):
     question = seed.ask(ledger, "How does the filter work?", "answer")
     seed.finish(question, "answer", {"verdict": "answered", "answers": [{"answer": "It keeps the rows that match.", "evidence": ["src/filter.ts:1"]}]})
     opened(tab, question, "It keeps the rows that match.")
-    require(tab.evaluate(f"{THREAD}.querySelectorAll('button[aria-expanded]').length") == 0, "a done question has a fold with nothing in it")
+    require(tab.evaluate(f"{THREAD}.querySelectorAll('[data-row=fold]').length") == 0, "a done question has a fold with nothing in it")
 
 
 
