@@ -32,7 +32,7 @@ from lattice.state.workflow import Context
 from lattice.worker.control import locked_state
 from lattice.worker.oracle import MAX_GITHUB_LOOKUPS, ORACLE_OUTPUT_SCHEMA, ORACLE_TOOLS
 
-MODEL, EFFORT = "claude-sonnet-5-5", "medium"  # the claude/low tier the answer role routes to
+MODEL, EFFORT = "claude-sonnet-5-5", "medium"  # the claude/high tier the answer role routes to
 RUN = 4242  # a workflow run that exists only in b
 
 

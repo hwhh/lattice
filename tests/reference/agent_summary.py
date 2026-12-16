@@ -167,7 +167,7 @@ def prove_answer(world):
     for name, value in (("good", SAID), ("long", "x" * 5000), ("object", {"said": "I answered."})):
         cited = {"verdict": "answered", "findings": [], "summary": value,
                  "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [cite]}]}
-        session = {"model": "claude-sonnet-5-5", "effort": "medium", "tools": list(ORACLE_TOOLS), "output": cited}
+        session = {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited}
         root = asked(world, f"answer-{name}", {**SCOPE, "kind": "question", "done_when": []}, "What does the database module check?", session)
         lat = root.identifier
         require(root.worker().stdout == f"advance {lat} plan\ndone {lat} answer\nidle\n", f"{name}: the answer did not settle")
