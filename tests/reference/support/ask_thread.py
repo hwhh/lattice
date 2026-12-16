@@ -209,7 +209,7 @@ def following(tab, world, ask):
     world.reply(message, "Its reply")
     until(tab, shown("Its reply"), True, "a reader at the end did not follow the reply")
     end = settled(tab)
-    tab.evaluate("scrollBy(0, -80)")
+    scrolled(tab, "scrollBy(0, -80)")
     before = settled(tab)
     world.say(ask, "Second new row")
     until(tab, f"({TEXT}).includes('Second new row')", True, "the second row never arrived")
