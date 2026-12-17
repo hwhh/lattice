@@ -349,6 +349,18 @@ export interface PublishRepo {
   commits: string[];
   /** How many more of those commits there are than `commits` lists. */
   moreCommits: number;
+  /** True where the start could not tell whether there are any, because GitHub could not be checked and the folder never fetched from it. */
+  commitsUnknown: boolean;
+  /** The short commit the branch holds, which a stop for the owner's approval of a CI change asks them to look at. */
+  head: string;
+  /** True where the owner stopped its publishing: what Lattice had already sent to GitHub is still there. */
+  halted: boolean;
+}
+
+/** A finished ask's publishing: its repos, and the part to cancel to stop what is still running (null when nothing is open). */
+export interface PublishCard {
+  repos: PublishRepo[];
+  stop: string | null;
 }
 
 /** `GET /api/issues/:ref/trace`: one issue's life on one time axis, and its tree when it has parts. Never a claim token or a raw run result. */
@@ -387,7 +399,7 @@ export interface Trace {
   blockedBy: string[];
   ask: { identifier: string; title: string } | null;
   /** A finished ask that delivered to a branch: its repos, in the order it first delivered to them. Null for any other issue. */
-  publish: { repos: PublishRepo[] } | null;
+  publish: PublishCard | null;
   /** The issue's own state and reason, as the work view would project it. */
   leaf: TraceLeaf;
   /** The issues above this one, the ask first and its parent last. */

@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, branch_of, results, sessions, tip, verified
 from folder_delivery import require_parked_last
-from folder_start import LIVE, asked, started_notes
+from folder_start import LIVE, asked, card_of, started_notes
 from http_oracle import require
 from parent_verify import block
 from project_files import FolderApi
@@ -107,7 +107,7 @@ def refused_merge(world, root, part):
     attempts = json.loads(Path(f"{world.gh}.json").read_text())["attempts"]
     require(any("merge" in argv for _, argv in attempts) and not any("--admin" in argv for _, argv in attempts) and not merged(world, GITHUB)[0],
             f"a publish merge went around the branch rules: {attempts} {part_claims(root, part)}")
-    require_parked_last(root, part, "refused to merge", "prohibits the merge")
+    require_parked_last(root, part, "refused to merge", "prohibits the merge", pull=1)
 
 
 def prove_waiting(scratch):
@@ -275,7 +275,30 @@ def prove_replanned(scratch):
     print("PASS an ask planned a second time after another ask was published has one start comment, not one for each note")
 
 
-PROOFS = (prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_moved_after_checks, prove_no_remote, prove_replanned)
+def prove_reopened(scratch):
+    """Three commits of the owner's go out with the first publish. An ask that then delivers a newer commit is not published, and its card lists none of the three."""
+    world, root, folder = asked(scratch, "reopened", SCOPED, BUILD, CHECK, LIVE, PM)
+    for subject in ("one", "two", "three"):
+        (folder / f"{subject}.txt").write_text(f"{subject}\n")
+        git(world.home, folder, "add", ".")
+        git(world.home, folder, "commit", "-q", "-m", subject)
+    served(world, root, state={"main_checks": [], "pr_age": 3600})
+    require("done LAT-1 verify" in root.worker().stdout.splitlines(), f"the ask did not finish: {root.claims()}")
+    first = card_of(root)
+    require(first["state"] == "unpublished" and first["commits"] == ["three", "two", "one"], f"the card before publishing says {first}")
+    api = FolderApi(root)
+    with api.running():
+        say(api, "LAT-1")
+    require_exit(root.worker(), 0, "the worker publishing the first delivery")
+    require(len(merged(world, GITHUB)[0]) == 1 and card_of(root)["state"] == "published", f"the first delivery was not published: {card_of(root)}")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:  # the ask delivered a newer commit to its branch: no owner route reopens a merged leaf
+        db.execute("UPDATE claims SET result = json_set(result, '$.merge', ?) WHERE issue_id = (SELECT id FROM issues WHERE number = 1) AND stage = 'merge' AND state = 'completed'", ("1" * 40,))
+    again = card_of(root)
+    require(again["state"] == "unpublished" and again["commits"] == [] and again["moreCommits"] == 0 and again["commitsUnknown"] is False, f"the card after the newer delivery says {again}")
+    print("PASS an ask published with three commits of the owner's and then delivering a newer commit reads as not published, and its card no longer lists the three that the first publish sent")
+
+
+PROOFS = (prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_moved_after_checks, prove_no_remote, prove_replanned, prove_reopened)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-publish-") as scratch:

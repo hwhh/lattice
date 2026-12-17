@@ -69,7 +69,7 @@ class MemberBase:
     available: bool  # the goal file is a regular file at `head`
     said: str = ""  # what the thread is told of where the folder's start was taken
     commits: tuple[str, ...] = ()  # the first lines of the owner's own unpushed commits it includes, the newest first
-    unpushed: int = 0  # how many there are
+    unpushed: int | None = 0  # how many there are; None where that cannot be told
 
     @property
     def goal(self) -> dict | None:
@@ -105,8 +105,10 @@ class ReadOnlyBase:
 
     @property
     def started(self) -> list[dict]:
-        """The folders whose start includes unpushed commits of the owner's: each one's name and the commits' first lines."""
-        return [{"folder": Path(member.target.origin).name, "commits": list(member.commits), "unpushed": member.unpushed} for member in self.members if member.commits]
+        """The folders whose start includes unpushed commits of the owner's, or may: each one's name, the commits' first lines and how many there are (None
+        where that cannot be told)."""
+        return [{"folder": Path(member.target.origin).name, "commits": list(member.commits), "unpushed": member.unpushed}
+                for member in self.members if member.commits or member.unpushed is None]
 
     @property
     def head(self) -> str:
@@ -120,9 +122,12 @@ class ReadOnlyBase:
 
     def with_record(self, result: dict) -> dict:
         """Only the controller can supply projectGoal, and unenrolled runs keep their original result shape. A project of
-        several members also records each member's commit (`heads`), and its goals by member origin."""
+        several members also records each member's commit (`heads`), and its goals by member origin. Where the folders' start includes unpushed
+        commits of the owner's, they are recorded as `start`, for the ask page to list beside Publish: the plan's display text is cut to leave room for it."""
         goals = [member for member in self.members if member.goal]
         record = {key: value for key, value in result.items() if key != "projectGoal"}
+        if self.started:
+            record["start"] = self.started
         if self.solo:
             return {**record, "projectGoal": goals[0].goal} if goals else record
         record["heads"] = {member.target.key: member.head for member in self.members}

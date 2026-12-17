@@ -1,5 +1,5 @@
 """Prove the ask page's Publish card (k5), through the real API, worker and built page (out/) in headless Chrome, with the stand-in model CLI and the fake gh over
-local bare repositories. A finished ask whose change sits on branches says, per folder, its name, its branch, that it is not published, and the owner's own unpushed
+local bare repositories. Run by live_ui.py, the one proof that has the built page. A finished ask whose change sits on branches says, per folder, its name, its branch, that it is not published, and the owner's own unpushed
 commits the change was built on, and offers one Publish; it is absent from "Needs you". The press shows each repo's state as the worker moves it (the one before it, checks,
 merged with its pull request's link, and a red check on main) and live. A fix that changed CODEOWNERS stops the part, which the card says with the file named, offers
 "Publish again" in its place, and puts the ask in "Needs you", where it opens the ask. No list shows a part as an ask: the sidebar, the work view and its lanes, the board; a
@@ -8,9 +8,7 @@ reason in place; a double click files one set of parts; a press that never reach
 a phone-width page does not overflow; an ask with nothing to publish (a question, a change merged the old way) has no card."""
 
 import json
-from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
 from threading import Thread
 from time import sleep, time
 
@@ -19,13 +17,13 @@ from folder_publish_stops import MAIN_RED
 from folder_rework import RED, checked, fix
 from folder_start import LIVE, asked
 from http_oracle import ROOT, require
-from live_ui import PLAIN, press, served, until, viewport
 from support import browser
 from support.api_server import request
 from support.folder_publishing import PENDING, SECOND, merged, part_claims, parts, settle_state, two_repos
 from support.folder_publishing import served as github
 from support.ui_preview import Seeder, api, forwarder, landed
 from support.ui_preview import press as file_parts
+from support.ui_served import PLAIN, press, served, until, viewport
 from support.worker_world import GITHUB, git, require_exit
 
 CARD = "document.querySelector('section[aria-label=Publishing]')"
@@ -74,9 +72,19 @@ def look(tab, proxy, names, commits):
     shown = card(tab)
     require(all(text in shown for text in names) and shown.count(" · Not published") == len(names) and shown.count("lattice/lat-1-") == len(names), f"the card says {shown!r}")
     listed = "Also sends 8 commits of yours that were not pushed yet" in shown and SUBJECT in shown and PLAIN_COMMITS[-1] in shown and PLAIN_COMMITS[0] not in shown and "and 3 more" in shown
-    require(listed == commits and (commits or "Also sends" not in shown), f"the unpushed commits in the card: {shown!r}")
+    require(commits is None or (listed == commits and (commits or "Also sends" not in shown)), f"the unpushed commits in the card: {shown!r}")
     require(tab.evaluate(BUTTON) == ["Publish"] and tab.evaluate(f"{CARD}.querySelectorAll('b, a').length") == 0, f"the card's buttons, or markup in a commit's words: {tab.evaluate(BUTTON)}")
     require(tab.evaluate(NEEDS_YOU) == [] and call(proxy, "GET", "/api/work", 200)["desk"] == [], "a finished ask that is not published is in Needs you")
+
+
+def own_commits(tab, ahead):
+    """Each folder's own unpushed commits are listed under that folder's name, and under no other."""
+    repos = tab.evaluate(f"[...{CARD}.querySelectorAll(':scope > ul > li')].map((item) => item.innerText)")
+    require(len(repos) == len(ahead), f"the card lists {repos!r}")
+    for text, (name, subjects) in zip(repos, ahead.items(), strict=True):
+        others = [subject for other, theirs in ahead.items() if other != name for subject in theirs]
+        require(text.startswith(name) and f"Also sends {len(subjects)} commit" in text and all(subject in text for subject in subjects) and not any(subject in text for subject in others),
+                f"{name}'s lines are {text!r}")
 
 
 def as_member(tab, proxy, root):
@@ -105,8 +113,28 @@ def double_click(tab, root):
     """Two clicks at once file one set of parts."""
     tab.evaluate(f"(() => {{ const button = {CARD}.querySelector('button'); button.click(); button.click(); }})()")
     wait_card(tab, " · Publishing", "the press did not show the first repo being published")
-    require(len(parts(root)) == 2 and "Waiting for the one before it" in card(tab) and tab.evaluate(BUTTON) == [], f"a double click filed {parts(root)}; the card says {card(tab)!r}")
+    require(len(parts(root)) == 2 and "Waiting for the one before it" in card(tab) and tab.evaluate(BUTTON) == ["Stop publishing"], f"a double click filed {parts(root)}; the card says {card(tab)!r}")
     require("Couldn’t" not in card(tab) and "already under way" not in card(tab), f"the second click was refused: {card(tab)!r}")
+
+
+def stop_publishing(tab, proxy, root):
+    """Waiting for checks, a member is offered no way to stop; the owner's Stop publishing cancels the parts, says what stays on GitHub, offers Publish again and keeps focus in the card."""
+    wait_card(tab, "Waiting for checks", "the ask's page did not show the wait for checks")
+    require(tab.evaluate(BUTTON) == ["Stop publishing"], f"the owner's buttons while publishing: {tab.evaluate(BUTTON)}")
+    owner, proxy.session = proxy.session, proxy.member
+    open_page(tab, proxy, "LAT-1")
+    wait_card(tab, "Waiting for checks", "the member did not see the wait for checks")
+    require(tab.evaluate(BUTTON) == [], "a member was offered Stop publishing")
+    proxy.session = owner
+    open_page(tab, proxy, "LAT-1")
+    wait_card(tab, "Waiting for checks", "the owner's card did not come back")
+    press(tab, "section[aria-label=Publishing] button")
+    wait_card(tab, "Publishing was stopped", "Stop publishing did not say it stopped")
+    shown = card(tab)
+    require([status for _, status, _ in parts(root)] == ["canceled", "canceled"] and shown.count("Publishing was stopped") == 2 and shown.count(" · Not published") == 2
+            and "Anything Lattice had already pushed or opened on GitHub is still there" in shown and tab.evaluate(BUTTON) == ["Publish"], f"after stopping: {parts(root)} {shown!r}")
+    until(tab, f"document.activeElement === {CARD}.querySelector('h2')", True, "focus left the card when Stop publishing took its button away")
+    require(tab.evaluate(f"{CARD}.querySelector('h2').parentElement.getAttribute('aria-live')") == "polite", "the heading's change is not announced")
 
 
 def no_part_is_an_ask(tab, proxy, root):
@@ -118,7 +146,7 @@ def no_part_is_an_ask(tab, proxy, root):
     part = part_names(root)[0]
     open_page(tab, proxy, part)
     until(tab, "location.pathname", "/issues/LAT-1", "a part's address did not lead to its ask")
-    call(proxy, "PATCH", f"/api/issues/{part}", 200, {"status": "canceled"})
+    stop_publishing(tab, proxy, root)
     message = call(proxy, "POST", f"/api/issues/{part}/retry", 409, {"text": ""})["error"]["message"]
     require("LAT-1" in message, f"the retry of a canceled part said {message!r}")
     open_page(tab, proxy, part)
@@ -147,11 +175,13 @@ def published(tab, proxy, world, root):
 
 def two_folders(scratch, chrome):
     """Two folders over two repos from the first look to both merged."""
-    world, root, folders, _ = two_repos(scratch, "page", PENDING)
+    ahead = {"page-a": ("Add the tide data", "Tidy the table header"), "web": ("Retime the ferry",)}  # the owner's commits in each folder, which GitHub lacks
+    world, root, folders, _ = two_repos(scratch, "page", PENDING, ahead={"a": ahead["page-a"], "b": ahead["web"]})
     with served(world, root, host=True) as proxy:
         tab = chrome.open()
         viewport(tab, 1440)
-        look(tab, proxy, [folder.name for folder in folders.values()], commits=False)
+        look(tab, proxy, [folder.name for folder in folders.values()], commits=None)
+        own_commits(tab, ahead)
         double_click(tab, root)
         require_exit(root.worker(), 0, "the worker with the checks pending")
         wait_card(tab, "Waiting for checks", "the card did not follow the worker to its wait for checks")
@@ -160,8 +190,8 @@ def two_folders(scratch, chrome):
         no_part_is_an_ask(tab, proxy, root)
         published(tab, proxy, world, root)
     require(len(merged(world, GITHUB)[0]) == 1, f"merged {merged(world, GITHUB)}")
-    print("PASS a finished ask over two folders says per folder its name, branch and that it is not published and offers Publish; a double click files one pair of parts that show merging and waiting for "
-          "the one before, then waiting for checks; no sidebar, work, lane or board list shows a part, a part's address and a canceled part's lead to the ask, and a canceled part's retry is refused; "
+    print("PASS a finished ask over two folders, planned by the real stage, says per folder its name, branch, own unpushed commits and that it is not published and offers Publish; a double click files one pair of parts that show merging and waiting for "
+          "the one before, then waiting for checks; no sidebar, work, lane or board list shows a part, a part's address and a canceled part's lead to the ask, and a canceled part's retry is refused; the owner's Stop publishing (a member has none) cancelled the parts, said what stays on GitHub, offered Publish and kept focus in the card; "
           "published, it links both pull requests, tells of main's red check, has no button and does not overflow at 390 px")
 
 
@@ -194,6 +224,7 @@ def stopped(scratch, chrome):
         require_parked_last(root, part_names(root)[0], "a0/action.yml", "and 2 more", "approve them")
         wait_card(tab, "Publishing stopped", "the card did not show the stop")
         shown = card(tab)
+        require(f"{branch} · {tip(world, folder, branch)[:7]}" in shown, f"the stop does not show the branch and the commit to look at: {shown!r}")
         require("a0/action.yml" in shown and "and 2 more, which decide" in shown and "Pressing Publish again approves those changes" in shown and tab.evaluate(BUTTON) == ["Publish again"]
                 and "answer here" not in shown and shown.count(".github/actions/a") == 5 and "a5/action.yml" not in shown, f"the stopped card says {shown!r}")
         until(tab, NEEDS_YOU, ["/issues/LAT-1"], "a stopped part did not put its ask in Needs you, opening the ask")
@@ -201,6 +232,7 @@ def stopped(scratch, chrome):
         require(asks == ["LAT-1"] and lanes == [], f"the lists show {asks} {lanes}")
         press(tab, "section[aria-label=Publishing] button")
         until(tab, f"!{CARD}.innerText.includes('Publishing stopped')", True, "Publish again did not take the part")
+        until(tab, f"{CARD}.contains(document.activeElement)", True, "focus fell out of the card when Publish took its button away")
         require_exit(root.worker(), 0, "the worker after the press that approved the fix")
         wait_card(tab, "Published", "the approved fix was not shown as published")
         require(tab.evaluate(NEEDS_YOU) == [] and merged(world, GITHUB)[1] == [tip(world, folder, branch)] and tip(world, folder, branch) != approved, "the approved fix did not merge, or the ask stayed in Needs you")
@@ -244,29 +276,47 @@ def one_kept(scratch, chrome):
           "the second kept with its own line and a Publish that, once the folder had a remote, published it")
 
 
-def slow_fix(scratch, chrome):
-    """A part that is being fixed and waits on something other than GitHub's checks reads Being fixed, not Waiting for checks, and links its pull request."""
+def seeded(scratch, chrome):
+    """Parts the worker never makes here, seeded: one parked while it is fixed on something other than GitHub's checks reads Being fixed and links its pull request; the owner's
+    stop during a fix reads Publishing stopped with the button; a wait at the publish step that is not for checks reads Publishing; a start that could not count the owner's
+    unpushed commits says so."""
     scratch.mkdir()
     with api(scratch, ROOT / "out") as (port, session, member, db):
         seed = Seeder(port, session, db)
-        ask, _ = landed(seed, seed.project("TIDE", "Tide"), "Chart the tides", "I charted the tides.")
-        (name,) = file_parts(seed, ask)
-        part = seed.call("GET", f"/api/issues/{name}")["issue"]
-        seed.advance(part, "merge", "build", {"head": "a" * 40}, "a check on the pull request failed")
-        seed.park(seed.call("GET", f"/api/issues/{name}")["issue"], "build", "full-ci-not-green", "waiting", [{"q": "CI is not green.", "options": [], "recommendation": "", "blocking": True}],
-                  record={"pull": {"github": "example-owner/tide", "number": 4}})
+        project = seed.project("TIDE", "Tide")
+        asks = {}
+        for name, subject in (("fixing", "tides"), ("stopped", "winds"), ("waiting", "moons")):
+            asks[name], _ = landed(seed, project, f"Chart the {subject}", f"I charted the {subject}.", unknown=name == "waiting")
+        parts_of = {name: file_parts(seed, ask)[0] for name, ask in asks.items()}
+        part_issue = {name: seed.call("GET", f"/api/issues/{part}")["issue"] for name, part in parts_of.items()}
+        seed.advance(part_issue["fixing"], "merge", "build", {"head": "a" * 40}, "a check on the pull request failed")
+        pull = {"pull": {"github": "example-owner/tide", "number": 4}}
+        seed.park(seed.call("GET", f"/api/issues/{parts_of['fixing']}")["issue"], "build", "full-ci-not-green", "waiting", [{"q": "CI is not green.", "options": [], "recommendation": "", "blocking": True}],
+                  record=pull)
+        seed.advance(part_issue["stopped"], "merge", "build", {"head": "b" * 40}, "a check on the pull request failed")
+        seed.park(seed.call("GET", f"/api/issues/{parts_of['stopped']}")["issue"], "build", "blocked", "stopped", [{"q": "A reviewer must look at this.", "options": [], "recommendation": "", "blocking": True}],
+                  record=pull)
+        seed.park(part_issue["waiting"], "merge", "full-ci-not-green", "waiting", [{"q": "CI is not green.", "options": [], "recommendation": "", "blocking": True}])
         proxy = forwarder(port, session, PLAIN)
         Thread(target=proxy.serve_forever, daemon=True).start()
         try:
             tab = chrome.open()
-            open_page(tab, proxy, ask["identifier"])
+            link = ["https://github.com/example-owner/tide/pull/4"]
+            open_page(tab, proxy, asks["fixing"]["identifier"])
             wait_card(tab, "Being fixed", "a part waiting while it is fixed did not read Being fixed")
             links = tab.evaluate(f"[...{CARD}.querySelectorAll('a')].map((link) => link.href)")
-            require("Waiting for checks" not in card(tab) and links == ["https://github.com/example-owner/tide/pull/4"], f"the card says {card(tab)!r} {links}")
+            require("Waiting for checks" not in card(tab) and links == link and tab.evaluate(BUTTON) == ["Stop publishing"], f"the card says {card(tab)!r} {links}")
+            open_page(tab, proxy, asks["stopped"]["identifier"])
+            wait_card(tab, "Publishing stopped", "the owner's stop during a fix did not read Publishing stopped")
+            require("Being fixed" not in card(tab) and "A reviewer must look at this." in card(tab) and tab.evaluate(BUTTON) == ["Publish again"], f"the card says {card(tab)!r}")
+            open_page(tab, proxy, asks["waiting"]["identifier"])
+            wait_card(tab, " · Publishing", "a wait that is not for checks did not read Publishing")
+            require("Waiting for checks" not in card(tab) and "may also send commits of yours that are not there yet" in card(tab) and "Also sends" not in card(tab), f"the card says {card(tab)!r}")
         finally:
             proxy.shutdown()
             proxy.server_close()
-    print("PASS a part parked while Lattice fixed it read Being fixed and linked its pull request, never Waiting for checks")
+    print("PASS a part parked while Lattice fixed it read Being fixed and linked its pull request, never Waiting for checks; the owner's stop during a fix read Publishing stopped with Publish again; "
+          "a wait that was not for checks read Publishing; a start that could not count the owner's unpushed commits said they may be sent")
 
 
 def nothing_to_publish(scratch, chrome):
@@ -295,15 +345,8 @@ def nothing_to_publish(scratch, chrome):
     print("PASS a done question and a done change merged the old way show no publish card")
 
 
-def main():
-    binary = browser.find()
-    if not (ROOT / "out/index.html").is_file():
-        raise SystemExit("no built UI at out/index.html: run pnpm build first")
-    with TemporaryDirectory(prefix="lattice-publish-page-") as directory, browser.launched(binary) as chrome:
-        scratch = Path(directory).resolve()
-        for index, case in enumerate((two_folders, stopped, one_kept, slow_fix, nothing_to_publish)):
+def proof(scratch, binary):
+    """Every case of the card, each in its own directory under `scratch`, in one browser."""
+    with browser.launched(binary) as chrome:
+        for index, case in enumerate((two_folders, stopped, one_kept, seeded, nothing_to_publish)):
             case(scratch / str(index), chrome)
-
-
-if __name__ == "__main__":
-    main()

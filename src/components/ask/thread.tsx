@@ -308,7 +308,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
       {rows?.filter((row) => !(folded && row.folded)).map((row, index, shown) => <div key={row.key} data-row={row.kind} className={cn("min-w-0 scroll-mt-20", row.kind === "event" && shown[index - 1]?.kind === "event" ? "mt-0.5" : "mt-6")}>
         <Row row={row} trace={trace} stale={stale} owner={owner} report={setNotice} follow={follow} owed={owed} card={card} fold={{ open: !folded, toggle: (line) => { hold(line); setFolded(!folded); } }} />
       </div>)}
-      {rows && trace.publish && <div className="mt-6"><Publish issueRef={trace.issue.identifier} repos={trace.publish.repos} owner={owner} /></div>}
+      {rows && trace.publish && <div className="mt-6"><Publish issueRef={trace.issue.identifier} card={trace.publish} owner={owner} /></div>}
       {triage && <div className="mt-6"><BacklogTriage trace={trace} /></div>}
     </div>
     <div className="sticky bottom-0 mt-auto flex flex-col gap-2 bg-background pt-3 pb-4">

@@ -243,27 +243,29 @@ def _open_state(ctx: Context, graph: WorkGraph, part: str, stage: str | None) ->
     return ("checks" if code == PUBLISH_CHECKS else "publishing"), shown
 
 
-def _repo_card(ctx: Context, graph: WorkGraph, name: str, landing: Landing, published: bool, parts: list[dict], commits: list[str], unpushed: int) -> dict:
+def _repo_card(ctx: Context, graph: WorkGraph, name: str, landing: Landing, published: bool, parts: list[dict], commits: list[str], unpushed: int | None) -> dict:
     """One repo of a finished ask as the page shows it: where the change is and how its publishing stands. The newest part that was not canceled
-    says: one still open by how far it is, a done one by what it merged or kept."""
-    card = {"name": name, "branch": landing.branch, "state": "unpublished", "pr": None, "reason": None, "gateFiles": None, "gateMore": 0, "mainChecks": [], "commits": [],
-            "moreCommits": 0}
+    says: one still open by how far it is, a done one by what it merged or kept. The owner's unpushed commits the change was built on are named only
+    until a part has merged: a merge sent them, and a later delivery on the branch carries none of them."""
+    card = {"name": name, "branch": landing.branch, "head": landing.head[:7], "state": "unpublished", "pr": None, "reason": None, "gateFiles": None, "gateMore": 0, "mainChecks": [],
+            "commits": [], "moreCommits": 0, "commitsUnknown": False, "halted": False}
     last = next((part for part in reversed(parts) if part["status"] != "canceled"), None)
     if published:
         result = next((found for part in reversed(parts) if "pr" in (found := _finished(ctx.db, part["id"]))), {})
         return {**card, "state": "published", "pr": _pull(result), "mainChecks": [_check_name(text) for text in result.get("mainChecks", []) if isinstance(text, str)]}
-    card |= {"commits": commits, "moreCommits": max(unpushed - len(commits), 0)}
+    if not any("pr" in _finished(ctx.db, part["id"]) for part in parts):
+        card |= {"commits": commits, "moreCommits": max((unpushed or 0) - len(commits), 0), "commitsUnknown": unpushed is None}
     if last is None:
-        return card
+        return {**card, "halted": bool(parts)}
     if last["status"] != "done":
         card["state"], stop = _open_state(ctx, graph, last["id"], last["stage"])
         return {**card, **stop}
     return {**card, "state": "kept"} if "kept" in _finished(ctx.db, last["id"]) else card
 
 
-def _started(db: sqlite3.Connection, ask: str) -> dict[str, tuple[list[str], int]]:
-    """The commits of the owner's own that each folder's start included, by folder name: the first lines of the newest, and how many there were in all, as the
-    ask's latest plan recorded them."""
+def _started(db: sqlite3.Connection, ask: str) -> dict[str, tuple[list[str], int | None]]:
+    """The commits of the owner's own that each folder's start included, by folder name: the first lines of the newest, and how many there were in all (None
+    where the start could not tell), as the ask's latest plan recorded them."""
     stored = db.execute("SELECT result FROM claims WHERE issue_id = ? AND stage = 'plan' AND state = 'completed' ORDER BY rowid DESC LIMIT 1", (ask,)).fetchone()
     result = json.loads(stored[0]) if stored and stored[0] else {}
     listed = result.get("start") if isinstance(result, dict) else None
@@ -271,7 +273,8 @@ def _started(db: sqlite3.Connection, ask: str) -> dict[str, tuple[list[str], int
     for item in listed or []:
         if isinstance(item, dict) and isinstance(item.get("folder"), str) and isinstance(item.get("commits"), list):
             subjects = [text for text in item["commits"] if isinstance(text, str)]
-            found[item["folder"]] = (subjects, max(item["unpushed"] if type(item.get("unpushed")) is int else 0, len(subjects)))
+            counted = item.get("unpushed", 0)
+            found[item["folder"]] = (subjects, None if counted is None else max(counted if type(counted) is int else 0, len(subjects)))
     return found
 
 
@@ -294,6 +297,7 @@ def publish_card(ctx: Context, ask: dict, project_name: str) -> dict | None:
     cards = []
     for origin, landing in repos.items():
         name = Path(origin).name if origin else project_name
-        commits, unpushed = started.get(name) or (next(iter(started.values())) if origin is None and len(started) == 1 else ([], 0))
+        commits, unpushed = started.get(name) or (next(iter(started.values())) if origin is None and len(started) == 1 else ([], 0))  # None: the start could not count
         cards.append(_repo_card(ctx, graph, name, landing, origin not in unpublished, [part for part in parts if part["origin"] == origin], commits, unpushed))
-    return {"repos": cards}
+    running = next((graph.label(part["id"]) for part in parts if part["status"] not in ("done", "canceled")), None)
+    return {"repos": cards, "stop": running}

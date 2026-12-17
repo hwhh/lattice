@@ -256,11 +256,11 @@ class Publish:
                 return done
         opened = [pull for pull in pulls if pull.state == "open"]
         if opened and all(pull.base != base for pull in opened):
-            return _stopped(f"The open pull request for {branch} targets {opened[0].base}, not {base}.")
+            return _pulled(_stopped(f"The open pull request for {branch} targets {opened[0].base}, not {base}."), github, opened[0].number)
         if (found := next(((pull.number, pull.head) for pull in opened if pull.base == base), None)) is not None:
             return found
         if (shut := next((pull for pull in pulls if pull.state == "closed" and not pull.merged_at and pull.head in own), None)) is not None:
-            return _stopped(f"Pull request {shut.number} for {branch} was closed: reopen it on GitHub to publish this change.")
+            return _pulled(_stopped(f"Pull request {shut.number} for {branch} was closed: reopen it on GitHub to publish this change."), github, shut.number)
         return None
 
     def _pushed(self, github: str, branch: str, head: str) -> Park | None:

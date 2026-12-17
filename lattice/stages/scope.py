@@ -76,12 +76,11 @@ def _posted(outcome: Outcome, assumed: dict | None) -> Outcome:
 
 
 def _started(outcome: Outcome, base: ReadOnlyBase) -> Outcome:
-    """An advance carries where the folders' work starts from, which settlement posts on the ask once, and its record of the owner's unpushed
-    commits the start includes, which the ask page lists beside Publish."""
+    """An advance carries where the folders' work starts from, which settlement posts on the ask once. Its record of the owner's unpushed
+    commits is in the result already (`with_record`)."""
     if not isinstance(outcome, Advance) or not base.said:
         return outcome
-    result = {**outcome.result, "start": base.started} if base.started and isinstance(outcome.result, dict) else outcome.result
-    return replace(outcome, result=result, publication={**(outcome.publication or {}), "start": base.said})
+    return replace(outcome, publication={**(outcome.publication or {}), "start": base.said})
 
 
 def _stored(record: dict, skill: str, forced: bool, planned: Planned) -> dict:

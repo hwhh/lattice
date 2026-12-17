@@ -1,9 +1,9 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { inlineError, usePublish } from "@/lib/api";
-import type { PublishRepo } from "@/lib/api-types";
+import { inlineError, usePublish, useUpdateIssue } from "@/lib/api";
+import type { PublishCard, PublishRepo } from "@/lib/api-types";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
 /** Each state in the owner's words. A state is a word, never a colour alone. */
@@ -36,6 +36,9 @@ function Detail({ repo }: { repo: PublishRepo }) {
   const link = repo.pr && PULL.test(repo.pr.url) ? repo.pr : null;
   const unpushed = repo.commits.length + repo.moreCommits;
   return <>
+    {repo.halted && <p className="text-sm text-muted-foreground">
+      Publishing was stopped. Anything Lattice had already pushed or opened on GitHub is still there, and a merge that was under way may still have gone through.
+    </p>}
     {repo.state === "kept" && <p className="text-sm text-muted-foreground">This folder has no GitHub remote. Add one to publish.</p>}
     {link && <a href={link.url} target="_blank" rel="noreferrer noopener" className="w-fit text-sm underline underline-offset-4">Pull request {link.number}</a>}
     {repo.state === "stopped" && repo.reason && !repo.gateFiles && <p className="text-sm [overflow-wrap:anywhere]">{repo.reason}</p>}
@@ -45,6 +48,9 @@ function Detail({ repo }: { repo: PublishRepo }) {
     </p>}
     {repo.mainChecks.length > 0 && <p className="text-sm [overflow-wrap:anywhere]">
       After the merge, {repo.mainChecks.length === 1 ? "a check" : "checks"} on the main branch failed: {repo.mainChecks.join(", ")}.
+    </p>}
+    {repo.commitsUnknown && <p className="text-sm text-muted-foreground">
+      GitHub could not be checked when this started, so this may also send commits of yours that are not there yet.
     </p>}
     {repo.commits.length > 0 && <div className="text-sm text-muted-foreground">
       <p>Also sends {plural(unpushed, "commit")} of yours that {unpushed === 1 ? "was" : "were"} not pushed yet:</p>
@@ -57,28 +63,34 @@ function Detail({ repo }: { repo: PublishRepo }) {
 function Repo({ repo }: { repo: PublishRepo }): ReactNode {
   return <li className="flex min-w-0 flex-col gap-1">
     <p className="[overflow-wrap:anywhere]"><span className="font-medium">{repo.name}</span> · {STATE[repo.state]}</p>
-    {repo.branch && <p className="font-mono text-[13px] text-muted-foreground [overflow-wrap:anywhere]">{repo.branch}</p>}
+    {repo.branch && <p className="font-mono text-[13px] text-muted-foreground [overflow-wrap:anywhere]">{repo.branch}{repo.gateFiles && ` · ${repo.head}`}</p>}
     <Detail repo={repo} />
   </li>;
 }
 
-/** Where a finished ask's change stands: on its branch in each folder, and not on GitHub until the owner presses Publish. The state follows each repo to merged, or to the reason it stopped. */
-export function Publish({ issueRef, repos, owner }: { issueRef: string; repos: PublishRepo[]; owner: boolean }) {
+/** Where a finished ask's change stands: on its branch in each folder, and not on GitHub until the owner presses Publish. The state follows each repo to merged, or to the reason it stopped. After a press or a stop the button is gone, so focus goes to the heading, which a screen reader hears change. */
+export function Publish({ issueRef, card: { repos, stop }, owner }: { issueRef: string; card: PublishCard; owner: boolean }) {
   const publish = usePublish();
+  const halt = useUpdateIssue({ inlineErrors: true });
   const once = useSingleFlight();
-  const failure = inlineError(publish.error);
+  const title = useRef<HTMLHeadingElement>(null);
+  const failure = inlineError(publish.error) ?? inlineError(halt.error);
   const stopped = repos.some(({ state }) => state === "stopped");
   const unsent = repos.some(({ state }) => state === "unpublished");
-  const open = stopped || (!repos.some(({ state }) => RUNNING.has(state)) && (unsent || repos.some(({ state }) => state === "kept")));
+  const running = repos.some(({ state }) => RUNNING.has(state));
+  const open = stopped || (!running && (unsent || repos.some(({ state }) => state === "kept")));
+  const sent = (done: () => void) => ({ onSuccess: () => title.current?.focus(), onSettled: done });
 
   return <section aria-label="Publishing" className="flex flex-col gap-4 rounded-[20px] bg-muted/40 px-5 py-4">
-    <h2 className="text-[15px] font-medium">{heading(repos)}</h2>
+    <div aria-live="polite"><h2 ref={title} tabIndex={-1} className="text-[15px] font-medium outline-none">{heading(repos)}</h2></div>
     {open && !stopped && unsent && <p className="text-sm text-muted-foreground">
       The change is on its branch in your folder, and not on GitHub. Publish sends each branch there, opens a pull request, waits for its checks, fixes what it can, and merges it.
     </p>}
     <ul aria-live="polite" className="flex flex-col gap-4">{repos.map((repo, index) => <Repo key={index} repo={repo} />)}</ul>
-    {owner && open && <div className="flex flex-col items-start gap-2">
-      <Button size="lg" className="px-4" disabled={publish.isPending} onClick={() => once((done) => publish.mutate(issueRef, { onSettled: done }))}>{stopped ? "Publish again" : "Publish"}</Button>
+    {owner && (open || (running && stop)) && <div className="flex flex-col items-start gap-2">
+      {open && <Button size="lg" className="px-4" disabled={publish.isPending} onClick={() => once((done) => publish.mutate(issueRef, sent(done)))}>{stopped ? "Publish again" : "Publish"}</Button>}
+      {!open && stop && <Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" disabled={halt.isPending}
+        onClick={() => once((done) => halt.mutate({ ref: stop, status: "canceled" }, sent(done)))}>Stop publishing</Button>}
       {failure && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{failure}</p>}
     </div>}
   </section>;

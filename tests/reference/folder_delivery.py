@@ -20,7 +20,7 @@ from parent_verify import block
 from project_files import FolderApi, write
 from support.agent_host import agent_in
 from support.published import PLAN, publish, two
-from support.worker_world import Root, git, project_file, require_exit
+from support.worker_world import GITHUB, Root, git, project_file, require_exit
 from worker_build import AGAIN, BUNDLE, OPENED
 from worker_scope import BUILD_MODEL, SCOPE, SCOPE_MODEL, query
 from worker_verify import finding, report, row
@@ -201,12 +201,15 @@ def prove_owner_made_branch(scratch):
     print("PASS a branch the owner made under that name, at an unrelated or a compatible commit, parks the merge and is left as it is; renamed, the answer delivers")
 
 
-def require_parked_last(root, issue, *named):
-    """The issue's latest run parked `blocked` with a question that holds each of `named`."""
+def require_parked_last(root, issue, *named, pull=None):
+    """The issue's latest run parked `blocked` with a question that holds each of `named`, and records pull request `pull` of GitHub's repository where one is given
+    (it is what the ask page links)."""
     (code, result), *_ = query(root, "SELECT c.code, c.result FROM claims c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id "
                                      f"WHERE p.key || '-' || i.number = '{issue}' ORDER BY c.rowid DESC LIMIT 1")
-    said = json.loads(result)["questions"][0]["q"]
+    record = json.loads(result)
+    said = record["questions"][0]["q"]
     require(code == "blocked" and all(text in said for text in named), f"{issue} parked {code}: {said!r}, without {named}")
+    require(pull is None or record.get("pull") == {"github": GITHUB, "number": pull}, f"{issue} parked linking {record.get('pull')}, not pull request {pull}")
 
 
 def prove_replaced_before_live(scratch):

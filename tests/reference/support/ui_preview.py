@@ -837,12 +837,12 @@ def seed_full(seed):
 BRANCH = "lattice/{}-1a2b"
 
 
-def landed(seed, project, title, said, commits=()):
+def landed(seed, project, title, said, commits=(), unknown=False):
     """A finished ask whose change sits on its branch in the folder, as a folder's does: a plan that started on the owner's own unpushed `commits` (the
-    newest five are named), a build with its summary, a passing check, and the merge that delivered it to the branch with no pull request; not published."""
+    newest five are named), or that could not count them (`unknown`), a build with its summary, a passing check, and the merge that delivered it to the branch with no pull request; not published."""
     ask = seed.ask(project, title, "plan")
     branch = BRANCH.format(ask["identifier"].lower())
-    start = [{"folder": ask["identifier"].split("-")[0].lower(), "commits": list(commits[:5]), "unpushed": len(commits)}] if commits else []
+    start = [{"folder": ask["identifier"].split("-")[0].lower(), "commits": list(commits[:5]), "unpushed": None if unknown else len(commits)}] if commits or unknown else []
     seed.advance(ask, "plan", "build", {"scope": {"goal": title, "done_when": ["It works"]}, **({"start": start} if start else {})})
     seed.ship(ask, 90 + len(ask["identifier"]), said=(said, said), branch=branch)
     return ask, branch
@@ -854,7 +854,7 @@ def press(seed, ask):
 
 
 def seed_publishing(seed):
-    """Publish card states: FERRY not published with seven unpushed commits; PIER waiting for checks; QUAY stopped, a fix having changed seven CI files;
+    """Publish card states: FERRY not published with seven unpushed commits; PIER waiting for checks, with Stop publishing; SHOAL not published, its unpushed commits not countable; REEF stopped by the owner; QUAY stopped, a fix having changed seven CI files;
     WHARF published to two repos, the first with a red check on main; JETTY published to one and kept in the other, which has no GitHub remote."""
     ferry = seed.project("FERRY", "Ferry")
     ask, _ = landed(seed, ferry, "Show the crossing times", "I put the crossing times in a table that reads from the timetable file.",
@@ -876,6 +876,12 @@ def seed_publishing(seed):
               record={"gateFiles": ["CODEOWNERS", ".github/workflows/ci.yml", ".github/workflows/lint.yml", ".github/workflows/release.yml", ".github/actions/setup/action.yml"],
                       "gateMore": 2})  # a stop before the push: no pull request exists yet
     seed.record("F72", ask, "stopped: a fix changed seven CI files; the card asks the owner to approve them with Publish again, and the ask is in Needs you")
+    ask, _ = landed(seed, seed.project("SHOAL", "Shoal"), "Mark the shallows", "I marked the shallows on the chart.", unknown=True)
+    seed.record("F75", ask, "finished, not published; GitHub could not be checked when it started and the folder never fetched, so the card says it may send commits that cannot be counted")
+    ask, _ = landed(seed, seed.project("REEF", "Reef"), "Chart the reef", "I charted the reef edge.")
+    (part,) = press(seed, ask)
+    seed.call("PATCH", f"/api/issues/{part}", 200, {"status": "canceled"})
+    seed.record("F76", ask, "publishing was stopped by the owner before anything merged; the card says what stays on GitHub and offers Publish again")
     seed_pair(seed, seed.project("WHARF", "Wharf"), "Rename the harbour pages", published=("api", "web"), red="api", number="F73")
     seed_pair(seed, seed.project("JETTY", "Jetty"), "Move the jetty lights", published=("api",), red=None, number="F74")
 
