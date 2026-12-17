@@ -26,6 +26,7 @@ from lattice.worker.project import clone_name, folder_hash
 
 from .app_token import AppTokenError
 from .inrun import make_dir, open_dir, write_file
+from .kept import is_kept
 from .session import Controller, controller_env
 from .snapshot import SnapshotError, copy_folder, identities, within
 
@@ -985,10 +986,11 @@ async def _remove_owned(root: Path, runs: Path, agent: AgentUser, state_dir: Pat
 
 
 async def sweep(root: Path, runs: Path, agent: AgentUser, state_dir: Path, keep: str | None, slot: int) -> None:
-    """Remove every run of `slot` but the one to keep, each only after its process group is proven gone. Another slot's
+    """Remove every run of `slot` but the one to keep and those a stopped build may carry on in (`kept.py`), each only after its process group is proven gone. Another slot's
     run is not this slot's to remove: its process record is in that slot's state directory. The PM's run is no slot's:
     the PM removes it itself, and `sweep_pm` removes one a crash left."""
-    await _remove_owned(root, runs, agent, state_dir, lambda name: name != keep and request_slot(name) == slot and not name.startswith(PM_PREFIX))
+    await _remove_owned(root, runs, agent, state_dir, lambda name: (
+        name != keep and request_slot(name) == slot and not name.startswith(PM_PREFIX) and not is_kept(root, name)))
 
 
 async def sweep_pm(root: Path, runs: Path, agent: AgentUser, state_dir: Path) -> None:

@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import ClassVar
 
 from lattice.runner.guarded import SCHEMAS, TOOLS, transport_schema
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
@@ -22,8 +23,6 @@ from .consult import consulted
 from .handoff import with_owner_answers, with_pictures, with_refusal
 from .outcome import Attempt, Outcome, Park, TurnLimit
 
-DEADLINE_MS = 60 * 60 * 1000
-
 
 @dataclass(frozen=True)
 class GuardedStage:
@@ -36,6 +35,8 @@ class GuardedStage:
     protocol: str
     # The host's `autopilot` setting: control laws that may move a launch's choice; see lattice/team/autopilot.py.
     autopilot: Autopilot = field(kw_only=True)
+    tools: ClassVar[tuple[str, ...]] = TOOLS
+    deadline_ms: ClassVar[int] = 60 * 60 * 1000
 
     def _base(self) -> tuple[Path, str]:
         """The controller's fresh clone and the head the change stands on."""
@@ -60,6 +61,9 @@ class GuardedStage:
         """The choice to launch at: the turn doubling, then the autopilot's laws."""
         return self.autopilot.adjust(attempt, self.stage, choice, self._turns(attempt, choice))  # ty: ignore[missing-attribute]
 
+    def _max_turns(self, choice: Choice) -> int:
+        return choice.maxTurns
+
     def _add_dirs(self, run: Run) -> list[Path]:
         return []
 
@@ -70,7 +74,7 @@ class GuardedStage:
         return AgentCall(
             issue_id=issue, role=self.stage, difficulty=choice.difficulty, access="write", run=run, prompt=prompt,  # ty: ignore[missing-attribute]
             schema=transport_schema(SCHEMAS[self.stage]),  # ty: ignore[missing-attribute]
-            tools=TOOLS, max_turns=choice.maxTurns, deadline_ms=DEADLINE_MS, writer=writer,
+            tools=self.tools, max_turns=self._max_turns(choice), deadline_ms=self.deadline_ms, writer=writer,
             add_dirs=(*self._add_dirs(run), *((run.pictures,) if pictures else ())),
             continuation=continuation,
         )

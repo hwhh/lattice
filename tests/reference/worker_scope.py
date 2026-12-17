@@ -45,7 +45,7 @@ def playbooks(prompt):
     """The pinned skills a session's prompt quotes, in order; each playbook after the route's own skill is quoted whole as installed."""
     names = re.findall(r"^--- (skills/\S+) ---$", prompt, re.MULTILINE)
     require(all((SKILLS / name).read_text().strip() in prompt for name in names[1:]), f"a playbook of {names} is not quoted whole")
-    return names
+    return [name for name in names if name != "skills/code-rules/SKILL.md"]  # quoted to every builder
 
 
 def sized(total):
@@ -557,15 +557,15 @@ def prove_model_choice(world):
                       {"status": "infra-block", "questions": []}, model=row[0])
         require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"],
                 f"{difficulty}: the ticks were not an advance, then the build's retry")
-        require(launched(world, 1) == (*row, "20"), f"{difficulty}: the build was launched as {launched(world, 1)}")
+        require(launched(world, 1) == (*row, "5000"), f"{difficulty}: the build was launched as {launched(world, 1)}")
         if difficulty == "max":
             assert root.path == legacy_root and query(root, "PRAGMA user_version")[0][0] >= 25
             assert query(root, "SELECT model FROM model_tiers WHERE difficulty = 'low'") == [("haiku",)]
     for name, build in (("extreme", {**CHOICE, "difficulty": "extreme"}), ("no-difficulty", {"maxTurns": 20}),
                         ("fresh-legacy", {"model": "sonnet", "effort": "low", "maxTurns": 20})):
         refused_scope(world, name, build)
-    for name, build, row in (("legacy-opus", {"model": "opus", "effort": "low", "maxTurns": 20}, ("claude-opus-5-5", "high", "20")),
-                             ("legacy-sonnet", {"model": "sonnet", "effort": "low"}, ("claude-sonnet-5-5", "high", "200"))):
+    for name, build, row in (("legacy-opus", {"model": "opus", "effort": "low", "maxTurns": 20}, ("claude-opus-5-5", "high", "5000")),
+                             ("legacy-sonnet", {"model": "sonnet", "effort": "low"}, ("claude-sonnet-5-5", "high", "5000"))):
         root, ticks = stored(world, name, build, model=row[0])
         require(ticks == [f"retry {root.identifier} build"], f"{name}: the build tick was {ticks}")
         require(launched(world, 1) == row, f"{name}: the build was launched as {launched(world, 1)}")

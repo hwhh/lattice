@@ -20,9 +20,6 @@ class ScopePolicy:
     mode: ScopeMode = "auto"
     max_blocks: int = DEFAULT_MAX_BLOCKS
     max_depth: int = DEFAULT_MAX_DEPTH
-    # What a plan made again after a failed build must also hold; never owner settings, so not in `as_dict`.
-    min_blocks: int = 1
-    carry: tuple[str, ...] = ()  # done-when checks its `done_when` carries verbatim
 
     def as_dict(self) -> dict[str, Any]:
         return {"scopeMode": self.mode, "maxBlocks": self.max_blocks, "maxDepth": self.max_depth}

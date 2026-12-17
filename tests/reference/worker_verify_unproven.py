@@ -95,7 +95,6 @@ def prove_parks(scratch):
     again = built(2)
     # The scope rated low; with no `autopilot` in host.json its default envelope (high, 400) raises each rebuild one difficulty tier, to medium.
     world, root = case(scratch, "capped", [built(3), REWORK, again, REWORK, again, HONEST], scoped=TWO)
-    root.one_block()
     os.environ["HOME"] = str(world.home)  # the owner's home, which the agent's must be outside of
     require(load_host(root.path).autopilot == Envelope(maxDifficulty="high", maxTurns=400), "capped: the autopilot's default is not high, 400")
     result = root.worker()
@@ -139,7 +138,6 @@ def prove_alternating(scratch):
     for n, verdict in enumerate(sent):
         sessions += [verdict, built(2, f"  # {n}")]
     world, root = case(scratch, "alternating", [*sessions, HONEST], scoped=TWO)
-    root.one_block()
     result = root.worker()
     require_exit(result, 0, "alternating")
     ticks = ("advance plan", *("advance build", "advance verify") * 6, "closed build")
@@ -181,7 +179,6 @@ def prove_unnamed(scratch):
     # The same wording twice is the same failure, whitespace aside (a double space in the second).
     spaced = {"commands": [DOUBLES], "output": report("rework", findings=[finding(first.replace(" ", "  "), lines=[("calc.py", 1)], criterion="none")])}
     world, root = case(scratch, "unnamed-same", [built(3), one, built(2, "  # 1"), spaced, built(2, "  # 2"), HONEST], scoped=TWO)
-    root.one_block()
     result = root.worker()
     require_exit(result, 0, "unnamed-same")
     require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"unnamed-same: claims {root.claims()}")

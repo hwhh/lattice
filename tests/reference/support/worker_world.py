@@ -209,11 +209,6 @@ class Root:
     def show(self):
         return self.run("show", self.identifier).stdout
 
-    def one_block(self):
-        """The ask's plan may hold one block, so a build that cannot finish is not planned again into smaller parts: it closes."""
-        with closing(sqlite3.connect(self.path / "db/lattice.sqlite")) as db, db:
-            db.execute("UPDATE issues SET execution_settings = ? WHERE number = 1", (json.dumps({"maxBlocks": 1}),))
-
     def claims(self):
         """Each claim's (state, kind, code, end_reason), oldest first."""
         with closing(sqlite3.connect((self.path / "db/lattice.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
@@ -223,7 +218,8 @@ class Root:
         return read_journal(self.state / "journal.json")
 
     def require_clean(self, case, *seen_paths):
-        require(not list(self.runs.iterdir()), f"{case}: a run directory remains")
+        kept = {path.stem for path in (self.state / "kept").glob("*.json")}  # a stopped build's, for its next run
+        require({path.name for path in self.runs.iterdir()} <= kept, f"{case}: a run directory remains")
         require(not list(self.state.glob("oracle-process-*")), f"{case}: a process record remains")
         for path in seen_paths:
             require(not group_alive(json.loads(path.read_text())["pgid"]), f"{case}: a stand-in process is alive")

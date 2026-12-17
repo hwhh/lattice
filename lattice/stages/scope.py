@@ -1,11 +1,9 @@
 """The scope stage: a read-only session scopes a plan-stage issue, which is then built."""
 
 import asyncio
-from collections.abc import Mapping
 from dataclasses import replace
 import json
 from pathlib import Path
-from typing import Any
 
 from lattice.runner.askbranch import ask_branch
 from lattice.runner.github import GithubError
@@ -14,7 +12,7 @@ from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.team.decide import Decider
 from lattice.worker.oracle import MAX_QUESTION
 from lattice.worker.queue_models import Issue
-from lattice.worker.scope import InvalidScopeOutput, Scope, latest_scope, parse_scope_output, scope_prompt
+from lattice.worker.scope import InvalidScopeOutput, Scope, parse_scope_output, scope_prompt
 from lattice.worker.skills import READ_ONLY
 
 from . import mixed
@@ -24,9 +22,9 @@ from .critic import PlanQuestion, PlanRefused
 from .handoff import redirected
 from .outcome import Advance, Attempt, Closed, Outcome, Park, Retry
 from .plan import Parent, Planned, PlanStage, resumable, split_parent
+from .prompts import context_lines
 from .publication import published
 from .readonly import ReadOnlyBase, ReadOnlySession
-from .replan import pending, told
 from .resume import Kept
 from .results import displayed, github_failed, owner_park, routed, summarized
 
@@ -115,17 +113,17 @@ class ScopeStage:
 
     async def _planned(
         self, attempt: Attempt, base: ReadOnlyBase, skill: str, forced: bool, parent: Parent | None = None,
-        scope: Scope | None = None, assumed: dict | None = None, failure: str = "",
+        scope: Scope | None = None, assumed: dict | None = None,
     ) -> Outcome:
         """The scope run's directory goes first: the planner's sessions reuse the claim's request id. `assumed` is the reading the
-        planner and critic plan for, and what a parked plan keeps for its resume; `failure` is what a failed build tells them."""
+        planner and critic plan for, and what a parked plan keeps for its resume."""
         if not base.can_deliver:
             return _undeliverable(base)
         await self._session.cleanup(attempt.state, attempt.request_id)
         try:
             planned = await self._planner.run(
                 attempt, repo=self._repo, ask=attempt.job.issue.description, base=base,
-                policy=attempt.scope_policy, parent=parent, reading="\n".join(filter(None, (_told(assumed), failure))),
+                policy=attempt.scope_policy, parent=parent, reading=_told(assumed),
             )
             record = {key: value for key, value in base.with_record(planned.plan).items() if key != "resumed"}  # only the controller says
             if planned.resumed:
@@ -172,8 +170,6 @@ class ScopeStage:
 
     async def _advanced(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
         issue = attempt.job.issue
-        if (failed := pending(attempt.runs)) is not None:
-            return await self._replanned(attempt, base, forced, failed)
         if (parent := split_parent(issue.description)) is not None:
             return await self._planned(attempt, base, forced or _fitting("change", issue.inheritedSkill or ""), bool(forced),
                                        replace(parent, redirected=redirected(attempt.runs)))
@@ -183,28 +179,13 @@ class ScopeStage:
                            kept.assumption)
         return await self._scoped(attempt, base, forced)
 
-    async def _replanned(self, attempt: Attempt, base: ReadOnlyBase, forced: str, failed: Mapping[str, Any]) -> Outcome:
-        """The ticket's build could not finish: it is planned again from what failed, with no scope session. A part plans under its
-        parent as a split chunk does; an ask keeps the skill and reading of its latest scope, which is posted already."""
-        issue = attempt.job.issue
-        parent = split_parent(issue.description, replan=True)
-        latest = latest_scope(attempt.runs)
-        skill = forced or _fitting("change", issue.inheritedSkill or (latest.skill if latest else ""))
-        redone = redirected(attempt.runs)
-        carry = latest.done_when if latest and parent is None and not redone else ()
-        policy = replace(attempt.scope_policy, min_blocks=2, carry=tuple(carry))
-        return await self._planned(
-            replace(attempt, scope_policy=policy), base, skill, bool(forced), replace(parent, redirected=redone) if parent else None,
-            latest, _assumed(latest) if latest else None, told(failed),
-        )
-
     async def _scoped(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
         """One scope session routes the ask by its kind, or turns it down; a forced change skill holds the kind to change. An
         assumption the session states travels with whatever the stage advances to, and is posted on the ask as it settles."""
         issue = attempt.job.issue
-        _, head, artifact = await self._session.run(attempt, lambda head: scope_prompt(
+        _, head, artifact = await self._session.run(attempt, lambda head: "\n".join((scope_prompt(
             protocol=self._protocol, title=issue.title, description=issue.description, skill=forced,
-        ), base=base)
+        ), *context_lines(attempt.context))), base=base)
         try:
             scope, said = parse_scope_output(artifact.output)
         except InvalidScopeOutput:

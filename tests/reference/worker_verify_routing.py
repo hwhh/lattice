@@ -245,8 +245,6 @@ def prove_retry_ceiling(scratch):
         ticks = root.ticks(5)
         require(ticks[-1] == f"advance {root.identifier} build", f"{name}: rebuild failed {ticks}")
         require(launched(world, 4) == (OPUS, expected), f"{name}: retry launched {launched(world, 4)}")
-        argv = Path(f"{world.claude}.argv-4").read_text().splitlines()
-        require(argv[argv.index("--max-turns") + 1] == "40", f"{name}: the difficulty ceiling suppressed turn doubling")
     print("PASS default High retry ceiling holds and an owner Max cap raises an X-high rebuild to Max")
 
 
@@ -272,8 +270,8 @@ def prove_continuation(scratch):
     rework = {"id": "claim-2", "stage": "verify", "state": "completed", "nextStage": "build", "claimedAt": 2}
 
     def launch(issue, claim, runs):
-        attempt = SimpleNamespace(job=SimpleNamespace(issue=SimpleNamespace(id=issue)), claim_id=claim, runs=tuple(runs))
-        return builder_resume.launch(root, controller, attempt, run, "branch", "prompt")[0]
+        attempt = SimpleNamespace(job=SimpleNamespace(issue=SimpleNamespace(id=issue)), claim_id=claim, request_id="one", runs=tuple(runs))
+        return builder_resume.launch(root, controller, attempt, run, "branch", "base", "", "prompt", None)[0]
 
     key = "9c10a37a-3b19-5ba8-bfa3-ce6b85257d96"
     cold = launch("issue-1", "claim-1", [first])

@@ -47,6 +47,7 @@ SESSION = next((sys.argv[sys.argv.index(flag) + 1] for flag in ("--session-id", 
 # What the real CLI 2.1.323 resolves each family alias to (its initialize catalog, no tokens spent).
 ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "fable": "claude-fable-5-2", "haiku": "claude-haiku-5-5"}
 
+GUARDED = ["Bash", "Edit", "Read", "Write"]
 PROBE = "lattice-provider-probe"
 
 
@@ -76,6 +77,12 @@ def emit(kind: str, content: dict, **top: object) -> None:
 
 def resolve(model: str) -> str:
     return ALIASES.get(model, model)
+
+
+def launched(argv: list[str], entry: dict) -> dict:
+    """The entry as launched: a session listed with the tools of every guarded stage also has a build's own when it returns a build result."""
+    build = entry["tools"] == GUARDED and "pr-opened" in argv[argv.index("--json-schema") + 1]
+    return {**entry, "tools": [*GUARDED, "Agent", "Glob", "Grep", "Skill"]} if build else entry
 
 
 def refusal(argv: list[str], entry: dict) -> str | None:
@@ -200,7 +207,7 @@ def init(entry: dict, index: int, session: str) -> None:
     if entry.get("wait"):
         hold(index, "start")
     print(json.dumps({"type": "system", "subtype": "init", "session_id": session, "model": entry.get("reports", entry["model"]),
-                      "tools": sorted([*entry["tools"], "StructuredOutput"]), "mcp_servers": [],
+                      "tools": sorted([*("Task" if tool == "Agent" else tool for tool in entry["tools"]), "StructuredOutput"]), "mcp_servers": [],
                       "permissionMode": "dontAsk"}), flush=True)
 
 
@@ -215,7 +222,7 @@ def main() -> int:
     if index is None:
         sys.stderr.write("stand-in: no entry left that matches the prompt\n")
         return 1
-    entry = {"commands": [], **sessions[index]}
+    entry = launched(sys.argv, {"commands": [], **sessions[index]})
     session = entry.get("session_id", SESSION)
     stages = [entry, *entry.get("then", [])]
     commands = [command for stage in stages for command in stage.get("commands", [])]

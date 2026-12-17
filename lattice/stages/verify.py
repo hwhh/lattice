@@ -92,6 +92,19 @@ def _entries(identifier: str, subject: str, criteria: Sequence[Mapping[str, str]
     return entries
 
 
+def _notes(identifier: str, runs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """What the verified build learned about the project, for every later ask; none when an earlier verify of that build already left
+    them. They are stored only now, so the build's own checker never reads them, and the store refuses one it finds malformed."""
+    built = next((at for at in range(len(runs) - 1, -1, -1) if runs[at].get("stage") == "build" and runs[at].get("state") == "completed"), None)
+    if built is None or any(run.get("stage") == "verify" and run.get("nextStage") == "merge" for run in runs[built:]):
+        return []
+    notes = ((runs[built].get("result") or {}).get("output") or {}).get("notes")
+    return [{"kind": "gotcha", "scope": "project", "text": f"{identifier}: {note.get('text')}",
+             "evidence": [{"kind": "command", "command": note.get("command"), "result": note.get("result")}],
+             **({"supersedes": note["replaces"]} if "replaces" in note else {})}
+            for note in (notes if isinstance(notes, list) else [])[:5] if isinstance(note, dict)]
+
+
 # A rework that returned a P0/P1 finding the controller dropped for its anchors has no admitted blocker: one failure to the run cap.
 UNBLOCKED = "verify rework findings: no admitted blocking finding"
 _CI_RED = frozenset({"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"})
@@ -588,4 +601,5 @@ class VerifyStage(GuardedStage):
         subject = "the change" if number is None else f"PR #{number}"
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
         entries = await asyncio.to_thread(_entries, attempt.job.issue.identifier, subject, criteria(scope), claim, lines_of)
+        entries += _notes(attempt.job.issue.identifier, attempt.runs)
         return Advance("merge", f"verified@{head}", result, entries=entries)

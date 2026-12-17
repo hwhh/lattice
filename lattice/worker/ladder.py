@@ -18,6 +18,9 @@ SAME_CAP = 2
 BACKSTOP_CAP = 6
 INFRA_PAUSE_STREAK = 3
 
+INTERRUPTED = "interrupted"  # the worker died or was stopped while the run was under way
+KEPT = "kept"  # in an interrupted build's record: its files are kept, so its next run carries on and nothing failed
+KEPT_CAP = 20  # an ask whose build keeps killing the worker still ends
 OVER_BUDGET = "over-budget"
 TURN_LIMIT = "turn-limit"
 # The reason of a retry whose question decide() could not settle; `asked_before` finds it again by this prefix.
@@ -189,15 +192,24 @@ def _newest(runs: Sequence[Run], claim_id: str) -> list[Run]:
     return sorted(relevant, key=lambda run: run["claimedAt"], reverse=True)
 
 
+def _kept(run: Run) -> bool:
+    return run.get("kind") == "retry" and _object(run.get("result")).get(KEPT) is True
+
+
+def carries_on(runs: Sequence[Run]) -> bool:
+    """Whether an interrupted build whose files are kept is free to carry on without counting as a failure."""
+    return sum(map(_kept, runs)) < KEPT_CAP
+
+
 def failure_window(runs: Sequence[Run], claim_id: str) -> list[Run]:
     """The failures since the owner's last word or the ticket's re-plan, newest first. An expired or revoked run is none: its lease ran out without a
     renewal (time the host slept does not count) or the queue took the claim back, which says nothing about the work. A worker that dies mid-run and restarts inside the lease
-    releases that run as a retry, so work that keeps killing it still counts."""
+    releases that run as a retry, so work that keeps killing it still counts, but for a build that carries on in its kept files (`carries_on`)."""
     events = []
     for run in _newest(runs, claim_id):
         if _owner_boundary(run) or is_replan(run):
             break
-        if run.get("kind") == "retry" or _paused_failure(run) or is_rework(run):
+        if (run.get("kind") == "retry" and not _kept(run)) or _paused_failure(run) or is_rework(run):
             events.append(run)
     return events
 

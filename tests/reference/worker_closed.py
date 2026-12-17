@@ -1,5 +1,5 @@
-"""Prove an ask whose recovery is spent closes as failed instead of parking, from an installed wheel (the asks here allow one block, so
-they cannot be planned again into smaller parts, which `worker_replan` proves): the worker closes it with
+"""Prove an ask whose recovery is spent closes as failed instead of parking, from an installed wheel:
+the worker closes it with
 a reply and nothing waits for the owner (k1), `followup` retries a closed or dismissed ask and `show` prints the reply (k2), a second turn-limit hit
 closes it (k3), and a close takes every ask that depends on it along, transitively, in one transaction (k18)."""
 
@@ -50,7 +50,6 @@ def capped(scratch, name):
     build claim, before a third build session."""
     again = built(2)
     world, root = case(scratch, name, [built(3), REWORK, again, REWORK, again, HONEST], scoped=TWO)
-    root.one_block()
     return world, root
 
 
@@ -155,7 +154,6 @@ def prove_followup(scratch):
 def prove_turn_ceiling(scratch):
     """k3: a build session that stops at its turn limit twice closes the ask with a reply naming both limits."""
     world, root = case(scratch, "turns", [{"turn_limit": True}, {"turn_limit": True}, built(2)], scoped=TWO)
-    root.one_block()
     result = root.worker()
     require_exit(result, 0, "turns")
     require(result.stdout == printed(root, "advance plan", "retry build", "closed build"), f"turns: the worker printed {result.stdout!r}")

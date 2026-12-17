@@ -38,7 +38,7 @@ from lattice.state.projects import ProjectInput, create_project, get_project, up
 from lattice.state.queue import DispatchConfig, QueueScope, claim_next, heartbeat
 from lattice.state.queue_inputs import claim_input, heartbeat_input
 from lattice.state.release_inputs import release_input
-from lattice.state.rows import closing_reply, get_issue, load_graph
+from lattice.state.rows import closing_reply, get_issue, get_issues_by_id, load_graph
 from lattice.state.settlement import complete_stage_job, release_stage_job, settlement_receipt
 from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.token_counts import session_counts
@@ -180,6 +180,11 @@ class LocalQueue:
     async def runs(self, issue: str) -> list[dict]:
         """The issue's run history for the failure ladder, leases not refreshed."""
         return await self._call(lambda ctx: list_runs(ctx, issue, refresh_leases=False))
+
+    async def building(self, issue_id: str) -> bool:
+        """Whether the issue is open and stands at stage build, whatever project it is in."""
+        issue = (await self._call(lambda ctx: get_issues_by_id(ctx.db, [issue_id]))).get(issue_id)
+        return issue is not None and issue["stage"] == "build" and issue["status"] not in RESOLVED_STATUSES
 
     async def assignment(self, issue: str, stage: str, runs: Sequence[Mapping[str, Any]]) -> LeafAssignment | None:
         if stage not in ("build", "verify", "merge"):

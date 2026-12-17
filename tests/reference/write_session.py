@@ -17,7 +17,7 @@ from support import fake_gh, stand_in_session
 from support.worker_world import GITHUB, World, git
 
 from lattice.runner import rundir
-from lattice.runner.guarded import SCHEMAS, TOOLS, transport_schema
+from lattice.runner.guarded import BUILD_TOOLS, SCHEMAS, TOOLS, transport_schema
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
 from lattice.runner.session import Controller, Host
 from lattice.worker.oracle import OracleProtocolError
@@ -75,7 +75,7 @@ async def session(world, root, controller, role):
     run = rundir.prepare(root, controller, GITHUB, f"{role}-1", world.head)
     host = Host(home=world.home, user="agent", claude_config=world.host / "claude-config", path_prepend=())
     runner = SessionRunner(root, host, controller, world.claude)
-    spec = SessionSpec(run, "prompt", transport_schema(SCHEMAS[role]), TOOLS, ROUTE, 40, 60_000, "write", (world.host,))
+    spec = SessionSpec(run, "prompt", transport_schema(SCHEMAS[role]), {"build": BUILD_TOOLS, "verify": TOOLS}[role], ROUTE, 40, 60_000, "write", (world.host,))
     artifact = await runner.run(spec, root / "state", [])
     require(json.loads(artifact.output) == OUTPUT, f"the {role} result is not the session's output")
     return run

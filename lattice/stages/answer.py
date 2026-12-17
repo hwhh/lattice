@@ -22,6 +22,7 @@ from lattice.worker.routing import provider_of
 from . import mixed
 from .handoff import last_refusal
 from .outcome import Attempt, Closed, Outcome, Retry
+from .prompts import context_lines
 from .readonly import MemberBase, ReadOnlyBase, ReadOnlySession
 
 
@@ -59,12 +60,12 @@ class ReadOnlyAnswerActor:
         issue = attempt.job.issue
         session = self.session
         base = await asyncio.to_thread(session.capture_base, ask_branch(attempt.job))
-        run, head, artifact = await session.run(attempt, lambda head: oracle_prompt(
+        run, head, artifact = await session.run(attempt, lambda head: "\n".join((oracle_prompt(
             protocol=self.protocol, ask=issue.title, questions=[issue.description], decisions=[], head=head,
             date=datetime.now(UTC).date().isoformat(), history=self._history(base),
             members=None if base.solo else {key: member.head for member in base.members if (key := member.target.key) is not None},
             skill=_skill(attempt.runs), reading=_reading(issue, attempt.runs),
-        ), base=base)
+        ), *context_lines(attempt.context))), base=base)
         try:  # the stream no longer checks the output, so a session off the answer schema is still a failed run
             _parse(artifact.output)
         except InvalidOracleOutput:
