@@ -238,10 +238,10 @@ def real(*paths) -> list[str]:
     return list(dict.fromkeys(str(Path(path).resolve()) for path in paths))
 
 
-def agy_rules(runner, run, access: str, extra: Path) -> None:
-    """One access level of an Antigravity tool session's argv and settings."""
+def agy_rules(runner, run, access: str, tools: tuple[str, ...], extra: Path) -> None:
+    """One access level and tool grant of an Antigravity tool session's argv and settings."""
     temp = Path(gettempdir())
-    call = spec(run, "antigravity", access, tools=TOOLS, add_dirs=(extra, run.pictures))
+    call = spec(run, "antigravity", access, tools=tools, add_dirs=(extra, run.pictures))
     policy = runner.policy(call)
     _, argv = runner.launch(call)
     settings = agy_settings(argv)
@@ -271,8 +271,10 @@ def agy_rules(runner, run, access: str, extra: Path) -> None:
 
 def agy_agents(runner, run) -> None:
     """The agent file of each tool session, and what a tool-free one keeps."""
-    # Without the shell the agent has no run_command and no command policy; the tool list never has search_web.
+    # Without the shell the agent has no run_command and no command policy; the tool list never has search_web. A read call that may
+    # search gets what one with Bash gets: the CLI offers Gemini 4 models no search tool but the shell.
     for access, tools, listed, absent in (("read", ("Read",), antigravity.agent_tools("read", ("Read",)), ("run_command", "write_to_file")),
+                                           ("read", SCOPE_TOOLS, antigravity.agent_tools("read", ("Read", "Bash")), ("search_web",)),
                                            ("write", TOOLS, antigravity.agent_tools("write", TOOLS), ("search_web",)),
                                            ("write", ("Read", "Edit"), antigravity.agent_tools("write", ("Read", "Edit")), ("run_command", "search_web"))):
         call = spec(run, "antigravity", access, tools=tools)
@@ -306,8 +308,9 @@ def prove_agy_settings(scratch):
     extra = run.path / "brief"
     extra.mkdir()
     run.pictures.mkdir()
-    for access in ("read", "write"):
-        agy_rules(runner, run, access, extra)
+    # A search-only read call (scope, plan, answer) gets the shell too, so it keeps every rule one with Bash has.
+    for access, tools in (("read", TOOLS), ("read", SCOPE_TOOLS), ("read", ORACLE_TOOLS), ("write", TOOLS)):
+        agy_rules(runner, run, access, tools, extra)
     agy_agents(runner, run)
     spaced, spaced_run = build(scratch, "with space")
     note = spaced._prompt(spec(spaced_run, "antigravity", "write")).rsplit("`", 2)[1]
