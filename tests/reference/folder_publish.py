@@ -218,15 +218,6 @@ def refused_merge(world, root, part):
     require(query(root, f"SELECT status FROM issues WHERE number = {part.split('-')[1]}") == [("canceled",)], f"the refused part is not cancelled: {part_claims(root, part)}")
 
 
-def moved_after_checks(world, root, api, ask):
-    """A branch that gains a commit after its checks were read is not merged: the merge is pinned to the approved commit."""
-    with api.running():
-        moved = say(api, ask)["parts"][0]
-    settle_state(world, {"push_after_checks": True})
-    require_exit(root.worker(), 0, "the worker with a branch that moves after its checks")
-    require(len(merged(world, GITHUB)[0]) == 1 and part_claims(root, moved)[-1][0] != "completed", f"a head that moved after the checks merged: {merged(world, GITHUB)} {part_claims(root, moved)}")
-
-
 def prove_waiting(scratch):
     """A part waits on pending checks without holding the merge slot: a paused one is not claimed, a later ask is delivered meanwhile, a failing read of GitHub leaves the part waiting
     with the worker running, and the checks finishing is all the part needs."""
@@ -271,10 +262,9 @@ def prove_waiting(scratch):
     require_exit(root.worker(), 0, "the worker with a third ask")
     notes = [text for name, text in started_notes(root) if name == last]
     require(len(notes) == 1 and "not published from Lattice" in notes[0] and 'LAT-1 "' not in notes[0] and later in notes[0], f"the third ask starts with {notes}")
-    moved_after_checks(world, root, api, later)
     print("PASS a part waiting for pending checks holds no merge slot, so the ask that depends on its ask is delivered meanwhile and its start comment names the unpublished change; a paused part "
           "is not claimed; a failing read of GitHub leaves it waiting with the worker running; a red check stops it and merges nothing, and the answer sends it back to wait; a merge GitHub's branch rules refuse is never retried with `--admin`; once the checks finish it merges, "
-          "the next start comment stops naming it, and a branch that moves after its checks are read is not merged")
+          "and the next start comment stops naming it")
 
 
 def prove_split_in_one_folder(scratch):
@@ -334,6 +324,18 @@ def prove_head_moved(scratch):
     print("PASS a branch that gains a commit after its pull request is opened parks the part with that reason, and the commit nobody approved is not merged")
 
 
+def prove_moved_after_checks(scratch):
+    """GitHub's branch gains a commit between the read of the checks and the merge call: the merge is pinned to the approved commit, so GitHub refuses it and nothing is merged."""
+    world, root, folder, branch = one_repo(scratch, "late", SCOPED, BUILD, CHECK, LIVE, PM, state={"push_after_checks": True})
+    api = FolderApi(root)
+    with api.running():
+        part = say(api, "LAT-1")["parts"][0]
+    require_exit(root.worker(), 0, "the worker")
+    attempts = json.loads(Path(f"{world.gh}.json").read_text())["attempts"]
+    require(any("merge" in argv for _, argv in attempts) and not merged(world, GITHUB)[0], f"a head that moved after the checks merged, or nothing tried: {merged(world, GITHUB)} {part_claims(root, part)}")
+    print("PASS a branch that gains a commit after its checks were read is not merged: the merge call is pinned to the approved commit and GitHub refuses it")
+
+
 def prove_no_remote(scratch):
     """A folder with no GitHub remote is named as kept on its branch: the part ends done with no push, no pull request and no merge, and does not count as published:
     once the owner gives the folder its remote the next press publishes."""
@@ -382,7 +384,7 @@ def prove_replanned(scratch):
     print("PASS an ask planned a second time after another ask was published has one start comment, not one for each note")
 
 
-PROOFS = (prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_no_remote, prove_replanned)
+PROOFS = (prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_moved_after_checks, prove_no_remote, prove_replanned)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-publish-") as scratch:
