@@ -17,6 +17,7 @@ from lattice.worker.skills import SKILL_NAMES
 
 from .errors import DomainError, conflict, invalid_request
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp
+from .issues import later_parts
 from .file_rule import RULED_STAGES, declared_files, overlaps, snapshot, stored_files
 from .projects import get_project
 from .rows import get_issue, load_graph
@@ -152,6 +153,13 @@ def prerequisite_of(db: sqlite3.Connection, graph: WorkGraph, issue_id: str) -> 
     return asks[-1] if len(asks) > 1 else None
 
 
+def _verified_rows(db: sqlite3.Connection, head: str) -> list[dict[str, str]]:
+    """The verifier's rows of the newest verify that checked exactly this commit, none when no verify did: the only evidence a commit has."""
+    found = db.execute("SELECT result FROM claims WHERE stage = 'verify' AND state = 'completed' AND json_extract(result, '$.head') = ? ORDER BY rowid DESC LIMIT 1", (head,)).fetchone()
+    rows = (json.loads(found[0]).get("output") or {}).get("evidence") if found else None
+    return [{key: str(row.get(key, "")) for key in ("criterion", "check", "result")} for row in rows[:30] if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
 def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str, str]) -> dict:
     issue_id = claim["issue_id"]
     graph, issues = load_graph(tx.db)
@@ -181,6 +189,8 @@ def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str,
     if issue["publishFor"]:
         projected["publishFor"] = {"id": issue["publishFor"], "identifier": graph.label(issue["publishFor"])}
         projected["publishHead"] = issue["publishHead"]
+        projected["publishLater"] = bool(later_parts(tx, issue))
+        projected["publishEvidence"] = _verified_rows(tx.db, issue["publishHead"])
     return {
         "job": {
             "issue": projected,
