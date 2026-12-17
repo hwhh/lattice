@@ -87,6 +87,7 @@ def prerequisite_names(reason: str) -> list[str] | None:
     return None if facts is None else [name for name, _ in facts]
 
 
+PUBLISH_CHECKS = "publish-checks"  # a publish part waiting for the checks of its pull request on GitHub
 PARKS = {
     "needs-input": ParkKind("owner", "agent has a question", ANSWER, "P1"),
     "blocked": ParkKind("owner", "blocked with no evidenced prerequisite", ANSWER, "P1"),
@@ -95,7 +96,7 @@ PARKS = {
     "approve-merge": ParkKind("owner", "Approve merge", "Review PR", "P0"),
     PREVERIFY_CI: ParkKind("cause-clears", "Waiting for CI before verification", "Check CI", "P3"),
     PREVERIFY_HEAD: ParkKind("cause-clears", "Waiting for GitHub to report the published head", "Review PR", "P3"),
-    "publish-checks": ParkKind("cause-clears", "Waiting for the pull request's checks", "Check CI", "P3"),
+    PUBLISH_CHECKS: ParkKind("cause-clears", "Waiting for the pull request's checks", "Check CI", "P3"),
     "full-ci-not-green": ParkKind("cause-clears", "CI is not green", "Check CI", "P3"),
     "prerequisites": ParkKind("cause-clears", "Repo prerequisites missing", "Fix the prerequisites listed", "P0"),  # P0 unless `park_priority` reads every fact as waiting on CI
 }
@@ -269,10 +270,27 @@ def _files(value: object) -> list[str]:
     return value
 
 
+GITHUB_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+
+def read_pull(value: object) -> dict:
+    """The pull request a publish stop is about: the GitHub repository as `owner/name` and its number."""
+    if (not isinstance(value, dict) or set(value) != {"github", "number"} or not isinstance(value["github"], str) or GITHUB_REPO.fullmatch(value["github"]) is None
+            or type(value["number"]) is not int or value["number"] < 1):
+        raise ValueError("not a pull request")
+    return {"github": value["github"], "number": value["number"]}
+
+
+def _count(value: object) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError("not a count")
+    return value
+
+
 # Each optional field of a park record, in its stored order, and how it is read. `redirect` is the owner's direction that sent
 # the issue back to planning.
 _RECORD_FIELDS = {
-    "blocked": lambda value: value, "resume": _object, "gateFiles": _files, "redirect": lambda value: _text(value, ANSWER_CHARS),
+    "blocked": lambda value: value, "resume": _object, "gateFiles": _files, "gateMore": _count, "pull": read_pull, "redirect": lambda value: _text(value, ANSWER_CHARS),
     "answers": _answers, "answeredAt": _timestamp, "answeredBy": _answerer, "evidence": _evidence, "overridden": _overridden,
 }
 

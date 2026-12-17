@@ -334,17 +334,21 @@ export interface PlanTimeline {
 export interface PublishRepo {
   name: string;
   branch: string | null;
-  state: "unpublished" | "waiting" | "checks" | "fixing" | "merging" | "published" | "stopped" | "kept";
-  /** The merged pull request. The link is GitHub's address of that pull request and nothing else. */
+  state: "unpublished" | "waiting" | "checks" | "fixing" | "publishing" | "published" | "stopped" | "kept";
+  /** The pull request it is about, merged or not. The link is GitHub's address of that pull request and nothing else. */
   pr: { number: number; url: string } | null;
   /** Why it stopped, in the words Lattice wrote. */
   reason: string | null;
   /** Set when the stop is for the owner to approve a fix that changed files deciding the checks: pressing again approves them. */
   gateFiles: string[] | null;
+  /** How many more files than `gateFiles` names the same press approves. */
+  gateMore: number;
   /** The checks on main that were red after the merge. */
   mainChecks: string[];
   /** The first lines of the owner's own unpushed commits that the change was built on, which publishing sends too. */
   commits: string[];
+  /** How many more of those commits there are than `commits` lists. */
+  moreCommits: number;
 }
 
 /** `GET /api/issues/:ref/trace`: one issue's life on one time axis, and its tree when it has parts. Never a claim token or a raw run result. */

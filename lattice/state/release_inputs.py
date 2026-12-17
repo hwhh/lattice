@@ -5,7 +5,7 @@ from typing import cast
 
 from ..domain.summary import tidied_result
 from .result_json import MAX_RESULT_BYTES
-from .park import CLOSED, REDIRECTED
+from .park import CLOSED, REDIRECTED, read_pull
 from .ownership import LIVE_CHECK_FAILED
 from .settlement import BlockedDiscovery, OracleAnswer, ReleaseQuestion, StageReleaseRequest, _answered_record
 from .completion_inputs import _result_size
@@ -82,11 +82,20 @@ def _blocked(value: object) -> BlockedDiscovery:
 
 def _kept(value: object, questions: list[ReleaseQuestion] | None) -> dict:
     """An owner park's record, beside its questions: a plan's kept candidate (`resume`, an object), or the files a publish stopped on for the owner's
-    approval (`gateFiles`, 1 to 5 texts). One too large beside the questions is dropped when the park is stored."""
-    kept = request_fields(value, (), ("resume", "gateFiles"), "record")
-    files = kept.get("gateFiles")
-    if questions is None or len(kept) != 1 or not (isinstance(kept.get("resume"), dict) or _files(files)):
-        raise refuse("record", "holds a resume object or a list of 1 to 5 file names, beside questions")
+    approval (`gateFiles`, 1 to 5 texts, and `gateMore`, how many more there are), and the pull request a publish stop is about (`pull`). One too large beside the
+    questions is dropped when the park is stored."""
+    kept = request_fields(value, (), ("resume", "gateFiles", "gateMore", "pull"), "record")
+    try:
+        if "pull" in kept:
+            read_pull(kept["pull"])
+        if questions is None or not kept or ("resume" in kept and (len(kept) > 1 or not isinstance(kept["resume"], dict))):
+            raise ValueError
+        if ("gateFiles" in kept and not _files(kept["gateFiles"])) or ("gateMore" in kept and "gateFiles" not in kept):
+            raise ValueError
+        if "gateMore" in kept and (type(kept["gateMore"]) is not int or kept["gateMore"] < 1):
+            raise ValueError
+    except ValueError:
+        raise refuse("record", "holds a resume object, or file names, a count and a pull request, beside questions") from None
     return kept
 
 

@@ -16,13 +16,13 @@ have the same stops before anything is pushed: the next press approves that comm
 
 import asyncio
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 import sys
 from tempfile import gettempdir
 from time import time
-from typing import Any
+from typing import Any, overload
 
 from lattice.domain.scrub import one_line, unpathed
 from lattice.runner.askbranch import deliver, holding
@@ -36,19 +36,21 @@ from lattice.runner.start import folder_github
 from lattice.stages.handoff import Run
 from lattice.stages.outcome import Attempt, Done, Outcome, Park, Retry
 from lattice.stages.results import owner_park, question
+from lattice.state.park import PUBLISH_CHECKS
 from lattice.worker.queue_models import EvidenceRow
 from lattice.worker.profile import RepoProfile
 
 from .local import unmoved
 from .rework import CHECKS_SHOWN, gate_paths, sent_back, sent_heads, sent_threads, thread_note, verified_head, verified_rows
 
-CHECKS = "publish-checks"  # the code of the passive wait: its cause clears by itself, and the worker's probe requeues the part when it has
+CHECKS = PUBLISH_CHECKS  # the code of the passive wait: its cause clears by itself, and the worker's probe requeues the part when it has
 _WAIT = re.compile(rf"parked:{CHECKS}:(?P<github>[^@]+)@(?P<head>[0-9a-f]{{40}})(?::(?P<until>[0-9]+))?")  # until: when "none registered" stops being a wait
 _GREEN = ("success", "neutral", "skipped")
 _PUSH_SIGNED_OUT = re.compile(r"could not read Username|Authentication failed|error: 401")  # git's words when GitHub asks for a login Lattice has not got
 _PUSH_REFUSED = re.compile(r"remote rejected|error: 403|Permission to .* denied")  # a push GitHub's rules, hooks or permissions turn away
 REGISTER_SECONDS = 600  # how long a repo with workflow files may show no check at all before that is taken for a workflow that will not run
 TRIES = 3
+GATE_SHOWN = 5  # the changed files a stop names; it says how many more there are
 UNREACHED = "GitHub did not answer"  # a failed run's reason, with its try number: runs that differ are never "the same failure" to the ladder
 
 
@@ -78,6 +80,21 @@ def _halted(why: str) -> Park:
 
 def _wait(github: str, sha: str, until: int, what: str) -> Park:
     return Park(CHECKS, f"parked:{CHECKS}:{github}@{sha}:{until}", question(f"Waiting for the checks on {what}, which clears by itself."))
+
+
+@overload
+def _pulled(park: Park, github: str, number: int) -> Park: ...
+
+
+@overload
+def _pulled(park: None, github: str, number: int) -> None: ...
+
+
+def _pulled(park: Park | None, github: str, number: int) -> Park | None:
+    """A park beside the pull request it is about, so the page can link it."""
+    if park is None:
+        return None
+    return replace(park, record={**(park.record or {}), "pull": {"github": github, "number": number}})
 
 
 def _unreached(attempt: Attempt, error: GithubError) -> Outcome:
@@ -178,9 +195,11 @@ class Publish:
         changed = [path for path in paths if blob_id(self.controller, clone, head, path) != blob_id(self.controller, clone, main, path)]
         if not changed:
             return None
-        shown = [self._clean(one_line(path, 120)) for path in changed[:5]]
-        return owner_park("blocked", f"Lattice's fix changes {', '.join(shown)}, which decide whether the checks pass, so it pushed and merged "
-                          f"nothing. Look at {head[:7]} on {branch}: press Publish to approve it.", {"gateFiles": shown})
+        shown = [self._clean(one_line(path, 120)) for path in changed[:GATE_SHOWN]]
+        more = len(changed) - len(shown)
+        return owner_park("blocked", f"Lattice's fix changes {', '.join(shown)}{f' and {more} more' if more else ''}, which decide whether the checks pass, so it pushed and "
+                          f"merged nothing. Look at {head[:7]} on {branch}: press Publish again to approve {'them' if len(changed) > 1 else 'it'}.",
+                          {"gateFiles": shown, **({"gateMore": more} if more else {})})
 
     def _fetched_main(self, github: str, base: str) -> str:
         """The commit of main on GitHub, fetched where the build can merge it."""
@@ -209,9 +228,9 @@ class Publish:
         if (done := _landed(pr, number, head, branch, github)) is not None:
             return done
         if (stop := _unfit(pr, number, base, head)) is not None:
-            return stop
+            return _pulled(stop, github, number)
         self._evidence(github, number, head, rows)
-        return self._waiting(github, number, pr, head, base) or _unreviewed(pr, number) or Opened(github, number, base)
+        return self._waiting(github, number, pr, head, base) or _pulled(_unreviewed(pr, number), github, number) or Opened(github, number, base)
 
     def _repo(self, head: str, branch: str) -> str | Outcome:
         """The GitHub repo the folder publishes to, or what stops the part before any call that could change it."""
@@ -294,9 +313,9 @@ class Publish:
             until = int(pr.updatedAt.timestamp()) + REGISTER_SECONDS
             runs = _settled(check_runs(self.controller, github, head), until)
             if runs is None and not reasons:
-                return _wait(github, head, until, f"pull request {number}")
+                return _pulled(_wait(github, head, until, f"pull request {number}"), github, number)
             if runs is not None and not runs and not reasons:
-                return _stopped(f"No check registered on pull request {number} in {REGISTER_SECONDS // 60} minutes, though {github} has workflow files: a workflow may not run on pull requests.")
+                return _pulled(_stopped(f"No check registered on pull request {number} in {REGISTER_SECONDS // 60} minutes, though {github} has workflow files: a workflow may not run on pull requests."), github, number)
             failed = [run for run in runs or [] if run.conclusion not in _GREEN]
             reasons += [check_detail(run) for run in failed[:CHECKS_SHOWN]]
             same += [check_head(run) for run in failed]
@@ -320,10 +339,10 @@ class Publish:
         if (done := _landed(pr, opened.number, head, branch, opened.github)) is not None:
             return done
         if (stop := _unfit(pr, opened.number, opened.base, head)) is not None:
-            return stop
-        if (again := self._waiting(opened.github, opened.number, pr, head, opened.base) or _unreviewed(pr, opened.number)) is not None:
+            return _pulled(stop, opened.github, opened.number)
+        if (again := self._waiting(opened.github, opened.number, pr, head, opened.base) or _pulled(_unreviewed(pr, opened.number), opened.github, opened.number)) is not None:
             return again
-        return _halted(f"GitHub refused to merge pull request {opened.number}: {self._clean(one_line(str(error), 300))}.")
+        return _pulled(_halted(f"GitHub refused to merge pull request {opened.number}: {self._clean(one_line(str(error), 300))}."), opened.github, opened.number)
 
     def _main(self, done: Done) -> Outcome:
         """A later repo may build on this one, so wait, parked and not holding the merge slot, for the checks on the merge commit on main to settle (where
@@ -335,7 +354,7 @@ class Publish:
         until = result["mergedAt"] + REGISTER_SECONDS
         runs = _settled(check_runs(self.controller, result["github"], result["merge"]), until)
         if runs is None:
-            return _wait(result["github"], result["merge"], until, f"the merge of pull request {result['pr']} on main")
+            return _pulled(_wait(result["github"], result["merge"], until, f"the merge of pull request {result['pr']} on main"), result["github"], result["pr"])
         failed = [check_head(run) for run in runs if run.conclusion not in _GREEN]
         return Done(done.reason, {**result, "mainChecks": failed[:5]}) if failed else done
 

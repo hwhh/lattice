@@ -68,7 +68,8 @@ class MemberBase:
     head: str
     available: bool  # the goal file is a regular file at `head`
     said: str = ""  # what the thread is told of where the folder's start was taken
-    commits: tuple[str, ...] = ()  # the owner's own unpushed commits it includes
+    commits: tuple[str, ...] = ()  # the first lines of the owner's own unpushed commits it includes, the newest first
+    unpushed: int = 0  # how many there are
 
     @property
     def goal(self) -> dict | None:
@@ -105,7 +106,7 @@ class ReadOnlyBase:
     @property
     def started(self) -> list[dict]:
         """The folders whose start includes unpushed commits of the owner's: each one's name and the commits' first lines."""
-        return [{"folder": Path(member.target.origin).name, "commits": list(member.commits)} for member in self.members if member.commits]
+        return [{"folder": Path(member.target.origin).name, "commits": list(member.commits), "unpushed": member.unpushed} for member in self.members if member.commits]
 
     @property
     def head(self) -> str:
@@ -182,9 +183,9 @@ class ReadOnlySession:
         """Each member's commit now. A folder's is where `start_base` says, with `ask`, the ask's own."""
         members = []
         for target in self.targets:
-            clone, head, said, commits = (start_base(self.root, self.controller, target.origin, ask) if target.branch is None
-                                          else (*refreshed_base(self.root, self.controller, target.origin, target.branch), "", ()))
-            members.append(MemberBase(target, clone, head, target.goal_file is not None and regular_file(clone, self.controller, head, target.goal_file), said, commits))
+            clone, head, said, commits, unpushed = (start_base(self.root, self.controller, target.origin, ask) if target.branch is None
+                                                         else (*refreshed_base(self.root, self.controller, target.origin, target.branch), "", (), 0))
+            members.append(MemberBase(target, clone, head, target.goal_file is not None and regular_file(clone, self.controller, head, target.goal_file), said, commits, unpushed))
         return ReadOnlyBase(tuple(members), self.read_only)
 
     def writable(self, base: ReadOnlyBase) -> ReadOnlyBase:

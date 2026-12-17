@@ -33,7 +33,8 @@ class Base(NamedTuple):
     clone: Path
     head: str
     said: str = ""  # what the thread is told of the start; "" where there is nothing to tell
-    commits: tuple[str, ...] = ()  # the subjects of the owner's own unpushed commits the start includes, the newest first
+    commits: tuple[str, ...] = ()  # the subjects of the owner's own unpushed commits the start includes, the newest first, at most LISTED
+    unpushed: int = 0  # how many such commits there are
 
 
 def _said(pin: dict) -> str:
@@ -113,7 +114,7 @@ def _subjects(controller: Controller, clone: Path, excluded: str, included: str)
 
 
 def _based(clone: Path, pin: dict) -> Base:
-    return Base(clone, pin["commit"], _said(pin), tuple(pin.get("commits", ())))
+    return Base(clone, pin["commit"], _said(pin), tuple(pin.get("commits", ())), pin["unpushed"])
 
 
 def _seen(controller: Controller, clone: Path, folder: Path, branch: str) -> str:
@@ -212,7 +213,7 @@ def start_base(root: Path, controller: Controller, folder: str, branch: str | No
             return checked
         if branch and (tip := branch_tip(controller, clone, branch)):
             pin = _read(controller, clone, branch)
-            return Base(clone, tip) if pin is None else Base(clone, tip, _said(pin), tuple(pin.get("commits", ())))
+            return Base(clone, tip) if pin is None else _based(clone, pin)._replace(head=tip)
         if branch and (pin := _read(controller, clone, branch)):
             return _based(clone, pin)
         if (pin := _resolve(controller, clone, folder)) is None:

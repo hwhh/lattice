@@ -43,7 +43,7 @@ from lattice.worker.dispatcher_models import DispatcherCurrent, DispatcherReport
 MEMBER = 202  # a signed-in member who is not the owner: `--member` browses as them
 PROJECTS = {"BEACON": "beacon", "SHIPYARD": "shipyard", "QUIET": "quiet", "ATLAS": "atlas", "HARBOR": "harbor", "LEDGER": "ledger", "DOCK": "dock",
             "BACKSTAGE": "backstage", "ENCORE": "encore", "REPRISE": "reprise", "SEXTANT": "sextant", "CINDER": "cinder", "LANTERN": "lantern",
-            "CANDLE": "candle", "TIDE": "tide", "FERRY": "ferry", "PIER": "pier", "QUAY": "quay", "WHARF": "wharf"}
+            "CANDLE": "candle", "TIDE": "tide", "FERRY": "ferry", "PIER": "pier", "QUAY": "quay", "WHARF": "wharf", "JETTY": "jetty"}
 LEASE = 86_400  # the part being checked stays claimed for the whole preview
 BEAT = 600  # the longest report interval the API takes; a report is live for twice that, so resend at half
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")
@@ -212,17 +212,18 @@ class Seeder:
         `said` is the build's and the verify's own summary; None leaves it out. `model` makes both runs' sessions that model.
         `publication` rides the build's completion. With `branch` the merge delivers to that branch of a folder, as a folder's change does."""
         built, checked = said
-        self.advance(issue, "build", "verify", {"pr": pr, "linesChanged": {"additions": 40 + pr, "deletions": 9},
+        pulled = {} if branch else {"pr": pr}  # a folder's change is delivered to its branch, in no pull request
+        self.advance(issue, "build", "verify", {**pulled, "linesChanged": {"additions": 40 + pr, "deletions": 9},
                                                 **({"output": {"summary": built}} if built else {})}, model=model, publication=publication)
-        self.advance(issue, "verify", "merge", {"pr": pr, **({"output": checking(checked)} if proof else {})}, model=model)
-        merged = {"pr": pr, "merge": f"m{pr}", **({"branch": branch} if branch else {})}
+        self.advance(issue, "verify", "merge", {**pulled, **({"output": checking(checked)} if proof else {})}, model=model)
+        merged = {**pulled, "merge": f"m{pr}", **({"branch": branch} if branch else {})}
         with closing(open_db(self.issue_db)) as db:
             (parent,) = db.execute("SELECT parent_id FROM issues WHERE id = ?", (issue["id"],)).fetchone()
         if parent:
             return self.finish(issue, "merge", merged)
         self.advance(issue, "merge", "verify", merged)  # an issue with no parent is done by its live check, a verify after the merge
         # A passing live check records the verifier's checks, as `_live` in lattice/stages/verify.py does.
-        self.finish(issue, "verify", merged | {"live": f"default-branch@m{pr}", **({"output": PROOF} if proof else {})})
+        self.finish(issue, "verify", merged | ({} if branch else {"live": f"default-branch@m{pr}"}) | ({"output": PROOF} if proof else {}))
 
     def publish(self, parent, parts, edges=(), plan=None, said=None, talk=(), planned=None, shown=None, model=None, names=("worker",)):
         """The plan stage publishes parts {key: (title, stage)} with edges (part, blocker); returns {key: issue}. `planned`
@@ -836,13 +837,14 @@ def seed_full(seed):
 BRANCH = "lattice/{}-1a2b"
 
 
-def landed(seed, project, title, commits=()):
-    """A finished ask whose change sits on its branch in the folder (a plan that started on the owner's own unpushed `commits`, a build, and the
-    merge that delivered it), not published; its branch."""
+def landed(seed, project, title, said, commits=()):
+    """A finished ask whose change sits on its branch in the folder, as a folder's does: a plan that started on the owner's own unpushed `commits` (the
+    newest five are named), a build with its summary, a passing check, and the merge that delivered it to the branch with no pull request; not published."""
     ask = seed.ask(project, title, "plan")
     branch = BRANCH.format(ask["identifier"].lower())
-    seed.advance(ask, "plan", "build", {"scope": {"goal": title, "done_when": ["It works"]}, **({"start": [{"folder": "ferry", "commits": list(commits)}]} if commits else {})})
-    seed.ship(ask, 90, branch=branch)
+    start = [{"folder": project["name"].lower(), "commits": list(commits[:5]), "unpushed": len(commits)}] if commits else []
+    seed.advance(ask, "plan", "build", {"scope": {"goal": title, "done_when": ["It works"]}, **({"start": start} if start else {})})
+    seed.ship(ask, 90 + len(ask["identifier"]), said=(said, "I opened the change and checked each item against it."), branch=branch)
     return ask, branch
 
 
@@ -852,46 +854,54 @@ def press(seed, ask):
 
 
 def seed_publishing(seed):
-    """Publish card states: FERRY not published with two unpushed commits; PIER waiting for checks; QUAY stopped, a fix having changed CI files;
-    WHARF published to two repos, the first with a red check on main."""
+    """Publish card states: FERRY not published with seven unpushed commits; PIER waiting for checks; QUAY stopped, a fix having changed seven CI files;
+    WHARF published to two repos, the first with a red check on main; JETTY published to one and kept in the other, which has no GitHub remote."""
     ferry = seed.project("FERRY", "Ferry")
-    ask, _ = landed(seed, ferry, "Show the crossing times", ("Add the tide data", "Tidy the table header"))
-    seed.record("F70", ask, "finished, on its branch, not published; two unpushed commits of the owner's went into it")
+    ask, _ = landed(seed, ferry, "Show the crossing times", "I put the crossing times in a table that reads from the timetable file.",
+                    ("Add the tide data", "Tidy the table header", "Rename the timetable file", "Fix the ferry names", "Add the Sunday sailings", "Drop the old map", "Start the timetable"))
+    seed.record("F70", ask, "finished, on its branch, not published; seven unpushed commits of the owner's went into it")
     pier = seed.project("PIER", "Pier")
-    ask, _ = landed(seed, pier, "Add the berth map")
+    ask, _ = landed(seed, pier, "Add the berth map", "I drew the berths on a map and linked each berth to its tide table.")
     (part,) = press(seed, ask)
     seed.park(seed.call("GET", f"/api/issues/{part}")["issue"], "merge", "publish-checks", f"parked:publish-checks:example-owner/pier@{'a' * 40}:1",
-              [{"q": "Waiting for the checks on pull request 4, which clears by itself.", "options": [], "recommendation": "", "blocking": True}])
-    seed.record("F71", ask, "published: the pull request is waiting for its checks")
+              [{"q": "Waiting for the checks on pull request 4, which clears by itself.", "options": [], "recommendation": "", "blocking": True}],
+              record={"pull": {"github": "example-owner/pier", "number": 4}})
+    seed.record("F71", ask, "published: the pull request is waiting for its checks, and linked")
     quay = seed.project("QUAY", "Quay")
-    ask, branch = landed(seed, quay, "Move the ticket office")
+    ask, branch = landed(seed, quay, "Move the ticket office", "I moved the ticket office to the east gate and updated the signs that point to it.")
     (part,) = press(seed, ask)
     seed.park(seed.call("GET", f"/api/issues/{part}")["issue"], "merge", "blocked",
-              "stopped", [{"q": f"Lattice's fix changes CODEOWNERS, .github/workflows/ci.yml, which decide whether the checks pass, so it pushed and merged nothing. Look at 3f9a1c2 on {branch}: press Publish to approve it.",
-                           "options": [], "recommendation": "", "blocking": True}], record={"gateFiles": ["CODEOWNERS", ".github/workflows/ci.yml"]})
-    seed.record("F72", ask, "stopped: a fix changed CI files; the card asks the owner to approve them with Try again, and the ask is in Needs you")
-    seed_published_pair(seed, seed.project("WHARF", "Wharf"))
+              "stopped", [{"q": f"Lattice's fix changes CODEOWNERS and 6 more, which decide whether the checks pass, so it pushed and merged nothing. Look at 3f9a1c2 on {branch}: press Publish again to approve them.",
+                           "options": [], "recommendation": "", "blocking": True}],
+              record={"gateFiles": ["CODEOWNERS", ".github/workflows/ci.yml", ".github/workflows/lint.yml", ".github/workflows/release.yml", ".github/actions/setup/action.yml"],
+                      "gateMore": 2, "pull": {"github": "example-owner/quay", "number": 7}})
+    seed.record("F72", ask, "stopped: a fix changed seven CI files; the card asks the owner to approve them with Publish again, and the ask is in Needs you")
+    seed_pair(seed, seed.project("WHARF", "Wharf"), "Rename the harbour pages", published=("api", "web"), red="api", number="F73")
+    seed_pair(seed, seed.project("JETTY", "Jetty"), "Move the jetty lights", published=("api",), red=None, number="F74")
 
 
-def seed_published_pair(seed, wharf):
-    """A split ask delivered to two folders, both published; the first repo's check on main failed after its merge."""
-    ask = seed.ask(wharf, "Rename the harbour pages", "plan")
+def seed_pair(seed, project, title, published, red, number):
+    """A split ask delivered to the folders api and web, and pressed: those of `published` merged (the `red` one with a failed check on main afterwards),
+    the other kept on its branch for want of a GitHub remote."""
+    ask = seed.ask(project, title, "plan")
     branch = BRANCH.format(ask["identifier"].lower())
-    titles = {"p1": "Rename the API routes", "p2": "Rename the web links"}
-    plan = {"goal": ask["title"], "done_when": ["Both folders hold the rename"], "out_of_scope": [],
-            "chunks": [{"id": key, "title": title, "files": [f"{key}.txt"]} for key, title in titles.items()]}
-    seed.advance(ask, "plan", "close", plan, "plan ready", {"children": [{"key": key, "title": title, "description": f"{title}.", "stage": "build"} for key, title in titles.items()], "edges": []})
+    titles = {"p1": "Change the API routes", "p2": "Change the web links"}
+    plan = {"goal": ask["title"], "done_when": ["Both folders hold the change"], "out_of_scope": [],
+            "chunks": [{"id": key, "title": name, "files": [f"{key}.txt"]} for key, name in titles.items()]}
+    seed.advance(ask, "plan", "close", plan, "plan ready", {"children": [{"key": key, "title": name, "description": f"{name}.", "stage": "build"} for key, name in titles.items()], "edges": []})
     children = {item["title"]: item for item in seed.call("GET", f"/api/issues/{ask['id']}")["children"]}
-    for number, (title, folder) in enumerate(zip(titles.values(), ("api", "web"), strict=True)):
-        seed.ship(children[title], 80 + number, branch=branch)
-        seed.bind(children[title], f"/work/{folder}")
-    seed.finish(ask, "verify", {"output": checking("Both folders hold the rename.")})
-    first, second = press(seed, ask)
-    for number, (name, repo, red) in enumerate(((first, "api", True), (second, "web", False)), 1):
-        part = seed.call("GET", f"/api/issues/{name}")["issue"]
-        merged = {"head": f"m{79 + number}", "merge": "d" * 40, "pr": 40 + number, "branch": branch, "github": f"example-owner/harbour-{repo}", "mergedAt": 1_700_000_000}
-        seed.finish(part, "merge", merged | ({"mainChecks": ["check-run ci / gate failure"]} if red else {}))
-    seed.record("F73", ask, "published to two repos; the first repo's check on main failed after the merge")
+    for position, (name, folder) in enumerate(zip(titles.values(), ("api", "web"), strict=True)):
+        seed.ship(children[name], 80 + position, said=(f"I changed the {folder} side.", f"I checked the {folder} side against its criteria."), branch=branch)
+        seed.bind(children[name], f"/work/{folder}")
+    seed.finish(ask, "verify", {"output": checking("Both folders hold the change.")})
+    for count, (part, folder) in enumerate(zip(press(seed, ask), ("api", "web"), strict=True), 1):
+        part = seed.call("GET", f"/api/issues/{part}")["issue"]
+        if folder not in published:
+            seed.finish(part, "merge", {"kept": f"No GitHub remote: the change stays on {branch}."})
+            continue
+        merged = {"head": f"m{79 + count}", "merge": "d" * 40, "pr": 40 + count, "branch": branch, "github": f"example-owner/{project['name'].lower()}-{folder}", "mergedAt": 1_700_000_000}
+        seed.finish(part, "merge", merged | ({"mainChecks": ["check-run ci / gate failure"]} if folder == red else {}))
+    seed.record(number, ask, f"split over two folders; published: {', '.join(published)}; red check on main: {red}")
 
 
 class Forwarder(BaseHTTPRequestHandler):

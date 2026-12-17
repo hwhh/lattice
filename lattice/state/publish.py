@@ -14,13 +14,12 @@ from lattice.domain.scrub import named
 from .errors import conflict
 from .issues import insert_issue
 from .dependencies import insert_dependency
-from .park import current_park, park_kind, parse_park_record
+from .park import GITHUB_REPO, PUBLISH_CHECKS, current_park, park_kind, parse_park_record
 from .queue import prerequisite_of
 from .rows import get_issue, load_graph
 from .workflow import Context, ask_tree, emit_issue_updated, return_to_todo, write
 
 LISTED = 5  # the unpublished changes a start comment names
-_GITHUB_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 class Landing(NamedTuple):
@@ -213,59 +212,67 @@ def _finished(db: sqlite3.Connection, part: str) -> dict:
     return result if isinstance(result, dict) else {}
 
 
+def _check_name(text: str) -> str:
+    """A check as the gate wrote it (`check-run ci / gate failure`) in plain words: its name."""
+    return found.group(1) if (found := re.fullmatch(r"check-run (.+) \S+", text)) else text
+
+
 def _pull(result: dict) -> dict | None:
     """The merged pull request's number and link, only when it names a GitHub repository the way one is written."""
     github, number = result.get("github"), result.get("pr")
-    if type(number) is not int or not isinstance(github, str) or _GITHUB_REPO.fullmatch(github) is None:
+    if type(number) is not int or not isinstance(github, str) or GITHUB_REPO.fullmatch(github) is None:
         return None
     return {"number": number, "url": f"https://github.com/{github}/pull/{number}"}
 
 
-def _stop(ctx: Context, part: str) -> tuple[str, dict | None]:
-    """How an open part stands in one word, and for a part parked for the owner its reason and the files it asks the owner to approve."""
-    issue = get_issue(ctx.db, part)
-    if not (parked := current_park(ctx, issue)):
-        return "", None
+def _open_state(ctx: Context, graph: WorkGraph, part: str, stage: str | None) -> tuple[str, dict]:
+    """How an open part stands in one word and what its park says: for one the owner must settle, its reason and the files to approve; for any park, the
+    pull request it is about. Only a part at the publish step that waits for GitHub's checks reads so: in plan, build or verify the part is being fixed."""
+    if not (parked := current_park(ctx, get_issue(ctx.db, part))):
+        if stage in ("plan", "build", "verify"):  # a fix for a red check, a conflict or a note: the part goes through them and back to publish
+            return "fixing", {}
+        return ("waiting" if graph.readiness(part).blocker_ids else "publishing"), {}
     code, stored = ctx.db.execute("SELECT code, result FROM claims WHERE id = ?", (parked["parkClaimId"],)).fetchone()
-    if park_kind(code).cls != "owner":
-        return "checks", None
     record = parse_park_record(stored) or {"questions": [{"q": ""}]}
-    return "stopped", {"reason": record["questions"][0]["q"], "gateFiles": record.get("gateFiles")}
+    pull = record.get("pull")
+    shown = {"pr": _pull({"github": pull["github"], "pr": pull["number"]}) if pull else None}
+    if park_kind(code).cls == "owner":
+        return "stopped", {**shown, "reason": record["questions"][0]["q"], "gateFiles": record.get("gateFiles"), "gateMore": record.get("gateMore", 0)}
+    if stage in ("plan", "build", "verify"):
+        return "fixing", shown
+    return ("checks" if code == PUBLISH_CHECKS else "publishing"), shown
 
 
-def _open_state(ctx: Context, graph: WorkGraph, part: str, stage: str | None) -> tuple[str, dict | None]:
-    word, stop = _stop(ctx, part)
-    if word:
-        return word, stop
-    if stage in ("plan", "build", "verify"):  # a fix for a red check, a conflict or a note: the part goes through them and back to publish
-        return "fixing", None
-    return ("waiting" if graph.readiness(part).blocker_ids else "merging"), None
-
-
-def _repo_card(ctx: Context, graph: WorkGraph, name: str, landing: Landing, published: bool, parts: list[dict], commits: list[str]) -> dict:
+def _repo_card(ctx: Context, graph: WorkGraph, name: str, landing: Landing, published: bool, parts: list[dict], commits: list[str], unpushed: int) -> dict:
     """One repo of a finished ask as the page shows it: where the change is and how its publishing stands. The newest part that was not canceled
     says: one still open by how far it is, a done one by what it merged or kept."""
-    card = {"name": name, "branch": landing.branch, "state": "unpublished", "pr": None, "reason": None, "gateFiles": None, "mainChecks": [], "commits": []}
+    card = {"name": name, "branch": landing.branch, "state": "unpublished", "pr": None, "reason": None, "gateFiles": None, "gateMore": 0, "mainChecks": [], "commits": [],
+            "moreCommits": 0}
     last = next((part for part in reversed(parts) if part["status"] != "canceled"), None)
     if published:
         result = next((found for part in reversed(parts) if "pr" in (found := _finished(ctx.db, part["id"]))), {})
-        return {**card, "state": "published", "pr": _pull(result), "mainChecks": [text for text in result.get("mainChecks", []) if isinstance(text, str)]}
-    card["commits"] = commits
+        return {**card, "state": "published", "pr": _pull(result), "mainChecks": [_check_name(text) for text in result.get("mainChecks", []) if isinstance(text, str)]}
+    card |= {"commits": commits, "moreCommits": max(unpushed - len(commits), 0)}
     if last is None:
         return card
     if last["status"] != "done":
         card["state"], stop = _open_state(ctx, graph, last["id"], last["stage"])
-        return {**card, **(stop or {})}
+        return {**card, **stop}
     return {**card, "state": "kept"} if "kept" in _finished(ctx.db, last["id"]) else card
 
 
-def _started(db: sqlite3.Connection, ask: str) -> dict[str, list[str]]:
-    """The commits of the owner's own that each folder's start included, by folder name, as the ask's latest plan recorded them."""
+def _started(db: sqlite3.Connection, ask: str) -> dict[str, tuple[list[str], int]]:
+    """The commits of the owner's own that each folder's start included, by folder name: the first lines of the newest, and how many there were in all, as the
+    ask's latest plan recorded them."""
     stored = db.execute("SELECT result FROM claims WHERE issue_id = ? AND stage = 'plan' AND state = 'completed' ORDER BY rowid DESC LIMIT 1", (ask,)).fetchone()
     result = json.loads(stored[0]) if stored and stored[0] else {}
     listed = result.get("start") if isinstance(result, dict) else None
-    return {item["folder"]: [text for text in item["commits"] if isinstance(text, str)] for item in listed or []
-            if isinstance(item, dict) and isinstance(item.get("folder"), str) and isinstance(item.get("commits"), list)}
+    found = {}
+    for item in listed or []:
+        if isinstance(item, dict) and isinstance(item.get("folder"), str) and isinstance(item.get("commits"), list):
+            subjects = [text for text in item["commits"] if isinstance(text, str)]
+            found[item["folder"]] = (subjects, max(item["unpushed"] if type(item.get("unpushed")) is int else 0, len(subjects)))
+    return found
 
 
 def publish_card(ctx: Context, ask: dict, project_name: str) -> dict | None:
@@ -287,6 +294,6 @@ def publish_card(ctx: Context, ask: dict, project_name: str) -> dict | None:
     cards = []
     for origin, landing in repos.items():
         name = Path(origin).name if origin else project_name
-        commits = started.get(name) or (next(iter(started.values())) if origin is None and len(started) == 1 else [])
-        cards.append(_repo_card(ctx, graph, name, landing, origin not in unpublished, [part for part in parts if part["origin"] == origin], commits))
+        commits, unpushed = started.get(name) or (next(iter(started.values())) if origin is None and len(started) == 1 else ([], 0))
+        cards.append(_repo_card(ctx, graph, name, landing, origin not in unpublished, [part for part in parts if part["origin"] == origin], commits, unpushed))
     return {"repos": cards}
