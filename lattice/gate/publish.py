@@ -40,7 +40,7 @@ from lattice.worker.queue_models import EvidenceRow
 from lattice.worker.profile import RepoProfile
 
 from .local import unmoved
-from .rework import CHECKS_SHOWN, gate_paths, sent_back, sent_threads, thread_note, verified_head, verified_rows
+from .rework import CHECKS_SHOWN, gate_paths, sent_back, sent_heads, sent_threads, thread_note, verified_head, verified_rows
 
 CHECKS = "publish-checks"  # the code of the passive wait: its cause clears by itself, and the worker's probe requeues the part when it has
 _WAIT = re.compile(rf"parked:{CHECKS}:(?P<github>[^@]+)@(?P<head>[0-9a-f]{{40}})(?::(?P<until>[0-9]+))?")  # until: when "none registered" stops being a wait
@@ -196,7 +196,7 @@ class Publish:
         if not isinstance(github, str):
             return github
         base = default_branch(self.controller, github)
-        found = self._found(github, base, head, branch)
+        found = self._found(github, base, head, branch, {head, *sent_heads(runs)})
         if isinstance(found, Done | Park):
             return found
         if (refused := self._pushed(github, branch, head)) is not None:
@@ -226,9 +226,10 @@ class Publish:
             return _stopped(f"{github} cannot be published to: {why}.")
         return github
 
-    def _found(self, github: str, base: str, head: str, branch: str) -> tuple[int, str] | Done | Park | None:
+    def _found(self, github: str, base: str, head: str, branch: str, own: set[str]) -> tuple[int, str] | Done | Park | None:
         """Where the branch's pull requests stand: done when one merged at the commit to publish (a restart after the merge, or a merge by hand), the stop
-        when the owner closed it or the open one is aimed elsewhere, else the number of the open one and the commit it is at, or None for opening one."""
+        when the owner closed it or the open one is aimed elsewhere, else the number of the open one and the commit it is at, or None for opening one. `own` are the commits this part
+        had a pull request at: one closed while its fix was built is at an earlier one, and no second is opened behind the owner's back."""
         pulls = branch_pulls(self.controller, github, branch, "all")
         if (merged := next((pull for pull in pulls if pull.merged_at and pull.head == head), None)) is not None:
             if (done := _landed(published_pull(self.controller, github, merged.number), merged.number, head, branch, github)) is not None:
@@ -238,7 +239,7 @@ class Publish:
             return _stopped(f"The open pull request for {branch} targets {opened[0].base}, not {base}.")
         if (found := next(((pull.number, pull.head) for pull in opened if pull.base == base), None)) is not None:
             return found
-        if (shut := next((pull for pull in pulls if pull.state == "closed" and not pull.merged_at and pull.head == head), None)) is not None:
+        if (shut := next((pull for pull in pulls if pull.state == "closed" and not pull.merged_at and pull.head in own), None)) is not None:
             return _stopped(f"Pull request {shut.number} for {branch} was closed: reopen it on GitHub to publish this change.")
         return None
 

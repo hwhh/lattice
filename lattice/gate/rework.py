@@ -22,6 +22,12 @@ def verified_head(runs: Sequence[Run]) -> str | None:
     return head if isinstance(head, str) else None
 
 
+def sent_heads(runs: Sequence[Run]) -> set[str]:
+    """The commits GitHub held when this part was sent back to build: a pull request closed at one of them is this part's own."""
+    results = [run.get("result") for run in runs if run.get("stage") == "merge" and run.get("state") == "completed" and run.get("nextStage") == "build"]
+    return {result["head"] for result in results if isinstance(result, dict) and isinstance(result.get("head"), str)}
+
+
 def verified_rows(runs: Sequence[Run], head: str) -> list[EvidenceRow]:
     """The rows of that verify, when it checked `head`: the evidence a reworked commit has."""
     verified = latest(runs, "verify", "merge")
