@@ -53,29 +53,36 @@ def _branch_issues(db: sqlite3.Connection, graph: WorkGraph, ask: str) -> list[s
 def _landings(db: sqlite3.Connection, issue_ids: list[str]) -> dict[str | None, tuple[str, int | None]]:
     """Each repo the issues delivered to a branch, in the order of its first delivery, with the commit its latest delivery left there and the
     assignment that bound it. A repo is the origin of the delivering leaf's binding; None for a leaf never bound, which is the one member of a
-    one-folder project. A publish part's own merge is no delivery."""
+    one-folder project. A publish part's own merge is no delivery, but a rework of it that a verify passed is one: the branch holds it from then on."""
     rows = db.execute(
-        """SELECT a.github, a.id, c.result FROM claims c JOIN issues i ON i.id = c.issue_id
+        """SELECT a.github, a.id, c.stage, c.result FROM claims c JOIN issues i ON i.id = c.issue_id
            LEFT JOIN leaf_assignments a ON a.id = (SELECT k.assignment_id FROM claims k WHERE k.issue_id = c.issue_id AND k.assignment_id IS NOT NULL
                                                     ORDER BY k.rowid DESC LIMIT 1)
-           WHERE c.issue_id IN (SELECT value FROM json_each(?)) AND i.publish_for IS NULL AND c.stage = 'merge' AND c.state = 'completed'
+           WHERE c.state = 'completed' AND ((c.issue_id IN (SELECT value FROM json_each(:ids)) AND i.publish_for IS NULL AND c.stage = 'merge')
+                                            OR (i.publish_for IN (SELECT value FROM json_each(:ids)) AND c.stage = 'verify' AND c.next_stage = 'merge'))
            ORDER BY c.rowid""",
-        (json.dumps(issue_ids),),
+        {"ids": json.dumps(issue_ids)},
     )
     repos: dict[str | None, tuple[str, int | None]] = {}
-    for origin, assignment, stored in rows:
+    for origin, assignment, stage, stored in rows:
         result = json.loads(stored) if stored else None
-        if isinstance(result, dict) and result.get("merge") and result.get("branch"):
+        if not isinstance(result, dict):
+            continue
+        if stage == "verify" and result.get("head"):  # a rework of a publish part Lattice verified, then delivered to the branch
+            repos[origin] = (result["head"], assignment)
+        elif stage == "merge" and result.get("merge") and result.get("branch"):
             repos[origin] = (result["merge"], assignment)
     return repos
 
 
 def _parts(db: sqlite3.Connection, ask: str) -> list[tuple[str, str | None, bool, str | None]]:
     """The status of each publish part of the ask, the repo it publishes (None where it was never bound), whether it merged a pull request (a part
-    that ended kept on its branch, with no GitHub remote then, published nothing) and the commit the press approved for it."""
-    return [(status, origin, bool(merged), head) for status, origin, merged, head in db.execute(
+    that ended kept on its branch, with no GitHub remote then, published nothing) and the commit it merged, which is a verified rework of the commit the press
+    approved when Lattice fixed the change, and the approved one else."""
+    return [(status, origin, bool(merged), merged or head) for status, origin, merged, head in db.execute(
         """SELECT i.status, (SELECT a.github FROM leaf_assignments a WHERE a.leaf = i.id),
-                  EXISTS (SELECT 1 FROM claims c WHERE c.issue_id = i.id AND c.state = 'completed' AND json_extract(c.result, '$.pr') IS NOT NULL),
+                  (SELECT json_extract(c.result, '$.head') FROM claims c WHERE c.issue_id = i.id AND c.state = 'completed' AND json_extract(c.result, '$.pr') IS NOT NULL
+                   ORDER BY c.rowid DESC LIMIT 1),
                   i.publish_head
            FROM issues i WHERE i.publish_for = ? ORDER BY i.number""", (ask,))]
 
@@ -87,14 +94,25 @@ def _unpublished(db: sqlite3.Connection, ask: str, repos: dict[str | None, tuple
     return [origin for origin, (head, _) in repos.items() if (origin, head) not in merged]
 
 
+def _ask_scope(db: sqlite3.Connection, ask: str) -> dict | None:
+    """What the whole ask is judged by, for a rework of a part to be verified against: the part's own leaf's scope would let a fix break an earlier part's criterion."""
+    from lattice.worker.scope import whole_scope  # here: scope.py reaches state.settlement, which imports this module
+    runs = [{"stage": stage, "state": state, "nextStage": following, "result": json.loads(result) if result else None} for stage, state, following, result in db.execute(
+        "SELECT stage, state, next_stage, result FROM claims WHERE issue_id = ? AND stage = 'plan' ORDER BY rowid", (ask,))]
+    scope = whole_scope(runs)
+    return scope.as_wire() if scope is not None else None
+
+
 def _file_part(tx: Context, ask: dict, head: str, assignment: int | None, previous: str | None) -> dict:
-    part = insert_issue(tx, {"projectId": ask["projectId"], "title": ask["title"], "description": f"Publish {ask['identifier']}.", "stage": "merge"})
+    scope = _ask_scope(tx.db, ask["id"])
+    description = json.dumps({"scope": scope}) if scope is not None else f"Publish {ask['identifier']}."
+    part = insert_issue(tx, {"projectId": ask["projectId"], "title": ask["title"], "description": description, "stage": "merge"})
     tx.db.execute("UPDATE issues SET publish_for = ?, publish_head = ? WHERE id = ?", (ask["id"], head, part["id"]))
     if assignment is not None:  # bound as the repo's last delivering leaf was, so the member router and the wait probe find the same member
         tx.db.execute(
             """INSERT INTO leaf_assignments (plan_claim, leaf, project, github, source_issue, chunk_plan, chunk, title, description, scope)
-               SELECT plan_claim, ?, project, github, ?, plan_claim, NULL, ?, ?, scope FROM leaf_assignments WHERE id = ?""",
-            (part["id"], ask["id"], part["title"], part["description"], assignment),
+               SELECT plan_claim, ?, project, github, ?, plan_claim, NULL, ?, ?, coalesce(?, scope) FROM leaf_assignments WHERE id = ?""",
+            (part["id"], ask["id"], part["title"], part["description"], json.dumps(scope) if scope is not None else None, assignment),
         )
     if previous is not None:
         insert_dependency(tx, part["id"], previous)

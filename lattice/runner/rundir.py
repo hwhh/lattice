@@ -620,25 +620,25 @@ def _run_dir(root: Path, controller: Controller, request_id: str) -> Run:
     return run
 
 
-def _clone_to(root: Path, controller: Controller, origin: str, clone: Path, where: Path, commit: str) -> None:
-    """The session's own clone of `clone`, the controller's, holding `commit`, origin set to GitHub, nothing checked out and
-    no word of where it came from, as members read what a session says. One of a folder takes only what is committed: the controller's, made
+def _clone_to(root: Path, controller: Controller, origin: str, clone: Path, where: Path, commit: str, also: Sequence[str] = ()) -> None:
+    """The session's own clone of `clone`, the controller's, holding `commit` and the commits of `also` (a folder's only), origin set to GitHub, nothing
+    checked out and no word of where it came from, as members read what a session says. One of a folder takes only what is committed: the controller's, made
     by an earlier build, may also hold what its owner staged and never committed."""
     url, _ = _location(root, origin)
     copied = "--no-local" if is_folder(origin) else "--no-hardlinks"
     with _clones_locked(root / "clones"), folder_failures(origin, where.parent):
         _git(controller, where.parent, "clone", "--quiet", copied, "--no-checkout", str(clone), where.name, config=("core.logAllRefUpdates=false",))
         if is_folder(origin):  # which no branch need hold
-            _git(controller, where, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit, git_dir=where / ".git")
+            _git(controller, where, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit, *also, git_dir=where / ".git")
             url = f"./{shown_origin(origin)}"
     _git(controller, where, "remote", "set-url", "origin", url, git_dir=where / ".git")
 
 
-def _clone(root: Path, controller: Controller, origin: str, request_id: str, commit: str) -> Run:
-    """A fresh run: its own clone of the controller clone, holding `commit`, origin set to GitHub, nothing checked out."""
+def _clone(root: Path, controller: Controller, origin: str, request_id: str, commit: str, also: Sequence[str] = ()) -> Run:
+    """A fresh run: its own clone of the controller clone, holding `commit` and `also`, origin set to GitHub, nothing checked out."""
     clone = clone_path(root, origin)  # a refused repository makes no path
     run = _run_dir(root, controller, request_id)
-    _clone_to(root, controller, origin, clone, run.repo, commit)
+    _clone_to(root, controller, origin, clone, run.repo, commit, also)
     return run
 
 
@@ -683,17 +683,17 @@ def prepare_members(
 
 
 def prepare_branch(
-    root: Path, controller: Controller, origin: str, request_id: str, branch: str, base: str, *, resume_pushed: bool = True,
+    root: Path, controller: Controller, origin: str, request_id: str, branch: str, base: str, *, resume_pushed: bool = True, also: Sequence[str] = (),
 ) -> Run:
     """A fresh run on `branch`, started from the controller clone's own `branch` when `resume_pushed` is True and it has one
     (a folder's is `refs/lattice/<branch>`, the last bundle accepted), else from `base`: a first build of a fresh issue never
-    inherits a stale remote branch from an earlier reset or root."""
-    if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(base):
+    inherits a stale remote branch from an earlier reset or root. `also` are commits the clone has, which the run holds too (a folder's)."""
+    if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(base) or not all(map(_COMMIT.fullmatch, also)):
         raise RunDirError("branch or commit is not valid")
     clone = clone_path(root, origin)
     ref = f"refs/lattice/{branch}" if is_folder(origin) else f"refs/heads/{branch}"
     start = (_tip(controller, clone, ref) if resume_pushed else "") or base
-    run = _clone(root, controller, origin, request_id, start)
+    run = _clone(root, controller, origin, request_id, start, also)
     _checkout(controller, origin, run.repo, "-B", branch, start)
     return run
 
@@ -744,6 +744,28 @@ def push_branch(controller: Controller, clone: Path, branch: str, head: str, exp
     if flag == "!" and outcome.startswith("[remote rejected]"):
         raise PushRefused(refusal_text(outcome, result.stderr))
     raise RunDirError(f"git push failed: {cut(result.stderr.strip(), 300)}")
+
+
+def fetch_main(root: Path, controller: Controller, folder: str, github: str, base: str) -> str:
+    """GitHub's `base` branch fetched into the folder's controller clone, as `refs/lattice-main/<base>` (no branch of the folder's, so nothing is
+    delivered by it), and its commit: what a rework merges where the pull request conflicts with main or must be up to date."""
+    if not _BRANCH.fullmatch(base):
+        raise RunDirError("branch is not valid")
+    clone, ref = clone_path(root, folder), f"refs/lattice-main/{base}"
+    with _clones_locked(clone.parent):
+        _git(controller, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", github_url(github), f"+refs/heads/{base}:{ref}", git_dir=clone)
+        return _git(controller, clone, "rev-parse", "--verify", f"{ref}^{{commit}}", git_dir=clone)
+
+
+def files_between(controller: Controller, clone: Path, old: str, new: str) -> list[str]:
+    """The paths that differ between two commits of the clone, a rename as a delete and an add."""
+    listed = _git(controller, clone, "diff", "--name-only", "--no-renames", "-z", old, new, git_dir=clone, strip=False)
+    return [path for path in listed.split("\0") if path]
+
+
+def blob_id(controller: Controller, clone: Path, commit: str, path: str) -> str:
+    """The object name of the entry at `path` in the commit, "" when there is none."""
+    return _git(controller, clone, "ls-tree", "--format=%(objectname)", commit, "--", path, git_dir=clone)
 
 
 def push_to_github(controller: Controller, clone: Path, github: str, branch: str, head: str) -> None:

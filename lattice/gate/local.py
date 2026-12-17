@@ -18,7 +18,8 @@ from lattice.runner.rundir import ControllerGitError, RunDirError, base_head, ch
 from lattice.runner.session import Controller
 from lattice.stages.handoff import latest
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Done, Outcome, Retry
-from lattice.stages.results import folder_park, owner_park
+from lattice.runner.askbranch import AskBranch
+from lattice.stages.results import branch_park, folder_park, owner_park
 from lattice.worker.oracle_process import OracleProcessError, OracleProcessSession, supervised_process
 from lattice.worker.profile import RepoProfile
 
@@ -57,6 +58,21 @@ def _is_or_holds(outer: Path, inner: Path) -> bool:
 def rework(profile: RepoProfile, head: str, target: str) -> Advance:
     reason = f"{profile.base_branch} in {Path(profile.origin).name} is at {target}, which this branch does not contain: merge {profile.base_branch} into it"
     return Advance("build", f"rework@{head}:{reason}", {"reasons": [reason], "threads": [], "head": head})
+
+
+def unmoved(profile: RepoProfile, found: AskBranch, head: str) -> Outcome | None:
+    """What stops a delivery of `head` to the ask's branch where it did not end up holding it (the branch moved on, is not where Lattice left it, is checked
+    out, or moved as the push ran); None when the branch holds it."""
+    if found.state == "holds":
+        return None
+    if found.state == "behind":
+        return rework(profile, head, found.tip)
+    if found.state == "foreign":
+        return branch_park(profile, found)
+    if found.state == "checked-out":
+        return owner_park("blocked", f"{Path(profile.origin).name} has {profile.base_branch} checked out, so Lattice will not move it. "
+                          "Check out another branch there, then answer.")
+    return Retry(f"{profile.base_branch} moved as Lattice delivered to it")
 
 
 @dataclass(frozen=True)

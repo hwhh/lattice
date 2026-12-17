@@ -4,6 +4,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 import json
 import re
+from typing import Any
 
 from lattice.state.completion_inputs import MAX_CHANGE_TEXT
 from lattice.domain.summary import SUMMARY_RULE
@@ -12,7 +13,7 @@ from lattice.state.events import escape_json_surrogates
 from lattice.state.input_text import TRIM
 from lattice.state.queue_inputs import request_text
 
-from .difficulty import DIFFICULTIES, MAX_TURNS, Choice, parse_choice
+from .difficulty import DEFAULT_BUILD, DIFFICULTIES, MAX_TURNS, Choice, parse_choice
 from .oracle import decode_output
 from .profile import _JS_SPACE
 from .skills import READ_ONLY, SKILL_NAMES
@@ -226,6 +227,20 @@ def latest_scope(runs: Iterable[ScopeRun]) -> Scope | None:
         except InvalidScopeOutput:
             continue
     return None
+
+
+def parent_scope(plan: Mapping[str, Any]) -> Scope:
+    """What the parent's verify checks on the base branch once every block is merged: the plan's own done-when."""
+    files = ", ".join(file for chunk in plan["chunks"] for file in chunk["files"])
+    return Scope(plan["goal"], tuple(plan["done_when"]), files, tuple(plan["out_of_scope"]), False, DEFAULT_BUILD, DEFAULT_BUILD)
+
+
+def whole_scope(runs: Iterable[ScopeRun]) -> Scope | None:
+    """What the whole of an ask is judged by: its plan's done-when when it was split into blocks, else its own scope."""
+    runs = tuple(runs)
+    plan: Any = next((run["result"] for run in reversed(runs) if run.get("stage") == "plan" and run.get("state") == "completed"
+                      and run.get("nextStage") == "close" and isinstance(run.get("result"), dict)), None)
+    return parent_scope(plan) if plan is not None else latest_scope(runs)
 
 
 def carried_scope(description: str) -> Scope | None:

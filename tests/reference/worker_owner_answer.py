@@ -46,7 +46,7 @@ from lattice.eval.usage import beneath
 from lattice.cli.printable import printable_line
 from lattice.dispatch.tick import Tick
 from lattice.stages.handoff import with_owner_answers
-from lattice.stages.publication import parent_scope
+from lattice.worker.scope import parent_scope
 from lattice.state import wake
 from lattice.state.database import open_db
 from lattice.state.result_json import MAX_RESULT_BYTES
