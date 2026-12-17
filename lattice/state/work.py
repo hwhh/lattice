@@ -80,7 +80,7 @@ def _desk(issues, graph, histories, lane_leaves):
             cause = _clean(cause, 119) + "…"
         action = step.get("action")
         key = "".join(iter_result_json([step["kind"], action, cause, step["hint"]]))
-        root = issues[ancestors[-1]] if ancestors else issue
+        root = issues[ancestors[-1]] if ancestors else issues[issue["publishFor"]] if issue["publishFor"] else issue
         ask = {name: root[name] for name in ("identifier", "title")} if _is_ask(root, histories) else None
         item = {name: leaf[name] for name in ("identifier", "title", "since")}
         item.update(claimId=park["id"], stage=park["stage"], reason=park["end_reason"], ask=ask,
@@ -172,13 +172,13 @@ def _work(ctx, repo, default_repo, repos, capacities):
             not graph.children(id_) or issues[id_]["stage"] in STAGES
         )
 
-    lanes, lane_leaves, standalone = [], {}, []
+    lanes, lane_leaves, standalone, parts = [], {}, [], []
     for id_, root in issues.items():
         if id_ not in scope or root["parentId"] or root["status"] in RESOLVED_STATUSES:
             continue
         if not graph.children(id_):
-            if root["stage"] in STAGES:
-                standalone.append(id_)
+            if root["stage"] in STAGES:  # a publish part runs and counts in flight, and is no ask of its own
+                (parts if root["publishFor"] else standalone).append(id_)
             continue
         tree = {id_, *graph.descendants(id_)}
         members = [node for node in issues if node in tree and node in scope and task(node)]
@@ -187,7 +187,11 @@ def _work(ctx, repo, default_repo, repos, capacities):
             lane_leaves.update((node, leaves[node]) for node in members)
     if standalone:
         lanes.append(lane(None, standalone))
-        lane_leaves.update((node, leaves[node]) for node in standalone)
+    lane_leaves.update((node, leaves[node]) for node in [*standalone, *parts])
+    desk = _desk(issues, graph, histories, lane_leaves)
+    # A finished ask whose publishing stopped for the owner is open again, reading "needs you", and its row opens the ask: the part has no page of its own.
+    stopped = {item["ask"]["identifier"] for group in desk for item in group["items"]
+               if item["ask"] and item["priority"] != "P3" and item["identifier"] in {issues[part]["identifier"] for part in parts}}
 
     asks_open, asks_done, shipped = [], [], []
     threshold = ctx.now().timestamp() - 86400
@@ -205,7 +209,9 @@ def _work(ctx, repo, default_repo, repos, capacities):
         tree = set(graph.descendants(id_))
         tasks = [leaves[node] for node in issues if node in tree and task(node)]
         row = _ask_row(issue, leaves[id_], tasks, history)
-        if issue["status"] == "done":
+        if issue["status"] == "done" and issue["identifier"] in stopped:
+            asks_open.append((issue["completedAt"] or issue["createdAt"], {**row, "state": "needs-you", "reason": _status("Needs you · Publishing stopped")}))
+        elif issue["status"] == "done":
             asks_done.append(row)
         else:
             asks_open.append((issue["createdAt"], row))
@@ -216,7 +222,7 @@ def _work(ctx, repo, default_repo, repos, capacities):
     return {
         "asks": {"open": [row for _, row in asks_open], "done": asks_done[:20]},
         "controller": controller, "liveness": liveness, "pulse": pulse, "quota": quota, "shippedToday": shipped,
-        "desk": _desk(issues, graph, histories, lane_leaves), "lanes": lanes,
+        "desk": desk, "lanes": lanes,
         "stages": [{"name": stage, "paused": stage in paused, "capacity": capacities[stage],
                     "inFlight": sum(leaf["state"] == "running" and leaf["stage"] == stage for leaf in lane_leaves.values())}
                    for stage in STAGES],

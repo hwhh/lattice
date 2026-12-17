@@ -81,12 +81,17 @@ def _blocked(value: object) -> BlockedDiscovery:
 
 
 def _kept(value: object, questions: list[ReleaseQuestion] | None) -> dict:
-    """An owner park's record, beside its questions: a plan's kept candidate (`resume`, an object). One too large beside the
-    questions is dropped when the park is stored."""
-    kept = request_fields(value, (), ("resume",), "record")
-    if questions is None or len(kept) != 1 or not isinstance(kept["resume"], dict):
-        raise refuse("record", "holds a resume object, beside questions")
+    """An owner park's record, beside its questions: a plan's kept candidate (`resume`, an object), or the files a publish stopped on for the owner's
+    approval (`gateFiles`, 1 to 5 texts). One too large beside the questions is dropped when the park is stored."""
+    kept = request_fields(value, (), ("resume", "gateFiles"), "record")
+    files = kept.get("gateFiles")
+    if questions is None or len(kept) != 1 or not (isinstance(kept.get("resume"), dict) or _files(files)):
+        raise refuse("record", "holds a resume object or a list of 1 to 5 file names, beside questions")
     return kept
+
+
+def _files(value: object) -> bool:
+    return isinstance(value, list) and 1 <= len(value) <= 5 and all(isinstance(path, str) and 0 < len(path) <= 300 for path in value)
 
 
 def _repair(value: object) -> dict:

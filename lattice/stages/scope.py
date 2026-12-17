@@ -75,11 +75,13 @@ def _posted(outcome: Outcome, assumed: dict | None) -> Outcome:
     return replace(outcome, publication={**(outcome.publication or {}), "assumption": assumed["reading"]})
 
 
-def _started(outcome: Outcome, said: str) -> Outcome:
-    """An advance carries where the folders' work starts from, which settlement posts on the ask once."""
-    if not isinstance(outcome, Advance) or not said:
+def _started(outcome: Outcome, base: ReadOnlyBase) -> Outcome:
+    """An advance carries where the folders' work starts from, which settlement posts on the ask once, and its record of the owner's unpushed
+    commits the start includes, which the ask page lists beside Publish."""
+    if not isinstance(outcome, Advance) or not base.said:
         return outcome
-    return replace(outcome, publication={**(outcome.publication or {}), "start": said})
+    result = {**outcome.result, "start": base.started} if base.started and isinstance(outcome.result, dict) else outcome.result
+    return replace(outcome, result=result, publication={**(outcome.publication or {}), "start": base.said})
 
 
 def _stored(record: dict, skill: str, forced: bool, planned: Planned) -> dict:
@@ -168,7 +170,7 @@ class ScopeStage:
             base = await asyncio.to_thread(self._session.writable, base)
         except GithubError as error:
             return github_failed(error)
-        return _started(await self._advanced(attempt, base, forced), base.said)
+        return _started(await self._advanced(attempt, base, forced), base)
 
     async def _advanced(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
         issue = attempt.job.issue

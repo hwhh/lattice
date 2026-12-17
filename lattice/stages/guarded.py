@@ -42,7 +42,7 @@ class GuardedStage:
         profile = self.profile
         if not profile.by_branch:
             return refreshed_base(self.root, self.controller, profile.origin, profile.base_branch)
-        clone, head, _ = start_base(self.root, self.controller, profile.origin, profile.base_branch)
+        clone, head, *_ = start_base(self.root, self.controller, profile.origin, profile.base_branch)
         if is_capture(clone):
             raise FolderError(profile.origin, "it has no commit to change: run `git init` there and commit the files")
         return clone, head

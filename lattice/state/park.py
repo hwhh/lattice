@@ -262,10 +262,17 @@ def _overridden(value: object) -> dict:
     return {"answers": _answers(previous["answers"]), "evidence": _evidence(previous["evidence"]), "answeredAt": _timestamp(previous["answeredAt"])}
 
 
+def _files(value: object) -> list[str]:
+    """The files a publish stopped on for the owner's approval."""
+    if not isinstance(value, list) or not all(isinstance(path, str) for path in value):
+        raise ValueError("not a list of names")
+    return value
+
+
 # Each optional field of a park record, in its stored order, and how it is read. `redirect` is the owner's direction that sent
 # the issue back to planning.
 _RECORD_FIELDS = {
-    "blocked": lambda value: value, "resume": _object, "redirect": lambda value: _text(value, ANSWER_CHARS),
+    "blocked": lambda value: value, "resume": _object, "gateFiles": _files, "redirect": lambda value: _text(value, ANSWER_CHARS),
     "answers": _answers, "answeredAt": _timestamp, "answeredBy": _answerer, "evidence": _evidence, "overridden": _overridden,
 }
 

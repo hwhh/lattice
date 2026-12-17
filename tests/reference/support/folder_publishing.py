@@ -48,13 +48,18 @@ def clone(world, name, github):
     return folder
 
 
-def two_repos(scratch, name, state=None):
-    """Two folders on two GitHub repositories, a split ask over both delivered to its branches and finished, and the folders as the owner left them."""
+def two_repos(scratch, name, state=None, ahead=()):
+    """Two folders on two GitHub repositories, a split ask over both delivered to its branches and finished, and the folders as the owner left them.
+    `ahead` are the subjects of commits the owner made in the first folder that GitHub does not have."""
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
     served(world, root, repos=2, state=state)
     folders = {"a": clone(world, f"{name}-a", GITHUB), "b": clone(world, f"{name}-b", SECOND)}
     folders["b"] = folders["b"].rename(folders["b"].with_name("web"))
+    for subject in ahead:
+        (folders["a"] / f"{len(subject)}.txt").write_text(f"{subject}\n")
+        git(world.home, folders["a"], "add", ".")
+        git(world.home, folders["a"], "commit", "-q", "-m", subject)
     file = project_file({"local": str(folders["a"])})
     file["members"] = {key: {"local": str(folder)} for key, folder in folders.items()}
     (root.path / "repos/lattice.json").write_text(json.dumps(file))

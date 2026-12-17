@@ -330,6 +330,23 @@ export interface PlanTimeline {
   dueDate: string;
 }
 
+/** One repo of a finished ask as the ask page shows it: where its change is and how publishing it stands. `waiting` is for the repo before it; `kept` is a folder with no GitHub remote. */
+export interface PublishRepo {
+  name: string;
+  branch: string | null;
+  state: "unpublished" | "waiting" | "checks" | "fixing" | "merging" | "published" | "stopped" | "kept";
+  /** The merged pull request. The link is GitHub's address of that pull request and nothing else. */
+  pr: { number: number; url: string } | null;
+  /** Why it stopped, in the words Lattice wrote. */
+  reason: string | null;
+  /** Set when the stop is for the owner to approve a fix that changed files deciding the checks: pressing again approves them. */
+  gateFiles: string[] | null;
+  /** The checks on main that were red after the merge. */
+  mainChecks: string[];
+  /** The first lines of the owner's own unpushed commits that the change was built on, which publishing sends too. */
+  commits: string[];
+}
+
 /** `GET /api/issues/:ref/trace`: one issue's life on one time axis, and its tree when it has parts. Never a claim token or a raw run result. */
 export interface Trace {
   issue: Issue & { resolvedAt: string | null };
@@ -365,6 +382,8 @@ export interface Trace {
   project: Pick<Project, "key" | "name" | "color">;
   blockedBy: string[];
   ask: { identifier: string; title: string } | null;
+  /** A finished ask that delivered to a branch: its repos, in the order it first delivered to them. Null for any other issue. */
+  publish: { repos: PublishRepo[] } | null;
   /** The issue's own state and reason, as the work view would project it. */
   leaf: TraceLeaf;
   /** The issues above this one, the ask first and its parent last. */

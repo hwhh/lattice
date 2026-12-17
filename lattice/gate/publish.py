@@ -73,7 +73,7 @@ def _stopped(why: str) -> Park:
 
 def _halted(why: str) -> Park:
     """A stop that may come before the merge or after it, so it says nothing of what was merged."""
-    return owner_park("blocked", f"{why} Sort that out, then press Publish again, or answer here.")
+    return owner_park("blocked", f"{why} Sort that out, then press Publish again.")
 
 
 def _wait(github: str, sha: str, until: int, what: str) -> Park:
@@ -178,8 +178,9 @@ class Publish:
         changed = [path for path in paths if blob_id(self.controller, clone, head, path) != blob_id(self.controller, clone, main, path)]
         if not changed:
             return None
-        return owner_park("blocked", f"Lattice's fix changes {', '.join(self._clean(one_line(path, 120)) for path in changed[:5])}, which decide whether the checks pass, so it pushed and merged "
-                          f"nothing. Look at {head[:7]} on {branch}: press Publish to approve it.")
+        shown = [self._clean(one_line(path, 120)) for path in changed[:5]]
+        return owner_park("blocked", f"Lattice's fix changes {', '.join(shown)}, which decide whether the checks pass, so it pushed and merged "
+                          f"nothing. Look at {head[:7]} on {branch}: press Publish to approve it.", {"gateFiles": shown})
 
     def _fetched_main(self, github: str, base: str) -> str:
         """The commit of main on GitHub, fetched where the build can merge it."""
