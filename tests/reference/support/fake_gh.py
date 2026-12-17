@@ -30,7 +30,7 @@ def seed(gh: Path, origin: Path, login: str, prs: list[dict] | None = None, merg
     From the `merged_at_view`th `pr view` on, every pull request reads as MERGED: a merge between two reads of the controller;
     at the `moved_at_view`th, a commit is pushed to its branch. `merge` is what the merge stage meets: "merge_states" (the
     mergeStateStatus of each `pr-ready` run in turn, the last one for every run after; default CLEAN), "checks" (the names of
-    the check runs, each successful at the head; defaults to "ci / gate"), "check_fields" (overrides on every read, keyed by check name),
+    the check runs, each successful at the head; defaults to "ci / gate"), "check_fields" (overrides on every read, keyed by check name), "push_after_checks" (once: a commit is pushed to each open PR's branch right after the check runs are read),
     "view_head" (override the head returned by pr view only), "view_head_once" (take precedence for one read), "gate_pending_until" (monotonic time until which "ci / gate" is pending), "failing" (check names that ended in failure at the head),
     "mergeable" (what `pr view` reads as `mergeable`; default MERGEABLE), "view_fails_after_attempts" (`pr view` fails once more merge attempts than this were made), "hold" (`pr merge` answers only once `<gh>.release` exists),
     "closed_at_view" / "retarget_at_view" (at that `pr view` every pull request is closed / its target branch becomes another
@@ -556,7 +556,12 @@ def check_runs(state: dict, head: str, argv: list[str], query: str) -> list[dict
     """The pages of check runs; the read by `pr-ready` (its query lists `per_page` first) is told apart from the controller's own."""
     if state["merge"].get("runs") is not None and state.get("body_edits"):
         state["edit_reads"] = state.get("edit_reads", 0) + 1
-    return paged(state, seeded_runs(state, head, query.startswith("per_page")), argv, "check_runs")
+    runs = paged(state, seeded_runs(state, head, query.startswith("per_page")), argv, "check_runs")
+    if state["merge"].pop("push_after_checks", False):  # "push_after_checks": a commit lands on each open PR's branch right after these checks are read
+        for pr in state["prs"]:
+            if pr["state"] == "OPEN":
+                push_commit(state, pr)
+    return runs
 
 
 def head_workflows(state: dict, argv: list[str]) -> int:

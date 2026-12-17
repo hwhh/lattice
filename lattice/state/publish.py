@@ -69,17 +69,21 @@ def _landings(db: sqlite3.Connection, issue_ids: list[str]) -> dict[str | None, 
     return repos
 
 
-def _parts(db: sqlite3.Connection, ask: str) -> list[tuple[str, str | None, bool]]:
-    """The status of each publish part of the ask, the repo it publishes (None where it was never bound), and whether it merged a pull request: a part
-    that ended kept on its branch (no GitHub remote then) published nothing."""
-    return [(status, origin, bool(merged)) for status, origin, merged in db.execute(
+def _parts(db: sqlite3.Connection, ask: str) -> list[tuple[str, str | None, bool, str | None]]:
+    """The status of each publish part of the ask, the repo it publishes (None where it was never bound), whether it merged a pull request (a part
+    that ended kept on its branch, with no GitHub remote then, published nothing) and the commit the press approved for it."""
+    return [(status, origin, bool(merged), head) for status, origin, merged, head in db.execute(
         """SELECT i.status, (SELECT a.github FROM leaf_assignments a WHERE a.leaf = i.id),
-                  EXISTS (SELECT 1 FROM claims c WHERE c.issue_id = i.id AND c.state = 'completed' AND json_extract(c.result, '$.pr') IS NOT NULL)
+                  EXISTS (SELECT 1 FROM claims c WHERE c.issue_id = i.id AND c.state = 'completed' AND json_extract(c.result, '$.pr') IS NOT NULL),
+                  i.publish_head
            FROM issues i WHERE i.publish_for = ? ORDER BY i.number""", (ask,))]
 
 
-def _published(db: sqlite3.Connection, ask: str) -> set[str | None]:
-    return {origin for _, origin, merged in _parts(db, ask) if merged}
+def _unpublished(db: sqlite3.Connection, ask: str, repos: dict[str | None, tuple[str, int | None]]) -> list[str | None]:
+    """The repos whose latest landing no merged part published: an ask reopened to deliver a newer commit there is not published by the merge of an
+    older one."""
+    merged = {(origin, head) for _, origin, did_merge, head in _parts(db, ask) if did_merge}
+    return [origin for origin, (head, _) in repos.items() if (origin, head) not in merged]
 
 
 def _file_part(tx: Context, ask: dict, head: str, assignment: int | None, previous: str | None) -> dict:
@@ -106,16 +110,15 @@ def _press(tx: Context, ref: str) -> list[str]:
     if ask["status"] != "done":
         raise conflict("not_finished", f"{label} is {ask['status']}: only a finished ask can be published")
     parts = _parts(db, ask["id"])
-    if any(status not in RESOLVED_STATUSES for status, _, _ in parts):
+    if any(status not in RESOLVED_STATUSES for status, *_ in parts):
         raise conflict("publishing", f"{label} is being published")
     repos = _landings(db, _branch_issues(db, graph, ask["id"]))
     if not repos:
         raise conflict("nothing_to_publish", f"{label} left no change on a branch to publish")
-    published = _published(db, ask["id"])
     filed: list[dict] = []
-    for origin, (head, assignment) in repos.items():
-        if origin not in published:
-            filed.append(_file_part(tx, ask, head, assignment, filed[-1]["id"] if filed else None))
+    for origin in _unpublished(db, ask["id"], repos):
+        head, assignment = repos[origin]
+        filed.append(_file_part(tx, ask, head, assignment, filed[-1]["id"] if filed else None))
     return [part["identifier"] for part in filed]
 
 
@@ -135,7 +138,7 @@ def unpublished(db: sqlite3.Connection, project_id: str) -> list[dict]:
         if row["project_id"] != project_id or row["status"] != "done" or _belongs_to(db, graph, rows, issue_id) is not None:
             continue
         repos = _landings(db, _branch_issues(db, graph, issue_id))
-        if set(repos) - _published(db, issue_id):
+        if _unpublished(db, issue_id, repos):
             found.append(get_issue(db, issue_id))
     return sorted(found, key=lambda issue: issue["completedAt"] or "", reverse=True)
 

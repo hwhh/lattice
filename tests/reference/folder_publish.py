@@ -91,7 +91,7 @@ def bare_files(world, repo):
 
 
 def prove_two_repos(scratch):
-    world, root, folders, branch = two_repos(scratch, "both")
+    world, root, folders, branch = two_repos(scratch, "both", PENDING)
     left = {key: as_left(folder, branch) for key, folder in folders.items()}
     heads = {key: tip(world, folder, branch) for key, folder in folders.items()}
     claims = query(root, "SELECT count(*) FROM claims WHERE issue_id = (SELECT id FROM issues WHERE number = 1)")
@@ -101,23 +101,41 @@ def prove_two_repos(scratch):
         require(len(pressed["parts"]) == 2, f"the press filed {pressed}")
         again = api.send("POST", "/api/issues/LAT-1/publish", 409)
         require("being published" in again["error"]["message"] and len(parts(root)) == 2, f"a second press while the parts run: {again}")
+        asks = [row["identifier"] for rows in api.send("GET", "/api/work", 200)["asks"].values() for row in rows]
+        require(asks == ["LAT-1"], f"the work list asks are {asks}: a publish part is no ask")
     require([repo for *_, repo in parts(root)] == [str(folders["a"]), str(folders["b"])], f"the parts are bound to {parts(root)}")
+    first, second = (name for name, *_ in parts(root))
+    require_exit(root.worker(), 0, "the worker while A's checks run")
+    require(part_claims(root, first)[-1][2] == "publish-checks" and part_claims(root, second) == [] and not merged(world, SECOND)[0] and not merged(world, GITHUB)[0],
+            f"B ran or merged before A: {part_claims(root, first)} {part_claims(root, second)}")
+    with api.running():
+        api.send("PATCH", f"/api/issues/{first}", 200, {"status": "canceled"})
+        board = {item["identifier"]: item for item in api.send("GET", "/api/projects/LAT/board", 200)["issues"]}
+    require([status for _, status, _ in parts(root)] == ["canceled", "canceled"] and query(root, "SELECT status FROM issues WHERE number = 1") == [("done",)],
+            f"cancelling the first part left {parts(root)}")
+    require(board[first]["closed"] is None and board[second]["closed"] is None, f"a cancelled part reads as a closed ask: {board[first]['closed']}")
+    require_exit(root.worker(), 0, "the worker after the first part was cancelled")
+    require(not merged(world, SECOND)[0] and not merged(world, GITHUB)[0], "the second repo merged though the first never did")
+    with api.running():
+        require(len(api.send("POST", "/api/issues/LAT-1/publish", 200)["parts"]) == 2, "the next press did not file parts again for what is not published")
+    first, second = (name for name, status, _ in parts(root) if status != "canceled")
+    settle_state(world, {})
     result = root.worker()
     require_exit(result, 0, "the worker")
-    first, second = (name for name, *_ in parts(root))
     say = result.stdout.splitlines()
     require([line for line in say if line.startswith("done")] == [f"done {first} merge", f"done {second} merge"], f"the worker printed {result.stdout!r} {result.stderr!r}")
-    require(all(status == "done" for _, status, _ in parts(root)) and query(root, "SELECT status FROM issues WHERE number = 1") == [("done",)], f"{parts(root)}")
+    require([status for _, status, _ in parts(root)] == ["canceled", "canceled", "done", "done"] and query(root, "SELECT status FROM issues WHERE number = 1") == [("done",)], f"{parts(root)}")
     require(query(root, "SELECT count(*) FROM claims WHERE issue_id = (SELECT id FROM issues WHERE number = 1)") == claims, "the ask was claimed again")
     for (key, repo, name) in (("a", GITHUB, "alpha.txt"), ("b", SECOND, "beta.txt")):
         pulls, pins = merged(world, repo)
         require(len(pulls) == 1 and pins == [heads[key]] and name in bare_files(world, repo), f"{repo}: merged {pulls} pinned to {pins}, not {heads[key]}; it holds {bare_files(world, repo)}")
         require(as_left(folders[key], branch) == left[key], f"something moved in {key}")
     with api.running():
-        require(api.send("POST", "/api/issues/LAT-1/publish", 200)["parts"] == [] and len(parts(root)) == 2, "a press of a published ask filed parts")
+        require(api.send("POST", "/api/issues/LAT-1/publish", 200)["parts"] == [] and len(parts(root)) == 4, "a press of a published ask filed parts")
     root.require_clean("published")
     print("PASS one press on a finished ask over two repos files a part for each, pushes, opens and squash-merges the approved head of A and then B, leaves the ask done and "
-          "unclaimed and both folders as they were, and a press while the parts run, or after, files nothing")
+          "unclaimed and both folders as they were, and a press while the parts run, or after, files nothing; B waits while A's checks run, and cancelling A cancels B, which merges nothing, "
+          "so the next press files both again")
 
 
 def one_repo(scratch, name, *entries, state=None, moved=None):
@@ -155,8 +173,12 @@ def prove_refusals(scratch):
     require_exit(root.worker(), 0, "the worker")
     pulls, pins = merged(world, GITHUB)
     require(len(pulls) == 1 and pins == [head] and as_left(folder, branch) == left, f"merged {pulls} {pins}")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:  # the ask was reopened since and delivered a newer commit than the one the part merged
+        db.execute("UPDATE issues SET publish_head = ? WHERE publish_for IS NOT NULL", ("0" * 40,))
+    with api.running():
+        require(len(say(api, "LAT-1")["parts"]) == 1, "a merge of an older commit was taken as the publication of the newer one")
     print("PASS a press is refused for an ask that is canceled, one that is no ask, a non-owner and a cross-origin page, for a part and for try-again on a part, naming the ask, and files nothing; "
-          "the ask's own press merges the approved head")
+          "the ask's own press merges the approved head, and a newer commit the ask delivered afterwards is not taken as published")
 
 
 PENDING = {"check_fields": {"ci / gate": {"status": "in_progress", "conclusion": None}}}
@@ -172,6 +194,37 @@ def settle_state(world, merge):
 def part_claims(root, part):
     return query(root, "SELECT c.state, c.kind, c.code FROM claims c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id "
                        f"WHERE p.key || '-' || i.number = '{part}' ORDER BY c.rowid")
+
+
+def red_check(world, root, part):
+    """A red check stops the part with the check named and merges nothing; the owner's answer sends it back to wait."""
+    settle_state(world, {"check_fields": {"ci / gate": {"status": "completed", "conclusion": "failure"}}})
+    result = root.worker()
+    require_exit(result, 0, "the worker with a red check")
+    require(f"done {part} merge" not in result.stdout.splitlines() and not merged(world, GITHUB)[0], f"a red check merged: {result.stdout!r}")
+    require_parked_last(root, part, "failed", "merged nothing")
+    settle_state(world, PENDING)
+    require_exit(root.run("answer", part, "Go on."), 0, "answer")
+    require(f"park {part} merge" in root.worker().stdout.splitlines(), "the part did not wait again")
+
+
+def refused_merge(world, root, part):
+    """Where GitHub refuses a merge that skips no rule, the part never retries it as an administrator, and merges nothing: it ends canceled, and the ask stays done."""
+    settle_state(world, {"restricted": True})
+    require_exit(root.worker(), 0, "the worker where the owner's branch rules refuse the merge")
+    attempts = json.loads(Path(f"{world.gh}.json").read_text())["attempts"]
+    require(any("merge" in argv for _, argv in attempts) and not any("--admin" in argv for _, argv in attempts) and not merged(world, GITHUB)[0],
+            f"a publish merge went around the branch rules: {attempts} {part_claims(root, part)}")
+    require(query(root, f"SELECT status FROM issues WHERE number = {part.split('-')[1]}") == [("canceled",)], f"the refused part is not cancelled: {part_claims(root, part)}")
+
+
+def moved_after_checks(world, root, api, ask):
+    """A branch that gains a commit after its checks were read is not merged: the merge is pinned to the approved commit."""
+    with api.running():
+        moved = say(api, ask)["parts"][0]
+    settle_state(world, {"push_after_checks": True})
+    require_exit(root.worker(), 0, "the worker with a branch that moves after its checks")
+    require(len(merged(world, GITHUB)[0]) == 1 and part_claims(root, moved)[-1][0] != "completed", f"a head that moved after the checks merged: {merged(world, GITHUB)} {part_claims(root, moved)}")
 
 
 def prove_waiting(scratch):
@@ -200,22 +253,28 @@ def prove_waiting(scratch):
     require(f"done {later} verify" in result.stdout.splitlines() and not merged(world, GITHUB)[0], f"{result.stdout!r}: the later ask was not delivered while the part waited")
     ((_, note),) = started_notes(root)[-1:]
     require("not published from Lattice" in note and 'LAT-1 "Add the change file"' in note, f"the later ask starts with {note!r}")
+    red_check(world, root, part)
     settle_state(world, {**PENDING, "workflows_fail": True})
     result = root.worker()
     require_exit(result, 0, "the worker with a failing read of GitHub")
     require(f"probe failed: {part}" in result.stdout and part_claims(root, part)[-1][:2] == ("released", "owner") and not merged(world, GITHUB)[0], f"{result.stdout!r} {part_claims(root, part)}")
+    refused_merge(world, root, part)
+    with api.running():
+        part = say(api, "LAT-1")["parts"][0]
     settle_state(world, {})
     result = root.worker()
     require_exit(result, 0, "the worker with finished checks")
-    require(f"done {part} merge" in result.stdout.splitlines() and len(merged(world, GITHUB)[0]) == 1, f"{result.stdout!r}")
+    require(f"done {part} merge" in result.stdout.splitlines() and len(merged(world, GITHUB)[0]) == 1, f"{result.stdout!r} {part_claims(root, part)}")
     sessions(world, SCOPED, BUILD, CHECK, LIVE, PM)
     with api.running():
         last = api.send("POST", "/api/issues", 201, {"projectId": project, "title": "Add a third file", "description": "Add it", "stage": "plan"})["issue"]["identifier"]
     require_exit(root.worker(), 0, "the worker with a third ask")
     notes = [text for name, text in started_notes(root) if name == last]
     require(len(notes) == 1 and "not published from Lattice" in notes[0] and 'LAT-1 "' not in notes[0] and later in notes[0], f"the third ask starts with {notes}")
+    moved_after_checks(world, root, api, later)
     print("PASS a part waiting for pending checks holds no merge slot, so the ask that depends on its ask is delivered meanwhile and its start comment names the unpublished change; a paused part "
-          "is not claimed; a failing read of GitHub leaves it waiting with the worker running; once the checks finish it merges, and the next start comment stops naming it")
+          "is not claimed; a failing read of GitHub leaves it waiting with the worker running; a red check stops it and merges nothing, and the answer sends it back to wait; a merge GitHub's branch rules refuse is never retried with `--admin`; once the checks finish it merges, "
+          "the next start comment stops naming it, and a branch that moves after its checks are read is not merged")
 
 
 def prove_split_in_one_folder(scratch):
