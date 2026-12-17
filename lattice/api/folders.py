@@ -91,7 +91,7 @@ def _allow(root: Path, folder: Path) -> None:
         raise refused(f"{folder} is private to Lattice or holds credentials, so it cannot be opened")
 
 
-def _holds_clones(folder: Path) -> bool:
+def _holds_repositories(folder: Path) -> bool:
     try:
         found, _ = discover([str(folder)])
     except ProfileError:
@@ -100,11 +100,11 @@ def _holds_clones(folder: Path) -> bool:
 
 
 def _contents(folder: Path, stem: str) -> dict:
-    """What a profile says of the folder: `paths` for one with no git that holds GitHub clones, else one local member."""
+    """What a profile says of the folder: `paths` for one with no git that holds git folders, else one local member."""
     local = {"members": {stem: {"local": str(folder)}}}
     if (folder / ".git").exists():
         return local
-    if _holds_clones(folder):
+    if _holds_repositories(folder):
         return {"paths": [str(folder)]}
     if repo := next((parent for parent in folder.parents if (parent / ".git").exists()), None):
         raise refused(f"{folder} is inside the git repository {repo}: open that folder instead")

@@ -13,6 +13,7 @@ from lattice.cli.printable import TITLE_CHARS, printable_line
 from lattice.domain.scrub import cut, named, scrub
 from lattice.domain.summary import DISPLAY_FORMAT_RULE
 from lattice.runner.app_token import AppTokenError
+from lattice.runner.askbranch import branch_name
 from lattice.runner.session import Controller, controller_env
 from lattice.stages.readonly import ReadOnlySession, placeholder_attempt
 from lattice.worker.processes import ProcessError, run_bounded
@@ -103,7 +104,7 @@ def exists_at(controller: Controller, clone: Path, head: str) -> Exists:
         if "\0" in path:
             return False
         try:
-            env = controller_env(controller)
+            env = controller_env(controller, login=False)  # the clone is on this Mac
         except AppTokenError as error:  # as a git that cannot run: the callers' ProcessError
             raise ProcessError(f"git cat-file could not run: {error}") from error
         done = run_bounded(
@@ -147,12 +148,13 @@ async def _children(queue: "LocalQueue", identifier: str) -> list[dict]:
 
 
 async def _read(session: ReadOnlySession, state: Path, slot: int, issue: dict, children: list[dict]) -> tuple[str, bytes]:
-    """The commit the session read and its output; its run directory, `slot`'s, is gone after."""
+    """The commit the session read and its output; its run directory, `slot`'s, is gone after. A folder is read at the ask's own branch."""
     attempt = placeholder_attempt(state, "audit", slot)
+    base = await asyncio.to_thread(session.capture_base, branch_name(issue["identifier"], issue["id"]))
     try:
         _, head, artifact = await session.run(attempt, lambda head: audit_prompt(
             head=head, title=issue["title"], description=issue["description"], children=children,
-        ), issue=issue["id"])
+        ), issue=issue["id"], base=base)
     finally:
         await session.cleanup(state, attempt.request_id)
     return head, artifact.output

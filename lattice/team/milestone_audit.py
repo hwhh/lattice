@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class MilestoneAudit:
-    session: ReadOnlySession | None  # none, with no clone, unless the project has exactly one member that can deliver, to a base branch: the audit reads one repo there, so it is skipped
+    session: ReadOnlySession | None  # none, with no clone, unless the project has exactly one member that can deliver: the audit reads one repo, so it is skipped
     controller: Controller
     clone: Path | None
     project: str

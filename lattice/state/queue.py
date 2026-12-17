@@ -16,6 +16,7 @@ from lattice.domain.merged import is_merge
 from lattice.worker.skills import SKILL_NAMES
 
 from .errors import DomainError, conflict, invalid_request
+from .discovery import repair_source
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp
 from .issues import later_parts
 from .file_rule import RULED_STAGES, declared_files, overlaps, snapshot, stored_files
@@ -142,11 +143,16 @@ def _inherited_skill(db: sqlite3.Connection, issue: dict) -> str:
     return skill if skill in SKILL_NAMES else ""
 
 
+def _filed_for(db: sqlite3.Connection, issue_id: str) -> str | None:
+    """The issue this one was filed to serve: the one a blocker unblocks, or the one whose failed live check this repairs."""
+    found = get_issue(db, issue_id).get("discovery")
+    return found["sourceIssueId"] if found and found["kind"] == "blocker" else repair_source(db, issue_id)
+
+
 def prerequisite_of(db: sqlite3.Connection, graph: WorkGraph, issue_id: str) -> str | None:
-    """The whole ask at the end of the prerequisites that led to this issue, or None when it serves its own ask."""
+    """The whole ask at the end of the prerequisites and repairs that led to this issue, or None when it serves its own ask: they share its branch."""
     asks = [(graph.ancestors(issue_id) or [issue_id])[-1]]
-    while (found := get_issue(db, asks[-1]).get("discovery")) and found["kind"] == "blocker":
-        source = found["sourceIssueId"]
+    while source := _filed_for(db, asks[-1]):
         if graph.get(source) is None or (ask := (graph.ancestors(source) or [source])[-1]) in asks:  # deleted, or since moved under its own prerequisite
             break
         asks.append(ask)
