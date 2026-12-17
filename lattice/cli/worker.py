@@ -460,7 +460,7 @@ async def _cleared(queue: LocalQueue, merge: MemberRouter, issue: dict, runs: li
     if isinstance(members, Closed):
         return ELSEWHERE
     for stage in members.values() if isinstance(members, dict) else [members]:
-        if not isinstance(stage, MergeStage):
+        if not isinstance(stage, MergeStage | BranchMergeStage):
             return False
         asked = " ".join(item["q"] for item in (issue["park"]["result"] or {}).get("questions", ()))
         if (cleared := await stage.cleared(issue["park"]["code"], runs, issue["park"]["endReason"] or "", issue["stage"], asked)) is not True:

@@ -18,6 +18,7 @@ from .errors import conflict, invalid_field
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp, sqlite_text
 from .issues import assert_acyclic, insert_issue
 from .park import CLOSED, PREVERIFY_WAITS, PreverifyReceipt, tabled
+from .publish import unpublished_note
 from .queue import (
     DispatchConfig, QueueScope, _assert_scoped_live, _claim_unknown, assert_live, find_claim, find_scoped_claim, landed,
 )
@@ -267,11 +268,14 @@ def _post_start(tx: Context, claim: sqlite3.Row, request: StageCompleteRequest) 
         return
     if claim["stage"] != "plan":
         raise conflict("invalid_transition", "Only a plan completion posts a start")
-    if get_issue(tx.db, claim["issue_id"])["parentId"] is not None:
+    issue = get_issue(tx.db, claim["issue_id"])
+    if issue["parentId"] is not None:
         return
-    said = tx.db.execute("SELECT 1 FROM issue_comments WHERE issue_id = ? AND author_role = 'system' AND body = ?", (claim["issue_id"], request["start"])).fetchone()
+    body = request["start"] + unpublished_note(tx.db, issue["projectId"])
+    said = tx.db.execute("SELECT 1 FROM issue_comments WHERE issue_id = ? AND author_role = 'system' AND substr(body, 1, ?) = ?",
+                         (issue["id"], len(request["start"]), request["start"])).fetchone()
     if said is None:
-        insert_comment(tx, claim["issue_id"], author_role="system", author="lattice", body=request["start"], notify_pm=False)
+        insert_comment(tx, issue["id"], author_role="system", author="lattice", body=body, notify_pm=False)
 
 
 def _settlement_claim(
@@ -399,6 +403,11 @@ def _with_tree(tx: Context, stage: str, issue_id: str, result: JSONValue) -> JSO
     return {key: value for key, value in result.items() if key != "doneWhen"}
 
 
+def _awaits_live_check(issue: dict) -> bool:
+    """Whether the issue is done only after its live check: one with no parent, but for a publish part, whose ask has had its own."""
+    return issue["parentId"] is None and issue["publishFor"] is None
+
+
 def complete_stage_job(
     ctx: Context, issue_ref: str, request: StageCompleteRequest, *,
     machine: tuple[DispatchConfig, QueueScope] | None = None, native: NativeCompletion | None = None,
@@ -421,7 +430,7 @@ def complete_stage_job(
         if not allowed:
             destination = f" to {next_stage}" if next_stage else ""
             raise conflict("invalid_transition", f"Cannot complete {stage} with outcome {outcome}{destination}")
-        if stage == "merge" and done and get_issue(tx.db, issue_id)["parentId"] is None:
+        if stage == "merge" and done and _awaits_live_check(get_issue(tx.db, issue_id)):
             raise conflict("invalid_transition", "Cannot complete merge done: an issue with no parent is done only after its live check")
         parent = stage == "verify" and _is_published_parent(tx, issue_id)
         if stage == "verify" and done != (parent or landed(tx.db, issue_id)):

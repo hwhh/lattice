@@ -175,7 +175,7 @@ def main(scratch):
         built = claim("build")
         require(built.job.issue.identifier == part["identifier"], f"the build claim took {built.job.issue.identifier}")
         other = issue("Unrelated ask")
-        require(rows(path, "PRAGMA user_version") == [(32,)], "the schema is not version 32")
+        require(rows(path, "PRAGMA user_version") == [(33,)], "the schema is not version 33")
 
         refuse_bad_input(call, state, member_cookie)
 

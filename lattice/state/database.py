@@ -7,7 +7,7 @@ import sqlite3
 from .migrations import MIGRATIONS, apply_migrations
 
 # SQLite cannot bind PRAGMA values.
-_STAMP_SCHEMA_VERSION = "PRAGMA user_version = 32"
+_STAMP_SCHEMA_VERSION = "PRAGMA user_version = 33"
 if _STAMP_SCHEMA_VERSION != f"PRAGMA user_version = {len(MIGRATIONS)}":
     raise RuntimeError("SQLite schema version stamp must match the migration count")
 

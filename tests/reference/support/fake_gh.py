@@ -30,7 +30,7 @@ def seed(gh: Path, origin: Path, login: str, prs: list[dict] | None = None, merg
     From the `merged_at_view`th `pr view` on, every pull request reads as MERGED: a merge between two reads of the controller;
     at the `moved_at_view`th, a commit is pushed to its branch. `merge` is what the merge stage meets: "merge_states" (the
     mergeStateStatus of each `pr-ready` run in turn, the last one for every run after; default CLEAN), "checks" (the names of
-    the check runs, each successful at the head; defaults to "ci / gate"), "check_fields" (overrides on every read, keyed by check name),
+    the check runs, each successful at the head; defaults to "ci / gate"), "check_fields" (overrides on every read, keyed by check name), "push_after_checks" (once: a commit is pushed to each open PR's branch right after the check runs are read),
     "view_head" (override the head returned by pr view only), "view_head_once" (take precedence for one read), "gate_pending_until" (monotonic time until which "ci / gate" is pending), "failing" (check names that ended in failure at the head),
     "mergeable" (what `pr view` reads as `mergeable`; default MERGEABLE), "view_fails_after_attempts" (`pr view` fails once more merge attempts than this were made), "hold" (`pr merge` answers only once `<gh>.release` exists),
     "closed_at_view" / "retarget_at_view" (at that `pr view` every pull request is closed / its target branch becomes another
@@ -255,16 +255,24 @@ def commit(state: dict, ref: str, argv: list[str]) -> int:
     return 0
 
 
-def contents(state: dict, path: str, query: str) -> int:
-    """`api repos/<repo>/contents/<path>?ref=<ref> --jq .type`: `file` for a file in the tree of the ref, else HTTP 404."""
+def contents(state: dict, path: str, query: str, argv: list[str]) -> int:
+    """`api repos/<repo>/contents/<path>?ref=<ref> --jq .type`: `file` for a file in the tree of the ref, else HTTP 404. A folder is listed as GitHub
+    lists it, the `--jq` over its files and folders."""
     if state["merge"].get("contents_fail"):
         return fail("Bad Gateway (HTTP 502)")
     name = re.fullmatch(r"repos/[^/]+/[^/]+/contents/(.+)", path)[1]
     state["contents"] = state.get("contents", 0) + 1
     if state["contents"] == state["merge"].get("retarget_at_contents"):
         retarget_all(state)
-    if git(state, "cat-file", "-e", f"{dict(parse_qsl(query))['ref']}:{name}").returncode != 0:
+    at = f"{dict(parse_qsl(query))['ref']}:{name}"
+    if git(state, "cat-file", "-e", at).returncode != 0:
         return fail("Not Found (HTTP 404)")
+    if git(state, "cat-file", "-t", at).stdout.strip() == "tree":
+        listed = [{"type": "file" if kind == "blob" else "dir", "name": entry} for _, kind, _, entry in
+                  (line.replace("\t", " ").split(None, 3) for line in git(state, "ls-tree", at).stdout.splitlines())]
+        result = subprocess.run(["jq", "-r", argv[argv.index("--jq") + 1]], input=json.dumps(listed), capture_output=True, text=True)
+        sys.stdout.write(result.stdout)
+        return result.returncode
     print("file")
     return 0
 
@@ -548,7 +556,12 @@ def check_runs(state: dict, head: str, argv: list[str], query: str) -> list[dict
     """The pages of check runs; the read by `pr-ready` (its query lists `per_page` first) is told apart from the controller's own."""
     if state["merge"].get("runs") is not None and state.get("body_edits"):
         state["edit_reads"] = state.get("edit_reads", 0) + 1
-    return paged(state, seeded_runs(state, head, query.startswith("per_page")), argv, "check_runs")
+    runs = paged(state, seeded_runs(state, head, query.startswith("per_page")), argv, "check_runs")
+    if state["merge"].pop("push_after_checks", False):  # "push_after_checks": a commit lands on each open PR's branch right after these checks are read
+        for pr in state["prs"]:
+            if pr["state"] == "OPEN":
+                push_commit(state, pr)
+    return runs
 
 
 def head_workflows(state: dict, argv: list[str]) -> int:
@@ -670,7 +683,7 @@ def graphql_early(state: dict, argv: list[str]) -> int | None:
 def repo_reads(state: dict, path: str, argv: list[str], query: str) -> int | None:
     """The reads of a repository's own settings and files: its base branch's rules, branch, rulesets and file contents, and the repository (`--jq .allow_squash_merge`)."""
     if "/contents/" in path:
-        return contents(state, path, query)
+        return contents(state, path, query, argv)
     if ref := re.fullmatch(r"repos/[^/]+/[^/]+/commits/(heads/[^/]+|[0-9a-f]{40})", path):
         return commit(state, ref[1], argv)
     if "/rules/branches/" in path:
@@ -679,6 +692,9 @@ def repo_reads(state: dict, path: str, argv: list[str], query: str) -> int | Non
         return branch(state, path)
     if re.fullmatch(r"repos/[^/]+/[^/]+/rulesets/\d+", path):
         return ruleset(state, argv)
+    if re.fullmatch(r"repos/[^/]+/[^/]+", path) and argv[-1] == ".default_branch":
+        print("main")
+        return 0
     if re.fullmatch(r"repos/[^/]+/[^/]+", path):  # `archived push squash` when asked for all three: "closed" gives a repository its own answer
         open_to = "false false null" if "app-gh" in os.environ.get("GH_CONFIG_DIR", "") else "false true true"  # GitHub gives an App no user permissions
         print(state.get("closed", {}).get(path.removeprefix("repos/"), open_to) if ".archived" in argv[-1] else "true")

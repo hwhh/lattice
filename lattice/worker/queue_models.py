@@ -75,6 +75,8 @@ class Issue(RelatedIssue):
     skill: OptionalField[SkillName] = None  # the skill the owner forced (executionSettings.skill)
     inheritedSkill: OptionalField[SkillName] = None  # the skill a Lattice-filed issue was filed carrying
     prerequisiteOf: OptionalField[RelatedIssue] = None  # the whole ask this issue, or the one it is part of, was filed to unblock
+    publishFor: OptionalField[RelatedIssue] = None  # the finished ask this issue publishes, and the commit the owner's press approved
+    publishHead: OptionalField[Nonempty] = None
     stage: Stage
 
 

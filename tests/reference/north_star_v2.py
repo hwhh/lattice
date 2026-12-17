@@ -594,6 +594,7 @@ def prove_old_comments_stay_silent(scratch: Path) -> None:
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.executescript("DROP INDEX issue_comments_reply; ALTER TABLE issue_comments DROP COLUMN reply_to; "
                          "ALTER TABLE issue_comments DROP COLUMN reply_tries; ALTER TABLE issue_comments DROP COLUMN change; ALTER TABLE issues DROP COLUMN paused_at; "
+                         "ALTER TABLE issues DROP COLUMN publish_for; ALTER TABLE issues DROP COLUMN publish_head; "
                          "PRAGMA user_version = 29")
         db.execute("INSERT INTO issue_comments (id, issue_id, author_role, author, body, created_at) "
                    "SELECT 'old', id, 'owner', 'owner', ?, '2026-01-01T00:00:00.000Z' FROM issues", ("x" * 980 + TOKEN,))

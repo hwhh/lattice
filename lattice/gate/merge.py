@@ -331,7 +331,7 @@ class MergeStage:
                 raise ReviewMismatch("the protected review changed before merge")
         if not await attempt.begin_landing():
             return None
-        await asyncio.to_thread(merge, controller, github, number, head)
+        await asyncio.to_thread(merge, controller, github, number, head, bypass=controller.app is not None)
         return await self._standing(number, head) or Retry("the merge call did not merge the PR")
 
     def _expected(self, attempt: Attempt, verified: Mapping) -> HostedCheck | Closed | Advance | None:

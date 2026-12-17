@@ -746,6 +746,13 @@ def push_branch(controller: Controller, clone: Path, branch: str, head: str, exp
     raise RunDirError(f"git push failed: {cut(result.stderr.strip(), 300)}")
 
 
+def push_to_github(controller: Controller, clone: Path, github: str, branch: str, head: str) -> None:
+    """Push `head`, which the clone has, to GitHub's `branch`, never forced: a branch that holds other commits refuses it, and git says so."""
+    if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(head):
+        raise RunDirError("branch or commit is not valid")
+    _git(controller, clone, "push", github_url(github), f"{head}:refs/heads/{branch}", git_dir=clone)
+
+
 def _bundle_bytes(path: Path) -> bytes | None:
     """The bundle a session left, or None for a link, a missing or oversized file or one that is not a regular file. The
     open never blocks on a FIFO and never follows a link, and the type is read from the descriptor that is then read."""

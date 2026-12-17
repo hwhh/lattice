@@ -7,7 +7,7 @@ import sqlite3
 from lattice.domain.graph import Dependency, GraphIssue, WorkGraph
 
 from .errors import not_found
-from .ownership import REPAIR_FOR
+from .ownership import OWNER_LINK
 
 _IDENTIFIER = re.compile(r"([A-Za-z][A-Za-z0-9]*)-([0-9]+)")
 
@@ -15,7 +15,7 @@ _ISSUE_SELECT = """
 SELECT i.id, i.project_id, i.parent_id, i.number, p.key AS project_key,
        i.title, i.description, i.status, i.priority, i.assignee, i.estimate_days,
        i.start_date, i.due_date, i.execution_settings, i.completed_at, i.created_at, i.updated_at,
-       i.stage, i.origin, i.discovery_depth, i.filed_by, i.paused_at,
+       i.stage, i.origin, i.discovery_depth, i.filed_by, i.paused_at, i.publish_for, i.publish_head,
        c.id AS claim_id, c.agent AS claim_agent, c.claimed_at, c.lease_expires_at,
        (SELECT json_object('sourceIssueId', r.source_issue_id,
                            'sourceIdentifier', r.source_identifier, 'kind', r.kind)
@@ -87,6 +87,8 @@ def _issue(row: sqlite3.Row) -> dict:
         "origin": row["origin"],
         "filedBy": row["filed_by"],
         "pausedAt": row["paused_at"],
+        "publishFor": row["publish_for"],
+        "publishHead": row["publish_head"],
         "discoveryDepth": row["discovery_depth"],
     }
     if all(row[key] for key in ("claim_id", "claim_agent", "claimed_at", "lease_expires_at")):
@@ -110,7 +112,7 @@ def load_graph(db: sqlite3.Connection) -> tuple[WorkGraph, dict[str, sqlite3.Row
     rows = cursor.execute(
         f"""SELECT i.id, i.parent_id, i.status, p.key AS project_key, i.number,
                   i.project_id, i.title, i.priority, i.stage, i.ready_at,
-                  i.assignee, i.due_date, i.created_at, i.paused_at, {REPAIR_FOR} AS repair_for,
+                  i.assignee, i.due_date, i.created_at, i.paused_at, {OWNER_LINK} AS repair_for,
                   CASE WHEN c.id <> '' AND c.agent <> '' AND c.claimed_at <> '' AND c.lease_expires_at <> ''
                        THEN c.agent END AS claimed_by,
                   CASE WHEN c.id <> '' AND c.agent <> '' AND c.claimed_at <> '' AND c.lease_expires_at <> ''

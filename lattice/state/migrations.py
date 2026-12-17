@@ -417,4 +417,10 @@ MIGRATIONS: tuple[str | Callable[[sqlite3.Connection], None], ...] = (
     "ALTER TABLE issue_comments ADD COLUMN change TEXT;",
     # Version 32: when the owner paused an ask; NULL is running. A paused ask and its parts are not claimed.
     "ALTER TABLE issues ADD COLUMN paused_at TEXT;",
+    # Version 33: the ask a publish part belongs to and the commit the owner's press approved. A part is never a child: filing one under a
+    # finished ask would reopen it. Both are NULL for every other issue.
+    """
+  ALTER TABLE issues ADD COLUMN publish_for TEXT REFERENCES issues(id) ON DELETE CASCADE;
+  ALTER TABLE issues ADD COLUMN publish_head TEXT;
+  """,
 )
