@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from lattice.runner.github import (
     BranchConflict, GithubError, PullRequest, Mode, changed_files, check_detail, check_runs, close_threads, contains,
-    declared_mode, evidenced, merge, open_threads, post_comment, post_status, pull_request, update_branch,
+    declared_mode, evidence_comment, evidence_description, evidenced, merge, open_threads, post_comment, post_status, pull_request, update_branch,
 )
 from lattice.runner.hosted_check import HostedCheck, ReviewMismatch
 from lattice.runner.review_handoff import review_target
@@ -33,22 +33,6 @@ from .ready import Answer, readiness, require_tools
 ASK = "How should it proceed?"
 UPDATE_READS = 3  # GitHub answers an update at once but moves the branch a moment later
 NOTE = "The reviewer's check passed and this change has had its fix round, so this note is left for a follow-up."
-
-
-def _cell(value: object) -> str:
-    """One printable line (a control character in a `gh` argument stops the process), cut, and a code span: GitHub shows it literally, so no `@name` or `#123` in it notifies or links anyone."""
-    text = " ".join("".join(char if char.isprintable() else " " for char in str(value)).split())[:200].replace("`", "'").replace("|", "\\|")
-    return f"`{text}`"
-
-
-def _comment(head: str, rows: Sequence[Mapping], mode: str) -> str:
-    """The verifier's rows are quoted as data, each on its own table line: none can be, or end, the verdict line, which is the
-    controller's own and last. A repo that names no gate, or has no CI, is told no gate check was read."""
-    table = [f"| {_cell(row.get('criterion'))} | {_cell(row.get('check'))} | {_cell(row.get('result'))} |" for row in rows[:30]]
-    lead = "Independent verify. The rows are the verifier's own words, quoted as data."
-    if mode == "none":
-        lead += " No gate check was read: this merge rests on the verifier's evidence and on the checks GitHub ran on the pull request, if any."
-    return "\n".join([lead, "", "| criterion | check | result |", "|---|---|---|", *table, "", f"verdict: verified @ {head}"])
 
 
 def _settled(controller: Controller, github: str, pr: PullRequest, number: int, head: str, base: str) -> Outcome | None:
@@ -77,12 +61,6 @@ def _approval(number: int, head: str, assignment: int | None) -> str:
     to park with and to match."""
     bound = f"/{assignment}" if assignment is not None else ""
     return f"parked:approve-merge:{number}@{head}{bound}"
-
-
-def _evidence(assignment: int | None) -> str:
-    """The evidence status's description, which binds it to the verification's assignment: a redirect binds a fresh one, so the
-    evidence of a verification before it is published again, never reused."""
-    return "verified by an independent session" + (f" for assignment {assignment}" if assignment is not None else "")
 
 
 def _approved(runs: Sequence[Mapping], number: int, head: str, assignment: int | None) -> bool:
@@ -124,9 +102,9 @@ class MergeStage:
         """Nothing to remove: the stage makes no directory and starts no session."""
 
     def _publish(self, number: int, head: str, rows: Sequence[Mapping], mode: str, assignment: int | None) -> None:
-        description = _evidence(assignment)
+        description = evidence_description(assignment)
         if not evidenced(self.controller, self.profile.github, number, head, description):
-            url = post_comment(self.controller, self.profile.github, number, _comment(head, rows, mode))
+            url = post_comment(self.controller, self.profile.github, number, evidence_comment(head, rows, mode))
             post_status(self.controller, self.profile.github, head, url, description)
 
     async def _standing(self, number: int, head: str) -> Outcome | None:

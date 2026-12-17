@@ -157,14 +157,14 @@ def _change_status(tx: Context, issue: dict, status: Status) -> None:
     now = iso_timestamp(tx.now())
     _set_status(tx, issue["id"], status, now)
     if status == "canceled":
-        for child in [*canceled, *_later_parts(tx, issue)]:
+        for child in [*canceled, *later_parts(tx, issue)]:
             _set_status(tx, child, "canceled", now)
             emit_issue_updated(tx, child, ["status"])
     if issue["status"] in RESOLVED_STATUSES and status not in RESOLVED_STATUSES:
         _reopen_resolved_ancestors(tx, issue["id"])
 
 
-def _later_parts(tx: Context, issue: dict) -> list[str]:
+def later_parts(tx: Context, issue: dict) -> list[str]:
     """The open publish parts of the same ask that follow `issue` when it is a part. A canceled issue counts as resolved to what depends on it, so a
     part left open would merge its repo though the one before it never was."""
     if issue["publishFor"] is None:

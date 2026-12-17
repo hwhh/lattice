@@ -7,7 +7,7 @@ pull-request and review-thread GraphQL queries, files, check runs, statuses, a c
 answer the seeded review threads (none by default), which the thread mutations resolve or reply on; the recorded `gh pr checks` rows are the form a seeded check run starts from. Comments, statuses and
 `pr merge` calls are recorded in the state (`comments`, `statuses`, `merges`; each status with its `creator`, each merge's [login, token] in `merged_by`), and the `--json` fields each `pr view` asked for in `view_fields`."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import os
@@ -45,6 +45,8 @@ def seed(gh: Path, origin: Path, login: str, prs: list[dict] | None = None, merg
     "rewrite_at_update" (the PR's branch is force-pushed to a new commit on an older base just before `pr update-branch` lands), "conflict_at_update" (that call is refused for a conflict),
     "rules" (the base branch's active rules; default: a ruleset that requires up-to-date branches, which also makes `pr merge`
     refuse a PR behind its base), "retarget_at_contents" (the same at that file read), "contents_fail" (every read of a file in a tree fails with HTTP 502), "ref_404" (every read of a commit by ref answers HTTP 404), "push_at_ready" (a commit is pushed to the PR's branch once that `pr-ready` run has read its head), "ci_at_ready" (at that `pr-ready` run the base branch gains the main workflow file), "rules_fail" (that read fails; with HTTP 502, or the status it is), "runs_fail" (the reads of a workflow's runs, after the first "runs_fail_after" of the whole proof, fail with HTTP 403), "ready_rules_fail" (only `pr-ready`'s read of them fails), "restricted" (`pr merge` without `--admin` is refused), "unreadable_merge" (the REST merge request lands but prints no answer), "refuse_merge" (the HTTP status the REST merge request is refused with, the PR left open), "refuse_message" (the message of that refusal; default `Required status check "<a failing check>" is failing.`), "scopes" (the `X-OAuth-Scopes` header `api -i rate_limit` answers with, as a classic token has it; none, as a fine-grained or App token has it, when absent), "protection" (the branch read says `protection.enabled` true; default false, as under rulesets only), "branch_fail" (that read fails), "bypass" (the ruleset's `current_user_can_bypass`; default `never`)
+    "pr_age" (seconds since the PR last changed and merged, which `pr view` reads as `updatedAt` and `mergedAt`), "review_decision" (what `pr view` reads as `reviewDecision`), "main_check_fields" and "main_checks" (the
+    "check_fields" and "checks" of main's head, where the merge commits are), "hold_create" (`pr create` answers only once `<gh>.release-create` exists), "unreachable" (every call but git's credential helper fails with HTTP 502) and "signed_out" (with HTTP 401),
     and "threads" (the PR's review threads, each {"id", "by" (the opener's login), "body", "bot", "path" (default calc.py)}; see `thread_node`). Each `pr-ready` run is counted in `ready_runs`.
     `others` ({`<owner>/<name>`: {"origin", "prs", "main_runs", "merge", "hosted_repo"}}, whose `merge` takes the knobs above and `hosted_repo` is what `repositories/<its id>` answers) are more repositories this fake stands in for, each answered from its own origin and
     pull requests; a call names its repository with `--repo` or a `repos/<owner>/<name>` path, and any other name reaches the first one, which refuses it.
@@ -93,7 +95,7 @@ def head_of(state: dict, pr: dict) -> str:
 
 
 def merge_commit(pr: dict, head: str) -> dict | None:
-    return {"oid": hashlib.sha1(f"merge {pr['number']} {head}".encode()).hexdigest()} if pr["state"] == "MERGED" else None
+    return {"oid": pr.get("merge_oid") or hashlib.sha1(f"merge {pr['number']} {head}".encode()).hexdigest()} if pr["state"] == "MERGED" else None
 
 
 def add_commit(state: dict, branch: str, *parents: str) -> None:
@@ -163,12 +165,15 @@ def view(state: dict, argv: list[str]) -> int:
     head = head_of(state, pr)
     merge = state["merge"]
     view_head = merge.pop("view_head_once", merge.get("view_head", head))
-    shown = {**recorded, "number": pr["number"], "state": pr["state"], "mergedAt": None, "headRefName": pr["head"],
+    stamp = (datetime.now(UTC) - timedelta(seconds=merge.get("pr_age", 0))).strftime("%Y-%m-%dT%H:%M:%SZ")  # how long ago the PR last changed and merged
+    shown = {**recorded, "number": pr["number"], "state": pr["state"], "mergedAt": stamp if pr["state"] == "MERGED" else None, "updatedAt": stamp,
+             "reviewDecision": merge.get("review_decision", ""), "headRefName": pr["head"],
              "headRefOid": view_head, "mergeCommit": merge_commit(pr, head),
              "baseRefName": pr["base"], "author": {**recorded["author"], "login": pr["login"]},
              "body": pr.get("body", recorded.get("body", "")), "title": pr.get("title", recorded.get("title", "")),
              "isCrossRepository": pr.get("fork", False), "mergeable": state["merge"].get("mergeable", "MERGEABLE"),
-             "comments": [{"body": comment["body"]} for comment in state.get("comments", []) if comment["issue"] == pr["number"]]}
+             "comments": [{"body": comment["body"], "url": f"https://github.com/{served(state)}/pull/{pr['number']}#issuecomment-{number}", "author": comment["user"]}
+                          for number, comment in enumerate(state.get("comments", []), 1) if comment["issue"] == pr["number"]]}
     fields = argv[argv.index("--json") + 1].split(",")
     state.setdefault("view_fields", []).append(fields)
     print(json.dumps({field: shown[field] for field in fields}))
@@ -347,6 +352,7 @@ def land(state: dict, pr: dict, argv: list[str], pin: str | None) -> int:
         return fail("Pull request has merge conflicts")
     state.setdefault("merges", []).append(argv)
     pr["state"] = "MERGED"
+    pr["merge_oid"] = git(state, "rev-parse", "--verify", f"refs/heads/{pr['base']}").stdout.strip()  # the squash commit `squash` made
     return 0
 
 
@@ -528,12 +534,12 @@ def seeded_runs(state: dict, head: str, from_ready: bool) -> list[dict]:
                  "head_sha": head, "app": {"id": spec.get("app", 15368)}, "check_suite": {"id": spec["suite"]}} for spec in shown(state, specs)]
     once = merge.pop("check_overrides_once", {})
     laid = once if from_ready else {**merge.get("controller_runs", {}), **once}
-    fields = merge.get("check_fields", {})
+    fields = merge.get("main_check_fields", merge.get("check_fields", {})) if head == git(state, "rev-parse", "refs/heads/main").stdout.strip() else merge.get("check_fields", {})
     if monotonic() < merge.get("gate_pending_until", 0):
         fields = {**fields, "ci / gate": {"status": "in_progress", "conclusion": None}}
     runs = [{**row, "name": name, "status": "completed", "conclusion": row["state"].lower(), "head_sha": head,
              "app": {"id": 15368}, **fields.get(name, {}), **laid.get(name, {})}
-            for name in merge.get("checks", ["ci / gate"])]
+            for name in merge.get("main_checks" if head == git(state, "rev-parse", "refs/heads/main").stdout.strip() and "main_checks" in merge else "checks", ["ci / gate"])]
     runs += [{**row, "name": name, "status": "completed", "conclusion": "failure", "head_sha": head, "app": {"id": 15368}}
              for name in merge.get("failing", [])]
     return [{**run, "id": 100 + index, "check_suite": {"id": 5000 + index}} for index, run in enumerate(runs)]
@@ -758,12 +764,13 @@ def branch_listing(state: dict, argv: list[str], query: str) -> int:
     open PRs whose head is that owner's branch, so never a fork's, each with its author's REST login (`<slug>[bot]` for an App)."""
     asked = dict(parse_qsl(query))
     owner, _, branch = asked.get("head", "").partition(":")
-    if asked.keys() != {"state", "head", "per_page"} or asked["state"] != "open" or owner != served(state).split("/")[0] or not branch \
+    if asked.keys() != {"state", "head", "per_page"} or asked["state"] not in ("open", "all") or owner != served(state).split("/")[0] or not branch \
             or not {"--paginate", "--slurp"} <= set(argv):
         return fail(f"unsupported arguments {argv}")
-    page = [{"number": pr["number"], "user": {"login": pr["login"], "type": "Bot" if pr["login"].endswith("[bot]") else "User"},
-             "base": {"ref": pr["base"]}, "head": {"ref": pr["head"], "repo": {"full_name": served(state)}}}
-            for pr in state["prs"] if pr["state"] == "OPEN" and pr["head"] == branch and not pr.get("fork")]
+    page = [{"number": pr["number"], "user": {"login": pr["login"], "type": "Bot" if pr["login"].endswith("[bot]") else "User"}, "state": "open" if pr["state"] == "OPEN" else "closed",
+             "merged_at": "2026-01-01T00:00:00Z" if pr["state"] == "MERGED" else None,
+             "base": {"ref": pr["base"]}, "head": {"ref": pr["head"], "sha": head_of(state, pr), "repo": {"full_name": served(state)}}}
+            for pr in state["prs"] if (pr["state"] == "OPEN" or asked["state"] == "all") and pr["head"] == branch and not pr.get("fork")]
     print(json.dumps([page]))
     return 0
 
@@ -833,6 +840,8 @@ def main(argv: list[str]) -> int:
     repo = target_repo(argv) or hosted_target(state, argv)
     active = state.get("others", {}).get(repo, state)
     state.setdefault("targets", []).append([repo, served(active)])
+    if argv[:1] != ["auth"] and (down := active["merge"].get("unreachable") or active["merge"].get("signed_out") and "HTTP 401: Bad credentials"):
+        return fail("HTTP 502: Bad Gateway" if down is True else down)
     command = merge_request if argv[:4] == ["api", "-i", "-X", "PUT"] else commands.get(tuple(argv[:2])) or commands.get(tuple(argv[:1]))
     if command is None:
         return fail(f"unsupported arguments {argv}")
@@ -841,9 +850,10 @@ def main(argv: list[str]) -> int:
     scratch = path.with_name(path.name + ".tmp")
     scratch.write_text(json.dumps(state))
     os.replace(scratch, path)
-    release = Path(sys.argv[0] + ".release")
-    until = monotonic() + 60  # a held merge answers once the proof has killed the worker that made it
-    while code == 0 and argv[:2] == ["pr", "merge"] and state["merge"].get("hold") and not release.exists() and monotonic() < until:
+    held = {("pr", "merge"): "hold", ("pr", "create"): "hold_create"}.get(tuple(argv[:2]))  # a held call answers once the proof has killed the worker that made it
+    release = Path(sys.argv[0] + (".release" if held == "hold" else ".release-create"))
+    until = monotonic() + 60
+    while code == 0 and held and active["merge"].get(held) and not release.exists() and monotonic() < until:
         sleep(0.1)
     return code
 

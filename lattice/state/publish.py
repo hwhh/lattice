@@ -5,15 +5,16 @@ ask would reopen it. Nothing is stored for "finished, not published": it is a do
 import json
 import sqlite3
 
-from lattice.domain.graph import RESOLVED_STATUSES, WorkGraph
+from lattice.domain.graph import WorkGraph
 from lattice.domain.scrub import named
 
 from .errors import conflict
 from .issues import insert_issue
 from .dependencies import insert_dependency
+from .park import current_park, park_kind
 from .queue import prerequisite_of
 from .rows import get_issue, load_graph
-from .workflow import Context, ask_tree, emit_issue_updated, write
+from .workflow import Context, ask_tree, emit_issue_updated, return_to_todo, write
 
 LISTED = 5  # the unpublished changes a start comment names
 
@@ -101,6 +102,26 @@ def _file_part(tx: Context, ask: dict, head: str, assignment: int | None, previo
     return part
 
 
+def _stopped(tx: Context, part: str) -> bool:
+    """Whether the part is parked for the owner. A part waiting for GitHub clears by itself, and one that runs has no park."""
+    parked = current_park(tx, get_issue(tx.db, part))
+    code = tx.db.execute("SELECT code FROM claims WHERE id = ?", (parked["parkClaimId"],)).fetchone()[0] if parked else None
+    return bool(parked) and park_kind(code).cls == "owner"
+
+
+def _again(tx: Context, graph: WorkGraph, ask: str, open_parts: list[tuple[str, str | None]]) -> list[str]:
+    """The press on parts that are not all resolved: the first open part must be stopped (only it can run, so no other is), and it and the parts behind it
+    take the commit the ask has delivered since, then it goes back to the queue. A part really running, or waiting for GitHub, is refused."""
+    if not _stopped(tx, open_parts[0][0]):
+        raise conflict("publishing", f"{graph.label(ask)} is being published")
+    repos = _landings(tx.db, _branch_issues(tx.db, graph, ask))
+    for part, origin in open_parts:
+        if origin in repos:
+            tx.db.execute("UPDATE issues SET publish_head = ? WHERE id = ?", (repos[origin][0], part))
+    return_to_todo(tx, open_parts[0][0], previous="backlog")
+    return [graph.label(part) for part, _ in open_parts]
+
+
 def _press(tx: Context, ref: str) -> list[str]:
     db, ask = tx.db, get_issue(tx.db, ref)
     graph, rows = load_graph(db)
@@ -109,9 +130,11 @@ def _press(tx: Context, ref: str) -> list[str]:
         raise conflict("not_an_ask", f"{label} is delivered with {graph.label(owner)}: publish {graph.label(owner)} instead")
     if ask["status"] != "done":
         raise conflict("not_finished", f"{label} is {ask['status']}: only a finished ask can be published")
-    parts = _parts(db, ask["id"])
-    if any(status not in RESOLVED_STATUSES for status, *_ in parts):
-        raise conflict("publishing", f"{label} is being published")
+    open_parts = db.execute(
+        "SELECT i.id, (SELECT a.github FROM leaf_assignments a WHERE a.leaf = i.id) FROM issues i "
+        "WHERE i.publish_for = ? AND i.status NOT IN ('done', 'canceled') ORDER BY i.number", (ask["id"],)).fetchall()
+    if open_parts:
+        return _again(tx, graph, ask["id"], [tuple(part) for part in open_parts])
     repos = _landings(db, _branch_issues(db, graph, ask["id"]))
     if not repos:
         raise conflict("nothing_to_publish", f"{label} left no change on a branch to publish")
@@ -125,7 +148,8 @@ def _press(tx: Context, ref: str) -> list[str]:
 def publish(ctx: Context, ref: str) -> list[str]:
     """File one publish part for each repo the finished ask delivered to that has none merged yet, in the order the ask first delivered to them,
     each waiting for the one before; the identifiers filed, none when everything is published. Only a finished ask that is no other's
-    prerequisite, repair or part, with no part open, can be pressed."""
+    prerequisite, repair or part can be pressed. With parts open, the press is refused unless the first of them is stopped for the owner: it
+    and those behind it then take the newest delivered commit of their repos, and it is queued again."""
     return write(ctx, lambda tx: _press(tx, ref))
 
 

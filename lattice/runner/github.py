@@ -3,7 +3,7 @@
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Literal, NamedTuple, Self
 from urllib.parse import quote
 
@@ -20,6 +20,7 @@ _OUTPUT_BYTES = 1024 * 1024
 EVIDENCE = "evidence/verified"
 _SHA = re.compile(r"[0-9a-f]{40}")
 _LOGIN = re.compile(r"[A-Za-z0-9-]+(?:\[bot\])?")  # a user's or an App's
+_SIGNED_OUT = re.compile(r"gh auth login|HTTP 401")  # gh's words when it has no login or GitHub refuses the one it has
 _STATUS_LINE = re.compile(r"HTTP/[0-9.]+ ([0-9]{3})(?: .*)?")
 FILES_CAP = 3000  # GitHub stops listing a PR's files here, so a list this long may be cut short
 MAX_THREADS = 10
@@ -62,6 +63,10 @@ class GithubError(RuntimeError):
     """`gh` failed, timed out, could not run, or answered with something that is not the pull request asked for."""
 
 
+class SignedOut(GithubError):
+    """GitHub refused the controller's login, or the controller has none to offer."""
+
+
 class Author(BaseModel):
     login: str = Field(min_length=1)
     typename: str = Field("", alias="__typename")  # the actor type: a Bot may share a User's bare login
@@ -81,6 +86,13 @@ class PullRequest(BaseModel):
     mergeCommit: Commit | None
 
 
+class PublishedPull(PullRequest):
+    """The pull request as a publish part reads it: when it last changed (a push to its branch counts), when it merged, and what review it still needs."""
+    updatedAt: datetime
+    mergedAt: datetime | None
+    reviewDecision: str  # `REVIEW_REQUIRED`, `CHANGES_REQUESTED`, `APPROVED`, or "" where no review is asked for
+
+
 def _run(gh_bin: Path, env: dict[str, str], cwd: Path, *args: str) -> str:
     call = " ".join(args[:2] if args[0] == "pr" else args[:1])  # the subcommand words only: never a path, a token or a body
     try:
@@ -88,7 +100,8 @@ def _run(gh_bin: Path, env: dict[str, str], cwd: Path, *args: str) -> str:
     except ProcessError as error:
         raise GithubError(f"gh {call} could not run: {error}") from error
     if result.timed_out or result.status != 0:
-        raise GithubError(f"gh {call} failed: {one_line(result.stderr, 300)}")
+        error = SignedOut if _SIGNED_OUT.search(result.stderr) else GithubError
+        raise error(f"gh {call} failed: {one_line(result.stderr, 300)}")
     return result.stdout
 
 
@@ -96,7 +109,7 @@ def _gh(controller: Controller, *args: str) -> str:
     try:
         env = controller_env(controller)
     except AppTokenError as error:
-        raise GithubError(f"gh {args[0]} could not run: {error}") from error
+        raise SignedOut(f"gh {args[0]} could not run: {error}") from error
     return _run(controller.gh_bin, env, controller.home, *args)
 
 
@@ -250,6 +263,10 @@ def pull_request(controller: Controller, github: str, number: int) -> PullReques
     return _pull(controller, github, number, PullRequest)
 
 
+def published_pull(controller: Controller, github: str, number: int) -> PublishedPull:
+    return _pull(controller, github, number, PublishedPull)
+
+
 def mergeable_pull(controller: Controller, github: str, number: int) -> MergeablePull:
     """The PR as `pull_request` reads it, with GitHub's `mergeable` in the same read."""
     return _pull(controller, github, number, MergeablePull)
@@ -298,19 +315,22 @@ def push_scopes(controller: Controller) -> list[str] | None:
 
 
 class BranchPull(BaseModel):
-    """An open PR as REST lists it: its author's login is `<slug>[bot]` for an App, which no user login can be."""
+    """A PR as REST lists it: its author's login is `<slug>[bot]` for an App, which no user login can be."""
     number: int
     login: str = Field(validation_alias=AliasPath("user", "login"))
     base: str = Field(validation_alias=AliasPath("base", "ref"))
     repo: str | None = Field(None, validation_alias=AliasPath("head", "repo", "full_name"))
+    state: str = "open"
+    merged_at: str | None = None
+    head: str = Field("", validation_alias=AliasPath("head", "sha"))
 
 
-def branch_pulls(controller: Controller, github: str, branch: str) -> list[BranchPull]:
-    """Every open PR from `branch` of this repository: REST's `head=<owner>:<branch>` filter leaves out a fork's branch of the same name
-    before paging, so no number of fork PRs can push one of this repository's off the listing."""
+def branch_pulls(controller: Controller, github: str, branch: str, state: Literal["open", "all"] = "open") -> list[BranchPull]:
+    """Every PR (the open ones, or of any state) from `branch` of this repository: REST's `head=<owner>:<branch>` filter leaves out a fork's
+    branch of the same name before paging, so no number of fork PRs can push one of this repository's off the listing."""
     owner = github.split("/", 1)[0]
     reply = _gh(controller, "api", "--paginate", "--slurp",
-                f"repos/{github}/pulls?state=open&head={quote(f'{owner}:{branch}', safe='')}&per_page=100")
+                f"repos/{github}/pulls?state={state}&head={quote(f'{owner}:{branch}', safe='')}&per_page=100")
     pages = TypeAdapter(list[list[BranchPull]]).validate_json(reply)
     return [pull for page in pages for pull in page if (pull.repo or "").casefold() == github.casefold()]
 
@@ -612,6 +632,47 @@ def evidenced(controller: Controller, github: str, number: int, head: str, descr
     verdict = re.search(rf"(?:^|\n)verdict: verified @ {head}[ \t\r]*(?:\n|$)", found.body)
     return (found.user is not None and found.user.login == me and found.issue_url.endswith(f"/issues/{number}") and verdict is not None
             and found.created_at > commit_date(controller, github, head))
+
+
+def _cell(value: object) -> str:
+    """One printable line (a control character in a `gh` argument stops the process), cut, and a code span: GitHub shows it literally, so no `@name` or `#123` in it notifies or links anyone."""
+    text = " ".join("".join(char if char.isprintable() else " " for char in str(value)).split())[:200].replace("`", "'").replace("|", "\\|")
+    return f"`{text}`"
+
+
+def evidence_comment(head: str, rows: Sequence[Mapping], mode: str) -> str:
+    """The verifier's rows are quoted as data, each on its own table line: none can be, or end, the verdict line, which is the
+    controller's own and last. A repo that names no gate, or has no CI, is told no gate check was read."""
+    table = [f"| {_cell(row.get('criterion'))} | {_cell(row.get('check'))} | {_cell(row.get('result'))} |" for row in rows[:30]]
+    lead = "Independent verify. The rows are the verifier's own words, quoted as data."
+    if mode == "none":
+        lead += " No gate check was read: this merge rests on the verifier's evidence and on the checks GitHub ran on the pull request, if any."
+    return "\n".join([lead, "", "| criterion | check | result |", "|---|---|---|", *table, "", f"verdict: verified @ {head}"])
+
+
+def evidence_description(assignment: int | None) -> str:
+    """The evidence status's description, which binds it to the verification's assignment: a redirect binds a fresh one, so the
+    evidence of a verification before it is published again, never reused."""
+    return "verified by an independent session" + (f" for assignment {assignment}" if assignment is not None else "")
+
+
+class PullComment(BaseModel):
+    body: str
+    url: str
+    author: Actor | None
+
+
+class PullComments(BaseModel):
+    comments: list[PullComment]
+
+
+def verdict_comment(controller: Controller, github: str, number: int, head: str) -> str | None:
+    """The address of the controller's own comment on the PR that holds the verdict line for `head`, so a restart after the comment and before
+    its status posts the status and no second comment."""
+    me = controller_login(controller)
+    found = _parse(PullComments, _gh(controller, "pr", "view", str(number), "--repo", github, "--json", "comments"), "pr view").comments
+    verdict = re.compile(rf"(?:^|\n)verdict: verified @ {head}[ \t\r]*(?:\n|$)")
+    return next((one.url for one in reversed(found) if one.author is not None and one.author.login == me and verdict.search(one.body)), None)
 
 
 def post_comment(controller: Controller, github: str, number: int, body: str) -> str:

@@ -65,6 +65,12 @@ class RelatedIssue(Projection):
     identifier: Nonempty
 
 
+class EvidenceRow(Projection):
+    criterion: str
+    check: str
+    result: str
+
+
 class Issue(RelatedIssue):
     title: Nonempty
     description: str
@@ -77,6 +83,8 @@ class Issue(RelatedIssue):
     prerequisiteOf: OptionalField[RelatedIssue] = None  # the whole ask this issue, or the one it is part of, was filed to unblock
     publishFor: OptionalField[RelatedIssue] = None  # the finished ask this issue publishes, and the commit the owner's press approved
     publishHead: OptionalField[Nonempty] = None
+    publishLater: OptionalField[bool] = None  # a part of the same ask follows it, which waits for this one's merge to settle
+    publishEvidence: OptionalField[list[EvidenceRow]] = None  # the verifier's rows for publishHead; none where no verify checked that commit
     stage: Stage
 
 
