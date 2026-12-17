@@ -223,7 +223,7 @@ class Seeder:
             return self.finish(issue, "merge", merged)
         self.advance(issue, "merge", "verify", merged)  # an issue with no parent is done by its live check, a verify after the merge
         # A passing live check records the verifier's checks, as `_live` in lattice/stages/verify.py does.
-        self.finish(issue, "verify", merged | ({} if branch else {"live": f"default-branch@m{pr}"}) | ({"output": PROOF} if proof else {}))
+        self.finish(issue, "verify", merged | ({"doneWhen": ["The change is on its branch", "The checks pass"]} if branch else {"live": f"default-branch@m{pr}"}) | ({"output": PROOF} if proof else {}))
 
     def publish(self, parent, parts, edges=(), plan=None, said=None, talk=(), planned=None, shown=None, model=None, names=("worker",)):
         """The plan stage publishes parts {key: (title, stage)} with edges (part, blocker); returns {key: issue}. `planned`
@@ -842,9 +842,9 @@ def landed(seed, project, title, said, commits=()):
     newest five are named), a build with its summary, a passing check, and the merge that delivered it to the branch with no pull request; not published."""
     ask = seed.ask(project, title, "plan")
     branch = BRANCH.format(ask["identifier"].lower())
-    start = [{"folder": project["name"].lower(), "commits": list(commits[:5]), "unpushed": len(commits)}] if commits else []
+    start = [{"folder": ask["identifier"].split("-")[0].lower(), "commits": list(commits[:5]), "unpushed": len(commits)}] if commits else []
     seed.advance(ask, "plan", "build", {"scope": {"goal": title, "done_when": ["It works"]}, **({"start": start} if start else {})})
-    seed.ship(ask, 90 + len(ask["identifier"]), said=(said, "I opened the change and checked each item against it."), branch=branch)
+    seed.ship(ask, 90 + len(ask["identifier"]), said=(said, said), branch=branch)
     return ask, branch
 
 
@@ -874,7 +874,7 @@ def seed_publishing(seed):
               "stopped", [{"q": f"Lattice's fix changes CODEOWNERS and 6 more, which decide whether the checks pass, so it pushed and merged nothing. Look at 3f9a1c2 on {branch}: press Publish again to approve them.",
                            "options": [], "recommendation": "", "blocking": True}],
               record={"gateFiles": ["CODEOWNERS", ".github/workflows/ci.yml", ".github/workflows/lint.yml", ".github/workflows/release.yml", ".github/actions/setup/action.yml"],
-                      "gateMore": 2, "pull": {"github": "example-owner/quay", "number": 7}})
+                      "gateMore": 2})  # a stop before the push: no pull request exists yet
     seed.record("F72", ask, "stopped: a fix changed seven CI files; the card asks the owner to approve them with Publish again, and the ask is in Needs you")
     seed_pair(seed, seed.project("WHARF", "Wharf"), "Rename the harbour pages", published=("api", "web"), red="api", number="F73")
     seed_pair(seed, seed.project("JETTY", "Jetty"), "Move the jetty lights", published=("api",), red=None, number="F74")
@@ -893,13 +893,13 @@ def seed_pair(seed, project, title, published, red, number):
     for position, (name, folder) in enumerate(zip(titles.values(), ("api", "web"), strict=True)):
         seed.ship(children[name], 80 + position, said=(f"I changed the {folder} side.", f"I checked the {folder} side against its criteria."), branch=branch)
         seed.bind(children[name], f"/work/{folder}")
-    seed.finish(ask, "verify", {"output": checking("Both folders hold the change.")})
+    seed.finish(ask, "verify", {"doneWhen": ["Both folders hold the change"], "output": checking("Both folders hold the change.")})
     for count, (part, folder) in enumerate(zip(press(seed, ask), ("api", "web"), strict=True), 1):
         part = seed.call("GET", f"/api/issues/{part}")["issue"]
         if folder not in published:
             seed.finish(part, "merge", {"kept": f"No GitHub remote: the change stays on {branch}."})
             continue
-        merged = {"head": f"m{79 + count}", "merge": "d" * 40, "pr": 40 + count, "branch": branch, "github": f"example-owner/{project['name'].lower()}-{folder}", "mergedAt": 1_700_000_000}
+        merged = {"head": f"m{79 + count}", "merge": "d" * 40, "pr": 40 + count, "branch": branch, "github": f"example-owner/{ask['identifier'].split('-')[0].lower()}-{folder}", "mergedAt": 1_700_000_000}
         seed.finish(part, "merge", merged | ({"mainChecks": ["check-run ci / gate failure"]} if folder == red else {}))
     seed.record(number, ask, f"split over two folders; published: {', '.join(published)}; red check on main: {red}")
 
