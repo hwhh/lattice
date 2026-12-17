@@ -271,8 +271,10 @@ def agy_rules(runner, run, access: str, extra: Path) -> None:
 
 def agy_agents(runner, run) -> None:
     """The agent file of each tool session, and what a tool-free one keeps."""
-    # Without the shell the agent has no run_command and no command policy; the tool list never has search_web.
+    # Without the shell the agent has no run_command and no command policy; the tool list never has search_web. A read call that may
+    # search gets what one with Bash gets: the CLI offers Gemini 4 models no search tool but the shell.
     for access, tools, listed, absent in (("read", ("Read",), antigravity.agent_tools("read", ("Read",)), ("run_command", "write_to_file")),
+                                           ("read", SCOPE_TOOLS, antigravity.agent_tools("read", ("Read", "Bash")), ("search_web",)),
                                            ("write", TOOLS, antigravity.agent_tools("write", TOOLS), ("search_web",)),
                                            ("write", ("Read", "Edit"), antigravity.agent_tools("write", ("Read", "Edit")), ("run_command", "search_web"))):
         call = spec(run, "antigravity", access, tools=tools)
