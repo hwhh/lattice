@@ -1,5 +1,5 @@
-"""What a publish part's rework is made of, no model: what GitHub found wrong (a red check, a conflict with main, a branch that must be up to date, a review
-note a person with write access left, or a requested change) written as text into the one result that sends a part back to build, verify and merge on the
+"""What a publish part's rework is made of, no model: what GitHub found wrong (a red check, a conflict with main, a branch that must be up to date, or a review
+note a person with write access left) written as text into the one result that sends a part back to build, verify and merge on the
 ask's branch (the same result and ladder as `gate/local.py`'s `rework`), and the commit that comes back: the one a verify of this part passed, which is
 published only when it descends from the approved one (see `Publish._head`). Prompts need no GitHub import: they read these strings."""
 

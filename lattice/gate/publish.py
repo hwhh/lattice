@@ -2,10 +2,10 @@
 merge slot, and squash-merge the commit the owner's press approved, and no other. It never writes to the owner's folder, never forces a push and
 never pushes to a default branch (the branch is the ask's own, `lattice/...`). Every claim reads GitHub again and does what is still to do, so a
 part killed at any step ends with one pull request merged once. What only the owner can put right (a branch that is gone or rewritten, a repo that
-is archived or refuses the push, no login, a review nobody has given yet, a closed pull request, checks that never register, a merge rule GitHub names,
+is archived or refuses the push, no login, a review a person must give, a closed pull request, checks that never register, a merge rule GitHub names,
 GitHub not answering three times in a row) stops that part alone with a reason that names the cause; the next press or an answer lets it go on.
 
-What Lattice can put right it does itself: a red check, a conflict with main, a branch that must be up to date, a review note or a requested change send
+What Lattice can put right it does itself: a red check, a conflict with main, a branch that must be up to date or a review note send
 the part to build, verify and merge on the ask's branch (`gate/rework.py`), whose verified commit is delivered to the folder's branch, pushed without force
 to the same pull request, awaited and merged once, pinned. The commit that merges is the approved one, or a verified descendant of it that this part's own
 rework made: it comes from this part's own verify run, descends the approved commit, was built from Lattice's own accepted commits (never the folder's
@@ -99,13 +99,21 @@ def _settled(runs: list[CheckRun], until: int) -> list[CheckRun] | None:
 
 
 def _unfit(pr: PublishedPull, number: int, base: str, head: str) -> Park | None:
-    """What stops a pull request that is not open at the commit to publish against the default branch, or waits for a review nobody has given yet (a requested change is a rework's)."""
+    """What stops a pull request that is not open at the commit to publish against the default branch."""
     if pr.state == "CLOSED":
         return _stopped(f"Pull request {number} was closed: reopen it on GitHub to publish this change.")
     if (pr.state, pr.baseRefName) != ("OPEN", base) or pr.headRefOid != head:
         return _stopped(f"Pull request {number} is {pr.state.lower()} at {pr.headRefOid[:7]} against {pr.baseRefName}, not open at {head[:7]} against {base}.")
+    return None
+
+
+def _unreviewed(pr: PublishedPull, number: int) -> Park | None:
+    """What stops a pull request with nothing left to fix that waits for a person: a review nobody has given yet, or changes requested, which GitHub keeps
+    until the reviewer looks again, whatever was pushed since."""
     if pr.reviewDecision == "REVIEW_REQUIRED":
-        return _stopped(f"Pull request {number} needs a person's review on GitHub ({pr.reviewDecision.lower().replace('_', ' ')}).")
+        return _stopped(f"Pull request {number} needs a person's review on GitHub.")
+    if pr.reviewDecision == "CHANGES_REQUESTED":
+        return _stopped(f"A reviewer requested changes on pull request {number} and has not approved it since: no review note is left open for Lattice to fix.")
     return None
 
 
@@ -141,7 +149,7 @@ class Publish:
         return str(Path.home()), str(self.root), gettempdir(), self.profile.origin
 
     def _clean(self, text: str) -> str:
-        """Text for GitHub or a prompt without a path of this Mac: a repository may be public."""
+        """Text for GitHub without a path of this Mac: a repository may be public."""
         return unpathed(text, *self._places())
 
     def _head(self, runs: Sequence[Run], approved: str, branch: str) -> str | Outcome:
@@ -171,7 +179,7 @@ class Publish:
         if not changed:
             return None
         return owner_park("blocked", f"Lattice's fix changes {', '.join(self._clean(one_line(path, 120)) for path in changed[:5])}, which decide whether the checks pass, so it pushed and merged "
-                          f"nothing. Look at {head[:7]} on {branch}: press Publish to approve it, or answer here.")
+                          f"nothing. Look at {head[:7]} on {branch}: press Publish to approve it.")
 
     def _fetched_main(self, github: str, base: str) -> str:
         """The commit of main on GitHub, fetched where the build can merge it."""
@@ -202,7 +210,7 @@ class Publish:
         if (stop := _unfit(pr, number, base, head)) is not None:
             return stop
         self._evidence(github, number, head, rows)
-        return self._waiting(github, number, pr, head, base) or Opened(github, number, base)
+        return self._waiting(github, number, pr, head, base) or _unreviewed(pr, number) or Opened(github, number, base)
 
     def _repo(self, head: str, branch: str) -> str | Outcome:
         """The GitHub repo the folder publishes to, or what stops the part before any call that could change it."""
@@ -262,7 +270,7 @@ class Publish:
 
     def _notes(self, github: str, number: int, pr: PublishedPull, base: str) -> tuple[list[str], list[str], list[dict[str, Any]], str | None]:
         """What is wrong besides the checks: the reasons to send back (a conflict with main, a branch that must be up to date, the review notes people with write
-        access left, a requested change), the texts that make two send-backs one failure, the threads, and main's commit to merge."""
+        access left), the texts that make two send-backs one failure, the threads, and main's commit to merge."""
         reasons: list[str] = []
         same: list[str] = []
         main = None
@@ -272,11 +280,8 @@ class Publish:
             reasons.append(f"{base} of {github} {cause}: merge {base}, commit {main}, into this branch (git merge {main})" + (" and resolve the conflicts" if conflict else ""))
             same.append(f"{base} {cause}")
         threads = open_threads(self.controller, github, number)
-        reasons += [self._clean(thread_note(thread)) for thread in threads]
+        reasons += [thread_note(thread) for thread in threads]
         same += [str(thread["body"]) for thread in threads]
-        if pr.reviewDecision == "CHANGES_REQUESTED" and not threads:
-            reasons.append("a reviewer requested changes on the pull request")
-            same.append("changes requested")
         return reasons, same, threads, main
 
     def _waiting(self, github: str, number: int, pr: PublishedPull, head: str, base: str) -> Outcome | None:
@@ -291,7 +296,7 @@ class Publish:
             if runs is not None and not runs and not reasons:
                 return _stopped(f"No check registered on pull request {number} in {REGISTER_SECONDS // 60} minutes, though {github} has workflow files: a workflow may not run on pull requests.")
             failed = [run for run in runs or [] if run.conclusion not in _GREEN]
-            reasons += [self._clean(check_detail(run)) for run in failed[:CHECKS_SHOWN]]
+            reasons += [check_detail(run) for run in failed[:CHECKS_SHOWN]]
             same += [check_head(run) for run in failed]
         return sent_back(head, reasons, same, threads, main) if reasons else None
 
@@ -314,7 +319,7 @@ class Publish:
             return done
         if (stop := _unfit(pr, opened.number, opened.base, head)) is not None:
             return stop
-        if (again := self._waiting(opened.github, opened.number, pr, head, opened.base)) is not None:
+        if (again := self._waiting(opened.github, opened.number, pr, head, opened.base) or _unreviewed(pr, opened.number)) is not None:
             return again
         return _halted(f"GitHub refused to merge pull request {opened.number}: {self._clean(one_line(str(error), 300))}.")
 

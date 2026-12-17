@@ -108,7 +108,7 @@ def prove_fixes(scratch):
     require({"fix.txt", "news.txt", "change.txt"} <= bare_files(world, GITHUB) and origin_tip(world, branch) == head, f"GitHub holds {bare_files(world, GITHUB)}")
     built = prompt(world, 0)
     require("2 tests failed" in built and "check-run ci / gate failure" in built and "Please call the file fix.txt" in built and news in built, "the build's prompt lacks what was wrong")
-    require("STRANGER-WORDS" not in built and "/Users/someone" not in built, "a stranger's words or a path of this Mac reached the build's prompt")
+    require("STRANGER-WORDS" not in built and "/Users/someone/work/app" in built, "a stranger's words reached the build's prompt, or it lost where the check failed")
     ((_, _, sent),) = [found for found in results(root, part) if found[:2] == ("merge", "build")]
     require(sent["main"] == news and sent["threads"] == [{"id": "t-maintainer"}] and sent["head"] == approved, f"the send-back was {sent}")
     state = gh_state(world)
@@ -146,16 +146,22 @@ def prove_ci_change(scratch):
 
 
 def prove_behind(scratch):
-    """A branch that must be up to date, and a requested change with no note: main's commit goes to the build, and a CI file that merging main made the same as main's is no change."""
+    """A branch that must be up to date: main's commit goes to the build, the fix is pushed, and the part then stops for the reviewer who requested changes; and a CI file that merging main made the same as main's is no change."""
     world, root, folder, branch = one_repo(scratch, "behind", SCOPED, BUILD, CHECK, LIVE, PM, state={"bad_count": 1, "view_merge_state": "BEHIND", "review_decision": "CHANGES_REQUESTED"})
     approved, news = tip(world, folder, branch), main_moves(world, "CODEOWNERS", "* @owner\n")
     api, part = start(world, root, fix("fix.txt", "fix", merge_main()), checked("fix.txt"))
-    result = ran(root, "the worker with a branch that must be up to date")
+    ran(root, "the worker with a branch that must be up to date")
     head = tip(world, folder, branch)
+    require_parked_last(root, part, "requested changes", "merged nothing")  # GitHub keeps the request until the reviewer looks again, so it is never sent to build
+    require(origin_tip(world, branch) == head and not merged(world, GITHUB)[0], "the fix was not pushed before the part stopped for the reviewer")
+    set_state(world, merge={})
+    with api.running():
+        say(api, "LAT-1")
+    result = ran(root, "the worker once the reviewer approved")
     require(f"done {part} merge" in result.stdout.splitlines() and merged(world, GITHUB)[1] == [head] and descends(world, folder, head, news) and head != approved, f"{result.stdout!r}: merged {merged(world, GITHUB)}")
     built = prompt(world, 0)
-    require("up to date" in built and "requested changes" in built and news in built, "the build's prompt lacks what was wrong")
-    print("PASS a branch that must be up to date with main and a requested change go to build with main's commit, and merging main, which brings CODEOWNERS to what main has, is no change of a CI file")
+    require("up to date" in built and news in built, "the build's prompt lacks what was wrong")
+    print("PASS a branch that must be up to date with main goes to build with main's commit, the fix is pushed and waits for the reviewer who requested changes, and merging main, which brings CODEOWNERS to what main has, is no change of a CI file")
 
 
 def prove_same_failure(scratch):
