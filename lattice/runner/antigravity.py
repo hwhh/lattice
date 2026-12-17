@@ -113,9 +113,10 @@ def unproven(executable: Path | None, access: str, tools: tuple[str, ...], add_d
 
 
 def agent_tools(access: str, tools: tuple[str, ...]) -> tuple[str, ...]:
-    """What the agent file lists: file tools, the shell when the call grants Bash, the editing tools at write, and `finish`,
-    the tool `--json-schema` answers through. `search_web` never."""
-    return (*_FILE_TOOLS, *(_SHELL_TOOLS if "Bash" in tools else ()), *(WRITE_TOOLS if access != "read" else ()), _FINISH)
+    """What the agent file lists: file tools, the shell when the call grants Bash or a search, the editing tools at write, and
+    `finish`, the tool `--json-schema` answers through. `search_web` never. The CLI accepts list_dir, find_by_name and
+    grep_search but offers Gemini 4 models only view_file, so without the shell a search has no tool at all."""
+    return (*_FILE_TOOLS, *(_SHELL_TOOLS if {"Bash", "Grep", "Glob"} & set(tools) else ()), *(WRITE_TOOLS if access != "read" else ()), _FINISH)
 
 
 def _spellings(*paths: Path) -> list[str]:
