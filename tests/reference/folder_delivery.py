@@ -284,7 +284,7 @@ def prove_split(scratch):
     """Two dependent leaves in a linked work tree; before the second lands the owner checks the branch out, then adds a commit to it."""
     (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
     second["commands"].insert(0, "test -f contract.txt")
-    world, root, folder, branch = split_case(scratch, "split", two(PLAN), first, first_check, second, second_check, verified("contract.txt", "api.txt"), {**AUDIT, "commands": [f"git rev-parse HEAD > {scratch}/audit-head"]}, PM, linked=True)
+    world, root, folder, branch = split_case(scratch, "split", two(PLAN), first, first_check, second, second_check, verified("contract.txt", "api.txt"), {**AUDIT, "observe": f"git rev-parse HEAD > {scratch}/audit-head"}, PM, linked=True)
     left = as_left(folder, branch)
     require(root.ticks(5) == ["advance LAT-3 build", "advance LAT-3 verify", "done LAT-3 merge", "advance LAT-2 build", "advance LAT-2 verify"], f"{root.claims()}")
     ours = tip(world, folder, branch)
