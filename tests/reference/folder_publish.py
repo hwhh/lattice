@@ -50,7 +50,7 @@ def prove_two_repos(scratch):
     with api.running():
         require(len(api.send("POST", "/api/issues/LAT-1/publish", 200)["parts"]) == 2, "the next press did not file parts again for what is not published")
     first, second = (name for name, status, _ in parts(root) if status != "canceled")
-    settle_state(world, {})
+    settle_state(world, {"main_checks": [], "pr_age": 3600})  # no workflow of A runs on main: none registered in ten minutes is settled
     result = root.worker()
     require_exit(result, 0, "the worker")
     say = result.stdout.splitlines()
@@ -65,7 +65,7 @@ def prove_two_repos(scratch):
         require(api.send("POST", "/api/issues/LAT-1/publish", 200)["parts"] == [] and len(parts(root)) == 4, "a press of a published ask filed parts")
     root.require_clean("published")
     print("PASS one press on a finished ask over two repos files a part for each, pushes, opens and squash-merges the approved head of A and then B, leaves the ask done and "
-          "unclaimed and both folders as they were, and a press while the parts run, or after, files nothing; B waits while A's checks run, and cancelling A cancels B, which merges nothing, "
+          "unclaimed and both folders as they were, and a press while the parts run, or after, files nothing; B waits while A's checks run, but not for checks that never register on A's main, and cancelling A cancels B, which merges nothing, "
           "so the next press files both again")
 
 

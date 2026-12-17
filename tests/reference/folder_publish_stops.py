@@ -121,7 +121,7 @@ def fixed(world, root, api, part, why, *words):
     with api.running():
         say(api, "LAT-1")
     worked(root, why)
-    require_parked_last(root, part, *words, "merged nothing")
+    require_parked_last(root, part, *words)
     require(not merged(world, GITHUB)[0], f"{why}: something merged")
 
 
@@ -164,7 +164,7 @@ def prove_stops(scratch):
         later = api.send("POST", "/api/issues", 201, {"projectId": project, "title": "Add a second file", "description": "Add it", "stage": "plan"})["issue"]["identifier"]
     set_state(world, merge={"unreachable": True})
     result = worked(root, "the worker with GitHub down")
-    require_parked_last(root, part, "did not answer 3 times", "merged nothing")
+    require_parked_last(root, part, "did not answer 3 times")
     require([kind for _, kind, _ in part_claims(root, part)] == ["retry", "retry", "owner"] and f"done {later} verify" in result.stdout.splitlines(),
             f"GitHub down: {part_claims(root, part)}, {result.stdout!r}")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:

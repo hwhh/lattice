@@ -52,7 +52,12 @@ def _landed(pr: PublishedPull, number: int, head: str, branch: str, github: str)
 
 
 def _stopped(why: str) -> Park:
-    return owner_park("blocked", f"{why} Lattice merged nothing. Sort that out, then press Publish again, or answer here.")
+    return _halted(f"{why} Lattice merged nothing.")
+
+
+def _halted(why: str) -> Park:
+    """A stop that may come before the merge or after it, so it says nothing of what was merged."""
+    return owner_park("blocked", f"{why} Sort that out, then press Publish again, or answer here.")
 
 
 def _wait(github: str, sha: str, until: int, what: str) -> Park:
@@ -68,7 +73,7 @@ def _unreached(attempt: Attempt, error: GithubError) -> Outcome:
             break
         before += 1
     if before + 1 >= TRIES:
-        return _stopped(f"GitHub did not answer {TRIES} times in a row.")
+        return _halted(f"GitHub did not answer {TRIES} times in a row.")
     return Retry(f"{UNREACHED} (try {before + 1} of {TRIES})")
 
 
@@ -80,7 +85,7 @@ def _settled(runs: list[CheckRun], until: int) -> list[CheckRun] | None:
 def _unfit(pr: PublishedPull, number: int, base: str, head: str) -> Park | None:
     """What stops a pull request that is not open at the approved commit against the default branch, or needs a person's review."""
     if pr.state == "CLOSED":
-        return _stopped(f"Pull request {number} was closed.")
+        return _stopped(f"Pull request {number} was closed: reopen it on GitHub to publish this change.")
     if (pr.state, pr.baseRefName) != ("OPEN", base) or pr.headRefOid != head:
         return _stopped(f"Pull request {number} is {pr.state.lower()} at {pr.headRefOid[:7]} against {pr.baseRefName}, not open at {head[:7]} against {base}.")
     if pr.reviewDecision in NEEDS_REVIEW:
@@ -108,7 +113,7 @@ class Publish:
                 found = await asyncio.to_thread(self._main, found)
             return found
         except SignedOut:
-            return _stopped("Lattice is not signed in to GitHub, or GitHub refused its login.")
+            return _halted("Lattice is not signed in to GitHub, or GitHub refused its login.")
         except GithubError as error:
             return _unreached(attempt, error)
 
@@ -159,7 +164,7 @@ class Publish:
         if (number := next((pull.number for pull in opened if pull.base == base), None)) is not None:
             return number
         if (shut := next((pull for pull in pulls if pull.state == "closed" and not pull.merged_at and pull.head == head), None)) is not None:
-            return _stopped(f"Pull request {shut.number} for {branch} was closed.")
+            return _stopped(f"Pull request {shut.number} for {branch} was closed: reopen it on GitHub to publish this change.")
         return None
 
     def _pushed(self, github: str, branch: str, head: str) -> Park | None:
