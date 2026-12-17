@@ -43,7 +43,7 @@ from lattice.worker.dispatcher_models import DispatcherCurrent, DispatcherReport
 MEMBER = 202  # a signed-in member who is not the owner: `--member` browses as them
 PROJECTS = {"BEACON": "beacon", "SHIPYARD": "shipyard", "QUIET": "quiet", "ATLAS": "atlas", "HARBOR": "harbor", "LEDGER": "ledger", "DOCK": "dock",
             "BACKSTAGE": "backstage", "ENCORE": "encore", "REPRISE": "reprise", "SEXTANT": "sextant", "CINDER": "cinder", "LANTERN": "lantern",
-            "CANDLE": "candle", "TIDE": "tide", "FERRY": "ferry", "PIER": "pier", "QUAY": "quay", "WHARF": "wharf", "JETTY": "jetty"}
+            "CANDLE": "candle", "TIDE": "tide", "FERRY": "ferry", "PIER": "pier", "QUAY": "quay", "WHARF": "wharf", "JETTY": "jetty", "SHOAL": "shoal", "REEF": "reef"}
 LEASE = 86_400  # the part being checked stays claimed for the whole preview
 BEAT = 600  # the longest report interval the API takes; a report is live for twice that, so resend at half
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")
