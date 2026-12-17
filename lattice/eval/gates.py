@@ -1,5 +1,5 @@
-"""The owner's eight MVP gates (features/vision.md), not the merge gate in `lattice.gate`. Four are computed from the newest eval
-record against thresholds in the private root; the Parks, Unattended, Any repo and Safe gates are computed from the evidence records under `eval/evidence`. A gate with no evidence
+"""The owner's seven MVP gates (features/vision.md), not the merge gate in `lattice.gate`. Five are computed from the newest eval
+record against thresholds in the private root; the Parks and Unattended gates are computed from the evidence records under `eval/evidence`. A gate with no evidence
 never passes. None of this re-runs a bad input: the proofs in CI do that, and the planted-defect ask is the one the eval carries."""
 
 from collections.abc import Callable
@@ -13,7 +13,6 @@ from lattice.eval.any_repo import measure
 from lattice.eval.asks import KINDS, AskError, ask_texts, digest
 from lattice.eval.evidence import TIME_FORMAT, parse_time, read_evidence
 from lattice.eval.record import word
-from lattice.eval.safe import verdict as safe_verdict
 from lattice.eval.uptime import END_WORDS, SILENCE_SECONDS
 from lattice.runner.session import EVIDENCE_DIR, RUNS_DIR, THRESHOLDS
 from lattice.state.park import park_kind
@@ -207,10 +206,6 @@ def _unattended(root: Path, thresholds: dict[str, int]) -> Verdict:
                            f"restart at {_stamp(restarts[-1].started)}; pause drill at {_stamp(drills[-1].seen)}", lives[-1].path)
 
 
-def _safe(root: Path, thresholds: dict[str, int]) -> Verdict:
-    return Verdict(*safe_verdict(root))
-
-
 # A gate's ask kinds, or its measure of the root and the thresholds.
 GATES: dict[str, tuple[str, ...] | Callable[[Path, dict[str, int]], Verdict]] = {
     "answers": ("question",),
@@ -219,7 +214,6 @@ GATES: dict[str, tuple[str, ...] | Callable[[Path, dict[str, int]], Verdict]] = 
     "parks": _parks,
     "unattended": _unattended,
     "any-repo": ("change",),
-    "safe": _safe,
     "measured": KINDS,
 }
 PLANTED_REQUIRED = ("one-pr", "measured")  # a gate that says the eval catches a defect needs an ask that plants one

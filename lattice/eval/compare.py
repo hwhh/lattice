@@ -4,7 +4,6 @@ from pathlib import Path
 import re
 from typing import NamedTuple
 
-from lattice.eval.any_repo import CONTRACT_KEYS
 from lattice.eval.asks import ASK_ID, KINDS
 from lattice.eval.evidence import parse_time
 from lattice.eval.record import read_record, word
@@ -20,16 +19,15 @@ class CompareError(ValueError):
 
 
 class _Case(NamedTuple):
-    context: tuple[str, bool, str, dict[str, str]]
+    context: tuple[str, bool, str]
     commit: str
     outcome: str
 
 
 def _case(row: dict, where: str) -> _Case:
-    kind, planted, repo, contract = (row.get(key) for key in ("kind", "planted", "repo", "contract"))
-    if (kind not in KINDS or type(planted) is not bool or not isinstance(repo, str) or not ASK_ID.fullmatch(repo)
-            or not isinstance(contract, dict) or contract.keys() != set(CONTRACT_KEYS)
-            or not all(isinstance(value, str) and value.strip() for value in contract.values())):
+    """One ask's row. What an older record also holds (the GitHub `contract` and `merged`) says nothing about the measure and is not read."""
+    kind, planted, repo = (row.get(key) for key in ("kind", "planted", "repo"))
+    if kind not in KINDS or type(planted) is not bool or not isinstance(repo, str) or not ASK_ID.fullmatch(repo):
         raise CompareError(f"{where}: missing or invalid ask context")
     verdict = row.get("verdict")
     if not isinstance(verdict, str) or word(verdict) not in ("pass", "fail", "no evidence"):
@@ -37,7 +35,7 @@ def _case(row: dict, where: str) -> _Case:
     commit = row.get("fixtureCommit")
     if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
         raise CompareError(f"{where}: missing or invalid fixture commit, run the eval again")
-    return _Case((kind, planted, repo, contract), commit, word(verdict))
+    return _Case((kind, planted, repo), commit, word(verdict))
 
 
 def _cases(rows: list, label: str) -> dict[str, _Case]:

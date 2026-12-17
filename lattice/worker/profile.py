@@ -33,7 +33,7 @@ MEMBER_FIELDS = {*_PATTERNS, *_TEXT_FIELDS, "pathPrepend", "ownerPaths", "evalFi
 _DELIVERY = frozenset({"installCmd", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "pathPrepend", "gateCmd"})
 # What a profile naming a local folder cannot have: every value that is about GitHub, and `goalFile`, whose only protection is
 # the GitHub merge's owner approval.
-_GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "ownerPaths", "evalFixture", "goalFile", "hostedReviewRepoId")
+_GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "ownerPaths", "goalFile", "hostedReviewRepoId")
 
 # Where a PR changes the checks it is judged by: `pr-ready` merges one only on the owner's approval, so a profile with no `ownerPaths` asks about these.
 GATE_FILES = (".github/workflows", ".github/actions", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
@@ -54,7 +54,6 @@ class GithubSettings:
     main_workflow: str
     main_job: str
     owner_paths: tuple[str, ...]
-    eval_fixture: bool  # the repo is a throwaway fixture the eval may force back to its tag
 
 
 @dataclass(frozen=True, repr=False)
@@ -73,6 +72,7 @@ class RepoProfile:
     ask_token_budget: int | None = None
     hosted_review_repo_id: int | None = None
     goal_file: str | None = None
+    eval_fixture: bool = False  # a folder Lattice owns for the eval, which `eval reset` may put back to its tag
 
     @property
     def local(self) -> bool:
@@ -112,10 +112,6 @@ class RepoProfile:
     @property
     def owner_paths(self) -> tuple[str, ...]:
         return self._github().owner_paths
-
-    @property
-    def eval_fixture(self) -> bool:
-        return self._github().eval_fixture
 
 
 def read_private_file(path: Path, label: str) -> str:
@@ -241,13 +237,14 @@ def member_profile(data: dict, name: str, project: str, branch_prefix: str, ask_
     local = "local" in data
     hub = None if local else GithubSettings(
         repo=data["github"], gate_check=data["gateCheck"], reviewer_check=data.get("reviewerCheck"), main_workflow=data["mainWorkflow"],
-        main_job=data["mainJob"], owner_paths=tuple(data.get("ownerPaths", GATE_FILES)), eval_fixture=data.get("evalFixture", False),
+        main_job=data["mainJob"], owner_paths=tuple(data.get("ownerPaths", GATE_FILES)),
     )
     return RepoProfile(
         origin=data["local"] if local else data["github"], base_branch=data["baseBranch"], install_cmd=data["installCmd"],
         path_prepend=tuple(data["pathPrepend"]), branch_prefix=branch_prefix, toolchain_check=data.get("toolchainCheck"), name=name,
         live=True, hub=hub, gate_cmd=data.get("gateCmd"), project=project,
         ask_token_budget=ask_token_budget, goal_file=data.get("goalFile"), hosted_review_repo_id=data.get("hostedReviewRepoId"),
+        eval_fixture=data.get("evalFixture", False),
     )
 
 

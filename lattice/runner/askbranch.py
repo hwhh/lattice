@@ -45,6 +45,11 @@ def holding(root: Path, controller: Controller, folder: str, branch: str, landed
     return AskBranch("foreign" if lost or not tip else "holds", tip, _tip(controller, clone, _DELIVERED + branch) or "".join(lost[-1:]))
 
 
+def delivered(controller: Controller, clone: Path, branch: str) -> str:
+    """The commit Lattice last left `branch` at in the folder, "" when it never delivered one there."""
+    return _tip(controller, clone, _DELIVERED + branch)
+
+
 def accept(root: Path, controller: Controller, folder: str, branch: str, head: str) -> None:
     """Lattice left the branch at `head`, whoever committed it: its live check passed there, so what is delivered next stands on it.
     Another part may have landed while that check ran: a record that holds `head` already stays."""

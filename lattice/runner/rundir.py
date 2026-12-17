@@ -570,31 +570,6 @@ def in_history(clone: Path, controller: Controller, head: str, commit: str) -> b
     return _git(controller, clone, "rev-list", "--count", f"{head}..{commit}", git_dir=clone) == "0"
 
 
-def tag_head(root: Path, controller: Controller, github: str, tag: str) -> tuple[Path, str]:
-    """The controller clone, freshly fetched, and the commit `tag` names on GitHub."""
-    clone = refresh_clone(root, controller, github)
-    _git(controller, clone, "fetch", "--force", "origin", f"+refs/tags/{tag}:refs/tags/{tag}", git_dir=clone)
-    return clone, _git(controller, clone, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}", git_dir=clone)
-
-
-def force_branch(controller: Controller, clone: Path, branch: str, commit: str) -> None:
-    """Force the existing GitHub branch to `commit`, which the clone has."""
-    base_head(clone, controller, branch)
-    _git(controller, clone, "push", "--force", "origin", f"{commit}:refs/heads/{branch}", git_dir=clone)
-
-
-def prune_branches(controller: Controller, clone: Path, prefix: str, base: str) -> list[str]:
-    """Delete remote branches starting with `prefix` (never `base`) on an eval fixture so stale commits cannot leak."""
-    if not prefix:
-        return []
-    refs = _git(controller, clone, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{prefix}*", git_dir=clone)
-    names = [name for name in refs.splitlines() if name and name != base and name.startswith(prefix)]
-    if names:
-        _git(controller, clone, "push", "origin", *(f":refs/heads/{name}" for name in names), git_dir=clone)
-        _git(controller, clone, "branch", "-D", *names, git_dir=clone)
-    return names
-
-
 def push_fast_forward(controller: Controller, clone: Path, folder: str, head: str, base: str) -> None:
     """Move the folder's `base` branch to `head` with a plain push: never forced, so git refuses a head that is not a
     fast-forward. The receiving git is told to refuse a base checked out there, whatever the folder's own
