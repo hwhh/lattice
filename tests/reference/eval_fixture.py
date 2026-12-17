@@ -16,6 +16,7 @@ from support import stand_in_sandbox_exec
 from support.worker_world import Root, git, project_file, require_exit
 
 from lattice.eval.record import latest_record, read_record, write_record
+from lattice.worker.control import locked_state
 
 LIVE = {**CHECK, "output": {**CHECK["output"], "summary": "**I checked it.**"}}
 ASK = {"id": "add-change", "kind": "change", "repo": "lattice", "text": "Add the change file", "acceptance": "test -f change.txt"}
@@ -64,6 +65,22 @@ def ran(world, root):
     return path, record, row, base
 
 
+def prove_unsafe_leftovers(world, root, folder):
+    """Two delivered ask branches, one checked out in a work tree: the reset is refused naming it and deletes neither."""
+    (clone,) = (root.path / "clones").glob("local-*")
+    (first,) = git(world.home, folder, "branch", "--list", "lattice/*", "--format=%(refname:short)").split()
+    head = git(world.home, folder, "rev-parse", first)
+    git(world.home, folder, "branch", "lattice/a", head)
+    git(world.home, world.scratch, f"--git-dir={clone}", "update-ref", "refs/lattice-delivered/lattice/a", head)
+    work = world.scratch / "work-tree"
+    git(world.home, folder, "worktree", "add", "-q", str(work), first)
+    before = refs(world, folder), as_left(folder, "none")
+    result = root.run("eval", "reset", "--repo", "lattice")
+    require(result.returncode == 2 and "checked out" in result.stderr and (refs(world, folder), as_left(folder, "none")) == before,
+            f"a work tree's branch: reset gave {result.returncode} {result.stderr!r}, or moved something")
+    git(world.home, folder, "worktree", "remove", "--force", str(work))
+
+
 def prove_runs(scratch):
     world, root, folder = fixture(scratch)
     start, tag = refs(world, folder), git(world.home, folder, "rev-parse", "eval-base")
@@ -77,8 +94,14 @@ def prove_runs(scratch):
     stuck = root.run("eval", "check", "--repo", "lattice")
     require_exit(stuck, 2, "check beside an ask branch")
     require("is left over" in stuck.stderr, f"check said {stuck.stderr!r}")
+    prove_unsafe_leftovers(world, root, folder)
+    ran_hook = world.scratch / "hook-ran"  # a hook the folder's own config names runs on a ref change, whatever core.hooksPath says
+    for key, value in (("event", "reference-transaction"), ("command", f"touch {ran_hook}")):
+        git(world.home, folder, "config", f"hook.mine.{key}", value)
     reset = root.run("eval", "reset", "--repo", "lattice")
+    git(world.home, folder, "config", "--remove-section", "hook.mine")
     require_exit(reset, 0, "reset")
+    require(not ran_hook.exists(), "a hook named in the fixture's config ran")
     require(reset.stdout == "lattice is at the tag\n" and refs(world, folder) == start and not git(world.home, folder, "status", "--porcelain"),
             f"reset left {reset.stdout!r} {refs(world, folder)!r}")
     require_exit(root.run("eval", "check", "--repo", "lattice"), 0, "check after reset")
@@ -92,13 +115,41 @@ def prove_runs(scratch):
     compared = root.run("eval", "compare", old["started"], second["started"])
     require_exit(compared, 0, "compare an old record beside a new one")
     require("passed: 1/1 -> 1/1" in compared.stdout and "add-change: pass -> pass" in compared.stdout, f"compare said {compared.stdout!r}")
+    for key, other in (("kind", "question"), ("planted", True), ("repo", "other")):  # an unlike ask is not the same measure
+        kept, old_row[key] = old_row[key], other
+        write_record(root.path, old)
+        unlike = root.run("eval", "compare", old["started"], second["started"])
+        require(unlike.returncode == 2 and "ask context differs" in unlike.stderr, f"compare of another {key} said {unlike.returncode} {unlike.stderr!r}")
+        old_row[key] = kept
     old_row["fixtureCommit"] = "d" * 40  # the old fixture was another commit: the two are not the same measure
     write_record(root.path, old)
     unlike = root.run("eval", "compare", old["started"], second["started"])
     require_exit(unlike, 2, "compare of unlike fixtures")
     require("fixture commits differ" in unlike.stderr and not unlike.stdout, f"compare said {unlike.stdout!r} {unlike.stderr!r}")
     require(read_record(first_path) == first, "a comparison changed a record")
+    prove_undelivered(world, root, folder, second)
     return world, root, folder
+
+
+def prove_undelivered(world, root, folder, second):
+    """A change ask whose branch is gone by the end is `no evidence` and its acceptance never runs; the Any repo gate counts a branch delivered,
+    not a pass, so a second repo's pass that was not delivered leaves it short."""
+    git_dir = folder / ".git"
+    drop = f"for b in $(git --git-dir={git_dir} for-each-ref --format='%(refname)' refs/heads/lattice/); do git --git-dir={git_dir} update-ref -d $b; done"
+    sessions(world, SCOPED, BUILD, CHECK, {**LIVE, "commands": [*LIVE["commands"], drop]})
+    result = root.run("eval", timeout=300)
+    require_exit(result, 0, "eval of an ask whose branch is gone")
+    path, record = latest_record(root.path)
+    (row,) = record["asks"]
+    require("no evidence (nothing was delivered)" in result.stdout and row["delivered"] is False, f"eval printed {result.stdout!r}, recorded {row}")
+    other = world.scratch / "other"
+    other.mkdir()
+    (root.path / "repos/other.json").write_text(json.dumps(project_file({"local": str(other)}, key="OTH", name="other")))
+    (root.path / "repos/other.json").chmod(0o600)
+    rows = [second["asks"][0], {**second["asks"][0], "id": "b", "repo": "other", "delivered": False}]
+    write_record(root.path, {**second, "started": "20990101T000000.000000Z", "asks": rows})
+    gate = root.run("gate", "any-repo")
+    require(gate.returncode == 3 and "1 of 2 distinct repos qualify (lattice)" in gate.stdout, f"the any-repo gate said {gate.returncode} {gate.stdout!r}")
 
 
 def prove_refusals(world, root, folder):
@@ -116,6 +167,7 @@ def prove_refusals(world, root, folder):
         ("no tag", lambda: git(world.home, folder, "tag", "-d", "eval-base"), "no tag eval-base", lambda: git(world.home, folder, "tag", "eval-base")),
         ("remote", lambda: git(world.home, folder, "remote", "add", "origin", "https://github.com/example-owner/x.git"), "has the remote origin",
          lambda: git(world.home, folder, "remote", "remove", "origin")),
+        ("detached", lambda: git(world.home, folder, "checkout", "-q", "--detach"), "has no branch checked out", lambda: git(world.home, folder, "checkout", "-q", "main")),
         ("not git", lambda: marked(root, plain), "is not a git folder", None),
     )
     for name, make, named, undo in cases:
@@ -126,6 +178,9 @@ def prove_refusals(world, root, folder):
         require((refs(world, folder), as_left(folder, "none")) == before, f"{name}: the folder moved")
         marked(root, folder)
         undo and undo()
+    with locked_state(root.path, 0):  # a worker or an eval is running
+        busy = root.run("eval", "reset", "--repo", "lattice")
+    require(busy.returncode == 2 and "Traceback" not in busy.stderr, f"reset beside a held slot gave {busy.returncode} {busy.stderr!r}")
     require_exit(root.run("eval", "reset", "--repo", "lattice"), 0, "reset of the restored fixture")
     require(not world.gh_calls.exists(), "gh was called")
 

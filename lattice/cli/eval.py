@@ -122,13 +122,19 @@ class _Run:
         if queue.show(identifier)["status"] == "done":
             split = ask.kind != "multi" or len(beneath(queue.parents(), identifier)) > 1
             answer = "\n".join(outcome_lines(runs[-1])) if ask.kind == "question" else None
-            try:
-                branch, delivered = result_branch(self.root, self.controller, profile)
-            except RunDirError as error:
-                return Result(f"no evidence (the result cannot be found: {error})", identifier, counts, fixture_commit=fixture_commit)
-            verdict = accept(self.root, self.controller, hidden_paths(self.root, self.host), profile, self.host.sandboxExecBin, ask.acceptance, answer, branch)  # ty: ignore[invalid-argument-type]
-            return Result(verdict, identifier, counts, delivered=delivered, split=split, fixture_commit=fixture_commit)
+            return self._scored(ask, profile, answer)._replace(identifier=identifier, stages=counts, split=split, fixture_commit=fixture_commit)
         return _not_done(queue, identifier, counts)._replace(fixture_commit=fixture_commit)
+
+    def _scored(self, ask: Ask, profile: RepoProfile, answer: str | None) -> Result:
+        """The verdict of a done ask: acceptance on the branch its result is on. A change that delivered no branch has nothing to judge."""
+        try:
+            branch, delivered = result_branch(self.root, self.controller, profile)
+        except RunDirError as error:
+            return Result(f"no evidence (the result cannot be found: {error})")
+        if ask.kind != "question" and not delivered:
+            return Result("no evidence (nothing was delivered)")
+        verdict = accept(self.root, self.controller, hidden_paths(self.root, self.host), profile, self.host.sandboxExecBin, ask.acceptance, answer, branch)  # ty: ignore[invalid-argument-type]
+        return Result(verdict, delivered=delivered)
 
 
 def _not_done(queue: LocalQueue, identifier: str, counts: dict[str, dict]) -> Result:

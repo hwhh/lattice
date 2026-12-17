@@ -16,7 +16,7 @@ def word(verdict: str) -> str:
 
 def new_record(asks: list, digest: str) -> dict:
     """Each row names the fixture it ran on (the profile) and, once run, the commit that fixture started from and whether the ask's
-    change was delivered as a branch. A row of an older record has a `contract` and `merged` instead, which only `compare` still reads."""
+    change was delivered as a branch. A row of an older record has a `contract` and `merged` instead, which nothing reads."""
     rows = [{"id": ask.id, "kind": ask.kind, "planted": ask.planted_defect, "issue": None, "verdict": None, "seconds": None, "usage": None, "stages": None,
              "repo": ask.repo, "fixtureCommit": None, "delivered": False, "split": True} for ask in asks]
     return {"started": datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ"), "stop": 0, "asksSha256": digest, "asks": rows}
