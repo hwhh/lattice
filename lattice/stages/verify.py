@@ -28,7 +28,7 @@ from lattice.worker.difficulty import DIFFICULTIES, Choice, at_least, choice_for
 from lattice.worker.ladder import UNKNOWN, VERIFY_INFRA_BLOCK, criteria_signature
 from lattice.worker.profile import RepoProfile, branch_for
 from lattice.worker.routing import provider_of
-from lattice.worker.scope import Scope
+from lattice.worker.scope import Scope, parent_scope
 
 from .anchors import MAX_ANCHORS, bounded_drops, plain, refusal, with_drops
 from . import facts
@@ -39,7 +39,6 @@ from .moved import ELSEWHERE, closed, once, standing
 from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Repair, Retry
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .prerequisites import Fact, park as park_prerequisites
-from .publication import parent_scope
 from .results import Finding, Place, VerifyResult, admitted, branch_park, github_failed, on_branch, owner_park, park, placed, summarized
 
 

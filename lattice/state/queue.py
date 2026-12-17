@@ -154,8 +154,9 @@ def prerequisite_of(db: sqlite3.Connection, graph: WorkGraph, issue_id: str) -> 
 
 
 def _verified_rows(db: sqlite3.Connection, head: str) -> list[dict[str, str]]:
-    """The verifier's rows of the newest verify that checked exactly this commit, none when no verify did: the only evidence a commit has."""
-    found = db.execute("SELECT result FROM claims WHERE stage = 'verify' AND state = 'completed' AND json_extract(result, '$.head') = ? ORDER BY rowid DESC LIMIT 1", (head,)).fetchone()
+    """The verifier's rows of the newest verify that passed exactly this commit, none when no verify did: the only evidence a commit has."""
+    found = db.execute("SELECT result FROM claims WHERE stage = 'verify' AND state = 'completed' AND json_extract(result, '$.head') = ? AND json_extract(result, '$.output.verdict') = 'verified' "
+                       "ORDER BY rowid DESC LIMIT 1", (head,)).fetchone()
     rows = (json.loads(found[0]).get("output") or {}).get("evidence") if found else None
     return [{key: str(row.get(key, "")) for key in ("criterion", "check", "result")} for row in rows[:30] if isinstance(row, dict)] if isinstance(rows, list) else []
 

@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from itertools import count
+import os
 import re
 from string import ascii_letters, digits
 from typing import Any
@@ -10,6 +11,7 @@ _GITHUB_TOKEN = re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{
 _WORD = ascii_letters + digits + "_"
 _MARKER = re.compile(r"\[hidden\]")
 NAMED_CHARS = 80
+_SYSTEM_PATH = re.compile(r"(?<![\w.:/-])/(?:Users|home|private|var|tmp|opt|Volumes|Library)(?:/[^\s'\"`<>|)\]}]*)?")
 
 
 def scrub(text: str) -> str:
@@ -74,3 +76,12 @@ def scrub_all(value: Any) -> Any:
         else:
             parent[slot] = item
     return root[0]
+
+
+def unpathed(text: str, *places: str) -> str:
+    """`text` with each of `places` (this Mac's home, root and temp folders), as spelled or with its links followed, and any other absolute path under a home or
+    system folder, replaced by `(path)`: for what leaves the Mac, where a repository may be public."""
+    spelled = sorted({path for place in places if place for path in (place.rstrip("/"), os.path.realpath(place).rstrip("/")) if path}, key=len, reverse=True)
+    for path in spelled:
+        text = re.sub(re.escape(path), "(path)", text, flags=re.IGNORECASE)
+    return _SYSTEM_PATH.sub("(path)", text)

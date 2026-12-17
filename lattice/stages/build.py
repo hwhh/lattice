@@ -74,6 +74,7 @@ class BuildStage(GuardedStage):
         )
         run = prepare_branch(
             self.root, self.controller, self.profile.origin, attempt.request_id, branch, base, resume_pushed=prior_build,
+            also=[back.main] if back is not None and back.main else [],
         )
         brief = json.dumps({"tier": TIER, "title": title, "description": description})
         brief_path = run.path / "brief/brief.json"
@@ -214,7 +215,8 @@ class BuildStage(GuardedStage):
 
     async def run(self, attempt: Attempt) -> Outcome:
         if (stall := stalled_send_back(attempt.runs, attempt.claim_id)) is not None:
-            return replan(attempt, _no_progress(attempt.runs, stall), NO_PROGRESS)
+            closed_for = _no_progress(attempt.runs, stall)
+            return closed_for if attempt.job.issue.publishFor is not None else replan(attempt, closed_for, NO_PROGRESS)  # a publish part is never planned again
         title, description, scope = attempt.leaf_work()
         if scope is None:
             return Retry("the issue has no scope")

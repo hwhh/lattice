@@ -45,6 +45,7 @@ def seed(gh: Path, origin: Path, login: str, prs: list[dict] | None = None, merg
     "rewrite_at_update" (the PR's branch is force-pushed to a new commit on an older base just before `pr update-branch` lands), "conflict_at_update" (that call is refused for a conflict),
     "rules" (the base branch's active rules; default: a ruleset that requires up-to-date branches, which also makes `pr merge`
     refuse a PR behind its base), "retarget_at_contents" (the same at that file read), "contents_fail" (every read of a file in a tree fails with HTTP 502), "ref_404" (every read of a commit by ref answers HTTP 404), "push_at_ready" (a commit is pushed to the PR's branch once that `pr-ready` run has read its head), "ci_at_ready" (at that `pr-ready` run the base branch gains the main workflow file), "rules_fail" (that read fails; with HTTP 502, or the status it is), "runs_fail" (the reads of a workflow's runs, after the first "runs_fail_after" of the whole proof, fail with HTTP 403), "ready_rules_fail" (only `pr-ready`'s read of them fails), "restricted" (`pr merge` without `--admin` is refused), "unreadable_merge" (the REST merge request lands but prints no answer), "refuse_merge" (the HTTP status the REST merge request is refused with, the PR left open), "refuse_message" (the message of that refusal; default `Required status check "<a failing check>" is failing.`), "scopes" (the `X-OAuth-Scopes` header `api -i rate_limit` answers with, as a classic token has it; none, as a fine-grained or App token has it, when absent), "protection" (the branch read says `protection.enabled` true; default false, as under rulesets only), "branch_fail" (that read fails), "bypass" (the ruleset's `current_user_can_bypass`; default `never`)
+    "bad_heads" (the commits the failing checks, "mergeable", and "view_merge_state" hold for; a PR at any other commit reads green and mergeable, as after a fix) or "bad_count" (the first that many commits the PR is read at), "view_merge_state" (what `pr view` reads as `mergeStateStatus`),
     "pr_age" (seconds since the PR last changed and merged, which `pr view` reads as `updatedAt` and `mergedAt`), "review_decision" (what `pr view` reads as `reviewDecision`), "main_check_fields" and "main_checks" (the
     "check_fields" and "checks" of main's head, where the merge commits are), "hold_create" (`pr create` answers only once `<gh>.release-create` exists), "unreachable" (every call but git's credential helper fails with HTTP 502) and "signed_out" (with HTTP 401),
     and "threads" (the PR's review threads, each {"id", "by" (the opener's login), "body", "bot", "path" (default calc.py)}; see `thread_node`). Each `pr-ready` run is counted in `ready_runs`.
@@ -142,6 +143,17 @@ def served(state: dict) -> str:
     return "/".join(Path(state["origin"]).with_suffix("").parts[-2:])
 
 
+def bad(state: dict, head: str) -> bool:
+    """Whether the seeded faults of the PR (failing checks, a conflict, a branch behind, a requested change) hold at this commit: at all of them, at the "bad_heads"
+    only, or at the first "bad_count" commits it is read at (a fix is a new commit, which reads as green after that many)."""
+    merge = state["merge"]
+    if "bad_count" not in merge:
+        return head in merge.get("bad_heads", [head])
+    seen = state.setdefault("seen_heads", [])
+    seen += [] if head in seen else [head]
+    return seen.index(head) < merge["bad_count"]
+
+
 def view(state: dict, argv: list[str]) -> int:
     if "--repo" in argv and argv[argv.index("--repo") + 1] != served(state):
         return fail("no pull requests found")
@@ -171,7 +183,8 @@ def view(state: dict, argv: list[str]) -> int:
              "headRefOid": view_head, "mergeCommit": merge_commit(pr, head),
              "baseRefName": pr["base"], "author": {**recorded["author"], "login": pr["login"]},
              "body": pr.get("body", recorded.get("body", "")), "title": pr.get("title", recorded.get("title", "")),
-             "isCrossRepository": pr.get("fork", False), "mergeable": state["merge"].get("mergeable", "MERGEABLE"),
+             "isCrossRepository": pr.get("fork", False), "mergeable": state["merge"].get("mergeable", "MERGEABLE") if bad(state, head) else "MERGEABLE",
+             "mergeStateStatus": state["merge"].get("view_merge_state", recorded["mergeStateStatus"]) if bad(state, head) else recorded["mergeStateStatus"],
              "comments": [{"body": comment["body"], "url": f"https://github.com/{served(state)}/pull/{pr['number']}#issuecomment-{number}", "author": comment["user"]}
                           for number, comment in enumerate(state.get("comments", []), 1) if comment["issue"] == pr["number"]]}
     fields = argv[argv.index("--json") + 1].split(",")
@@ -534,14 +547,14 @@ def seeded_runs(state: dict, head: str, from_ready: bool) -> list[dict]:
                  "head_sha": head, "app": {"id": spec.get("app", 15368)}, "check_suite": {"id": spec["suite"]}} for spec in shown(state, specs)]
     once = merge.pop("check_overrides_once", {})
     laid = once if from_ready else {**merge.get("controller_runs", {}), **once}
-    fields = merge.get("main_check_fields", merge.get("check_fields", {})) if head == git(state, "rev-parse", "refs/heads/main").stdout.strip() else merge.get("check_fields", {})
+    fields = merge.get("main_check_fields", merge.get("check_fields", {})) if head == git(state, "rev-parse", "refs/heads/main").stdout.strip() else merge.get("check_fields", {}) if bad(state, head) else {}
     if monotonic() < merge.get("gate_pending_until", 0):
         fields = {**fields, "ci / gate": {"status": "in_progress", "conclusion": None}}
     runs = [{**row, "name": name, "status": "completed", "conclusion": row["state"].lower(), "head_sha": head,
              "app": {"id": 15368}, **fields.get(name, {}), **laid.get(name, {})}
             for name in merge.get("main_checks" if head == git(state, "rev-parse", "refs/heads/main").stdout.strip() and "main_checks" in merge else "checks", ["ci / gate"])]
     runs += [{**row, "name": name, "status": "completed", "conclusion": "failure", "head_sha": head, "app": {"id": 15368}}
-             for name in merge.get("failing", [])]
+             for name in merge.get("failing", []) if bad(state, head)]
     return [{**run, "id": 100 + index, "check_suite": {"id": 5000 + index}} for index, run in enumerate(runs)]
 
 
