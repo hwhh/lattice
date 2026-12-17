@@ -628,10 +628,11 @@ def post_status(controller: Controller, github: str, head: str, target_url: str,
         "-f", f"description={description}", "-f", f"target_url={target_url}")
 
 
-def merge(controller: Controller, github: str, number: int, head: str) -> None:
-    """Squash-merge, which GitHub refuses unless the PR's head is still `head`. Never `--admin`: a publish merge honours the owner's own branch
-    rules (a required review among them), so a refusal leaves the pull request open."""
-    _gh(controller, "pr", "merge", str(number), "--repo", github, "--squash", "--match-head-commit", _sha(head))
+def merge(controller: Controller, github: str, number: int, head: str, *, bypass: bool = False) -> None:
+    """Squash-merge, which GitHub refuses unless the PR's head is still `head`. `bypass` asks for it as an explicit bypass (`--admin`), for an App
+    under the restrict-updates ruleset, where every PR reads BLOCKED and a plain `gh pr merge` refuses client side; the gate's required checks
+    have no bypass actor, so GitHub still refuses a red head. Without it the owner's own branch rules hold, a required review among them."""
+    _gh(controller, "pr", "merge", str(number), "--repo", github, "--squash", *(("--admin",) if bypass else ()), "--match-head-commit", _sha(head))
 
 
 _FILE_NAMES = TypeAdapter(tuple[str, str | None])
