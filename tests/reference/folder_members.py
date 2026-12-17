@@ -6,6 +6,7 @@ import asyncio
 from contextlib import closing
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 from tempfile import TemporaryDirectory
 
@@ -15,13 +16,14 @@ from folder_start import asked
 from http_oracle import require
 from member_plan import member_plan
 from parent_verify import block
-from project_files import write
+from project_files import FolderApi, write
 from support.published import publish
 from support.worker_world import Root, git, project_file, require_exit
-from worker_scope import query
+from worker_scope import SCOPE_TOOLS, query
 from worker_verify import finding, report, row
 
 from lattice.runner.rundir import composite_head
+from lattice.state.comments import NOT_CHANGED, TOO_LATE
 from lattice.state.database import open_db
 from lattice.state.publish import unpublished
 
@@ -99,6 +101,40 @@ def prove_failed_check(scratch):
     require(title.startswith("Fix forward") and "it says one line" in description, f"the repair is {title!r}: {description!r}")
     require(not query(root, "SELECT 1 FROM claims WHERE kind = 'owner'") and all(as_left(folder, branch) == left[key] for key, folder in folders.items()), "the owner was asked, or something moved")
     print("PASS a parent's failed check over two folders files one repair for the ask, with no question to the owner")
+
+
+def prove_repair_two_folders(scratch):
+    """The repair of a failed check over two folders is a change in one of them: it builds and lands on the ask's branch there, the parent is checked again with the
+    repair's file in its checkout and ends done, and the press of the ask publishes the repaired commit in that folder and the first landing in the other."""
+    world, root, folders = two_folders(scratch, "mended")
+    (alpha, alpha_check), (beta, beta_check) = BUILDS
+    found = {"commands": ["true"], "output": {**report("rework", findings=[finding("it says one line", lines=[("b/beta.txt", 1)])]), "head": "@COMPOSITE"}}
+    sessions(world, alpha, alpha_check, beta, beta_check, found)
+    branch = branch_of(root, "LAT-1")
+    require(root.ticks(7)[-1] == "repair LAT-1 verify", f"no repair: {root.claims()}")
+    first = {key: tip(world, folder, branch) for key, folder in folders.items()}
+    fix, fix_check = block("fix.txt")
+    require(asyncio.run(publish(root, member_plan(("fix", "b", ["fix.txt"]), repos=("a", "b"))["plan"])) == "advance", "the repair's plan was not published")
+    seen = world.scratch / "seen.txt"
+    again = {"commands": ["test -f a/alpha.txt", "test -f b/beta.txt", f"cp b/fix.txt {seen}"],
+             "output": {**report("verified", [row("d1", "test -f a/alpha.txt")]), "head": "@COMPOSITE"}}
+    mended = {"commands": ["test -f fix.txt"], "output": {**report("verified", [row("d1", "test -f fix.txt")]), "head": "@HEAD"}}
+    sessions(world, fix, fix_check, mended, PM, again, PM)
+    result = root.worker()
+    require_exit(result, 0, "the worker after the repair was planned")
+    said = result.stdout.splitlines()
+    require("done LAT-1 verify" in said and not any(line.startswith(("park", "closed", "retry")) for line in said), f"{result.stdout!r} {result.stderr!r} {root.claims()}")
+    require(seen.exists() and query(root, "SELECT status FROM issues WHERE number = 1") == [("done",)], "the second check had no repair in its checkout, or the ask is not done")
+    last = {key: tip(world, folder, branch) for key, folder in folders.items()}
+    require(last["a"] == first["a"] and last["b"] != first["b"] and "fix.txt" in names_at(world, folders["b"], branch), f"the repair did not land on b's branch: {first} {last}")
+    require(git(world.home, folders["b"], "for-each-ref", "--format=%(refname:short)", "refs/heads/lattice") == branch, "the repair made a branch of its own")
+    api = FolderApi(root)
+    with api.running():
+        api.send("POST", "/api/issues/LAT-1/publish", 200)
+    heads = {origin: head for origin, head in query(root, "SELECT (SELECT a.github FROM leaf_assignments a WHERE a.leaf = i.id), i.publish_head FROM issues i WHERE i.publish_for IS NOT NULL")}
+    require(heads == {str(folders["a"]): last["a"], str(folders["b"]): last["b"]}, f"the press publishes {heads}, not {last}")
+    print("PASS a repair of a failed check over two folders lands on the ask's branch in its folder, the parent is checked again with the repair in its checkout and ends done, "
+          "and the press publishes the repaired commit")
 
 
 def repaired(scratch, name, *entries):
@@ -266,7 +302,7 @@ def prove_gone_github_ask(scratch):
     require(said[0].startswith("closed LAT-") and not any(line.startswith(("advance", "done")) for line in said), f"{result.stdout!r} {result.stderr!r}")
     require(not Path(f"{world.claude}.taken").exists() or Path(f"{world.claude}.taken").read_text() == "0", "a session ran")
     comments = str(query(root, "SELECT body FROM issue_comments"))
-    require("reaches GitHub only when you press Publish" in comments and "example-owner/gone" in comments, f"closed with {comments}")
+    require("ask for it again in the same folder" in comments and "example-owner/gone" in comments, f"closed with {comments}")
     require(all(not tip(world, folder, branch_of(root, "LAT-1")) for folder in folders.values()), "a folder got a branch")
 
     world, root, folder = asked(scratch / "finished", "finished", SCOPED, BUILD, CHECK, CHECK)
@@ -281,7 +317,90 @@ def prove_gone_github_ask(scratch):
           "and a finished ask that went to GitHub stays done and is not counted as unpublished")
 
 
-PROOFS = (prove_delivers_each, prove_failed_check, prove_repair, prove_no_github, prove_goal_file, prove_gone_github_ask, prove_rewritten_branch, prove_one_checked_out, prove_gated_refused)
+GONE = "example-owner/gone"
+REPLYING = {"model": "claude-opus-5-5", "tools": list(SCOPE_TOOLS), "output": {"reply": "It added two files."}}
+
+
+def rebind(root, where="1 = 1"):
+    """Leaves bound to a GitHub repository, as an ask that merged there before the project worked from folders."""
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as writing:
+        writing.execute(f"UPDATE leaf_assignments SET github = ? WHERE {where}", (GONE,))
+        writing.commit()
+
+
+def prove_old_asks(scratch):
+    """The routes that start an old GitHub ask again once the project works from folders: a reply on a finished ask is answered and a change to its merged part is
+    refused as too late; trying a canceled ask again files a new ask that is planned against the folders and runs there; answering a parked leaf still bound to the GitHub
+    repository closes it with a plain account of what was not done, and runs nothing."""
+    world, root, folders = two_folders(scratch, "old")
+    (alpha, alpha_check), (beta, beta_check) = BUILDS
+    sessions(world, alpha, alpha_check, beta, beta_check, PARENT, PM)
+    require("done LAT-1 verify" in root.worker().stdout.splitlines(), f"the ask did not finish: {root.claims()}")
+    rebind(root)
+    offered = {**REPLYING, "output": {"reply": "Changing LAT-2 now.", "change": {"part": "LAT-2", "direction": "Do it another way."}}}
+    sessions(world, REPLYING, offered)
+    for text in ("What changed?", "Do it another way."):
+        require_exit(root.run("comment", "LAT-1", text), 0, "comment")
+    require_exit(root.worker(), 0, "the replies")
+    said = [body for body, in query(root, "SELECT body FROM issue_comments WHERE reply_to IS NOT NULL ORDER BY rowid")]
+    require(said[0] == "It added two files." and said[1].startswith("Changing LAT-2 now.") and said[1].endswith((NOT_CHANGED, TOO_LATE)), f"the replies were {said}")
+    require(query(root, "SELECT status FROM issues WHERE number <= 3") == [("done",)] * 3, "the finished ask was reopened")
+
+    ask = root.run("change", "--repo", "lattice", "Add more").stdout.strip()
+    require(asyncio.run(publish(root, member_plan(("alpha", "a", ["more.txt"]), repos=("a", "b"))["plan"])) == "advance", "the second plan was not published")
+    rebind(root, "github <> 'x'")
+    api = FolderApi(root)
+    with api.running():
+        api.send("PATCH", f"/api/issues/{ask}", 200, {"status": "canceled"})
+        again = api.send("POST", f"/api/issues/{ask}/retry", 200, {})["issue"]["identifier"]
+    require(asyncio.run(publish(root, member_plan(("more", "a", ["more.txt"]), repos=("a", "b"))["plan"])) == "advance", "the tried-again ask was not planned")
+    more, more_check = block("more.txt")
+    sessions(world, more, more_check, {"commands": ["test -f more.txt"], "output": {**report("verified", [row("d1", "test -f more.txt")]), "head": "@HEAD"}}, PM)
+    result = root.worker()
+    require(f"done {again} verify" in result.stdout.splitlines() and "closed" not in result.stdout, f"{result.stdout!r} {result.stderr!r}")
+    require(query(root, f"SELECT a.github FROM leaf_assignments a JOIN issues i ON i.id = a.leaf WHERE i.parent_id = (SELECT id FROM issues WHERE number = {again.split('-')[1]})") == [(str(folders["a"]),)]
+            and "more.txt" in names_at(world, folders["a"], branch_of(root, again)), "the tried-again ask was not bound to, and run in, the folder")
+
+    world, root, folders = two_folders(scratch / "parked", "parked")
+    sessions(world, alpha, alpha_check, beta, beta_check, PM)
+    branch = branch_of(root, "LAT-1")
+    git(world.home, folders["b"], "checkout", "-q", "-b", branch)
+    require_exit(root.worker(), 0, "the worker")
+    require_parked_last(root, "LAT-3", f"web already has a branch {branch}")
+    rebind(root, "leaf = (SELECT id FROM issues WHERE number = 3)")
+    taken = Path(f"{world.claude}.taken").read_text()
+    require_exit(root.run("answer", "LAT-3", "Go on."), 0, "answer")
+    result = root.worker()
+    require(result.stdout.splitlines()[0].startswith("closed LAT-3") and Path(f"{world.claude}.taken").read_text() == taken, f"{result.stdout!r} {result.stderr!r}")
+    said = str(query(root, "SELECT body FROM issue_comments"))
+    require(f"It was set up for the GitHub repository {GONE}" in said and "ask for it again in the same folder" in said, f"the owner is told {said}")
+    print("PASS an old GitHub ask is answered, and refused as too late for its merged part; tried again it is planned against and run in the folder; a parked leaf still bound to the "
+          "GitHub repository closes with a plain account and runs nothing")
+
+
+def prove_settings(scratch):
+    """The installCmd and pathPrepend a paths project sets on a discovered folder reach its build and verify sessions: the first in their prompts, the second in their PATH."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    suite = suite_of(world, "suite")
+    for child in ("web", "empty"):
+        shutil.rmtree(suite / child)
+    file = project_file({"local": str(suite)})
+    file["members"] = {"app": {"installCmd": "make setup-xyz", "pathPrepend": ["/opt/tool/bin"]}}
+    file["paths"] = [str(suite)]
+    write(root, "lattice", file)
+    require_exit(root.run("init", "--repo", "lattice"), 0, "init")
+    root.run("change", "--repo", "lattice", "Add the change file")
+    sessions(world, SCOPED, BUILD, CHECK, CHECK)
+    require_exit(root.worker(), 0, "the worker")
+    for number, role in ((1, "build"), (2, "verify")):
+        prompt = Path(f"{world.claude}.prompt-{number}").read_text()
+        env = json.loads(Path(f"{world.claude}.env-{number}").read_text())
+        require("make setup-xyz" in prompt and "/opt/tool/bin" in env["PATH"].split(":"), f"the {role} session was given PATH {env['PATH']} and a prompt without the install command")
+    print("PASS installCmd and pathPrepend set on a discovered folder reach its build and verify sessions")
+
+
+PROOFS = (prove_delivers_each, prove_failed_check, prove_repair, prove_repair_two_folders, prove_no_github, prove_goal_file, prove_gone_github_ask, prove_old_asks, prove_settings, prove_rewritten_branch, prove_one_checked_out, prove_gated_refused)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-members-") as scratch:

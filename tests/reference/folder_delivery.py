@@ -284,7 +284,7 @@ def prove_split(scratch):
     """Two dependent leaves in a linked work tree; before the second lands the owner checks the branch out, then adds a commit to it."""
     (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
     second["commands"].insert(0, "test -f contract.txt")
-    world, root, folder, branch = split_case(scratch, "split", two(PLAN), first, first_check, second, second_check, verified("contract.txt", "api.txt"), AUDIT, PM, linked=True)
+    world, root, folder, branch = split_case(scratch, "split", two(PLAN), first, first_check, second, second_check, verified("contract.txt", "api.txt"), {**AUDIT, "commands": [f"git rev-parse HEAD > {scratch}/audit-head"]}, PM, linked=True)
     left = as_left(folder, branch)
     require(root.ticks(5) == ["advance LAT-3 build", "advance LAT-3 verify", "done LAT-3 merge", "advance LAT-2 build", "advance LAT-2 verify"], f"{root.claims()}")
     ours = tip(world, folder, branch)
@@ -309,6 +309,7 @@ def prove_split(scratch):
     last = results(root, "LAT-1")[-1][2]
     require(tip(world, folder, branch) == head == last["head"] and last["branch"] == branch and "No gate ran" in last["output"]["summary"], f"the parent ended {last}")
     require({"contract.txt", "api.txt"} <= names_at(world, folder, branch), "a leaf's change is not on the branch")
+    require((scratch / "audit-head").read_text().strip() == head, "the audit did not read the ask's branch")
     require(as_left(folder, branch) == left, "something else moved")
     require(git(world.home, folder, "for-each-ref", "--format=%(refname)", "refs/heads/lattice") == f"refs/heads/{branch}", "there is more than one branch")
     require_no_paths(root, ["LAT-1", "LAT-2", "LAT-3"])

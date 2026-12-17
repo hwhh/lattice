@@ -50,8 +50,8 @@ class MemberRouter:
         built, checked and merged there, which a folder's branch is none of. What it merged stays merged and shows in its history."""
         if is_folder(origin):
             return _undeliverable(f"This leaf is bound to {shown_origin(origin)}, which is no longer a member this project delivers to")
-        return _undeliverable(f"This leaf was filed for the GitHub repository {origin}, and this project now works from its folders and reaches GitHub only when you press "
-                              "Publish, so Lattice did not run it on a folder. Anything it already merged there stays merged")
+        return Closed("no member can deliver it", f"Lattice did not run this change. It was set up for the GitHub repository {origin}, but this project now works from your folders "
+                                                  "and reaches GitHub only when you press Publish. What it already merged there stays merged; to make the change again, ask for it again in the same folder.")
 
     def member(self, assignment: LeafAssignment | None) -> Stage | Closed:
         """The stage of the leaf's member, or the close that says why it has none."""
