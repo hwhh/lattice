@@ -254,7 +254,8 @@ def prove_rework_and_failed_check(scratch):
     ((title, description),) = query(root, "SELECT title, description FROM issues WHERE number = 2")
     require(title.startswith("Fix forward") and "it says one line" in description and "(change.txt:1 in " in description, f"the repair is {title!r}: {description!r}")
     require(not query(root, "SELECT 1 FROM claims WHERE kind = 'owner'") and as_left(folder, branch) == left, "the owner was asked, or something else moved")
-    print("PASS a change sent back after the owner switched branch stays on the commit it started from; a failed live check files one repair, with no question to the owner")
+    require_no_paths(root, [lat, "LAT-2"])
+    print("PASS a change sent back after the owner switched branch stays on the commit it started from; a failed live check files one repair, naming the folder and no path, with no question to the owner")
 
 
 def prove_redirect(scratch):
