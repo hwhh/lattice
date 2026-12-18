@@ -94,11 +94,17 @@ def carry_on(root: Path, controller: Controller, attempt: Attempt, branch: str, 
 
 
 def launch(
-    root: Path, controller: Controller, attempt: Attempt, run: Run, branch: str, base: str, captured: str, prompt: str, carried: Kept | None,
-) -> tuple[Continuation, str]:
+    root: Path, controller: Controller, attempt: Attempt, run: Run, branch: str, base: str, captured: str, prompt: str, carried: Kept | None, *, local: bool,
+) -> tuple[Continuation | None, str]:
     """The conversation this build starts or resumes, and its prompt, with this claim's records written first."""
     directory = root / "state" / "builder-resume"
     issue = attempt.job.issue.id
+    if local:
+        # A provider-bound conversation would prevent quota fallback. The checkout and the claim carry the work.
+        if carried is None:
+            keep(root, attempt.request_id, Kept(issue, attempt.claim_id, attempt.claim_id, False, branch, base, captured))
+            return None, prompt
+        return None, f"Resume the interrupted work in {run.repo}. Check git status and git log for prior work.\n\n{prompt}"
     if carried is not None:
         _record(directory, attempt.claim_id, issue, carried.origin)
         key = str(uuid.uuid5(NAMESPACE, f"{issue}/{carried.origin}"))

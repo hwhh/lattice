@@ -23,7 +23,7 @@ from http_oracle import require
 from support import fake_gh, stand_in_session
 from support.park import set_gh
 from support.project_http import install_wheel
-from support.worker_world import GITHUB, Root, World, git, require_exit
+from support.worker_world import GITHUB, Root, World, git, project_file, require_exit
 from worker_scope import BUILD_MODEL as SONNET, CHANGE, SCOPE, SCOPE_MODEL, query
 
 from lattice.cli import worker as cli_worker
@@ -117,6 +117,89 @@ def first_attempt_on_claude(root):
     # Only Claude has measured headroom. Codex can still take over when the Claude stand-in returns its 429.
     write_quota_cache(root.path, [{"provider": "claude", "state": "connected",
                                   "windows": [{"window": "weekly", "usedPercent": 10}]}])
+
+
+def local_codex_build(scratch, name, blocker_first=False):
+    """A local-folder change whose routed Claude process hits quota, so its builds run on a stand-in Codex that answers like the
+    real one (strict schema only, every key present). With `blocker_first` its first answer opens no PR yet reports a blocker."""
+    world, root = case(scratch, name, [{"usage_limit": True}], filed=False)
+    local = world.scratch / "lattice"
+    (world.scratch / "work").rename(local)
+    profile = root.path / "repos/lattice.json"
+    profile.write_text(json.dumps(project_file({"local": str(local), "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []})))
+    root.identifier = root.run("change", "--repo", "lattice", CHANGE).stdout.strip()
+    require(bool(root.identifier), "the change was not filed")
+    sandbox = world.host / "sandbox-exec"
+    sandbox.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+    sandbox.chmod(0o700)
+    codex = world.host / "codex"
+    codex.write_text(
+        f"#!{sys.executable}\n"
+        f"import json, pathlib, subprocess, sys\nsys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+        "from support.strict_schema import violations\n"
+        "sys.stdin.read()\n"
+        # The real Codex refuses a schema outside its strict subset with an error event, turn.failed and exit 1.
+        "schema = json.loads(pathlib.Path(sys.argv[sys.argv.index('--output-schema') + 1]).read_text())\n"
+        "if violations(schema):\n"
+        "    print(json.dumps({'type': 'thread.started', 'thread_id': 'x'}), json.dumps({'type': 'error', 'message': 'invalid_json_schema'}), "
+        "json.dumps({'type': 'turn.failed', 'error': {'message': 'invalid_json_schema'}}), sep='\\n', flush=True)\n"
+        "    sys.exit(1)\n"
+        "runs = pathlib.Path(__file__).with_name('runs')\n"
+        "first = not runs.exists()\n"
+        "runs.touch()\n"
+        "pathlib.Path('change.txt').write_text('local change' if first else 'local change again')\n"
+        "subprocess.run(['git', 'add', 'change.txt'], check=True)\n"
+        f"subprocess.run({COMMIT.split()!r}, check=True)\n"
+        f"subprocess.run(['git', 'bundle', 'create', '../brief/change.bundle', '{world.head}..HEAD'], check=True)\n"
+        "head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        'output = {"status": "pr-opened", "head": head, "questions": [], "pr": None, "summary": None, "tests": None}\n'
+        f"if first and {blocker_first!r}:\n"
+        "    output['discovered'] = [{'kind': 'blocker', 'title': 'needs a tool', 'done_when': 'it is installed', 'evidence': "
+        "[{'kind': 'command', 'command': 'which tool', 'result': 'none', 'path': None, 'line': None, 'observation': None}]}]\n"
+        'for event in ({"type": "thread.started", "thread_id": "local-build"}, '
+        '{"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(output)}}, '
+        '{"type": "turn.completed", "usage": {"input_tokens": 2, "output_tokens": 1}}):\n'
+        "    print(json.dumps(event), flush=True)\n"
+    )
+    codex.chmod(0o700)
+    host_file = root.path / "host.json"
+    host = json.loads(host_file.read_text())
+    host_file.write_text(json.dumps({**host, "codexBin": str(codex), "sandboxExecBin": str(sandbox)}))
+    first_attempt_on_claude(root)
+    return world, root
+
+
+def prove_local_quota_fallback(scratch):
+    """A local build whose routed Claude process hits quota advances on Codex with a real bundle."""
+    world, root = local_codex_build(scratch, "local-fallback")
+    lat = root.identifier
+    ticks = root.ticks(2)
+    require(ticks == [f"advance {lat} plan", f"advance {lat} build"], f"local quota fallback failed: {ticks}, {root.claims()}")
+    argv = Path(f"{world.claude}.argv-1").read_text().splitlines()
+    require("--no-session-persistence" in argv and not {"--session-id", "--resume"} & set(argv),
+            "the local Claude build was bound to a session")
+    require(not (root.state / "builder-resume").exists(), "the local build wrote a resume record")
+    (build,) = query(root, "SELECT result FROM claims WHERE stage = 'build' AND state = 'completed'")
+    result = json.loads(build[0])
+    require("pr" not in result and result["head"] != world.head, f"the local build handoff was {result}")
+    require(None not in result["output"].values(), f"the Codex build's null keys reached the handoff: {result['output']}")
+    print("PASS a local build reaches verify on Codex after Claude hits quota, with no Claude session or resume state")
+
+
+def prove_local_contradictory_answer(scratch):
+    """A Codex build answer that opens a PR and reports a blocker breaks the build schema, which Codex does not enforce: the
+    session is retried, nothing advances to verify and no worker pause starts; the honest answer after it proceeds."""
+    world, root = local_codex_build(scratch, "local-contradiction", blocker_first=True)
+    lat = root.identifier
+    ticks = root.ticks(3)
+    require(ticks == [f"advance {lat} plan", f"retry {lat} build", f"advance {lat} build"], f"the contradictory answer was not retried: {ticks}, {root.claims()}")
+    require(("released", "retry", None, "invalid oracle output") in root.claims(), f"the refused answer was not a plain retry: {root.claims()}")
+    (build,) = query(root, "SELECT result FROM claims WHERE stage = 'build' AND state = 'completed'")
+    require("discovered" not in json.loads(build[0])["output"], f"the build handoff was {build[0]}")
+    require(Path(world.host / "runs").exists(), "the stand-in Codex never ran")
+    root.require_clean("contradictory answer")
+    print("PASS a Codex build answer that opens a PR and reports a blocker is refused against the build schema and retried, "
+          "and the honest answer after it reaches verify")
 
 
 def prove_stripped_cache_fails_the_session(scratch):
@@ -606,7 +689,7 @@ def prove_build_infra_close(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_built, prove_stripped_cache_fails_the_session, prove_init_refusals, prove_blocked, prove_pm_carries_decisions, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
+    for prove in (prove_built, prove_local_quota_fallback, prove_local_contradictory_answer, prove_stripped_cache_fails_the_session, prove_init_refusals, prove_blocked, prove_pm_carries_decisions, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
                   prove_pr_identity, prove_build_infra_close):
         prove(scratch)
 

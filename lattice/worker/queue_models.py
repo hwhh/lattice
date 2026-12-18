@@ -99,6 +99,8 @@ class Child(RelatedIssue):
 
 class Workflow(RelatedIssue):
     title: str
+    brief: str
+    recent: list[dict[str, str]]
     parts: int
     done: int
 

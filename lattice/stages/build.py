@@ -235,7 +235,7 @@ class BuildStage(GuardedStage):
         branch = branch_for(self.profile, attempt.job.issue.identifier)
         run, base, captured, prompt, carried = await asyncio.to_thread(self._prepare, attempt, title, description, scope, branch, back, threads)
         continuation, prompt = await asyncio.to_thread(
-            builder_resume.launch, self.root, self.controller, attempt, run, branch, base, captured, prompt, carried,
+            builder_resume.launch, self.root, self.controller, attempt, run, branch, base, captured, prompt, carried, local=self.profile.local,
         )
         choice = self._choice(attempt, scope.build)
         artifact = await self._converse(attempt, run, choice, prompt, continuation=continuation)

@@ -273,7 +273,7 @@ def prove_continuation(scratch):
 
     def launch(issue, claim, runs):
         attempt = SimpleNamespace(job=SimpleNamespace(issue=SimpleNamespace(id=issue)), claim_id=claim, request_id="one", runs=tuple(runs))
-        return builder_resume.launch(root, controller, attempt, run, "branch", "base", "", "prompt", None)[0]
+        return builder_resume.launch(root, controller, attempt, run, "branch", "base", "", "prompt", None, local=False)[0]
 
     key = "9c10a37a-3b19-5ba8-bfa3-ce6b85257d96"
     cold = launch("issue-1", "claim-1", [first])

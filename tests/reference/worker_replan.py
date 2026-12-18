@@ -19,7 +19,7 @@ from support.plan_world import chunk, plan, review, sub_plan
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.published import rows
 from support.worker_world import Root
-from worker_build import BUNDLE, COMMIT, OPENED, case as build_case
+from worker_build import BUNDLE, COMMIT, OPENED, asking_about, case as build_case, decided_state, deciding
 from worker_merge import GREEN
 from worker_plan import TEXT, building, planning, prompt, scope, scripted, taken
 from worker_verify import DOUBLES, IMPORTS, TWO, built, case, finding, report, row
@@ -88,11 +88,27 @@ def refused(world, root, bad, why, what):
     require(root.ticks(1) == ["retry LAT-2 plan"] and why in root.claims()[-1][3], f"part: {what} was not refused naming {why!r}: {root.claims()[-1]}")
 
 
+def prove_pm_context(scratch):
+    made, root = world(scratch, "pm-context")
+    scripted(made, scope(), planning(two_parts()), planning(review("pass")))
+    require(root.ticks(1) == ["advance LAT-1 plan"], "missing parent")
+    scripted(made, building({"output": asking_about("How many rows?", ["one", "two"], "one")}), building(deciding("two")),
+             *block("api.txt"), building({"output": asking_about("Which order?", ["ascending", "descending"], "ascending")}),
+             building(deciding("ascending")))
+    ticks = root.ticks(5)
+    require(ticks[-1] == "park LAT-3 build", f"second part never consulted the PM: {ticks}")
+    state = decided_state(made, 5)
+    require(state["workflow"]["ask"] == "LAT-1" and state["workflow"]["done"] == 1 and state["rootBrief"] == TEXT
+            and state["otherParts"] == [{"part": "LAT-2", "question": "How many rows?", "answer": "two"}], f"lost root or sibling: {state}")
+    print("PASS the PM advising a sibling receives the root ask, progress and previous decision")
+
+
 def prove_part(scratch):
     """k1: a part whose build hits its turn limit twice goes to plan, not canceled; its sibling still builds, verifies and merges;
     the planner is told the failure as data and no scope session runs; a sub-plan that drops the part's criterion check, lists the
     running sibling's file or has one chunk is refused; the accepted sub-plan's parts bind and build, and the part is verified as a
     published parent, then the ask."""
+    prove_pm_context(scratch)
     made, root = world(scratch, "part")
     scripted(made, scope(), planning(two_parts()), planning(review("pass")))
     require(root.ticks(1) == ["advance LAT-1 plan"], f"part: the claims are {root.claims()}")

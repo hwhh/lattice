@@ -69,6 +69,10 @@ def _state(attempt: Attempt, question: Mapping[str, Any], active: Scope | None) 
     answers = _answers(attempt)
     if answers:
         known = _fit(known, "answers", scrub_all(answers))
+    if workflow and workflow.brief:
+        known = _fit(known, "rootBrief", workflow.brief)
+    if workflow and workflow.recent:
+        known = _fit(known, "otherParts", workflow.recent)
     if not carried:
         known = _fit(known, "description", cut(issue.description, 2000))
     return json.dumps(_fit(known, "context", list(attempt.context)), ensure_ascii=False)
