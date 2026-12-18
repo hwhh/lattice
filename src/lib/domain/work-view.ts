@@ -23,7 +23,7 @@ export function decodeKey(segment: string): string | null {
 }
 
 /** Whether a board issue is an ask: no ask holds it as a part, and none is finished by publishing it. */
-export const isAsk = (issue: Pick<Board["issues"][number], "parentId" | "publishFor">) => issue.parentId === null && !issue.publishFor;
+export const isAsk = (issue: Pick<Board["issues"][number], "id" | "askId">) => issue.id === issue.askId;
 
 /** The longest ask title, ellipsis included. */
 const ASK_TITLE_MAX = 120;
@@ -58,7 +58,7 @@ export function openAsks(work: Pick<Work, "asks" | "desk" | "lanes">): (AskRow &
  * was claimed), and every canceled root that agents worked on, failed or stopped (`closed`). The work view's done list is
  * the newest few across all projects, so a quiet project would drop out of it.
  */
-export function finishedAsks<T extends Pick<Board["issues"][number], "parentId" | "publishFor" | "status" | "stage" | "leaf" | "closed" | "completedAt" | "updatedAt">>(issues: T[]): T[] {
+export function finishedAsks<T extends Pick<Board["issues"][number], "id" | "askId" | "status" | "stage" | "leaf" | "closed" | "completedAt" | "updatedAt">>(issues: T[]): T[] {
   const at = (issue: T) => Date.parse(issue.completedAt ?? issue.updatedAt);
   const done = (issue: T) => issue.status === "done" && (issue.stage !== null || issue.leaf?.claimed === true);
   return issues.filter((issue) => isAsk(issue) && (done(issue) || issue.closed !== null)).sort((a, b) => at(b) - at(a));

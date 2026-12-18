@@ -11,6 +11,7 @@ from .board import (
 )
 from .dispatcher import dispatcher_report, report_current, report_is_live, report_state
 from .errors import not_found
+from .ownership import workflows
 from .park import PARK_INPUT_ACTIONS, PARK_RECURRING_HINTS, park_priority, parse_park_record
 from .result_json import iter_result_json
 from .rows import get_issues_by_id, load_graph
@@ -65,7 +66,7 @@ def _is_ask(issue, histories) -> bool:
     )
 
 
-def _desk(issues, graph, histories, lane_leaves):
+def _desk(issues, roots, histories, lane_leaves):
     groups = {}
     for identifier, issue in issues.items():
         leaf = lane_leaves.get(identifier)
@@ -73,14 +74,13 @@ def _desk(issues, graph, histories, lane_leaves):
             continue
         history = histories[identifier]
         park = history[0]
-        ancestors = graph.ancestors(identifier)
         step = _step(park, leaf["reason"], history, leaf["pr"])
         cause = _clean(step["cause"], 121)
         if _clean(cause, 120) != cause:
             cause = _clean(cause, 119) + "…"
         action = step.get("action")
         key = "".join(iter_result_json([step["kind"], action, cause, step["hint"]]))
-        root = issues[ancestors[-1]] if ancestors else issues[issue["publishFor"]] if issue["publishFor"] else issue
+        root = issues[roots[identifier]]
         ask = {name: root[name] for name in ("identifier", "title")} if _is_ask(root, histories) else None
         item = {name: leaf[name] for name in ("identifier", "title", "since")}
         item.update(claimId=park["id"], stage=park["stage"], reason=park["end_reason"], ask=ask,
@@ -149,6 +149,7 @@ def _work(ctx, repo, default_repo, repos, capacities):
     graph, graph_rows = load_graph(db)
     issue_fields = get_issues_by_id(db, list(graph_rows))
     issues = {id_: issue_fields[id_] for id_ in graph_rows}
+    roots, groups = workflows(db, graph, graph_rows)
     histories = history_by_issue(db, list(issues))
     paused = paused_stages(db)
     report = dispatcher_report(db)
@@ -174,21 +175,25 @@ def _work(ctx, repo, default_repo, repos, capacities):
 
     lanes, lane_leaves, standalone, parts = [], {}, [], []
     for id_, root in issues.items():
-        if id_ not in scope or root["parentId"] or root["status"] in RESOLVED_STATUSES:
+        if id_ not in scope or root["status"] in RESOLVED_STATUSES:
             continue
-        if not graph.children(id_):
-            if root["stage"] in STAGES:  # a publish part runs and counts in flight, and is no ask of its own
-                (parts if root["publishFor"] else standalone).append(id_)
+        if root["publishFor"]:
+            parts.append(id_)
             continue
-        tree = {id_, *graph.descendants(id_)}
-        members = [node for node in issues if node in tree and node in scope and task(node)]
+        if roots[id_] != id_:
+            continue
+        if id_ not in groups:
+            if root["stage"] in STAGES:
+                standalone.append(id_)
+            continue
+        members = [node for node in [id_, *groups[id_]] if node in scope and task(node)]
         if any(issues[node]["stage"] in STAGES for node in members):
             lanes.append(lane(root, members))
             lane_leaves.update((node, leaves[node]) for node in members)
     if standalone:
         lanes.append(lane(None, standalone))
     lane_leaves.update((node, leaves[node]) for node in [*standalone, *parts])
-    desk = _desk(issues, graph, histories, lane_leaves)
+    desk = _desk(issues, roots, histories, lane_leaves)
     # A finished ask whose publishing stopped for the owner is open again, reading "needs you", and its row opens the ask: the part has no page of its own.
     stopped = {item["ask"]["identifier"] for group in desk for item in group["items"]
                if item["ask"] and item["priority"] != "P3" and item["identifier"] in {issues[part]["identifier"] for part in parts}}
@@ -204,10 +209,9 @@ def _work(ctx, repo, default_repo, repos, capacities):
                 shipped.append({"identifier": issue["identifier"], "title": issue["title"],
                                 "pr": latest_pr(history[index:]), "at": run["ended_at"]})
                 break
-        if not _is_ask(issue, histories):
+        if roots[id_] != id_ or not _is_ask(issue, histories):
             continue
-        tree = set(graph.descendants(id_))
-        tasks = [leaves[node] for node in issues if node in tree and task(node)]
+        tasks = [leaves[node] for node in groups.get(id_, ()) if task(node)]
         row = _ask_row(issue, leaves[id_], tasks, history)
         if issue["status"] == "done" and issue["identifier"] in stopped:
             asks_open.append((issue["completedAt"] or issue["createdAt"], {**row, "state": "needs-you", "reason": _status("Needs you · Publishing stopped")}))

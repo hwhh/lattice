@@ -11,7 +11,7 @@ from lattice.stages.handoff import Run, latest
 from lattice.stages.outcome import Advance, Outcome, Retry
 from lattice.stages.results import branch_park, owner_park
 from lattice.worker.ladder import criteria_signature
-from lattice.worker.profile import GATE_FILES, RepoProfile
+from lattice.worker.profile import RepoProfile
 from lattice.worker.queue_models import EvidenceRow
 
 CHECKS_SHOWN = 5
@@ -60,11 +60,6 @@ def sent_threads(runs: Sequence[Run], head: str) -> list[str]:
     sent = latest(runs, "merge", "build")
     found = sent.get("threads") if sent is not None and sent.get("head") == head else None
     return [thread["id"] for thread in found if isinstance(thread, dict) and isinstance(thread.get("id"), str)] if isinstance(found, list) else []
-
-
-def gate_paths(paths: Sequence[str]) -> list[str]:
-    """The paths among `paths` that decide whether a check passes (`GATE_FILES`)."""
-    return [path for path in paths if any(path == gate or path.startswith(f"{gate}/") for gate in GATE_FILES)]
 
 
 def thread_note(thread: Mapping[str, object]) -> str:

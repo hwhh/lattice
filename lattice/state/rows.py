@@ -112,7 +112,7 @@ def load_graph(db: sqlite3.Connection) -> tuple[WorkGraph, dict[str, sqlite3.Row
     rows = cursor.execute(
         f"""SELECT i.id, i.parent_id, i.status, p.key AS project_key, i.number,
                   i.project_id, i.title, i.priority, i.stage, i.ready_at,
-                  i.assignee, i.due_date, i.created_at, i.paused_at, {OWNER_LINK} AS repair_for,
+                  i.assignee, i.due_date, i.created_at, i.paused_at, i.publish_for, {OWNER_LINK} AS repair_for,
                   CASE WHEN c.id <> '' AND c.agent <> '' AND c.claimed_at <> '' AND c.lease_expires_at <> ''
                        THEN c.agent END AS claimed_by,
                   CASE WHEN c.id <> '' AND c.agent <> '' AND c.claimed_at <> '' AND c.lease_expires_at <> ''

@@ -10,7 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { StationGlyph } from "@/components/workspace/route";
 import type { AskRow as WorkAsk, LeafState } from "@/lib/api-types";
 import { useTrace, type RepoProject, type Work } from "@/lib/api";
-import { partGlyph } from "@/lib/domain/route";
+import { partGlyph, partHref } from "@/lib/domain/route";
 import { askLine, openAsks, projectKeyOf } from "@/lib/domain/work-view";
 import { cn } from "@/lib/utils";
 import { AskMenu } from "./sidebar-menus";
@@ -51,7 +51,7 @@ function AskParts({ identifier, pathname, onNavigate }: { identifier: string; pa
       const current = pathname.toUpperCase() === issueHref(part.identifier).toUpperCase();
       return <li key={part.identifier}>
         <SidebarMenuButton asChild size="sm" isActive={current} className={cn("h-8 gap-2.5 rounded-[10px] px-2.5 text-[13px]", part.state === "done" && !current && "text-muted-foreground")}>
-          <Link href={issueHref(part.identifier)} onNavigate={onNavigate} aria-current={current ? "page" : undefined} title={part.title}>
+          <Link href={partHref(identifier, part.identifier)} scroll={false} onNavigate={onNavigate} aria-current={current ? "page" : undefined} title={part.title}>
             <span className="min-w-0 flex-1 truncate">{part.title}</span>
             <Mark state={partGlyph(trace, part)} />
           </Link>
