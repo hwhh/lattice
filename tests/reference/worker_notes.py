@@ -38,7 +38,7 @@ def prove_notes(scratch):
     unsafe = {**LEARNED, "text": f"log in with {TOKEN}"}
     correction = {**LEARNED, "text": CORRECTED, "replaces": "@NOTE"}
     world, root = case(scratch, "notes", [noted(2, LEARNED, {**LEARNED, "text": "wrong id", "replaces": "nobody"}, unsafe), HONEST,
-                                          scope, noted(2, correction), HONEST, scope], scoped=TWO)
+                                          scope, noted(2, correction), HONEST, scope], scoped=TWO, github=True)
 
     def prompt(index):
         return Path(f"{world.claude}.prompt-{index}").read_text()

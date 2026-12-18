@@ -54,7 +54,7 @@ def prove_killed(scratch):
     """Three crashes in one build, more than the three failures that pause a worker or the two that close an ask."""
     held = {"commands": HALF, "hold": True, "output": OPENED}
     again = {"commands": ["test -f loose.txt"], "hold": True, "output": OPENED}
-    world, root = case(scratch, "killed", [held, again, again, {"commands": CARRIED, "output": OPENED}])
+    world, root = case(scratch, "killed", [held, again, again, {"commands": CARRIED, "output": OPENED}], github=True)
     for index in (1, 2, 3):
         killed_mid_build(world, root, index)
     require(root.ticks(2) == [f"recovered {root.identifier} build", f"advance {root.identifier} build"], f"the fourth run did not deliver: {root.claims()}")
@@ -75,7 +75,7 @@ def prove_limit_and_refused(scratch):
     """A usage limit, then a result the controller refuses: both carry on. A resumed conversation that then fails is replaced, its files kept."""
     wrong = {**OPENED, "head": "0" * 40}
     world, root = case(scratch, "limit", [
-        {"commands": HALF, "usage_limit": True}, {"commands": ["test -f loose.txt"], "output": wrong}, {"commands": CARRIED, "output": OPENED}])
+        {"commands": HALF, "usage_limit": True}, {"commands": ["test -f loose.txt"], "output": wrong}, {"commands": CARRIED, "output": OPENED}], github=True)
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"usage {root.identifier} build"], f"the limit was not a hold: {root.claims()}")
     require(len(list(root.runs.iterdir())) == 1, "the held build's files are gone")
     require(root.ticks(2) == [f"retry {root.identifier} build", f"advance {root.identifier} build"], f"the build did not carry on: {root.claims()}")
@@ -88,7 +88,7 @@ def prove_limit_and_refused(scratch):
 
 def prove_let_go(scratch):
     """A canceled ask's files are deleted, and a kept record nobody can read keeps nothing."""
-    world, root = case(scratch, "let-go", [{"commands": HALF, "usage_limit": True}])
+    world, root = case(scratch, "let-go", [{"commands": HALF, "usage_limit": True}], github=True)
     root.ticks(2)
     (kept,) = (root.state / "kept").iterdir()
     bad = kept.with_name("run-0123456789abcdef.json")
@@ -103,7 +103,7 @@ def prove_let_go(scratch):
 
 def prove_replaced(scratch):
     """Another run directory has the same name. It belongs to someone else."""
-    world, root = case(scratch, "replaced", [{"commands": HALF, "usage_limit": True}, {"commands": FIRST, "output": OPENED}])
+    world, root = case(scratch, "replaced", [{"commands": HALF, "usage_limit": True}, {"commands": FIRST, "output": OPENED}], github=True)
     root.ticks(2)
     old, = root.runs.iterdir()
     old.rename(scratch / "original")
@@ -118,7 +118,7 @@ def prove_replaced(scratch):
 
 def prove_redirected(scratch):
     """New directions are scoped afresh: the next build starts from the base, not in the old files."""
-    world, root = case(scratch, "redirected", [{"commands": HALF, "usage_limit": True}])
+    world, root = case(scratch, "redirected", [{"commands": HALF, "usage_limit": True}], github=True)
     root.ticks(2)
     sidecar = Path(f"{world.claude}.json")
     entries = json.loads(sidecar.read_text())["sessions"]
