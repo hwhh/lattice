@@ -61,6 +61,14 @@ class Usage:
 
 
 @dataclass(frozen=True, slots=True)
+class Held(Usage):
+    """Release without a strike or a usage cooldown. Keep the existing stop unless a new pause is requested."""
+
+    reason: str
+    pause: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Park:
     code: str
     reason: str
@@ -116,7 +124,7 @@ class TurnLimit(Exception):
 
 type Outcome = Advance | Done | Retry | Usage | Park | Blocked | Closed | Repair
 
-type Audit = Callable[[Attempt, str], Awaitable[list[str] | Retry | Park]]
+type Audit = Callable[[Attempt, str], Awaitable[list[str] | Retry | Park | Held]]
 
 REPLY_PAUSE = 10  # seconds between asks to land while the owner waits for a reply
 

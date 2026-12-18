@@ -211,7 +211,7 @@ class ActionJob(BaseModel):
 
 def check_job(controller: Controller, github: str, run: CheckRun) -> tuple[str, ActionJob | None]:
     """A link to the queued check and its optional diagnostics. Only a job URL in this repository identifies an Actions job."""
-    pattern = re.compile(rf"https://github\.com/{re.escape(github)}/actions/runs/[0-9]+/job/([0-9]+)", re.IGNORECASE)
+    pattern = re.compile(rf"https://github\.com/{re.escape(github)}/actions/runs/[0-9]+/job/([0-9]+)", re.ASCII | re.IGNORECASE)
     for url in (run.details_url, run.html_url):
         if not url or not (job := pattern.fullmatch(url.partition("?")[0])):
             continue

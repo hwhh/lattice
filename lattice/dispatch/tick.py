@@ -11,7 +11,7 @@ from lattice.localqueue.queue import LocalQueue
 from lattice.runner.kept import drop, is_kept, records
 from lattice.runner.rundir import FolderError, RunDirError, rename_paths, sweep
 from lattice.runner.service import NoConfiguredExecutor
-from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Audit, Closed, Outcome, Park, Retry, Stage, TurnLimit, Usage
+from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Audit, Closed, Held, Outcome, Park, Retry, Stage, TurnLimit, Usage
 from lattice.stages.replan import TURN_LIMIT, exhausted, replan
 from lattice.state.assignments import NativeCompletion, origins_of
 from lattice.stages.results import folder_park, owner_park, turn_limit
@@ -144,7 +144,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         landed = await queue.landed(job.issue.id) if stage.stage == "verify" else ()
         repair_of = await queue.repair_of(job.issue.id) if stage.stage == "verify" else None
         policy = await queue.scope_policy(job.issue.id)
-        async def admitted_audit(attempt: Attempt, head: str) -> list[str] | Retry | Park:
+        async def admitted_audit(attempt: Attempt, head: str) -> list[str] | Retry | Park | Held:
             # The budget counts this verify too, even when it finished between telemetry batches.
             if queue.ask_token_budget is not None:
                 if spans := _spans(run, attempt, started, None):
@@ -152,7 +152,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
                 if (parked := await _over_budget(queue, stage, run)) is not None:
                     return parked
             if not may_claim(worker):
-                return Retry("milestone audit interrupted")
+                return Held("milestone audit interrupted")
             assert audit is not None
             return await audit(attempt, head)
 

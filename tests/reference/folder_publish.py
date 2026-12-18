@@ -28,7 +28,8 @@ def queued_checks(world, root, first, second):
     """Neither a slow PR nor a slow main releases the next part. A fresh job on an old PR waits quietly."""
     api = FolderApi(root)
     url = f"https://github.com/{GITHUB}/actions/runs/300/job/410"
-    check = {"ci / gate": {"status": "queued", "conclusion": None, "details_url": "https://untrusted.invalid/job/1", "html_url": url}}
+    untrusted = url.replace("github.com", "g\u0131thub.com")
+    check = {"ci / gate": {"status": "queued", "conclusion": None, "details_url": untrusted, "html_url": url}}
 
     def waiting(priority, merges):
         require_exit(root.worker(), 0, "the worker with queued checks")
@@ -41,7 +42,7 @@ def queued_checks(world, root, first, second):
             require(card["reason"] is None, f"a fresh job raised an alarm: {card}")
             return
         reason = card["reason"]
-        require(reason == decision["why"] and url in reason and "untrusted" not in reason, f"missing or unsafe job link: {card} {decision}")
+        require(reason == decision["why"] and url in reason and untrusted not in reason, f"missing or unsafe job link: {card} {decision}")
         claims = part_claims(root, first)
         require_exit(root.worker(), 0, "another probe during the same wait")
         require(part_claims(root, first) == claims, "a repeated probe claimed a stalled part again")

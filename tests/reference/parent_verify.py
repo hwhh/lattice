@@ -37,6 +37,7 @@ from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.dispatch.worker import Worker
 from lattice.worker.control import locked_state
+from lattice.worker.journal import OWNER_PAUSE, pause_request
 from lattice.worker.lease import claim_stage
 from lattice.worker.scope import SCOPE_TOOLS
 
@@ -268,15 +269,23 @@ def prove_audit_repair(scratch):
     print("PASS a bad audit citation prevents repair, both overlapping obligations must pass and a second failure closes the ask")
 
 
-def prove_audit_budget(scratch):
+def prove_audit_admission(scratch):
+    request = pause_request(scratch / "audit-budget/root/state/journal.json")
+    paused = {**parent("verified"), "observe": f"touch '{request}'"}
     verified = {**parent("verified"), "usage": {"input_tokens": 1000}}
-    world, root = prepared(scratch, "audit-budget", [*block(API[1]), verified, AUDIT])
+    world, root = prepared(scratch, "audit-budget", [*block(API[1]), paused, paused, verified, AUDIT])
     project = root.path / "repos/lattice.json"
     project.write_text(json.dumps({**json.loads(project.read_text()), "askTokenBudget": 1000}))
+    for _ in range(2):
+        require_exit(root.worker(), 3, "audit pause")
+        require(root.journal()["pauseReason"] == OWNER_PAUSE, "audit changed the pause reason")
+        require_exit(root.run("resume"), 0, "resume audit")
+    claims = rows(root, PARENT.format("c.state, c.kind"))
+    require(claims == [("released", "usage")] * 2, f"paused audit charged a failure: {claims}")
     result = root.worker()
     require_exit(result, 0, "audit budget")
-    require("parked:over-budget" in root.show() and Path(f"{world.claude}.taken").read_text() == "5", f"audit budget: {result.stdout!r}")
-    print("PASS a verify that exhausted the ask's budget parks before launching the audit")
+    require("parked:over-budget" in root.show() and Path(f"{world.claude}.taken").read_text() == "7", f"audit budget: {result.stdout!r}")
+    print("PASS two pauses before audit spend no retries, then a verify that exhausted the ask's budget parks before launching the audit")
 
 
 def prove_main_not_green(scratch):
@@ -312,7 +321,7 @@ def installed(scratch):
     prove_failed_child(scratch)
     prove_rework(scratch)
     prove_audit_repair(scratch)
-    prove_audit_budget(scratch)
+    prove_audit_admission(scratch)
     prove_main_not_green(scratch)
 
 
