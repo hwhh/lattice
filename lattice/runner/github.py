@@ -352,10 +352,6 @@ def open_pull_requests(controller: Controller, github: str) -> list[int]:
     return [pull.number for pull in _parse(OpenPulls, reply, "pr list").root]
 
 
-def close_pull_request(controller: Controller, github: str, number: int) -> None:
-    _gh(controller, "pr", "close", str(number), "--repo", github)
-
-
 def contains(controller: Controller, github: str, base: str, head: str) -> bool:
     """Whether `head` has `base` in its history."""
     return compare(controller, github, base, head).contains

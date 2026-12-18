@@ -1,5 +1,5 @@
 """The eval command: bare `eval` runs the asks through the worker and prints a verdict, the usage and the time for each;
-`eval reset` and `eval check` keep a fixture repo at its tag, `eval asks` lists the asks, `eval compare` compares records, and `eval boundary` records GitHub's answer to a merge of a failing PR."""
+`eval reset` and `eval check` keep a fixture folder at its tag, `eval asks` lists the asks and `eval compare` compares records."""
 
 import argparse
 import asyncio
@@ -15,19 +15,18 @@ from lattice.cli.listing import outcome_lines
 from lattice.cli.printable import ERROR_CHARS, printable_line
 from lattice.cli.worker import SLOT, STOPPED, FAILED_EXIT, Served, _controller, _stages, drive, require_no_stranded, stopped
 from lattice.eval.accept import accept
-from lattice.eval.any_repo import contract, merged
 from lattice.eval.asks import Ask, AskError, load_asks, read_asks
 from lattice.eval.compare import CompareError, compare_runs
-from lattice.eval.fixture import NotFixture, check_clean, reset
-from lattice.gate.onboard import pr_problems
-from lattice.eval.safe import PENDING_HTTP, now_text, write_boundary
+from lattice.eval.fixture import NotFixture, check_clean, reset, result_branch
 from lattice.eval.record import new_record, word, write_record
 from lattice.eval.usage import add_usage, beneath, stage_counts, tokens
 from lattice.localqueue.queue import LocalQueue
-from lattice.runner.app_token import AppTokenError
-from lattice.runner.github import GithubError, MergeablePull, controller_login, mergeable_pull, merge_as, pull_request
 from lattice.runner.confined import Unconfined, check_confinement
 from lattice.runner.rundir import RunDirError
+from lattice.gate.onboard import pr_problems
+from lattice.eval.safe import PENDING_HTTP, now_text, write_boundary
+from lattice.runner.app_token import AppTokenError
+from lattice.runner.github import GithubError, MergeablePull, controller_login, mergeable_pull, merge_as, pull_request
 from lattice.runner.session import Controller, controller_env
 from lattice.worker.control import locked_state
 from lattice.worker.profile import RepoProfile
@@ -41,23 +40,23 @@ class Result(NamedTuple):
     identifier: str | None = None
     stages: dict[str, dict] | None = None  # None: the ask never ran, so there is nothing to count
     stop: int = 0  # the exit code of a run that cannot go on, else 0
-    merged: bool = False  # the ask's own merge completed; only an ask that reached its acceptance command says
+    delivered: bool = False  # the ask's change is a branch in the fixture; only an ask that reached its acceptance command says
     split: bool = True  # false for a multi ask that is done with nothing filed beneath it: scope sent it to one build, so no graph was measured
     fixture_commit: str | None = None  # the verified starting point, before any of the ask's work
 
 
-def _github_repo(root: Path, name: str) -> RepoProfile:
-    """Eval resets and reads a GitHub repo's branch and PRs, which a local folder has none of."""
+def _fixture_repo(root: Path, name: str) -> RepoProfile:
+    """Eval resets and reads a folder's tag and branches, which a GitHub repo is not."""
     profile = load_repo(root, name)
-    if profile.local:
-        raise Refused(f"--repo: profile {name}: local: eval needs a GitHub repo")
+    if not profile.local:
+        raise Refused(f"--repo: profile {name}: eval needs a local fixture folder")
     return profile
 
 
 def _fixture(args: argparse.Namespace, action) -> None:
     root = check_root(args.root)
     host = load_host(root)
-    profile = _github_repo(root, args.repo)
+    profile = _fixture_repo(root, args.repo)
     controller = _controller(root, host)
     controller.home.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
@@ -65,11 +64,11 @@ def _fixture(args: argparse.Namespace, action) -> None:
             _, dirty = action(root, controller, profile)
     except NotFixture as error:
         raise Refused(f"--repo: {error}") from None
-    except (RunDirError, GithubError) as error:
+    except RunDirError as error:
         raise Refused(str(error)) from None
     if dirty:
-        raise Refused(*(f"{profile.github} is dirty: {problem}" for problem in dirty))
-    print(f"{profile.github} is at the tag")
+        raise Refused(*(f"{profile.name} is dirty: {problem}" for problem in dirty))
+    print(f"{profile.name} is at the tag")
 
 
 def _checked_pull(controller: Controller, profile: RepoProfile, pr: int) -> MergeablePull:
@@ -97,7 +96,9 @@ def _boundary(args: argparse.Namespace) -> None:
     that succeeds is recorded too (the gate then fails); it cannot be undone from here."""
     root = check_root(args.root)
     host = load_host(root)
-    profile = _github_repo(root, args.repo)
+    profile = load_repo(root, args.repo)
+    if profile.local:
+        raise Refused("The boundary drill needs a GitHub fixture")
     if not profile.eval_fixture:
         raise Refused(f"--repo: profile {profile.name} is not marked evalFixture: refusing to try a merge there")
     if host.githubApp is None:
@@ -155,7 +156,7 @@ class _Run:
         stages = _stages(self.root, self.host, load_project(self.root, profile.name), self.controller)
         try:
             fixture_commit, dirty = reset(self.root, self.controller, profile)
-        except (RunDirError, GithubError) as error:
+        except RunDirError as error:
             return Result(f"no evidence (fixture reset failed: {error})")
         if dirty:
             return Result(f"no evidence (fixture not at the tag: {dirty[0]})")
@@ -165,7 +166,7 @@ class _Run:
             return Result(f"no evidence (not filed: {' '.join(error.args)})", fixture_commit=fixture_commit)
         try:
             served = [Served(profile.name, queue, stages)]
-            stop = drive(self.root, self.state, self.controller, served, [(profile.github, profile.base_branch)], [profile.github], True, None, False)  # no push: eval is a measurement
+            stop = drive(self.root, self.state, self.controller, served, [(profile.origin, profile.base_branch)], [profile.origin], True, None, False)  # no push: eval is a measurement
         except STOPPED as error:
             stop = stopped(error)
         runs = asyncio.run(queue.runs(identifier))
@@ -177,8 +178,19 @@ class _Run:
         if queue.show(identifier)["status"] == "done":
             split = ask.kind != "multi" or len(beneath(queue.parents(), identifier)) > 1
             answer = "\n".join(outcome_lines(runs[-1])) if ask.kind == "question" else None
-            return Result(accept(self.root, self.controller, hidden_paths(self.root, self.host), profile, self.host.sandboxExecBin, ask.acceptance, answer), identifier, counts, merged=merged(runs), split=split, fixture_commit=fixture_commit)  # ty: ignore[invalid-argument-type]
+            return self._scored(ask, profile, answer)._replace(identifier=identifier, stages=counts, split=split, fixture_commit=fixture_commit)
         return _not_done(queue, identifier, counts)._replace(fixture_commit=fixture_commit)
+
+    def _scored(self, ask: Ask, profile: RepoProfile, answer: str | None) -> Result:
+        """The verdict of a done ask: acceptance on the branch its result is on. A change that delivered no branch has nothing to judge."""
+        try:
+            branch, delivered = result_branch(self.root, self.controller, profile)
+        except RunDirError as error:
+            return Result(f"no evidence (the result cannot be found: {error})")
+        if ask.kind != "question" and not delivered:
+            return Result("no evidence (nothing was delivered)")
+        verdict = accept(self.root, self.controller, hidden_paths(self.root, self.host), profile, self.host.sandboxExecBin, ask.acceptance, answer, branch)  # ty: ignore[invalid-argument-type]
+        return Result(verdict, delivered=delivered)
 
 
 def _not_done(queue: LocalQueue, identifier: str, counts: dict[str, dict]) -> Result:
@@ -245,7 +257,7 @@ def _run(args: argparse.Namespace, open_queue: OpenQueue, file_ask: FileAsk) -> 
         raise Refused(str(error)) from None
     if not asks:
         raise Refused("--root: no asks under eval/asks")
-    profiles = {name: _github_repo(root, name) for name in sorted({ask.repo for ask in asks})}
+    profiles = {name: _fixture_repo(root, name) for name in sorted({ask.repo for ask in asks})}
     for profile in profiles.values():
         if not profile.eval_fixture:
             raise Refused(f"repo {profile.name}: profile is not marked evalFixture: refusing to move its branch")
@@ -258,7 +270,7 @@ def _run(args: argparse.Namespace, open_queue: OpenQueue, file_ask: FileAsk) -> 
         _require_at_rest(open_queue(root, profiles[asks[0].repo]))
         run, total, tally, stop = _Run(root, host, state, open_queue, file_ask), {}, Counter(), 0
         started = monotonic()
-        record = new_record(asks, digest, {name: contract(profile) for name, profile in profiles.items()})
+        record = new_record(asks, digest)
         write_record(root, record)
         for ask, row in zip(asks, record["asks"], strict=True):
             began = monotonic()
@@ -267,7 +279,10 @@ def _run(args: argparse.Namespace, open_queue: OpenQueue, file_ask: FileAsk) -> 
             usage = _usage(result.stages)
             add_usage(total, usage)
             tally[word(result.verdict)] += 1
-            row.update(verdict=result.verdict, issue=result.identifier, seconds=round(monotonic() - began), usage=usage, stages=result.stages, merged=result.merged, split=result.split, fixtureCommit=result.fixture_commit)
+            row.update(verdict=result.verdict, issue=result.identifier, seconds=round(monotonic() - began), usage=usage, stages=result.stages, delivered=result.delivered, split=result.split, fixtureCommit=result.fixture_commit)
+            if result.delivered:
+                folder = Path(profiles[ask.repo].origin).stat()
+                row["fixtureId"] = f"{folder.st_dev}:{folder.st_ino}"
             name = f"{ask.id} {ask.kind}" + (f" {result.identifier}" if result.identifier else "")
             print(printable_line(f"{name}: {result.verdict}  {round(monotonic() - began)}s  {tokens(usage)}{'' if result.split else '  not split'}"), flush=True)
         for line in _stage_lines(row["stages"] for row in record["asks"]):
@@ -285,7 +300,7 @@ def add_eval(commands: "argparse._SubParsersAction[argparse.ArgumentParser]", op
     sub = eval_parser.add_subparsers(dest="eval_command")
     for name, action in (("reset", reset), ("check", check_clean)):
         parser = sub.add_parser(name, allow_abbrev=False)
-        parser.add_argument("--repo", required=True, help="repo profile name; reset needs `evalFixture` set in it")
+        parser.add_argument("--repo", required=True, help="fixture profile name; `evalFixture` must be set in it")
         parser.set_defaults(run=lambda args, action=action: _fixture(args, action))
     boundary = sub.add_parser("boundary", allow_abbrev=False, help="record GitHub's answer to a merge of the drill fixture's failing PR")
     boundary.add_argument("--repo", required=True, help="repo profile name")

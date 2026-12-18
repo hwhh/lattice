@@ -16,14 +16,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
-from time import sleep, time
+from time import time
 from pathlib import Path
 from unittest.mock import patch
 
 from http_oracle import require
 from lattice.api.folders import Folders
-from lattice.eval.any_repo import measure
-from lattice.eval.evidence import TIME_FORMAT
 from lattice.cli.worker import RESTART_EXIT
 from lattice.worker.project import project_named
 from lattice.state.workflow import Context
@@ -497,25 +495,13 @@ def prove_reviewer_optional(world):
     state.write_text(json.dumps({"calls": str(calls), "pulls": pulls}))
     check = ("onboard", "--repo", "app", "--passing-pr", "1", "--break-pr", "2")
     require_exit(root.run(*check), 0, "onboard of a member with no reviewerCheck")
-    (record,) = (root.path / "eval/evidence/any-repo").glob("onboard-app-*.json")
-    contract = json.loads(record.read_text())["contract"]
-    require(contract == {"github": PROFILE["github"], "baseBranch": "main", "gateCheck": gate, "reviewerCheck": ""}, f"the onboard record holds {contract}")
-    row = {"id": "a1", "kind": "change", "verdict": "pass", "repo": "app", "contract": contract, "merged": True}
-    sleep(1.1)  # the run starts after the onboarding, and not in the future
-    ran = {"started": datetime.now(UTC).strftime(TIME_FORMAT), "asks": [row]}
-    word, detail = measure(root.path, ran)
-    require(word == "no evidence" and detail.startswith(f"1 of 2 distinct repos qualify ({PROFILE['github']})"), f"measure said {word}: {detail}")
-    for bad in (None, gate):  # a stored record whose reviewerCheck is not the effective (empty) one is no evidence
-        word, detail = measure(root.path, {**ran, "asks": [{**row, "contract": {**contract, "reviewerCheck": bad}}]})
-        require(word == "no evidence" and "qualify" not in detail, f"a stored reviewerCheck {bad!r} was accepted: {word}: {detail}")
-    # Bad input, after the measure (a later refusal is the newest record): the gate run missing on the passing PR is refused naming it.
+    # Bad input: the gate run missing on the passing PR is refused naming it.
     pulls["1"]["runs"] = {}  # the gate check is missing on the passing PR: refused naming it
     state.write_text(json.dumps({"calls": str(calls), "pulls": pulls}))
     result = root.run(*check)
     require_exit(result, 2, "onboard with no gate run on the passing PR")
     require(gate in result.stderr, f"the missing gate check was not named: {result.stderr!r}")
-    print("PASS a member with no reviewerCheck is initialised as can deliver, onboarded on its gate check alone (the record holds an empty reviewerCheck), and "
-          "counted by the Any repo gate; hostedReviewRepoId without it, an empty one and a two-line one are refused naming reviewerCheck")
+    print("PASS a member with no reviewerCheck is initialised as can deliver and onboarded on its gate check alone; hostedReviewRepoId without it, an empty one and a two-line one are refused naming reviewerCheck")
 
 
 def prove_catalog(world):
@@ -557,7 +543,7 @@ def prove_catalog(world):
         require_exit(result, 2, f"override {field}")
         require(f"members.app.{field}" in result.stderr, f"{field} was not named: {result.stderr!r}")
     for field, value in (("gateCheck", "ci / gate"), ("reviewerCheck", "ci / review"), ("mainWorkflow", ".github/workflows/main.yml"), ("mainJob", "main"), ("ownerPaths", ["docs"]),
-                         ("evalFixture", True), ("hostedReviewRepoId", 1)):
+                         ("hostedReviewRepoId", 1)):
         write(root, "duo", {**duo_file, "members": {"app": {**settings, field: value}}})
         result = root.run("init", "--repo", "duo")
         require_exit(result, 2, f"override {field}")

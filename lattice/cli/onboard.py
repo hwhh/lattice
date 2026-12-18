@@ -10,8 +10,7 @@ import re
 
 from lattice.cli.host import Refused, check_root, hidden_paths, load_host, load_member, load_project, load_repo
 from lattice.cli.worker import SLOT, _controller
-from lattice.eval.any_repo import contract
-from lattice.eval.evidence import TIME_FORMAT, write_evidence
+from lattice.eval.evidence import TIME_FORMAT
 from lattice.eval.safe import write_identity
 from lattice.gate.local import LocalMergeStage, LocalRefused
 from lattice.gate.onboard import check_contract, facts_report
@@ -133,7 +132,6 @@ def _read_ci(args: argparse.Namespace) -> None:
         controller_login = ""
         problems = [*problems, f"the controller login could not be read: {error}"]
     at = datetime.now(UTC).strftime(TIME_FORMAT)
-    write_evidence(root, "any-repo", f"onboard-{profile.name}-{at}", {"contract": contract(profile), "ok": not problems, "problems": problems, "at": at})
     if controller_login:  # the Safe verdict needs the identity, a refused onboarding or not
         write_identity(root, controller_login, at)
     if problems:

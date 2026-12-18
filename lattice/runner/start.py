@@ -88,7 +88,7 @@ def _dirty(controller: Controller, clone: Path, folder: Path) -> bool | None:
     git_dir = folder / ".git"
     try:
         env = {**_filters_off(controller, clone, git_dir), "GIT_OPTIONAL_LOCKS": "0"}
-        return bool(_git(controller, clone.parent, "status", "--porcelain", "--ignore-submodules=all", git_dir=git_dir, work_tree=folder, env=env,
+        return bool(_git(controller, clone.parent, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all", git_dir=git_dir, work_tree=folder, env=env,
                          deadline_ms=_FETCH_MS))
     except RunDirError:
         return None
