@@ -337,6 +337,8 @@ export interface PublishRepo {
   state: "unpublished" | "waiting" | "checks" | "fixing" | "publishing" | "published" | "stopped" | "kept";
   /** The pull request it is about, merged or not. The link is GitHub's address of that pull request and nothing else. */
   pr: { number: number; url: string } | null;
+  /** Only the stop displayed here can be approved by this press. */
+  parkClaimId?: string;
   /** Why it stopped, in the words Lattice wrote. */
   reason: string | null;
   /** Set when the stop is for the owner to approve a fix that changed files deciding the checks: pressing again approves them. */

@@ -2,6 +2,7 @@
 Every member of a project is checked out, whether or not the worker can deliver to it."""
 
 import asyncio
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -19,7 +20,7 @@ from lattice.state.completion_inputs import MAX_START
 from lattice.worker.oracle import OracleArtifact
 from lattice.worker.journal import new_request_id
 from lattice.worker.profile import RepoProfile
-from lattice.worker.project import Project
+from lattice.worker.project import Project, folder_hash
 from lattice.worker.queue_models import Job
 
 from .anchors import plain
@@ -105,10 +106,19 @@ class ReadOnlyBase:
 
     @property
     def started(self) -> list[dict]:
-        """The folders whose start includes unpushed commits of the owner's, or may: each one's name, the commits' first lines and how many there are (None
-        where that cannot be told)."""
-        return [{"folder": Path(member.target.origin).name, "commits": list(member.commits), "unpushed": member.unpushed}
-                for member in self.members if member.commits or member.unpushed is None]
+        """Record unpushed commits and distinguish same-named folders by member, without recording their paths."""
+        names = Counter(Path(member.target.origin).name for member in self.members)
+        records = []
+        for member in self.members:
+            target = member.target
+            name = Path(target.origin).name
+            if not member.commits and member.unpushed is not None and names[name] == 1:
+                continue
+            record = {"folder": name, "commits": list(member.commits), "unpushed": member.unpushed}
+            if target.key is not None:
+                record.update(originHash=folder_hash(target.origin), member=target.key)
+            records.append(record)
+        return records
 
     @property
     def head(self) -> str:

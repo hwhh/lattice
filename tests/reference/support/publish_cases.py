@@ -160,7 +160,7 @@ def published(tab, proxy, world, root):
     settle_state(world, {**MAIN_RED, "pr_age": 3600})
     call(proxy, "POST", "/api/issues/LAT-1/publish", 200)
     require_exit(root.worker(), 0, "the worker with both repos to publish")
-    wait_card(tab, "Published", "the card did not say it is published")
+    wait_card(tab, "web · Published", "the card did not show the second repo published")
     done = card(tab)
     links = tab.evaluate(f"[...{CARD}.querySelectorAll('a')].map((link) => link.href)")
     require(done.count("Published") >= 3 and len(links) == 2 and all(re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", link) for link in links)
@@ -176,7 +176,7 @@ def published(tab, proxy, world, root):
 def two_folders(scratch, chrome):
     """Two folders over two repos from the first look to both merged."""
     ahead = {"page-a": ("Add the tide data", "Tidy the table header"), "web": ("Retime the ferry",)}  # the owner's commits in each folder, which GitHub lacks
-    world, root, folders, _ = two_repos(scratch, "page", PENDING, ahead={"a": ahead["page-a"], "b": ahead["web"]})
+    world, root, folders, _ = two_repos(scratch, "page-a", PENDING, ahead={"a": ahead["page-a"], "b": ahead["web"]})
     with served(world, root, host=True) as proxy:
         tab = chrome.open()
         viewport(tab, 1440)
@@ -218,10 +218,13 @@ def stopped(scratch, chrome):
         press(tab, "section[aria-label=Publishing] button")
         until(tab, f"({CARD}.innerText.includes('Publishing is already under way'))", True, "a refused press showed no reason in place")
         require(tab.evaluate(BUTTON) == ["Publish"] and len(parts(root)) == 1, f"the button or parts after the refusal: {tab.evaluate(BUTTON)} {parts(root)}")
-        proxy.options.failing = None
         approved = tip(world, folder, branch)
         require_exit(root.worker(), 0, "the worker with a fix that changes a CI file")
         require_parked_last(root, part_names(root)[0], "a0/action.yml", "and 2 more", "approve them")
+        press(tab, "section[aria-label=Publishing] button")
+        wait_card(tab, "Publishing changed", "the stale Publish press was not refused")
+        require_parked_last(root, part_names(root)[0], "a0/action.yml", "and 2 more", "approve them")
+        proxy.options.failing = None
         wait_card(tab, "Publishing stopped", "the card did not show the stop")
         shown = card(tab)
         require(f"{branch} · {tip(world, folder, branch)[:7]}" in shown, f"the stop does not show the branch and the commit to look at: {shown!r}")
@@ -244,7 +247,7 @@ def stopped(scratch, chrome):
 def one_kept(scratch, chrome):
     """Two folders, the second with no GitHub remote: the first stops for a review a person must give, linking its pull request; once given, the first is published and
     the second reads as kept on its branch, under the heading Published, with its own line and a quiet Publish; with a remote added, that Publish publishes it."""
-    world, root, folders, _ = two_repos(scratch, "kept", {"review_decision": "REVIEW_REQUIRED"})
+    world, root, folders, _ = two_repos(scratch, "kept-a", {"review_decision": "REVIEW_REQUIRED"})
     git(world.home, folders["b"], "remote", "remove", "origin")
     with served(world, root, host=True) as proxy:
         tab = chrome.open()
