@@ -57,7 +57,10 @@ class BuildStage(GuardedStage):
     stage = "build"
 
     def _add_dirs(self, run: Run) -> list[Path]:
-        return [run.path / "brief"]
+        dirs = [run.path / "brief"]
+        if run.build_git.is_dir(follow_symlinks=False):
+            dirs.append(run.build_git)
+        return dirs
 
     def _prepare(
         self, attempt: Attempt, title: str, description: str, scope: Scope, branch: str, back: SentBack | None,

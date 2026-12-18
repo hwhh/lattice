@@ -1,5 +1,5 @@
-"""Every run is made in the host's `runsDir`, beside the private root and not in it, and a run is a plain clone: build and
-read-only alike hold a `.git` directory of their own, with no worktree and no alternates into the controller's clones. The
+"""Every run is made in the host's `runsDir`, beside the private root and not in it, and keeps its own Git repository.
+Builds use private linked worktrees and readers use detached clones. Neither shares objects with the controller. The
 worker refuses to start on a host.json whose `runsDir` is missing, relative, a link, a file, or open to group or others,
 through the real `lattice worker` entry point. The controller's git reads a run's work tree through `tree_changes`, and
 the sweep removes the runs. Faked: only the gh and claude binaries."""
@@ -74,27 +74,53 @@ def prove_refused_at_load(world, root):
 
 
 def prove_runs(world, root, controller):
-    """A build run and a read-only run, made as the stages make them: under runsDir, each a plain clone, then swept."""
+    """A build and a reader as the stages make them. The worktree belongs to the build's own private repository."""
     runs = controller.runs
-    rundir.refresh_clone(root.path, controller, GITHUB)
+    clone = rundir.refresh_clone(root.path, controller, GITHUB)
     build = rundir.prepare_branch(root.path, controller, GITHUB, "build-1", BRANCH, world.head)
-    readonly = rundir.prepare_members(root.path, controller, "readonly-1", [(None, GITHUB, rundir.clone_path(root.path, GITHUB), world.head)])
+    readonly = rundir.prepare_members(root.path, controller, "readonly-1", [(None, GITHUB, clone, world.head)])
     for run in (build, readonly):
         require(run.path.parent == runs and not run.path.is_relative_to(root.path), f"{run.path} is not directly under runsDir")
-        git_dir = run.repo / ".git"
-        require(git_dir.is_dir() and not git_dir.is_symlink(), f"{run.path.name}: .git is not a directory of its own")
-        require(not (git_dir / "objects/info/alternates").exists() and not (git_dir / "worktrees").exists(),
-                f"{run.path.name} shares objects or admin files with another repository")
-        require(git(world.home, run.repo, "rev-parse", "--git-dir") == ".git", f"{run.path.name}: git does not take .git as its own")
+        common = Path(git(world.home, run.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+        require(common.is_relative_to(run.path) and not (common / "objects/info/alternates").exists(),
+                f"{run.path.name} shares its repository or objects with another run")
+        if run == build:
+            require((run.repo / ".git").is_file() and common.parent == run.path, "the build is not linked to a sibling repository")
+            listing = git(world.home, common, "worktree", "list", "--porcelain").splitlines()
+            require(f"worktree {run.repo}" in listing and f"branch refs/heads/{BRANCH}" in listing, f"the build is missing from {listing}")
+        else:
+            require(common == run.repo / ".git" and not git(world.home, run.repo, "branch", "--show-current"), "the reader is not a detached clone")
     require(not (root.path / "runs").exists() and not (root.path / "bases").exists(), "something was made under the root's old runs or bases")
     (readonly.repo / "lattice/state/database.py").write_text("changed\n")
-    clone = rundir.clone_path(root.path, GITHUB)
     require(rundir.tree_changes(controller, clone, readonly, world.head) == ["lattice/state/database.py"], "tree_changes does not name the planted change")
     require(rundir.tree_changes(controller, clone, build, world.head) == [], "tree_changes names a change in an untouched run")
     asyncio.run(rundir.sweep(root.path, runs, controller.agent, root.state, None, 0))
     require(not list(runs.iterdir()), f"the sweep left {sorted(path.name for path in runs.iterdir())}")
-    print("PASS a build run and a read-only run are made under runsDir, each a plain clone with its own .git directory, the controller "
-          "reads their work trees, and the sweep removes both")
+    print("PASS the controller checks the private linked build worktree and the reader's detached clone, and the sweep removes both")
+
+
+def prove_private_refs(world, root, controller):
+    """Two builds can hold the same branch. Only an accepted bundle supplies a fresh retry's starting commit."""
+    folder = world.scratch / "work"
+    clone = rundir.refresh_clone(root.path, controller, str(folder))
+    before = [git(world.home, repo, "worktree", "list", "--porcelain") for repo in (folder, clone)]
+    build = rundir.prepare_branch(root.path, controller, str(folder), "build-a", BRANCH, world.head)
+    peer = rundir.prepare_branch(root.path, controller, str(folder), "build-b", BRANCH, world.head)
+    git(world.home, build.repo, "commit", "--allow-empty", "-m", "private")
+    head = git(world.home, build.repo, "rev-parse", "HEAD")
+    require(git(world.home, peer.repo, "rev-parse", BRANCH) == world.head, "the commit moved a peer's branch")
+    require(git(world.home, build.repo, "config", "--get", "remote.origin.url") == f"./{folder.name}", "the build exposed a private origin")
+    for repo, listing in zip((folder, clone), before, strict=True):
+        require(git(world.home, repo, "worktree", "list", "--porcelain") == listing, "a build registered a worktree outside its run")
+        require(not git(world.home, repo, "branch", "--list", BRANCH), "a build wrote a branch outside its run")
+    bundle = build.path / "change.bundle"
+    git(world.home, build.repo, "bundle", "create", str(bundle), f"{world.head}..HEAD")
+    require(rundir.take_bundle(controller, clone, bundle, BRANCH, head, world.head) is None, "the controller refused a valid bundle")
+    retry = rundir.prepare_branch(root.path, controller, str(folder), "build-retry", BRANCH, world.head)
+    require(git(world.home, retry.repo, "rev-parse", "HEAD") == head, "the retry lost a commit held only by the controller's accepted ref")
+    asyncio.run(rundir.sweep(root.path, root.runs, controller.agent, root.state, None, 0))
+    require(not list(root.runs.iterdir()), "the sweep left private build repositories")
+    print("PASS same-branch builds leave peers, the owner and controller alone, and a retry starts from the accepted local bundle")
 
 
 def prove_sweep_is_owned(world, root):
@@ -260,9 +286,10 @@ def prove_check_git_out_of_reach(world, root, controller, scratch):
 def main(scratch):
     world = World(scratch)
     root = Root(world, "root", None)
-    controller = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host))
+    controller = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=(root.path, root.runs))
     prove_refused_at_load(world, root)
     prove_runs(world, root, controller)
+    prove_private_refs(world, root, controller)
     prove_sweep_is_owned(world, root)
     prove_foreign_directory_is_never_removed(world, root)
     prove_sweep_works_from_the_notes(world, root)

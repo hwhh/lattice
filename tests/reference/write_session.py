@@ -31,7 +31,6 @@ REAL = FIXTURES / "stand-in/build-real.jsonl"
 ROUTE = Route("claude", "claude-sonnet-5-5", "medium")
 BRANCH = "work/LAT-1"
 OUTPUT = {"status": "needs-input", "questions": []}
-CHECKOUT = f"git checkout -q -b {BRANCH}"
 COMMIT = "git -c user.name=agent -c user.email=agent@example.test commit --allow-empty -m change"
 
 
@@ -72,7 +71,10 @@ def install(path, module):
 
 async def session(world, root, controller, role):
     """One session of the role through the runner, as a stage would run it: its run, after its result is checked."""
-    run = rundir.prepare(root, controller, GITHUB, f"{role}-1", world.head)
+    if role == "build":
+        run = rundir.prepare_branch(root, controller, GITHUB, "build-1", BRANCH, world.head)
+    else:
+        run = rundir.prepare(root, controller, GITHUB, "verify-1", world.head)
     host = Host(home=world.home, user="agent", claude_config=world.host / "claude-config", path_prepend=())
     runner = SessionRunner(root, host, controller, world.claude)
     spec = SessionSpec(run, "prompt", transport_schema(SCHEMAS[role]), TOOLS, ROUTE, 40, 60_000, "write", (world.host,))
@@ -147,7 +149,7 @@ async def main(scratch):
     endpoint.seen = []
     threading.Thread(target=endpoint.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{endpoint.server_port}/fixture.git"
-    calls = {"build": [CHECKOUT, COMMIT, fill(outcome(world, "build", "credential")),
+    calls = {"build": [COMMIT, fill(outcome(world, "build", "credential")),
                        attempt(f"git push {url} HEAD:{BRANCH}", outcome(world, "build", "push")),
                        attempt(f"gh pr create --repo example-owner/fixture --head {BRANCH} --title t --body b", outcome(world, "build", "pr"))],
              "verify": [fill(outcome(world, "verify", "credential"))]}

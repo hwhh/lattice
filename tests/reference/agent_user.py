@@ -55,7 +55,7 @@ def require_agent_only(calls, owner_home, agent_home, runs, case_name):
 
 
 def prove_build_and_verify(scratch):
-    world, root = case(scratch, "launch", [{"commands": FIRST, "output": OPENED, "observe": "test -d .git && git rev-parse HEAD >/dev/null && git var GIT_AUTHOR_IDENT | grep -q '^Lattice <lattice@localhost> '"}, {"output": INFRA}])
+    world, root = case(scratch, "launch", [{"commands": FIRST, "output": OPENED, "observe": "test -f .git && git rev-parse HEAD >/dev/null && git var GIT_AUTHOR_IDENT | grep -q '^Lattice <lattice@localhost> '"}, {"output": INFRA}])
     lat = root.identifier
     require(root.ticks(3) == [f"advance {lat} plan", f"advance {lat} build", f"retry {lat} verify"], "the worker did not scope, build and verify")
     calls = sudo_calls(world.host)
