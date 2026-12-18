@@ -153,19 +153,16 @@ def require_unbound(world, root):
     require(not (root.state / "builder-resume").exists(), "a folder build wrote a resume record")
 
 
-def prove_goal_pinned_on_github(scratch):
-    """The owner's nominated file reaches the verifier of a change on GitHub at the revision the scope pinned, whatever the PR does to it.
-    (A one-member folder's unplanned ask records no leaf assignment, so its verifier is told no goal: lattice/cli/main.py `_profile_queue`.)"""
+def prove_goal_pinned(scratch):
+    """The owner's nominated file reaches the verifier of a change at the revision the scope pinned, whatever the change does to it."""
     sessions = [built(3), REWORK, built(2), HONEST]
-    world, root = case(scratch, "goal-pinned", [{**session, "model": OPUS} for session in sessions], scoped=FLOORED, github=True)
-    # The first PR tries to relax the project's expected result to its own wrong answer. The second fixes both.
+    world, root = case(scratch, "goal-pinned", [{**session, "model": OPUS} for session in sessions], scoped=FLOORED)
+    # The first build tries to relax the project's expected result to its own wrong answer. The second fixes both.
     goal = "expected-double.txt"
-    work = world.scratch / "work"
-    (work / goal).write_text("4\n")
-    git(world.home, work, "add", goal)
-    git(world.home, work, "commit", "-m", "expected output for double(2)")
-    git(world.home, work, "push", "origin", "main")
-    world.head = git(world.home, work, "rev-parse", "HEAD")
+    (world.folder / goal).write_text("4\n")
+    git(world.home, world.folder, "add", goal)
+    git(world.home, world.folder, "commit", "-m", "expected output for double(2)")
+    world.head = git(world.home, world.folder, "rev-parse", "HEAD")
     nominate(root, goal)
     scripts = Path(f"{world.claude}.json")
     scripted = json.loads(scripts.read_text())["sessions"]
@@ -181,11 +178,8 @@ def prove_goal_pinned_on_github(scratch):
                  f"calc.double(2)) == (4, {answer}, {answer})")
         scripted[verify_at]["observe"] = shlex.join([sys.executable, "-B", "-c", check])
     scripts.write_text(json.dumps({"sessions": scripted}))
-    result = root.worker()
-    require_exit(result, 0, "goal-pinned")
-    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "closed merge")
-    require(result.stdout == printed(root, *ticks), f"the worker printed {result.stdout!r}")
-    print("PASS the owner's nominated file is read by each verify at the revision the scope pinned, not the PR's version, on GitHub")
+    require_ticks(root, "goal-pinned", "advance plan", "advance build", "advance verify", "advance build", "advance verify", "advance merge")
+    print("PASS the owner's nominated file is read by each verify at the revision the scope pinned, not the build's version")
 
 
 def prove_reworked(scratch):
@@ -604,7 +598,7 @@ def launched(world, number):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_reworked, prove_goal_pinned_on_github, prove_evidenced, prove_unevidenced, prove_anchor_cap, prove_p2_only, prove_evidence_given, prove_live_anchors, prove_scrubbed_findings, prove_hidden_edits, prove_agent_made_folder):
+    for prove in (prove_reworked, prove_goal_pinned, prove_evidenced, prove_unevidenced, prove_anchor_cap, prove_p2_only, prove_evidence_given, prove_live_anchors, prove_scrubbed_findings, prove_hidden_edits, prove_agent_made_folder):
         prove(scratch)
 
 
