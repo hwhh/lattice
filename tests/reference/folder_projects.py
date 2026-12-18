@@ -16,9 +16,12 @@ from http_oracle import require
 from project_files import FolderApi, write
 from support import stand_in_session
 from support.api_server import api_start, available_port, get, request, serve
+from support.agent_host import agent_in
 from support.worker_world import Root, World, git, require_exit
 from worker_scope import query
 
+from lattice.runner import rundir
+from lattice.runner.session import Controller
 from lattice.worker.journal import new_request_id, update
 from lattice.worker.oracle import ORACLE_TOOLS
 from lattice.worker.project import load_projects
@@ -598,11 +601,28 @@ def prove_committed_only(scratch):
     print("PASS a session is given no staged or stashed content of a folder, and a shallow folder cut at a newer commit is answered from it")
 
 
+def prove_old_clone(scratch):
+    """Clones were once named by the folder's name alone: the controller's clone of this very folder under that name is renamed, so a change already built goes on
+    (the clone of another folder of that name is left alone, in prove_lost_folders)."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder = repository(world, "mine")
+    commit(world, folder, "one")
+    controller = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=())
+    clone = rundir.clone_path(root.path, str(folder))
+    old = clone.with_name("local-app")
+    git(world.home, world.scratch, "clone", "-q", "--bare", str(folder), str(old))
+    require(rundir.refresh_clone(root.path, controller, str(folder)) == clone, "the clone is not where the folder's path puts it")
+    require(clone.is_dir() and not old.exists(), "the old-named clone was not renamed")
+    print("PASS the controller's clone of a folder under its old name is renamed, not cloned again")
+
+
 def main():
     with TemporaryDirectory() as raw:
         scratch = Path(raw).resolve()
         prove_lost_folders(scratch / "lost-folders")
         prove_opened_folders(scratch / "opened")
+        prove_old_clone(scratch / "old-clone")
         prove_removed_mid_run(scratch / "removed")
         prove_login_outage(scratch / "outage")
         prove_full_disk(scratch / "full")

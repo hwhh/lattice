@@ -11,7 +11,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from folder_delivery import BUILD, CHECK, PM, SCOPED, answer, as_left, branch_of, names_at, require_parked_last, require_words, results, sessions, tip, verified, worked_in
-from folder_projects import commit, repository, session_world
+from folder_projects import commit, repository, require_no_paths, session_world
 from folder_start import asked
 from http_oracle import require
 from member_plan import member_plan
@@ -100,7 +100,9 @@ def prove_failed_check(scratch):
     ((title, description),) = query(root, "SELECT title, description FROM issues WHERE number = 4")
     require(title.startswith("Fix forward") and "it says one line" in description, f"the repair is {title!r}: {description!r}")
     require(not query(root, "SELECT 1 FROM claims WHERE kind = 'owner'") and all(as_left(folder, branch) == left[key] for key, folder in folders.items()), "the owner was asked, or something moved")
-    print("PASS a parent's failed check over two folders files one repair for the ask, with no question to the owner")
+    require("alpha.txt:1 in alpha" in description, f"the repair does not name the folder: {description!r}")
+    require_no_paths(root, ["LAT-1", "LAT-4"])
+    print("PASS a parent's failed check over two folders files one repair for the ask, naming the folder and no path, with no question to the owner")
 
 
 def rewind_repair(world, root, folder, branch, original):
