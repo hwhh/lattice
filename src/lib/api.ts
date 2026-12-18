@@ -525,8 +525,8 @@ export const useTryAgain = () =>
 /** Publishes a finished ask: each repo it changed, one after another. A refusal is shown inline, and so is a press that never reached the server. */
 export const usePublish = () =>
   useApiMutation(
-    (ref: string) =>
-      request<{ parts: string[] }>(`/issues/${encodeURIComponent(ref)}/publish`, { method: "POST" }).catch((error: unknown) => {
+    ({ ref, parkClaimId }: { ref: string; parkClaimId?: string }) =>
+      request<{ parts: string[] }>(`/issues/${encodeURIComponent(ref)}/publish`, { method: "POST", body: { parkClaimId } }).catch((error: unknown) => {
         throw error instanceof ApiError ? error : new Error("Couldn’t reach Lattice. Press again to retry.");
       }),
     undefined,

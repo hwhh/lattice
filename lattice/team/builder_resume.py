@@ -66,6 +66,6 @@ def launch(root: Path, controller: Controller, attempt: Attempt, run: Run, branc
     if origin is None:
         return Continuation(key, False), prompt
     head = _git(controller, run.repo, "rev-parse", "HEAD", git_dir=run.repo / ".git")
-    note = (f"This is your own earlier session, resumed in a fresh clone at {run.repo} on branch {branch} at {head}. "
+    note = (f"This is your own earlier session, resumed in a fresh worktree at {run.repo} on branch {branch} at {head}. "
             "What you remember about files and commits is stale: re-read them. The instructions below replace earlier ones.\n\n")
     return Continuation(key, True), note + prompt
