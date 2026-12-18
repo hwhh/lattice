@@ -16,12 +16,11 @@ CANDIDATE = "20260101T000001.000000Z"
 UNFINISHED = "20260101T000002.000000Z"
 ASKS = [Ask(name, "question", "fixture", "question", "false", False)
         for name in ("bad-cite", "good-cite", "unavailable", "available")]
-CONTRACT = {"fixture": {"github": "owner/fixture", "baseBranch": "main", "gateCheck": "ci", "reviewerCheck": "review"}}
 COMMIT = "a" * 40
 
 
 def record(started, outcomes):
-    measured = new_record(ASKS, "b" * 64, CONTRACT)
+    measured = new_record(ASKS, "b" * 64)
     measured["started"] = started
     for row, verdict in zip(measured["asks"], outcomes, strict=True):
         row.update(verdict=verdict, fixtureCommit=COMMIT)

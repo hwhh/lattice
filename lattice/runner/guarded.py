@@ -6,6 +6,8 @@ from pathlib import Path
 from lattice.worker.skills import SKILLS
 
 TOOLS = ("Bash", "Edit", "Read", "Write")
+# A build also has Claude Code's helpers (Agent), its built-in skills and its search tools.
+BUILD_TOOLS = (*TOOLS, "Agent", "Glob", "Grep", "Skill")
 
 
 SCHEMAS = {"build": SKILLS / "schemas/build-result.json", "verify": SKILLS / "stage/verify-result.json"}

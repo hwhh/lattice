@@ -63,7 +63,7 @@ def new_request_id(slot: int, marker: str = "") -> str:
 
 
 def request_slot(request_id: str) -> int:
-    """The slot that owns a run directory: n for `s<n>-*`, which its consult and shepherd children extend; 0 for any other name."""
+    """The slot that owns a run directory: n for `s<n>-*`, which its consultations extend; 0 for any other name."""
     prefix = _SLOT_PREFIX.match(request_id)
     return int(prefix[1]) if prefix else 0
 

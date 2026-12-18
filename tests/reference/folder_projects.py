@@ -183,14 +183,14 @@ def interrupted_paths_project(world, root):
 
 
 def faded_paths_project(world, root):
-    """The ask of a folder project whose one clone is no longer of GitHub: its fault names a folder inside the project's own."""
+    """The ask of a folder project whose one clone no longer has a readable HEAD: its fault names a folder inside the project's own."""
     clones = world.scratch / "clones-of"
     git(world.home, world.scratch, "clone", "-q", str(world.origin), str(clones / "moved"))
     git(world.home, clones / "moved", "config", "remote.origin.url", "https://github.com/example-owner/moved.git")
     write(root, "faded", {"project": "FADED", "branchPrefix": "lattice", "paths": [str(clones)]})
     require_exit(root.run("init", "--repo", "faded"), 0, "init faded")
     _, issue = ask(root, "faded")
-    git(world.home, clones / "moved", "config", "remote.origin.url", "https://gitlab.example/example-owner/moved.git")
+    (clones / "moved/.git/HEAD").write_text("junk\n")
     return issue
 
 
@@ -307,7 +307,7 @@ def prove_lost_folders(scratch):
         require(str(folder) in err, f"the worker's log does not say where {folder} is: {err!r}")
     require_parked(root, interrupted, "paths.0: no work tree at app")
     require(f"project lost: paths.0: no work tree at {lost}" in err, f"the lost folder was not said at the start: {err!r}")
-    require_parked(root, faded, "clones-of/moved: remote.origin.url")
+    require_parked(root, faded, "clones-of/moved: .git/HEAD names neither a branch nor a commit")
     require_no_paths(root, [interrupted, faded, *(issue for issue, *_ in parked)])
     require(git(world.home, old, "config", "--get", "remote.origin.url") == str(foreign), "another folder's old clone was taken")
     require(not (world.scratch / "lazy/ran").exists(), "reading a folder ran the command its config names")
@@ -328,7 +328,7 @@ def prove_opened_folders(scratch):
     """Each folder is opened and asked through the API and answered by a worker started cold, though five of them are named app."""
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
-    shapes = [shape for shape in readable(world) if shape[0] != "based"]  # that one is answered only by its base branch, which opening does not name
+    shapes = [shape for shape in readable(world) if shape[0] not in ("based", "linked")]  # based is answered only by its base branch, which opening does not name; a linked work tree is not opened alone (project_files)
     for name, inner in (("clone", "app"), ("long", "x" * 255), ("blank", " "), ("nonascii", "\u00fcber \u5199")):
         folder = world.scratch / name / inner
         git(world.home, world.scratch, "clone", "-q", str(world.origin), str(folder))
@@ -567,30 +567,24 @@ def removed_mid_run(scratch, url, pushed):
 
 
 def prove_login_outage(scratch):
-    """GitHub's App endpoint going down is the worker's trouble even while it reads a folder: it strikes and pauses, and no ask is parked
-    for it. At the start check of a folder delivered to, it is named as the login, not as that folder's."""
+    """GitHub's App endpoint being down is no trouble of a folder: reading and fetching one needs no token, so with the endpoint refusing every request
+    the worker starts, answers the folder's ask and is not paused, and the endpoint is never asked."""
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
     folder = repository(world, "outage")
-    commit(world, folder, "outage")
+    cited = commit(world, folder, "outage")
     opened(root, "outage", folder)
-    ask(root, "outage")
-    app = root.enable_app(expires_in=(600,), fail_after=1)
+    question, issue = ask(root, "outage")
+    script(world, (question, cited, {}))
+    app = root.enable_app(expires_in=(600,), fail_after=0)
     try:
         result = root.run("worker", "--repo", "outage", "--until-idle")
-        require(result.returncode == 3 and "HTTP 502" in result.stdout and "probe failed" in result.stdout and "park " not in result.stdout
-                and root.journal().get("pauseReason") == "infra-streak", f"{result.returncode} {result.stdout!r} {result.stderr!r} {root.journal()}")
-        world, gated = local_case(world.scratch, "gated-outage")
-        down = gated.enable_app(expires_in=(600,), fail_after=1)
-        try:
-            result = gated.worker()
-        finally:
-            down.close()
-        require(result.returncode == 2 and "githubApp" in result.stderr and "HTTP 502" in result.stderr and "no branch" not in result.stderr,
-                f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+        require_exit(result, 0, "the worker over a folder with the App endpoint down")
+        require(f"done {issue} answer" in result.stdout.splitlines() and "paused" not in result.stdout and not root.journal().get("paused"), f"{result.stdout!r} {result.stderr!r} {root.journal()}")
+        require(app.requests == [], f"a folder asked GitHub for a token: {app.requests}")
     finally:
         app.close()
-    print("PASS an App login that cannot be renewed while a folder is read strikes and pauses the worker, and is not said to be the folder's")
+    print("PASS with GitHub's App endpoint refusing every token request, a folder is read, fetched and answered, the worker is not paused and no token is asked for")
 
 
 def prove_full_disk(scratch):

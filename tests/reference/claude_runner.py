@@ -46,7 +46,7 @@ class RecordedStream(OracleStream):
     def __init__(self, path):
         init = json.loads(path.read_bytes().splitlines()[0])
         super().__init__(init["model"])
-        self._native_tools = frozenset(init["tools"])
+        self._native_tools = self._reported_tools = frozenset(init["tools"])
 
 
 async def expect(path, decode):
@@ -145,6 +145,43 @@ async def prove_missing_tool_call():
     print("PASS a call to a tool the session lacks is survived when the CLI refused it, and fails the session when it ran or went unanswered")
 
 
+async def prove_background_work():
+    """A helper that outlives the turn that started it wakes the session for another: the process then holds a second init and
+    result. The last result is the session's, with its helpers' tokens; a turn on other terms, or an unclean end, is refused."""
+    init, *_, last = map(json.loads, (RECORDINGS / "claude-build-tools.jsonl").read_bytes().splitlines())
+    tools = ("Bash", "Read", "Agent")
+    init["tools"] = ["Task", "Bash", "Read", "StructuredOutput"]
+    spent = {"inputTokens": 10, "outputTokens": 900, "cacheReadInputTokens": 5, "cacheCreationInputTokens": 7}
+
+    def result(text, **change):
+        usage = {"input_tokens": 1, "output_tokens": 20, "cache_read_input_tokens": 2, "cache_creation_input_tokens": 3}
+        return {**last, "num_turns": 4, "usage": usage, "modelUsage": {"m": spent}, "structured_output": {"output": {"said": text}}, **change}
+
+    def read(events, *, resumed=False, code=0):
+        stream = OracleStream(init["model"], tools, resumed=resumed)
+        stream.feed(b"".join(json.dumps(event).encode() + b"\n" for event in events), observed_at=datetime.now(UTC))
+        return json.loads(stream.finish(code).output)["said"], stream.usage
+
+    turns = (init, result("waiting"), init, result("done"))
+    said, usage = read(turns)
+    require((said, usage.output_tokens, usage.cache_creation_tokens, usage.turns) == ("done", 900, 7, 8), f"two turns read as {said}, {usage}")
+    require(read(turns, resumed=True)[1].output_tokens == 40, "a resumed conversation counted what its earlier processes spent")
+    require(read((*turns, init, result("", structured_output=None)))[0] == "done", "a turn with nothing to add dropped the result")
+    for name, events, code in (
+        ("another model", (init, result("a"), {**init, "model": "claude-other"}), 0),
+        ("another tool", (init, result("a"), {**init, "tools": [*init["tools"], "WebFetch"]}), 0),
+        ("another session", (init, result("a"), {**init, "session_id": "other"}), 0),
+        ("a failed last turn", (init, result("a"), init, result("b", is_error=True, subtype="error_during_execution")), 0),
+        ("an unclean exit", (init, result("a"), init), 1),
+    ):
+        try:
+            read(events, code=code)
+        except OracleProtocolError:
+            continue
+        raise AssertionError(f"a second turn with {name} yielded a result")
+    print("PASS a session woken by its background work ends on its last result with its helpers' tokens; a turn on other terms or an unclean end is refused")
+
+
 async def prove_recordings(scratch):
     paths = sorted(RECORDINGS.glob("claude-*.jsonl"))
     require(len(paths) == 4, "expected four Claude recordings")
@@ -159,6 +196,7 @@ async def prove_recordings(scratch):
     print(f"PASS {path.name} parses through the real process entry point")
     await prove_preinit_events()
     await prove_missing_tool_call()
+    await prove_background_work()
 
 
 def make_repo(scratch):

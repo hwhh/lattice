@@ -12,7 +12,7 @@ from typing import Any, cast
 
 from lattice.runner.askbranch import ask_branch
 from lattice.runner.phase import cleanup_phase
-from lattice.runner.rundir import run_at
+from lattice.runner.rundir import is_folder, run_at, shown_origin
 from lattice.state.assignments import Landed, LeafAssignment
 from lattice.worker.agent_user import AgentUser
 from lattice.worker.queue_models import Job, Stage as StageName
@@ -46,7 +46,12 @@ class MemberRouter:
 
     @staticmethod
     def _gone(origin: str) -> Closed:
-        return _undeliverable(f"This leaf is bound to {origin}, which is no longer a member this project delivers to")
+        """A leaf bound to an origin the project no longer delivers to is stopped, never run on a folder: a GitHub repository's work was
+        built, checked and merged there, which a folder's branch is none of. What it merged stays merged and shows in its history."""
+        if is_folder(origin):
+            return _undeliverable(f"This leaf is bound to {shown_origin(origin)}, which is no longer a member this project delivers to")
+        return Closed("no member can deliver it", f"Lattice did not run this change. It was set up for the GitHub repository {origin}, but this project now works from your folders "
+                                                  "and reaches GitHub only when you press Publish. What it already merged there stays merged; to make the change again, ask for it again in the same folder.")
 
     def member(self, assignment: LeafAssignment | None) -> Stage | Closed:
         """The stage of the leaf's member, or the close that says why it has none."""

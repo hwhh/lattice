@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from lattice.domain.scrub import one_line
 from lattice.localqueue.queue import LocalQueue
+from lattice.runner.kept import drop, is_kept, records
 from lattice.runner.rundir import FolderError, RunDirError, rename_paths, sweep
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Closed, Outcome, Park, Retry, Stage, TurnLimit, Usage
@@ -17,7 +18,7 @@ from lattice.stages.results import folder_park, owner_park, turn_limit
 from lattice.worker.oracle import OracleProtocolError, OracleUsageLimit
 from lattice.worker.control import require_current
 from lattice.worker.journal import Journal, RunRecord, read_journal, take_pause_request, update
-from lattice.worker.ladder import OVER_BUDGET
+from lattice.worker.ladder import INTERRUPTED, KEPT, OVER_BUDGET, carries_on
 from lattice.worker.lease import WorkerLeaseError, claim_stage, recover_stage, run_with_lease
 from lattice.worker.oracle import InvalidOracleOutput
 from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError
@@ -32,9 +33,8 @@ from .telemetry import record_sessions, with_live_telemetry
 from .worker import Worker
 
 CLAIM_ORDER = ("merge", "verify", "build", "plan", "answer")
-READERS = {"plan": "planner", "build": "builder", "verify": "verifier"}  # the role each stage's session reads context entries as
+READERS = {"plan": "planner", "build": "builder", "verify": "verifier", "answer": "planner"}  # the role each stage's session reads context entries as
 WORKER_DEFECT = "worker-defect"
-INTERRUPTED = "interrupted"
 
 
 class Tick(NamedTuple):
@@ -71,6 +71,8 @@ async def step(
 ) -> Tick:
     """Do at most one step for the slot whose lock the caller holds and say which: recovered, paused, idle, or how the claim settled."""
     stages = list(stages)
+    if slot == 0:
+        await _let_go(private_root, queue)
     recovered = await recover(private_root, state, worker=worker, slot=slot, queue=queue, agent=agent, repo=repo, stages=stages)
     if recovered is not None:
         return recovered
@@ -89,6 +91,13 @@ async def step(
     return Tick("idle")
 
 
+async def _let_go(root: Path, queue: LocalQueue) -> None:
+    """Stop keeping the files of a build whose ask was canceled, closed or sent elsewhere: the sweep that follows deletes them."""
+    for name, kept in records(root).items():
+        if not await queue.building(kept.issue):
+            drop(root, name)
+
+
 async def _recover(
     path: Path, worker: Worker, journal: Journal, queue: LocalQueue, registered: Mapping[str, Stage], agent: str, repo: str,
 ) -> Tick:
@@ -98,10 +107,14 @@ async def _recover(
         raise WorkerLeaseError("No registered stage owns the recorded run")
     async with worker.settling:
         # A run that held no claim ran nothing: its replay's claim is released without a failure.
-        changes, release = {}, {"kind": "retry", "reason": INTERRUPTED}
+        changes: dict[str, object] = {}
+        release: dict[str, object] = {"kind": "retry", "reason": INTERRUPTED}
         if "token" in run:
             try:
-                changes, release = await failed_run(queue, worker, run, INTERRUPTED, INFRA_STREAK)
+                if is_kept(worker.root, run["requestId"]) and carries_on(await queue.runs(run["issueId"])):
+                    release["record"] = {KEPT: True}
+                else:
+                    changes, release = await failed_run(queue, worker, run, INTERRUPTED, INFRA_STREAK)
             except HttpStatusError as error:
                 if error.status != 404:
                     raise
@@ -126,7 +139,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         pictures = () if stage.stage == "merge" else await queue.pictures([*(ancestor.id for ancestor in job.ancestors), job.issue.id])
         runs = tuple(await queue.runs(run["issueId"]))
         assignment = await queue.assignment(job.issue.id, stage.stage, runs)
-        landed = await queue.landed(job.issue.id) if stage.stage == "verify" and job.children else ()
+        landed = await queue.landed(job.issue.id) if stage.stage == "verify" else ()
         repair_of = await queue.repair_of(job.issue.id) if stage.stage == "verify" else None
         policy = await queue.scope_policy(job.issue.id)
         attempt = Attempt(

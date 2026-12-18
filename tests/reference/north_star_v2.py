@@ -28,7 +28,7 @@ from support import stand_in_session
 from support.api_server import OWNER
 from support.plan_world import chunk, plan, review
 from support.project_http import install_wheel
-from support.worker_world import GITHUB, Root, World, amend_member, git, require_exit
+from support.worker_world import GITHUB, Root, World, require_exit
 from worker_answer import REAL
 from worker_build import blocked, case as build_case
 from worker_merge import case as merge_case, gh as read_gh
@@ -43,7 +43,7 @@ from lattice.auth.store import AuthStore
 from lattice.cli.host import HostConfig, hidden_paths
 from lattice.dispatch.worker import Worker
 from lattice.domain.timeline import ScopePolicy, parse_execution_settings
-from lattice.eval import fixture, safe
+from lattice.eval import safe
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.runner.antigravity import session_home
 from lattice.runner.confined import confined_argv
@@ -189,17 +189,7 @@ def prove_pillar1_merge_and_ci(scratch: Path) -> None:
     safe.write_boundary(root.path, profile, "hwhh-lattice[bot]", 1, 405, required(profile), "OPEN", safe.now_text())
     require(safe.verdict(root.path)[0] == "pass", "fresh evidence beside an old-shape identity record in the old directory must pass safe gate")
 
-    # Fixture reset prunes stale `<branchPrefix>*` remote branches (`branchPrefix` is `work/`).
-    git(world.home, world.origin, "tag", "eval-base", "main")
-    git(world.home, world.origin, "branch", "work/lat-stale", "main")
-    amend_member(root, evalFixture=True)
-    ctrl = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host))
-    commit, dirty = fixture.reset(root.path, ctrl, load_repo(root.path, "lattice"))
-    require(commit == git(world.home, world.origin, "rev-parse", "eval-base"), "fixture reset did not return the verified commit")
-    branches = git(world.home, world.origin, "branch", "--list").splitlines()
-    require(not dirty and all("lat-stale" not in b for b in branches), f"stale branch survived reset: {branches}")
-
-    print("PASS Pillar 1: red CI bounces, verified SHA is reused, and safe gate + fixture reset verified")
+    print("PASS Pillar 1: red CI bounces, verified SHA is reused, and safe gate verified")
 
 
 def _install_claude_standin(path: Path, *sessions: dict) -> None:
@@ -460,7 +450,7 @@ def prove_replies_beside_a_build(scratch: Path) -> None:
     build = {"match": "git bundle create", **building({"output": blocked(1)})}
     reply_script(
         world, {"match": "You scope one ticket", **scoped}, {**build, "hold": True}, replying("It is being built."), replying("lost", hold=True),
-        build, {"match": "A session parked an issue", **deciding(OWNER_ONLY, 0.9)},
+        build, {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)},
         replying(f"Still building {TOKEN}.", hold=True, observe=f"ls {root.runs} > {launched(world, 6, 'runs')}"), build,
     )
     worker = quick_worker(root, "--until-idle")
@@ -649,7 +639,7 @@ def prove_fatal_reply_beside_a_build(scratch: Path) -> None:
     world, root = build_case(scratch, "reply-fatal", [])
     (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
     reply_script(world, {"match": "You scope one ticket", **scoped}, {"match": "git bundle create", "hold": True, **building({"output": blocked(1)})},
-                 replying("lost", hold=True), {"match": "A session parked an issue", **deciding(OWNER_ONLY, 0.9)})
+                 replying("lost", hold=True), {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)})
     host = root.path / "host.json"
     host.write_text(json.dumps({**json.loads(host.read_text()), "slots": 2}))
     worker = quick_worker(root)

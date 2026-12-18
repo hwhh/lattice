@@ -18,7 +18,7 @@ def _reject_constant(token: str) -> None:
     raise ValueError("Invalid JSON constant")
 
 
-async def read_json(request: Request, *, max_bytes: int = MAX_BODY_BYTES) -> object:
+async def read_json(request: Request, *, max_bytes: int = MAX_BODY_BYTES, allow_empty: bool = False) -> object:
     declared = request.headers.get("content-length", "")
     if declared.isascii() and declared.isdecimal():
         digits = declared.lstrip("0") or "0"
@@ -34,6 +34,8 @@ async def read_json(request: Request, *, max_bytes: int = MAX_BODY_BYTES) -> obj
     except ClientDisconnect:
         raise invalid_request("Request body could not be read") from None
 
+    if allow_empty and not body:
+        return {}
     try:
         # Match TextDecoder's BOM handling and replacement of malformed UTF-8.
         # JSON numbers have JS Number semantics, including very long integer literals.

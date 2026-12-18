@@ -47,7 +47,7 @@ def replan(attempt: Attempt, stopped: Outcome, trigger: str) -> Outcome:
     Then the build goes back to plan with what failed. A failure that is not the build's own fault, a repeated merge send-back,
     still closes."""
     own = next((run for run in attempt.runs if run["id"] == attempt.claim_id), None)
-    if own is None or own.get("stage") != "build" or attempt.job.children or any(map(is_replan, attempt.runs)):
+    if attempt.job.issue.publishFor is not None or own is None or own.get("stage") != "build" or attempt.job.children or any(map(is_replan, attempt.runs)):
         return stopped
     if attempt.scope_policy.max_blocks < 2 or (trigger == NO_PROGRESS and _merge_repeat(attempt)):
         return stopped

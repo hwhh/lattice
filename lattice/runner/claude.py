@@ -285,6 +285,9 @@ class _Transcript:
         self._chars += len(row["text"])
 
 
+_REPORTED = {"Agent": "Task"}  # the name init lists a tool under, where it is not the one the CLI takes and calls it by
+
+
 # How the CLI answers a call to a tool the session was not given. A tool that ran and failed is an error too, with other words.
 _NO_SUCH_TOOL = "<tool_use_error>Error: No such tool available: "
 
@@ -300,10 +303,11 @@ class OracleStream(LineStream):
 
     _default_reported_permission: str | None = "dontAsk"
 
-    def __init__(self, model: str, tools: tuple[str, ...] = ORACLE_TOOLS, root: Path | None = None) -> None:
+    def __init__(self, model: str, tools: tuple[str, ...] = ORACLE_TOOLS, root: Path | None = None, *, resumed: bool = False) -> None:
         super().__init__()
-        self._routed = model
+        self._routed, self._resumed = model, resumed
         self._native_tools = frozenset((*tools, "StructuredOutput"))
+        self._reported_tools = frozenset(_REPORTED.get(tool, tool) for tool in self._native_tools)
         self._output: bytes | None = None
         self._session: str | None = None
         self._limit: OracleUsageLimit | None = None
@@ -338,8 +342,8 @@ class OracleStream(LineStream):
         event = self._event()
         if event is BLANK:
             return
-        if not isinstance(event, dict) or self._output is not None:
-            raise OracleProtocolError("Unexpected oracle stream event order")
+        if not isinstance(event, dict):
+            raise OracleProtocolError("Unexpected oracle stream event")
 
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
@@ -385,30 +389,46 @@ class OracleStream(LineStream):
             raise OracleProtocolError("Unexpected oracle stream event")
 
     def _init(self, event: dict) -> None:
-        if self.model is not None:
-            raise OracleProtocolError("Oracle CLI emitted a duplicate init")
+        # Work left in the background (a helper, a command) wakes the session for another turn, each with its own init and
+        # result in the one process: every init is held to the same terms, and the last result is the session's.
         model, tools = event.get("model"), event.get("tools")
         if not reports(self._routed, model):
             raise OracleProtocolError("Oracle init did not report the routed model")
         if (event.get("mcp_servers") != [] or event.get("permissionMode", self._default_reported_permission) != "dontAsk"
-                or not isinstance(tools, list) or len(tools) != len(self._native_tools)
-                or any(not isinstance(tool, str) for tool in tools) or set(tools) != self._native_tools):
+                or not isinstance(tools, list) or len(tools) != len(self._reported_tools)
+                or any(not isinstance(tool, str) for tool in tools) or set(tools) != self._reported_tools):
             raise OracleProtocolError("Oracle init reported unexpected tools or permissions")
         session = event.get("session_id")
         if "session_id" in event and (not isinstance(session, str) or not session):
             raise OracleProtocolError("Oracle init reported an invalid session")
-        if self._limit_session is not None and session is not None and self._limit_session != session:
+        known = self._session or self._limit_session
+        if known is not None and session is not None and known != session:
             raise OracleProtocolError("Oracle stream changed session")
         self.model, self._session = model, session
 
-    def _result(self, event: dict) -> None:
+    def _spent(self, event: dict, before: SessionUsage | None) -> list[int | None]:
+        """Input, output, cache read and cache written tokens. `modelUsage` is the running total with the session's helpers in it, but a
+        resumed conversation's also holds what its earlier processes spent, which is counted: then it is the sum of the turns' own `usage`, without helpers."""
+        models = [as_object(value) for value in as_object(event.get("modelUsage")).values()]
+        if models and not self._resumed:
+            names = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+            return [sum(_count(model.get(name)) or 0 for model in models) for name in names]
         tokens = as_object(event.get("usage"))
+        now = [_count(tokens.get(name)) for name in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")]
+        if before is None:
+            return now
+        earlier = (before.input_tokens, before.output_tokens, before.cache_read_tokens, before.cache_creation_tokens)
+        return [value if past is None else past + (value or 0) for past, value in zip(earlier, now)]
+
+    def _result(self, event: dict) -> None:
         # A result that then fails still spent what it reports.
         ok = event.get("subtype") == "success" and event.get("is_error", False) is False
+        before = self.usage
+        turns = _count(event.get("num_turns"))
+        given, written, cache_read, cache_written = self._spent(event, before)
         self.usage = SessionUsage(
-            self.model, _count(tokens.get("input_tokens")), _count(tokens.get("output_tokens")),  # ty: ignore[invalid-argument-type]
-            _count(tokens.get("cache_read_input_tokens")), _count(tokens.get("cache_creation_input_tokens")),
-            _count(event.get("num_turns")), _count(event.get("duration_api_ms")), ok,
+            self.model, given, written, cache_read, cache_written,  # ty: ignore[invalid-argument-type]
+            turns if before is None or before.turns is None or turns is None else before.turns + turns, _count(event.get("duration_api_ms")), ok,
         )
         if event.get("subtype") == "error_max_turns":
             raise OracleTurnLimit("Oracle CLI stopped at its turn limit")
@@ -422,6 +442,8 @@ class OracleStream(LineStream):
         if self._refusals_due:
             raise OracleProtocolError(_unexpected(next(iter(self._refusals_due.values()))))
         native = as_object(event.get("structured_output"))
+        if not native and self._output is not None:
+            return  # a later turn that only noted a finished background task: the result already given stands
         if native.keys() != {"output"} or not isinstance(native["output"], dict):
             raise OracleSessionFailed("Oracle CLI omitted the native structured result")
         try:

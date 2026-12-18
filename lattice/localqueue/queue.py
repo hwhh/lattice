@@ -35,10 +35,10 @@ from lattice.state.issues import CreateIssueInput, create_issue
 from lattice.state.decisions import decision_summary
 from lattice.state.park import PreverifyReceipt, answer_current_park, dismiss_current_park, park_kind, requeue_cleared
 from lattice.state.projects import ProjectInput, create_project, get_project, update_project
-from lattice.state.queue import DispatchConfig, QueueScope, claim_next, heartbeat
+from lattice.state.queue import DispatchConfig, QueueScope, claim_next, heartbeat, prerequisite_of
 from lattice.state.queue_inputs import claim_input, heartbeat_input
 from lattice.state.release_inputs import release_input
-from lattice.state.rows import closing_reply, get_issue, load_graph
+from lattice.state.rows import closing_reply, get_issue, get_issues_by_id, load_graph
 from lattice.state.settlement import complete_stage_job, release_stage_job, settlement_receipt
 from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.token_counts import session_counts
@@ -181,6 +181,11 @@ class LocalQueue:
         """The issue's run history for the failure ladder, leases not refreshed."""
         return await self._call(lambda ctx: list_runs(ctx, issue, refresh_leases=False))
 
+    async def building(self, issue_id: str) -> bool:
+        """Whether the issue is open and stands at stage build, whatever project it is in."""
+        issue = (await self._call(lambda ctx: get_issues_by_id(ctx.db, [issue_id]))).get(issue_id)
+        return issue is not None and issue["stage"] == "build" and issue["status"] not in RESOLVED_STATUSES
+
     async def assignment(self, issue: str, stage: str, runs: Sequence[Mapping[str, Any]]) -> LeafAssignment | None:
         if stage not in ("build", "verify", "merge"):
             return None
@@ -274,6 +279,14 @@ class LocalQueue:
 
     def show(self, identifier: str) -> dict:
         return self._run(lambda ctx: get_issue(ctx.db, identifier))
+
+    def prerequisite_of(self, identifier: str) -> dict | None:
+        """The whole ask this issue was filed to serve, as a prerequisite or the repair of a failed live check (`{id, identifier}`), None when it serves its own."""
+        def read(ctx: Context) -> dict | None:
+            graph, _ = load_graph(ctx.db)
+            ask = prerequisite_of(ctx.db, graph, get_issue(ctx.db, identifier)["id"])
+            return None if ask is None else {"id": ask, "identifier": graph.label(ask)}
+        return self._run(read)
 
     def closure(self, identifier: str) -> str | None:
         """The reply Lattice closed the ask with (its latest system closure comment), None when Lattice did not close it."""

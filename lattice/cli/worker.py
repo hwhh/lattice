@@ -162,9 +162,9 @@ def _audit_session(
 def _milestone_audit(
     root: Path, host: HostConfig, project: Project, controller: Controller, health: dict[str, Any] | None = None,
 ) -> MilestoneAudit:
-    """The audit reads one repo, at its base, so a project with not exactly one delivering member has none, and a folder
-    whose base is each ask's branch neither: its audit is a named skip."""
-    if len(project.profiles) != 1 or project.profiles[0].by_branch:
+    """The audit reads one repo, at its base (a folder's, the ask's own branch), so a project with not exactly one delivering member has
+    none: its audit is a named skip."""
+    if len(project.profiles) != 1:
         return MilestoneAudit(None, controller, None, project.key)
     profile = project.profiles[0]
     return MilestoneAudit(_audit_session(root, host, profile, controller, health), controller, clone_path(root, profile.origin), project.key)
@@ -272,10 +272,11 @@ def _git_probe(root: Path, controller: Controller, members: Sequence[tuple[str, 
     The pause is the worker's, so it clears only when GitHub or all of those origins answer, git starts and has its login and the places it writes to take files; a
     folder never causes one, so it is not asked."""
     if reason != INFRA_STREAK_GITHUB:
-        try:
-            controller_gh_config(controller)
-        except AppTokenError as error:
-            raise GitLoginError(str(error)) from error
+        if any(not is_folder(origin) for origin, _ in members):  # a worker of folders alone has no login to check
+            try:
+                controller_gh_config(controller)
+            except AppTokenError as error:
+                raise GitLoginError(str(error)) from error
         require_git(root, controller)
         for place in (root / "clones", controller.runs):
             if place.exists() and not takes_files(place):
@@ -875,8 +876,8 @@ def run_worker(
     controller = _controller(root, host)
     if not agent_can_use_runs(controller.agent, controller.runs):
         raise Refused("host.json: runsDir: the agent's read/write preflight failed")
-    if host.githubApp is not None:  # the key and GitHub's answer to it are checked now, not at the first merge
-        try:
+    if host.githubApp is not None and any(not is_folder(profile.origin) for project in projects for profile in project.profiles):
+        try:  # the key and GitHub's answer to it are checked now, not at the first merge, when a project delivers to GitHub
             controller_gh_config(controller)
         except AppTokenError as error:
             raise Refused(f"host.json: githubApp: {error}") from None

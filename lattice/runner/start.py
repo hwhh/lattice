@@ -79,7 +79,7 @@ def _filters_off(controller: Controller, clone: Path, git_dir: Path) -> dict[str
         if "\n" in section:
             raise RunDirError("a filter's name has a line break, which no setting can name")
         entries += [(f"{section}.clean", ""), (f"{section}.smudge", ""), (f"{section}.process", ""), (f"{section}.required", "false")]
-    return with_git_config(controller_env(controller), entries)
+    return with_git_config(controller_env(controller, login=False), entries)
 
 
 def _dirty(controller: Controller, clone: Path, folder: Path) -> bool | None:
@@ -88,7 +88,7 @@ def _dirty(controller: Controller, clone: Path, folder: Path) -> bool | None:
     git_dir = folder / ".git"
     try:
         env = {**_filters_off(controller, clone, git_dir), "GIT_OPTIONAL_LOCKS": "0"}
-        return bool(_git(controller, clone.parent, "status", "--porcelain", "--ignore-submodules=all", git_dir=git_dir, work_tree=folder, env=env,
+        return bool(_git(controller, clone.parent, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all", git_dir=git_dir, work_tree=folder, env=env,
                          deadline_ms=_FETCH_MS))
     except RunDirError:
         return None
@@ -137,12 +137,12 @@ def _named(controller: Controller, clone: Path, folder: Path) -> str:
 
 def _github_head(controller: Controller, clone: Path, url: str) -> str:
     """GitHub's default branch, fetched as `refs/lattice/remote/<it>`."""
-    told = _git(controller, clone, "ls-remote", "--symref", url, "HEAD", git_dir=clone, deadline_ms=_FETCH_MS)
+    told = _git(controller, clone, "ls-remote", "--symref", url, "HEAD", git_dir=clone, deadline_ms=_FETCH_MS, login=True)
     branch = next((line.removeprefix("ref: refs/heads/").partition("\t")[0] for line in told.splitlines() if line.startswith("ref: refs/heads/")), "")
     if not _BRANCH.fullmatch(branch):
         raise RunDirError("GitHub named no default branch")
     _git(controller, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", url, f"+refs/heads/{branch}:{_REMOTE}{branch}", git_dir=clone,
-         deadline_ms=_FETCH_MS)
+         deadline_ms=_FETCH_MS, login=True)
     return branch
 
 

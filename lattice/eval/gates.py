@@ -288,7 +288,7 @@ def _unfinished(record: dict) -> bool:
 def _any_repo(root: Path, record: dict, path: Path) -> Verdict:
     if _unfinished(record):
         return Verdict("no evidence", "the run did not finish", path)
-    return Verdict(*measure(root, record), path)
+    return Verdict(*measure(record), path)
 
 
 def _judge_asks(root: Path, name: str, kinds: tuple[str, ...], thresholds: dict[str, int], found: tuple[Path, dict | None] | None) -> Verdict:

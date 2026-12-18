@@ -48,14 +48,13 @@ def clone(world, name, github):
     return folder
 
 
-def two_repos(scratch, name, state=None, ahead=None):
+def two_repos(scratch, first, state=None, ahead=None):
     """Two folders on two GitHub repositories, a split ask over both planned, delivered to its branches and finished by the worker, and the folders as the owner
     left them. `ahead` are the subjects of commits the owner made in each folder, by its key, that GitHub does not have."""
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
     served(world, root, repos=2, state=state)
-    folders = {"a": clone(world, f"{name}-a", GITHUB), "b": clone(world, f"{name}-b", SECOND)}
-    folders["b"] = folders["b"].rename(folders["b"].with_name("web"))
+    folders = {"a": clone(world, first, GITHUB), "b": clone(world, "web", SECOND)}
     for key, subjects in (ahead or {}).items():
         for number, subject in enumerate(subjects):
             (folders[key] / f"mine{number}.txt").write_text(f"{subject}\n")
@@ -99,6 +98,13 @@ def one_repo(scratch, name, *entries, state=None, moved=None):
 
 def say(api, ref, status=200, **options):
     return api.send("POST", f"/api/issues/{ref}/publish", status, **options)
+
+
+def approve(api):
+    """Approve the exact stop shown on the finished ask."""
+    repos = api.send("GET", "/api/issues/LAT-1/trace", 200)["publish"]["repos"]
+    stopped, = (repo for repo in repos if repo["state"] == "stopped")
+    return say(api, "LAT-1", body={"parkClaimId": stopped["parkClaimId"]})
 
 
 PENDING = {"check_fields": {"ci / gate": {"status": "in_progress", "conclusion": None}}}

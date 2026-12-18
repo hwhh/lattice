@@ -88,18 +88,19 @@ def controller_gh_config(controller: Controller) -> Path:
     return tokens
 
 
-def controller_env(controller: Controller) -> dict[str, str]:
-    """Controller git authenticates as the controller identity through `gh`, after the owner's login is reset (`AppTokenError`)."""
-    gh_config = controller_gh_config(controller)
-    return {
+def controller_env(controller: Controller, *, login: bool = True) -> dict[str, str]:
+    """Controller git authenticates as the controller identity through `gh`, after the owner's login is reset (`AppTokenError`). Git that
+    reads or writes only files on this Mac passes `login=False`: it asks for no token, so a token that cannot be minted stops nothing there."""
+    env = {
         "HOME": str(controller.home),
         "PATH": "/usr/bin:/bin",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_NO_LAZY_FETCH": "1",  # a local folder's own config could name a command as the remote its missing objects come from
         "GH_PROMPT_DISABLED": "1",
-        "GH_CONFIG_DIR": str(gh_config),
-        **git_config_env(controller.gh_bin),
     }
+    if not login:
+        return {**env, **git_config_env()}
+    return {**env, "GH_CONFIG_DIR": str(controller_gh_config(controller)), **git_config_env(controller.gh_bin)}
 
 
 def session_env(host: Host, gh_config: Path, *, gh_bin: Path, cache: Path | None = None) -> dict[str, str]:

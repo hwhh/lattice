@@ -187,6 +187,11 @@ def issue_retry(value: object) -> list[tuple[str, str]]:
     return result
 
 
+def issue_publish(value: object) -> str | None:
+    fields = request_fields(value, (), ("parkClaimId",), label="publish")
+    return _park_reference(fields["parkClaimId"], "parkClaimId") if fields else None
+
+
 def issue_try_again(value: object) -> str:
     """The owner's optional words for trying an ask again; their length is the state's to check."""
     text = request_fields(value, (), ("text",), label="retry").get("text", "")

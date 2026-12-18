@@ -272,8 +272,8 @@ def prove_continuation(scratch):
     rework = {"id": "claim-2", "stage": "verify", "state": "completed", "nextStage": "build", "claimedAt": 2}
 
     def launch(issue, claim, runs):
-        attempt = SimpleNamespace(job=SimpleNamespace(issue=SimpleNamespace(id=issue)), claim_id=claim, runs=tuple(runs))
-        return builder_resume.launch(root, controller, attempt, run, "branch", "prompt")[0]
+        attempt = SimpleNamespace(job=SimpleNamespace(issue=SimpleNamespace(id=issue)), claim_id=claim, request_id="one", runs=tuple(runs))
+        return builder_resume.launch(root, controller, attempt, run, "branch", "base", "", "prompt", None, local=False)[0]
 
     key = "9c10a37a-3b19-5ba8-bfa3-ce6b85257d96"
     cold = launch("issue-1", "claim-1", [first])

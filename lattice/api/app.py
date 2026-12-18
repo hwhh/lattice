@@ -41,7 +41,7 @@ from .dispatcher import create_dispatcher_router
 from .http import read_json
 from ..state.queue_inputs import STAGES
 from .insights import create_insights_router
-from .issue_inputs import issue_create, issue_link, issue_retry, issue_try_again, issue_update
+from .issue_inputs import issue_create, issue_link, issue_publish, issue_retry, issue_try_again, issue_update
 from .issue_path import (
     ANSWERS_SUFFIX, COMMENTS_SUFFIX, DEPENDENCIES_SUFFIX, DUPLICATE_SUFFIX, ISSUE_PATH, ISSUE_RETRY_PATH, PUBLISH_SUFFIX, RETRY_SUFFIX,
     is_issue_action_path, is_issue_dependency_path, is_issue_reference, is_native_issue_write_path,
@@ -389,7 +389,8 @@ def create_app(
             return _route_not_found()
         require_origin(request)
         await run_in_threadpool(owner, request)
-        return await run_in_threadpool(mutate, request, lambda ctx: {"parts": publish(ctx, ref)})
+        claim_id = issue_publish(await read_json(request, allow_empty=True))
+        return await run_in_threadpool(mutate, request, lambda ctx: {"parts": publish(ctx, ref, claim_id)})
 
     @app.delete(ISSUE_PATH + "{ref:path}")
     def issue_delete(request: Request, ref: str) -> Response:

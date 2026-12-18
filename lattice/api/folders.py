@@ -18,7 +18,7 @@ from ..state.errors import DomainError, conflict, invalid_request
 from ..state.input_text import TRIM
 from ..state.projects import ProjectInput, create_project, delete_project, insert_project, list_projects
 from ..state.workflow import Context, reconcile_expiry, writer_transaction
-from ..worker.discovery import discover
+from ..worker.discovery import discover, unusable
 from ..worker.profile import FOLDER_PATH, ProfileError
 from ..worker.project import Project, catalogue, parse_project, read_project, read_projects
 
@@ -91,7 +91,7 @@ def _allow(root: Path, folder: Path) -> None:
         raise refused(f"{folder} is private to Lattice or holds credentials, so it cannot be opened")
 
 
-def _holds_clones(folder: Path) -> bool:
+def _holds_repositories(folder: Path) -> bool:
     try:
         found, _ = discover([str(folder)])
     except ProfileError:
@@ -100,11 +100,13 @@ def _holds_clones(folder: Path) -> bool:
 
 
 def _contents(folder: Path, stem: str) -> dict:
-    """What a profile says of the folder: `paths` for one with no git that holds GitHub clones, else one local member."""
+    """What a profile says of the folder: `paths` for one with no git that holds git folders, else one local member."""
     local = {"members": {stem: {"local": str(folder)}}}
-    if (folder / ".git").exists():
+    if (folder / ".git").exists() or (folder / ".git").is_symlink():
+        if reason := unusable(folder):
+            raise refused(f"{folder}: {reason}")
         return local
-    if _holds_clones(folder):
+    if _holds_repositories(folder):
         return {"paths": [str(folder)]}
     if repo := next((parent for parent in folder.parents if (parent / ".git").exists()), None):
         raise refused(f"{folder} is inside the git repository {repo}: open that folder instead")

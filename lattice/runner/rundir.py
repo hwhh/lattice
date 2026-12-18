@@ -26,6 +26,7 @@ from lattice.worker.project import clone_name, folder_hash
 
 from .app_token import AppTokenError
 from .inrun import make_dir, open_dir, write_file
+from .kept import is_kept
 from .session import Controller, controller_env
 from .snapshot import SnapshotError, copy_folder, identities, within
 
@@ -94,6 +95,10 @@ class Run:
         return self.path / "repo"
 
     @property
+    def build_git(self) -> Path:
+        return self.path / "build.git"
+
+    @property
     def gh(self) -> Path:
         return self.path / "gh"
 
@@ -117,6 +122,15 @@ def run_at(root: Path, runs: Path, request_id: str, *, empty: bool = False) -> R
 def _identity(path: Path) -> str:
     info = path.lstat()
     return f"{info.st_dev}:{info.st_ino}"
+
+
+def owns_run(run: Run) -> bool:
+    """A kept build may outlive a change of runsDir. Never follow a same-name replacement."""
+    try:
+        info = run.path.lstat()
+        return stat.S_ISDIR(info.st_mode) and (run.root / "state" / "runs" / run.path.name).read_text() == f"{info.st_dev}:{info.st_ino}"
+    except FileNotFoundError:
+        return False
 
 
 def _make(run: Run) -> None:
@@ -175,15 +189,16 @@ def github_url(github: str) -> str:
 
 def _git(
     controller: Controller, cwd: Path, verb: str, *args: str, git_dir: Path | None = None, work_tree: Path | None = None,
-    config: Sequence[str] = (), env: Mapping[str, str] | None = None, strip: bool = True, deadline_ms: int = _GIT_DEADLINE_MS,
+    config: Sequence[str] = (), env: Mapping[str, str] | None = None, strip: bool = True, deadline_ms: int = _GIT_DEADLINE_MS, login: bool = False,
 ) -> str:
     """Controller git with its own fixed environment. Given a repository, git is told which and never searches for one.
-    `strip` False keeps the output byte for byte."""
+    `strip` False keeps the output byte for byte. `login` is for the call that really goes to GitHub: only it asks for the controller's token,
+    so reading or fetching a folder on this Mac needs none."""
     where = tuple(part for entry in config for part in ("-c", entry))
     where += () if git_dir is None else (f"--git-dir={git_dir}",)
     where += () if work_tree is None else (f"--work-tree={work_tree}",)
     try:
-        result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env={**controller_env(controller), **(env or {})},
+        result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env={**controller_env(controller, login=login), **(env or {})},
                              deadline_ms=deadline_ms, max_output_bytes=_GIT_OUTPUT_BYTES)
     except AppTokenError as error:
         raise GitLoginError(f"git {verb} could not run: {error}") from error
@@ -416,12 +431,12 @@ def _fetch(controller: Controller, url: str, clone: Path) -> None:
     if not clone.exists():
         # Quiet, so the first line of a failure is its reason. A folder is read as a remote is: linking its objects takes what was never committed
         # too, and fails on one the folder's own maintenance packs away meanwhile, as it does after a large commit.
-        _git(controller, clone.parent, "clone", "--quiet", "--bare", "--no-local", url, clone.name)
+        _git(controller, clone.parent, "clone", "--quiet", "--bare", "--no-local", url, clone.name, login=not is_folder(url))
         return
     remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
     if remote != url and (is_folder(url) or remote.lower() != url.lower()):
         raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
-    _git(controller, clone, "fetch", "--update-shallow", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone)  # else git keeps the old commit of a shallow folder, and says nothing
+    _git(controller, clone, "fetch", "--update-shallow", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone, login=not is_folder(url))  # else git keeps the old commit of a shallow folder, and says nothing
 
 
 def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_out: bool = False) -> Path:
@@ -570,31 +585,6 @@ def in_history(clone: Path, controller: Controller, head: str, commit: str) -> b
     return _git(controller, clone, "rev-list", "--count", f"{head}..{commit}", git_dir=clone) == "0"
 
 
-def tag_head(root: Path, controller: Controller, github: str, tag: str) -> tuple[Path, str]:
-    """The controller clone, freshly fetched, and the commit `tag` names on GitHub."""
-    clone = refresh_clone(root, controller, github)
-    _git(controller, clone, "fetch", "--force", "origin", f"+refs/tags/{tag}:refs/tags/{tag}", git_dir=clone)
-    return clone, _git(controller, clone, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}", git_dir=clone)
-
-
-def force_branch(controller: Controller, clone: Path, branch: str, commit: str) -> None:
-    """Force the existing GitHub branch to `commit`, which the clone has."""
-    base_head(clone, controller, branch)
-    _git(controller, clone, "push", "--force", "origin", f"{commit}:refs/heads/{branch}", git_dir=clone)
-
-
-def prune_branches(controller: Controller, clone: Path, prefix: str, base: str) -> list[str]:
-    """Delete remote branches starting with `prefix` (never `base`) on an eval fixture so stale commits cannot leak."""
-    if not prefix:
-        return []
-    refs = _git(controller, clone, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{prefix}*", git_dir=clone)
-    names = [name for name in refs.splitlines() if name and name != base and name.startswith(prefix)]
-    if names:
-        _git(controller, clone, "push", "origin", *(f":refs/heads/{name}" for name in names), git_dir=clone)
-        _git(controller, clone, "branch", "-D", *names, git_dir=clone)
-    return names
-
-
 def push_fast_forward(controller: Controller, clone: Path, folder: str, head: str, base: str) -> None:
     """Move the folder's `base` branch to `head` with a plain push: never forced, so git refuses a head that is not a
     fast-forward. The receiving git is told to refuse a base checked out there, whatever the folder's own
@@ -620,41 +610,28 @@ def _run_dir(root: Path, controller: Controller, request_id: str) -> Run:
     return run
 
 
-def _clone_to(root: Path, controller: Controller, origin: str, clone: Path, where: Path, commit: str, also: Sequence[str] = ()) -> None:
+def _clone_to(
+    root: Path, controller: Controller, origin: str, clone: Path, where: Path, commit: str, *, bare: bool = False, also: Sequence[str] = (),
+) -> None:
     """The session's own clone of `clone`, the controller's, holding `commit` and the commits of `also` (a folder's only), origin set to GitHub, nothing
     checked out and no word of where it came from, as members read what a session says. One of a folder takes only what is committed: the controller's, made
     by an earlier build, may also hold what its owner staged and never committed."""
     url, _ = _location(root, origin)
     copied = "--no-local" if is_folder(origin) else "--no-hardlinks"
+    git_dir = where if bare else where / ".git"
     with _clones_locked(root / "clones"), folder_failures(origin, where.parent):
-        _git(controller, where.parent, "clone", "--quiet", copied, "--no-checkout", str(clone), where.name, config=("core.logAllRefUpdates=false",))
+        _git(controller, where.parent, "clone", "--quiet", copied, "--bare" if bare else "--no-checkout", str(clone), where.name, config=("core.logAllRefUpdates=false",))
         if is_folder(origin):  # which no branch need hold
-            _git(controller, where, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit, *also, git_dir=where / ".git")
+            _git(controller, where, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", commit, *also, git_dir=git_dir)
             url = f"./{shown_origin(origin)}"
-    _git(controller, where, "remote", "set-url", "origin", url, git_dir=where / ".git")
-
-
-def _clone(root: Path, controller: Controller, origin: str, request_id: str, commit: str, also: Sequence[str] = ()) -> Run:
-    """A fresh run: its own clone of the controller clone, holding `commit` and `also`, origin set to GitHub, nothing checked out."""
-    clone = clone_path(root, origin)  # a refused repository makes no path
-    run = _run_dir(root, controller, request_id)
-    _clone_to(root, controller, origin, clone, run.repo, commit, also)
-    return run
-
-
-def _checkout(controller: Controller, origin: str, where: Path, *what: str) -> None:
-    """Check `what` out in a run's clone. A damaged object that an earlier build's clone of a folder took shows only here."""
-    with folder_failures(origin, where):
-        _git(controller, where, "checkout", *what, git_dir=where / ".git")
+    _git(controller, where, "remote", "set-url", "origin", url, git_dir=git_dir)
 
 
 def prepare(root: Path, controller: Controller, origin: str, request_id: str, commit: str) -> Run:
     """A fresh run detached at the commit."""
     if not _COMMIT.fullmatch(commit):
         raise RunDirError("commit is not valid")
-    run = _clone(root, controller, origin, request_id, commit)
-    _checkout(controller, origin, run.repo, "--detach", commit)
-    return run
+    return prepare_members(root, controller, request_id, [(None, origin, clone_path(root, origin), commit)])
 
 
 def composite_head(heads: Mapping[str | None, str]) -> str:
@@ -678,7 +655,8 @@ def prepare_members(
     for key, origin, clone, commit in checkouts:
         where = run.repo if key is None else run.repo / key
         _clone_to(root, controller, origin, clone, where, commit)
-        _checkout(controller, origin, where, "--detach", commit)
+        with folder_failures(origin, where):
+            _git(controller, where, "checkout", "--detach", commit, git_dir=where / ".git")
     return run
 
 
@@ -693,8 +671,11 @@ def prepare_branch(
     clone = clone_path(root, origin)
     ref = f"refs/lattice/{branch}" if is_folder(origin) else f"refs/heads/{branch}"
     start = (_tip(controller, clone, ref) if resume_pushed else "") or base
-    run = _clone(root, controller, origin, request_id, start, also)
-    _checkout(controller, origin, run.repo, "-B", branch, start)
+    run = _run_dir(root, controller, request_id)
+    _clone_to(root, controller, origin, clone, run.build_git, start, bare=True, also=also)
+    # A paused build moves with its entire run. Both Git links must survive the rename without a controller repair.
+    with folder_failures(origin, run.path):
+        _git(controller, run.path, "worktree", "add", "--relative-paths", "-B", branch, str(run.repo), start, git_dir=run.build_git)
     return run
 
 
@@ -727,7 +708,7 @@ def push_branch(controller: Controller, clone: Path, branch: str, head: str, exp
     command, env = ("git-receive-pack", None) if receive is None else receive
     argv = (*_GIT, f"--git-dir={clone}", "push", "--porcelain", f"--receive-pack={command}", f"--force-with-lease={ref}:{expected}", "origin", f"{head}:{ref}")
     try:
-        result = run_bounded(argv, cwd=clone, env=env or controller_env(controller), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
+        result = run_bounded(argv, cwd=clone, env=env or controller_env(controller, login=receive is None), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
     except (ProcessError, AppTokenError) as error:
         raise RunDirError(f"git push could not run: {error}") from error
     # Porcelain reports `<flag>\t<from>:<to>\t<summary>` for each ref. `=` succeeds even if the lease's old head differs.
@@ -753,7 +734,7 @@ def fetch_main(root: Path, controller: Controller, folder: str, github: str, bas
         raise RunDirError("branch is not valid")
     clone, ref = clone_path(root, folder), f"refs/lattice-main/{base}"
     with _clones_locked(clone.parent):
-        _git(controller, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", github_url(github), f"+refs/heads/{base}:{ref}", git_dir=clone)
+        _git(controller, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", github_url(github), f"+refs/heads/{base}:{ref}", git_dir=clone, login=True)
         return _git(controller, clone, "rev-parse", "--verify", f"{ref}^{{commit}}", git_dir=clone)
 
 
@@ -772,7 +753,7 @@ def push_to_github(controller: Controller, clone: Path, github: str, branch: str
     """Push `head`, which the clone has, to GitHub's `branch`, never forced: a branch that holds other commits refuses it, and git says so."""
     if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(head):
         raise RunDirError("branch or commit is not valid")
-    _git(controller, clone, "push", github_url(github), f"{head}:refs/heads/{branch}", git_dir=clone)
+    _git(controller, clone, "push", github_url(github), f"{head}:refs/heads/{branch}", git_dir=clone, login=True)
 
 
 def _bundle_bytes(path: Path) -> bytes | None:
@@ -1007,10 +988,11 @@ async def _remove_owned(root: Path, runs: Path, agent: AgentUser, state_dir: Pat
 
 
 async def sweep(root: Path, runs: Path, agent: AgentUser, state_dir: Path, keep: str | None, slot: int) -> None:
-    """Remove every run of `slot` but the one to keep, each only after its process group is proven gone. Another slot's
+    """Remove every run of `slot` but the one to keep and those a stopped build may carry on in (`kept.py`), each only after its process group is proven gone. Another slot's
     run is not this slot's to remove: its process record is in that slot's state directory. The PM's run is no slot's:
     the PM removes it itself, and `sweep_pm` removes one a crash left."""
-    await _remove_owned(root, runs, agent, state_dir, lambda name: name != keep and request_slot(name) == slot and not name.startswith(PM_PREFIX))
+    await _remove_owned(root, runs, agent, state_dir, lambda name: (
+        name != keep and request_slot(name) == slot and not name.startswith(PM_PREFIX) and not is_kept(root, name)))
 
 
 async def sweep_pm(root: Path, runs: Path, agent: AgentUser, state_dir: Path) -> None:

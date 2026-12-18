@@ -45,7 +45,7 @@ def playbooks(prompt):
     """The pinned skills a session's prompt quotes, in order; each playbook after the route's own skill is quoted whole as installed."""
     names = re.findall(r"^--- (skills/\S+) ---$", prompt, re.MULTILINE)
     require(all((SKILLS / name).read_text().strip() in prompt for name in names[1:]), f"a playbook of {names} is not quoted whole")
-    return names
+    return [name for name in names if name != "skills/code-rules/SKILL.md"]  # quoted to every builder
 
 
 def sized(total):

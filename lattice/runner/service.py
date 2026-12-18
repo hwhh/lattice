@@ -21,14 +21,14 @@ from lattice.worker.routing import PROVIDERS, ROLES, Route, route
 from lattice.worker.scope import SCOPE_TOOLS
 
 from . import conversation
-from .guarded import TOOLS
+from .guarded import BUILD_TOOLS
 from .phase import LaunchDeadline, SessionRunner, SessionSpec
 from .antigravity import unproven
 from .policy import ACCESS_LEVELS, CLONE_CONFIG, Access, refusal
 from .rundir import Run
 
 # Every tool name Lattice passes a session; a call naming another is a mistake, not a request.
-KNOWN_TOOLS = frozenset((*TOOLS, *ORACLE_TOOLS, *SCOPE_TOOLS))
+KNOWN_TOOLS = frozenset((*BUILD_TOOLS, *ORACLE_TOOLS, *SCOPE_TOOLS))
 COOLDOWN_SECONDS = 120.0
 FAILURE_THRESHOLD = 3
 LAUNCH_FLOOR_MS = 1000

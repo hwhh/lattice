@@ -11,16 +11,19 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from lattice.domain.graph import WorkGraph
+from lattice.domain.scrub import cut, scrub
 from lattice.domain.merged import is_merge
 
 from lattice.worker.skills import SKILL_NAMES
 
 from .errors import DomainError, conflict, invalid_request
+from .discovery import repair_source
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp
 from .issues import later_parts
 from .file_rule import RULED_STAGES, declared_files, overlaps, snapshot, stored_files
 from .projects import get_project
 from .rows import get_issue, load_graph
+from .worker_history import decided_pairs, owner_pairs
 from .workflow import (
     Context, claim_stamp, emit_issue_updated, return_to_todo, sweep_expired_claims, write,
 )
@@ -142,11 +145,16 @@ def _inherited_skill(db: sqlite3.Connection, issue: dict) -> str:
     return skill if skill in SKILL_NAMES else ""
 
 
+def _filed_for(db: sqlite3.Connection, issue_id: str) -> str | None:
+    """The issue this one was filed to serve: the one a blocker unblocks, or the one whose failed live check this repairs."""
+    found = get_issue(db, issue_id).get("discovery")
+    return found["sourceIssueId"] if found and found["kind"] == "blocker" else repair_source(db, issue_id)
+
+
 def prerequisite_of(db: sqlite3.Connection, graph: WorkGraph, issue_id: str) -> str | None:
-    """The whole ask at the end of the prerequisites that led to this issue, or None when it serves its own ask."""
+    """The whole ask at the end of the prerequisites and repairs that led to this issue, or None when it serves its own ask: they share its branch."""
     asks = [(graph.ancestors(issue_id) or [issue_id])[-1]]
-    while (found := get_issue(db, asks[-1]).get("discovery")) and found["kind"] == "blocker":
-        source = found["sourceIssueId"]
+    while source := _filed_for(db, asks[-1]):
         if graph.get(source) is None or (ask := (graph.ancestors(source) or [source])[-1]) in asks:  # deleted, or since moved under its own prerequisite
             break
         asks.append(ask)
@@ -159,6 +167,27 @@ def _verified_rows(db: sqlite3.Connection, head: str) -> list[dict[str, str]]:
                        "ORDER BY rowid DESC LIMIT 1", (head,)).fetchone()
     rows = (json.loads(found[0]).get("output") or {}).get("evidence") if found else None
     return [{key: str(row.get(key, "")) for key in ("criterion", "check", "result")} for row in rows[:30] if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _workflow(db: sqlite3.Connection, graph: WorkGraph, issues: dict[str, sqlite3.Row], root: str, current: str) -> dict:
+    """The root brief and recent answers from other parts, without session transcripts or superseded directions."""
+    parts = graph.descendants(root)
+    members = [part for part in (root, *parts) if part != current and issues[part]["status"] != "canceled"
+               and issues[part]["project_id"] == issues[current]["project_id"]]
+    recent = []
+    if members:
+        for part, result in db.execute(
+            """SELECT c.issue_id, c.result FROM claims c WHERE c.issue_id IN (SELECT value FROM json_each(?))
+               AND c.kind = 'owner' AND c.state = 'released' AND json_type(c.result, '$.answers') = 'array'
+               AND NOT EXISTS (SELECT 1 FROM claims r WHERE r.issue_id IN (c.issue_id, ?) AND r.rowid > c.rowid
+                               AND r.kind = 'owner' AND json_type(r.result, '$.redirect') = 'text')
+               ORDER BY c.rowid DESC LIMIT 4""", (json.dumps(members), root)):
+            record = json.loads(result)
+            for _, question, answer in owner_pairs(record) + decided_pairs(record):
+                recent.append({"part": graph.label(part), "question": cut(scrub(question), 200), "answer": cut(scrub(answer), 200)})
+    return {"id": root, "identifier": graph.label(root), "title": issues[root]["title"],
+            "brief": cut(scrub(get_issue(db, root)["description"]), 1000) if root != current else "",
+            "recent": recent[:4], "parts": len(parts), "done": sum(issues[part]["status"] == "done" for part in parts)}
 
 
 def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str, str]) -> dict:
@@ -192,8 +221,10 @@ def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str,
         projected["publishHead"] = issue["publishHead"]
         projected["publishLater"] = bool(later_parts(tx, issue))
         projected["publishEvidence"] = _verified_rows(tx.db, issue["publishHead"])
+    root = issue["publishFor"] or ask or (ancestors[0] if ancestors else issue_id)
     return {
         "job": {
+            "workflow": _workflow(tx.db, graph, issues, root, issue_id),
             "issue": projected,
             "ancestors": [{"id": related, "identifier": graph.label(related), "stage": issues[related]["stage"]}
                           for related in ancestors],

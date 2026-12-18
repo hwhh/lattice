@@ -16,14 +16,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
-from time import sleep, time
+from time import time
 from pathlib import Path
 from unittest.mock import patch
 
 from http_oracle import require
 from lattice.api.folders import Folders
-from lattice.eval.any_repo import measure
-from lattice.eval.evidence import TIME_FORMAT
 from lattice.cli.worker import RESTART_EXIT
 from lattice.worker.project import project_named
 from lattice.state.workflow import Context
@@ -264,38 +262,64 @@ def prove_naming(world):
           "leaves an unchanged name's database as it was, and refuses a bad name")
 
 
+def odd_children(world, fixture):
+    """Children that have a commit by a packed ref or a detached HEAD, and children left out: a HEAD that is no plain file or is too long, reftable, and links to folders."""
+    # A branch whose ref is packed, and a detached HEAD, have a commit as well; a link to a folder, a HEAD that is no plain file and one too long for git's own are left out.
+    for name in ("packed", "detached", "fifo", "linkhead", "longhead", "reft"):
+        git(world.home, world.scratch, "clone", str(world.origin), str(fixture / name))
+    git(world.home, fixture / "packed", "pack-refs", "--all", "--prune")
+    git(world.home, fixture / "detached", "checkout", "-q", "--detach")
+    os.mkfifo(fixture / "fifo/.git/HEAD.new")
+    (fixture / "fifo/.git/HEAD").unlink()
+    (fixture / "fifo/.git/HEAD.new").rename(fixture / "fifo/.git/HEAD")
+    (fixture / "linkhead/.git/HEAD").unlink()
+    (fixture / "linkhead/.git/HEAD").symlink_to(fixture / "packed/.git/HEAD")
+    (fixture / "longhead/.git/HEAD").write_text("ref: refs/heads/" + "x" * 5000 + "\n")
+    (fixture / "reft/.git/reftable").mkdir()
+    (world.scratch / "outside").mkdir()
+    git(world.home, world.scratch, "clone", str(world.origin), str(world.scratch / "outside/away"))
+    (fixture / "away-link").symlink_to(world.scratch / "outside/away")
+    (fixture / "twin-link").symlink_to(fixture / "Alpha")
+
+
 def prove_discovery(world):
-    """`paths` names the members: each work tree under it, read from its `.git` files with no git on the PATH; a token in an origin
-    never reaches an output or the root."""
+    """`paths` names the members: each work tree under it is a folder member, read from its `.git` files with no git on the PATH, whatever its
+    remote; a child with no commit is left out naming it, and no token in an origin reaches an output or the root."""
     root = Root(world, "discovery", kind=None)
     require(shutil.which("git", path=root.env()["PATH"]) is None, "git is on the proof's PATH")
     fixture = world.scratch / "fixture"
     fixture.mkdir()
-    for name in ("Alpha", "BetaApp", "gamma"):
+    secret = "s3cr3t-token-value"
+    remotes = {"Alpha": f"https://x-access-token:{secret}@github.com/example-owner/Alpha.git", "BetaApp": "https://gitlab.example/example-owner/BetaApp.git", "gamma": None,
+               "alpha2": f"https://x-access-token:{secret}@github.com/example-owner/Alpha.git"}  # a second clone of Alpha's repository is a member of its own
+    for name, remote in remotes.items():
         git(world.home, world.scratch, "clone", str(world.origin), str(fixture / name))
-        git(world.home, fixture / name, "config", "remote.origin.url", f"https://github.com/example-owner/{name}.git")
+        args = ("remote", "remove", "origin") if remote is None else ("config", "remote.origin.url", remote)
+        git(world.home, fixture / name, *args)
+    git(world.home, fixture, "init", "-q", "-b", "main", "unborn")
     (fixture / "linked").mkdir()
     (fixture / "linked/.git").write_text("gitdir: /nonexistent\n")
+    odd_children(world, fixture)
     beta = {"project": "BET", "name": "Beta", "paths": [str(fixture)], "branchPrefix": "work/"}
     write(root, "beta", beta)
     result = root.run("init", "--repo", "beta")
     require_exit(result, 0, "init of discovered members")
-    expected = [f"{name.lower()}  example-owner/{name}  main  can deliver: yes" for name in ("Alpha", "BetaApp", "gamma")]
-    require(sorted(result.stdout.splitlines()) == expected, f"init listed {result.stdout!r}")
+    expected = [f"{name.lower()}  {fixture / name}  HEAD  can deliver: yes" for name in (*remotes, "packed", "detached")]
+    require(sorted(result.stdout.splitlines()) == sorted(expected), f"init listed {result.stdout!r}")
+    left_out = {"unborn": "no commit yet", "linked": "a linked work tree or submodule", "fifo": ".git/HEAD is missing or cannot be read", "linkhead": ".git/HEAD is missing or cannot be read",
+                "longhead": ".git/HEAD is missing or cannot be read", "reft": "stored as reftable", "away-link": "a link: open the folder it points to", "twin-link": "a link: open the folder it points to"}
+    require(all(any(line.startswith(f"left out: {fixture / name}: ") and why in line for line in result.stderr.splitlines()) for name, why in left_out.items()),
+            f"the children left out were not named with their reason: {result.stderr!r}")
     require(dict((key, name) for key, _, name in rows(root))["BET"] == "Beta", f"names: {rows(root)}")
+    members = project_named("beta", root.path / "repos").members
+    require({key: (member.local, member.origin) for key, member in members.items()} == {name.lower(): (True, str(fixture / name)) for name in (*remotes, "packed", "detached")},
+            f"a member is not a folder: {members}")
     # A paths entry that is itself a work tree is one member.
     write(root, "beta", {**beta, "paths": [str(fixture / "gamma")]})
     result = root.run("init", "--repo", "beta")
     require_exit(result, 0, "init of a work tree")
     require(result.stdout.splitlines() == [expected[2]], f"init listed {result.stdout!r}")
-    # A token in the origin loads, and is kept nowhere.
-    secret = "s3cr3t-token-value"
-    git(world.home, fixture / "Alpha", "config", "remote.origin.url", f"https://x-access-token:{secret}@github.com/example-owner/Alpha.git")
-    write(root, "beta", beta)
-    result = root.run("init", "--repo", "beta")
-    require_exit(result, 0, "init with a token in an origin")
-    require(sorted(result.stdout.splitlines()) == expected, f"init listed {result.stdout!r}")
-    # Bad input: a folder with no work tree, and a token in an origin that is not github.com, refuse naming the cause and no URL.
+    # Bad input: a folder with no work tree is refused naming the cause; a work tree whose HEAD cannot be read is left out by name.
     before = rows(root)
     elsewhere = world.scratch / "empty"
     elsewhere.mkdir()
@@ -303,19 +327,18 @@ def prove_discovery(world):
     result = root.run("init", "--repo", "beta")
     require_exit(result, 2, "a paths entry with no work tree")
     require("paths.0" in result.stderr, f"paths.0 was not named: {result.stderr!r}")
-    git(world.home, fixture / "Alpha", "config", "remote.origin.url", f"https://x-access-token:{secret}@gitlab.example/example-owner/Alpha.git")
+    (fixture / "gamma/.git/HEAD").write_text("junk\n")
     write(root, "beta", beta)
     result = root.run("init", "--repo", "beta")
-    require_exit(result, 0, "a token in an origin that is not github.com")
-    require(str(fixture / "Alpha") in result.stderr and "remote.origin.url" in result.stderr, f"the folder and key were not named: {result.stderr!r}")
-    require(sorted(result.stdout.splitlines()) == expected[1:], f"the rest did not load: {result.stdout!r}")
+    require_exit(result, 0, "a work tree whose HEAD names nothing")
+    require(f"{fixture / 'gamma'}: .git/HEAD names neither a branch nor a commit" in result.stderr, f"the folder was not named: {result.stderr!r}")
+    require(sorted(result.stdout.splitlines()) == sorted(expected[:2] + expected[3:]), f"the rest did not load: {result.stdout!r}")
     require(rows(root) == before, "a refused file changed the projects")
     for path in [root.path, *root.path.rglob("*")]:
         require(path.is_dir() or secret.encode() not in path.read_bytes(), f"the token is in {path}")
     require(secret not in result.stdout + result.stderr, "the token was printed")
-    require("gitlab" not in result.stderr, f"the URL was printed: {result.stderr!r}")
-    print("PASS paths finds each work tree's members with no git on the PATH, from the origin and refs/remotes/origin/HEAD; a token in an origin "
-          "is accepted and never kept; a folder with no work tree is refused, and a non-github.com origin is left out naming the cause while the rest load")
+    print("PASS paths makes a folder member of each work tree with a commit whatever its remote (GitHub, another host, none), with no git on the PATH; "
+          "a child with no commit or no readable HEAD is left out naming it, a folder with no work tree is refused, and no origin is read or kept")
 
 
 def prove_ask_token_budget(world):
@@ -353,31 +376,6 @@ def prove_paths_unserved(world):
     print("PASS a paths project that finds one work tree, with no delivery settings, is served by the worker with and without --repo")
 
 
-def prove_left_out(world, root, fixture, duo_file, result):
-    """What `init` printed for the fixture, `result`: each child left out on a line of its own with its reason."""
-    require(all(line.startswith("left out: ") for line in result.stderr.splitlines()), f"a left-out folder name split or forged a line: {result.stderr!r}")
-    reasons = {line.split(": ")[1].removeprefix(f"{fixture}/"): line for line in result.stderr.splitlines()}
-    require(sorted(reasons) == ["My_Repo", "badhead", "elsewhere", "line forged", "members.ghost", "noorigin", "plain", "selfhead"],
-            f"init left out {result.stderr!r}")
-    require("gitlab" not in result.stderr, f"the reasons are wrong: {result.stderr!r}")
-    require("no origin remote" in reasons["noorigin"] and "github.com URL" in reasons["elsewhere"], f"noorigin and elsewhere read alike: {result.stderr!r}")
-    require("member key" in reasons["My_Repo"] and "a..b" not in reasons["badhead"] and "origin/HEAD" in reasons["badhead"] and "baseBranch" in reasons["selfhead"], f"the reasons are wrong: {result.stderr!r}")
-    # A checkout with a bad identity found after a valid one of the same key is left out; two valid ones are still refused.
-    second = world.scratch / "catalog-second"
-    git(world.home, world.scratch, "clone", str(world.origin), str(second / "App"))
-    git(world.home, second / "App", "config", "remote.origin.url", "https://gitlab.example/example-owner/x.git")
-    write(root, "duo", {**duo_file, "paths": [str(fixture), str(second)]})
-    result = root.run("init", "--repo", "duo")
-    require_exit(result, 0, "a bad checkout of a key a valid one holds")
-    require(f"left out: {second}/App: " in result.stderr, f"the second App was not left out: {result.stderr!r}")
-    git(world.home, second / "App", "config", "remote.origin.url", "https://github.com/example-owner/second.git")
-    (second / "App/.git/refs/remotes/origin").mkdir(parents=True, exist_ok=True)
-    (second / "App/.git/refs/remotes/origin/HEAD").write_text("ref: refs/remotes/origin/main\n")
-    result = root.run("init", "--repo", "duo")
-    require_exit(result, 2, "two valid checkouts of one key")
-    require("second member with the key app" in result.stderr, f"the collision was not named: {result.stderr!r}")
-
-
 FAKE_GITHUB = """#!{python}
 import json, sys
 from pathlib import Path
@@ -411,6 +409,7 @@ else:
 
 def prove_onboard_member(world, root):
     """`onboard --member app` reads the CI of that member's repo only: its passing PR's checks and its break PR's failing gate."""
+    write(root, "duo", {**duo(), "members": {"app": PROFILE, "beta": {"github": "example-owner/beta", "baseBranch": "main"}}})
     gh = world.host / "ci-gh"
     calls, state = world.scratch / "ci-calls", Path(f"{gh}.json")
     gh.write_text(FAKE_GITHUB.format(python=sys.executable))
@@ -439,64 +438,32 @@ def prove_onboard_member(world, root):
 
 
 def prove_shared_member(world):
-    """A repo one project file names is also a member of the folder that holds its clone, each with its own settings, and the worker serves both."""
+    """A folder one project file names is also a member of the folder that holds it, and the worker serves both."""
     root = Root(world, "shared", kind=None)
     fixture = world.scratch / "shared-fixture"
     fixture.mkdir()
     for name in ("alpha", "beta"):
         git(world.home, world.scratch, "clone", str(world.origin), str(fixture / name))
-        git(world.home, fixture / name, "config", "remote.origin.url", f"https://github.com/example-owner/{name}.git")
-    delivery = {field: value for field, value in PROFILE.items() if field not in ("github", "baseBranch")}
-    write(root, "disc", {"project": "DISC", "paths": [str(fixture)], "branchPrefix": "work/", "members": {"beta": delivery}})
-    write(root, "mine", project_file({**PROFILE, "github": "example-owner/alpha"}, key="MINE", name="alpha"))
-    for name, members in (("disc", ["alpha  example-owner/alpha  main  can deliver: yes", "beta  example-owner/beta  main  can deliver: yes"]),
-                          ("mine", ["alpha  example-owner/alpha  main  can deliver: yes"])):
+    write(root, "disc", {"project": "DISC", "paths": [str(fixture)], "branchPrefix": "work/"})
+    write(root, "mine", {"project": "MINE", "branchPrefix": "work/", "members": {"alpha": {"local": str(fixture / "alpha")}}})
+    for name, members in (("disc", [f"alpha  {fixture / 'alpha'}  HEAD  can deliver: yes", f"beta  {fixture / 'beta'}  HEAD  can deliver: yes"]),
+                          ("mine", [f"alpha  {fixture / 'alpha'}  HEAD  can deliver: yes"])):
         result = root.run("init", "--repo", name)
         require_exit(result, 0, f"init of {name}")
         require((result.stdout.splitlines(), result.stderr) == (members, ""), f"init of {name} printed {result.stdout!r} and {result.stderr!r}")
     for argv in (("worker", "--until-idle"), ("worker", "--repo", "disc", "--until-idle")):
         result = root.run(*argv)
-        require_exit(result, 0, "the worker with one repo in two projects")
+        require_exit(result, 0, "the worker with one folder in two projects")
         require("project disc" not in result.stderr, f"the folder was not served: {result.stderr!r}")
-    # Bad input: a folder none of whose children can be a member is refused by `init` naming its file, and the worker says so and serves the rest.
+    # Bad input: a folder none of whose children has a commit is refused by `init` naming its file, and the worker says so and serves the rest.
     for name in ("alpha", "beta"):
-        git(world.home, fixture / name, "remote", "remove", "origin")
+        (fixture / name / ".git/refs/heads/main").unlink()
     for argv, code, name in ((("init", "--repo", "disc"), 2, "disc.json"), (("worker", "--until-idle"), 0, "project disc")):
         result = root.run(*argv)
         require_exit(result, code, f"{argv[0]} on a paths project with no member left")
-        require(name in result.stderr and "no member is left" in result.stderr and "alpha" in result.stderr, f"{argv[0]}: the empty project was not named: {result.stderr!r}")
-    print("PASS a repo a project file names is also a member of the folder that holds its clone, each with its own settings, and the worker serves both; "
+        require(name in result.stderr and "no member is left" in result.stderr and "no commit yet" in result.stderr, f"{argv[0]}: the empty project was not named: {result.stderr!r}")
+    print("PASS a folder one project file names is also a member of the folder that holds it, and the worker serves both; "
           "a folder left with no member is refused by init naming its file and said by the worker, which serves the rest")
-
-
-def prove_second_clone(world):
-    """A repo cloned twice in one opened folder is a member of it once, as the clone the file sets up, and a folder that holds another clone of
-    it has it too: none stops the worker or takes it from another."""
-    root = Root(world, "second-clone", kind=None)
-    place = world.scratch / "second-clone-fixture"
-    for folder, names in (("w", ("alpha", "gamma")), ("x", ("alpha", "alpha-again")), ("y", ("Alpha", "beta")), ("z", ("alpha",)), ("early", ("gamma", "delta"))):
-        for name in names:
-            git(world.home, world.scratch, "clone", "-q", str(world.origin), str(place / folder / name))
-            git(world.home, place / folder / name, "config", "remote.origin.url", f"https://github.com/example-owner/{name.removesuffix('-again')}.git")
-    delivery = {field: value for field, value in PROFILE.items() if field not in ("github", "baseBranch")}
-    for folder in "wxyz":
-        members = {"members": {"alpha-again": delivery}} if folder == "x" else {}
-        write(root, folder, {"project": folder.upper() * 3, "paths": [str(place / folder)], "branchPrefix": "work/", **members})
-    for folder, kept in (("w", ["alpha", "gamma"]), ("x", ["alpha-again"]), ("y", ["alpha", "beta"]), ("z", ["alpha"])):
-        result = root.run("init", "--repo", folder)
-        require_exit(result, 0, f"init of {folder}")
-        require([line.split()[0] for line in result.stdout.splitlines()] == kept and ("members.alpha: example-owner/alpha is already members.alpha-again" in result.stderr) == (folder == "x"),
-                f"init of {folder} printed {result.stdout!r} and {result.stderr!r}")
-    result = root.run("worker", "--until-idle")
-    require_exit(result, 0, "the worker over folders with one repo")
-    require("no member is left" not in result.stderr, f"a folder lost its repo to another: {result.stderr!r}")
-    api = FolderApi(root)
-    with api.running():
-        api.open(place / "early")
-    require([line.split()[0] for line in root.run("init", "--repo", "early").stdout.splitlines()] == ["delta", "gamma"], "a folder opened after another lacks the repo they share")
-    require([line.split()[0] for line in root.run("init", "--repo", "w").stdout.splitlines()] == ["alpha", "gamma"], "the folder opened last took the repo")
-    print("PASS a repo cloned twice in one opened folder is a member of it once, as the clone the file sets up; folders that hold a clone of one repo "
-          "each have it, the one opened last too, and the worker serves them all")
 
 
 def prove_reviewer_optional(world):
@@ -528,85 +495,65 @@ def prove_reviewer_optional(world):
     state.write_text(json.dumps({"calls": str(calls), "pulls": pulls}))
     check = ("onboard", "--repo", "app", "--passing-pr", "1", "--break-pr", "2")
     require_exit(root.run(*check), 0, "onboard of a member with no reviewerCheck")
-    (record,) = (root.path / "eval/evidence/any-repo").glob("onboard-app-*.json")
-    contract = json.loads(record.read_text())["contract"]
-    require(contract == {"github": PROFILE["github"], "baseBranch": "main", "gateCheck": gate, "reviewerCheck": ""}, f"the onboard record holds {contract}")
-    row = {"id": "a1", "kind": "change", "verdict": "pass", "repo": "app", "contract": contract, "merged": True}
-    sleep(1.1)  # the run starts after the onboarding, and not in the future
-    ran = {"started": datetime.now(UTC).strftime(TIME_FORMAT), "asks": [row]}
-    word, detail = measure(root.path, ran)
-    require(word == "no evidence" and detail.startswith(f"1 of 2 distinct repos qualify ({PROFILE['github']})"), f"measure said {word}: {detail}")
-    for bad in (None, gate):  # a stored record whose reviewerCheck is not the effective (empty) one is no evidence
-        word, detail = measure(root.path, {**ran, "asks": [{**row, "contract": {**contract, "reviewerCheck": bad}}]})
-        require(word == "no evidence" and "qualify" not in detail, f"a stored reviewerCheck {bad!r} was accepted: {word}: {detail}")
-    # Bad input, after the measure (a later refusal is the newest record): the gate run missing on the passing PR is refused naming it.
+    # Bad input: the gate run missing on the passing PR is refused naming it.
     pulls["1"]["runs"] = {}  # the gate check is missing on the passing PR: refused naming it
     state.write_text(json.dumps({"calls": str(calls), "pulls": pulls}))
     result = root.run(*check)
     require_exit(result, 2, "onboard with no gate run on the passing PR")
     require(gate in result.stderr, f"the missing gate check was not named: {result.stderr!r}")
-    print("PASS a member with no reviewerCheck is initialised as can deliver, onboarded on its gate check alone (the record holds an empty reviewerCheck), and "
-          "counted by the Any repo gate; hostedReviewRepoId without it, an empty one and a two-line one are refused naming reviewerCheck")
+    print("PASS a member with no reviewerCheck is initialised as can deliver and onboarded on its gate check alone; hostedReviewRepoId without it, an empty one and a two-line one are refused naming reviewerCheck")
 
 
 def prove_catalog(world):
-    """`paths` beside a `members` override block: init lists every member found with whether it can deliver and says on stderr which
-    child it left out and why, and `onboard --member` reads the CI of one member."""
+    """`paths` beside a `members` override block: init lists every folder member found, with the settings a folder may carry, and says on stderr
+    which child it left out and why; a setting that is about GitHub is refused naming it, and `onboard --member` reads the CI of one GitHub member."""
     root = Root(world, "catalog", kind=None)
     fixture = world.scratch / "catalog-fixture"
     fixture.mkdir()
-    for name, origin in (("app", "example-owner/lattice"), ("beta", "example-owner/beta"),
-                         ("noorigin", None), ("elsewhere", "gitlab.example/example-owner/x")):
+    for name, origin in (("app", "https://github.com/example-owner/lattice.git"), ("beta", "https://github.com/example-owner/beta.git"),
+                         ("noorigin", None), ("elsewhere", "https://gitlab.example/example-owner/x.git")):
         git(world.home, world.scratch, "clone", str(world.origin), str(fixture / name))
         if origin is None:
             git(world.home, fixture / name, "remote", "remove", "origin")
         else:
-            git(world.home, fixture / name, "config", "remote.origin.url", f"https://{origin if '.' in origin.split('/')[0] else 'github.com/' + origin}.git")
+            git(world.home, fixture / name, "config", "remote.origin.url", origin)
     (fixture / "plain").mkdir()
     (fixture / "line\nforged: yes").mkdir()  # a folder name is one line only once it is printed
     git(world.home, world.scratch, "clone", str(world.origin), str(fixture / "My_Repo"))  # a valid checkout whose folder is no member key
-    # Each origin/HEAD passes the discovery pattern but names no branch git would accept.
-    for name, head in (("badhead", "a..b"), ("selfhead", "HEAD")):
-        git(world.home, world.scratch, "clone", str(world.origin), str(fixture / name))
-        git(world.home, fixture / name, "config", "remote.origin.url", f"https://github.com/example-owner/{name}.git")
-        (fixture / name / ".git/refs/remotes/origin").mkdir(parents=True, exist_ok=True)
-        (fixture / name / ".git/refs/remotes/origin/HEAD").write_text(f"ref: refs/remotes/origin/{head}\n")
-    delivery = {key: value for key, value in PROFILE.items() if key not in ("github", "baseBranch")}
-    duo_file = {"project": "DUO", "branchPrefix": "work/", "paths": [str(fixture)], "members": {"app": delivery, "ghost": delivery}}
+    git(world.home, fixture, "init", "-q", "-b", "main", "unborn")
+    settings = {"installCmd": "true", "pathPrepend": ["/opt/tool/bin"]}
+    duo_file = {"project": "DUO", "branchPrefix": "work/", "paths": [str(fixture)], "members": {"app": settings, "ghost": settings}}
     write(root, "duo", duo_file)
     result = root.run("init", "--repo", "duo")
     require_exit(result, 0, "init of paths with members")
-    require(result.stdout.splitlines() == [
-        "app  example-owner/lattice  main  can deliver: yes",
-        "beta  example-owner/beta  main  can deliver: yes",
-    ], f"init listed {result.stdout!r}")
-    prove_left_out(world, root, fixture, duo_file, result)
-    write(root, "duo", duo_file)
-    # Bad input: an override that names part of the gate cannot deliver, naming what it left out.
-    short = {key: value for key, value in delivery.items() if key != "mainJob"}
-    write(root, "duo", {**duo_file, "members": {"app": short}})
-    require(root.run("init", "--repo", "duo").stdout.splitlines()[0] == "app  example-owner/lattice  main  can deliver: no (missing mainJob)",
-            "an override without mainJob was not named")
-    write(root, "duo", duo_file)
-    # The worker serves the member with settings and the one with none.
+    require(result.stdout.splitlines() == [f"{name}  {fixture / name}  HEAD  can deliver: yes" for name in ("app", "beta", "elsewhere", "noorigin")], f"init listed {result.stdout!r}")
+    require(all(line.startswith("left out: ") for line in result.stderr.splitlines()), f"a left-out folder name split or forged a line: {result.stderr!r}")
+    reasons = {line.split(": ")[1].removeprefix(f"{fixture}/"): line for line in result.stderr.splitlines()}
+    require(sorted(reasons) == ["My_Repo", "line forged", "members.ghost", "plain", "unborn"], f"init left out {result.stderr!r}")
+    require("member key" in reasons["My_Repo"] and "no commit yet" in reasons["unborn"] and "not a git work tree" in reasons["plain"], f"the reasons are wrong: {result.stderr!r}")
+    app = project_named("duo", root.path / "repos").members["app"].profile
+    require((app.install_cmd, app.path_prepend, app.by_branch) == ("true", ("/opt/tool/bin",), True), f"the folder's settings did not reach its profile: {app}")
+    # The worker serves the member with settings and the ones with none.
     served = root.run("worker", "--repo", "duo", "--until-idle")
-    require((served.returncode, served.stdout) == (0, "idle\n"), f"the worker did not serve the two members: {served.stdout!r} {served.stderr!r}")
-    # Bad input: an override that sets what discovery decides is refused naming the field; a key that is no name is refused.
+    require((served.returncode, served.stdout) == (0, "idle\n"), f"the worker did not serve the members: {served.stdout!r} {served.stderr!r}")
+    # Bad input: an override that sets what discovery decides, or what is about GitHub, is refused naming the field; so is a key that is no name.
     for field, value in (("github", "example-owner/x"), ("baseBranch", "main"), ("local", "/x/app")):
-        write(root, "duo", {**duo_file, "members": {"app": {**delivery, field: value}}})
+        write(root, "duo", {**duo_file, "members": {"app": {**settings, field: value}}})
         result = root.run("init", "--repo", "duo")
         require_exit(result, 2, f"override {field}")
         require(f"members.app.{field}" in result.stderr, f"{field} was not named: {result.stderr!r}")
-    write(root, "duo", {**duo_file, "members": {"app": {**delivery, "gateCheck": ""}}})
-    result = root.run("init", "--repo", "duo")
-    require_exit(result, 2, "an override with a bad value")
-    require("members.app.gateCheck" in result.stderr, f"gateCheck was not named: {result.stderr!r}")
+    for field, value in (("gateCheck", "ci / gate"), ("reviewerCheck", "ci / review"), ("mainWorkflow", ".github/workflows/main.yml"), ("mainJob", "main"), ("ownerPaths", ["docs"]),
+                         ("hostedReviewRepoId", 1)):
+        write(root, "duo", {**duo_file, "members": {"app": {**settings, field: value}}})
+        result = root.run("init", "--repo", "duo")
+        require_exit(result, 2, f"override {field}")
+        require(f"members.app.{field}: not allowed with local" in result.stderr, f"{field} was not refused by name: {result.stderr!r}")
     write(root, "duo", duo_file)
     prove_onboard_member(world, root)
     prove_local_members(root)
-    print("PASS paths with members lists each member with can-deliver and names each child and override key it left out; an override "
-          "of github, baseBranch or local is refused naming the field; onboard --member reads that member; a gated local member, or one beside a GitHub "
-          "repository, cannot deliver, while plain folders together can")
+    print("PASS paths with members lists each folder member with can-deliver and the settings a folder may carry, and names each child and override key it left out; "
+          "an override of github, baseBranch, local or any GitHub-only setting is refused naming the field; onboard --member reads that GitHub member; a gated local member, "
+          "or one beside a GitHub repository, cannot deliver, while plain folders together can")
 
 
 def prove_local_members(root):
@@ -722,6 +669,12 @@ def prove_open_refusals(world):
     secret = repository(world, world.home / ".ssh/keys")
     inside = repository(world, root.path / "state/inner")
     running = repository(world, root.runs / "run-1")
+    linked, reft, gitlink = (place / name for name in ("linked", "reft", "gitlink"))
+    linked.mkdir()
+    (linked / ".git").write_text("gitdir: /nonexistent\n")
+    (repository(world, reft) / ".git/reftable").mkdir()
+    gitlink.mkdir()
+    (gitlink / ".git").symlink_to(good / ".git")
     for private in (world.home, root.path, root.runs):  # each would open were it not private
         git(world.home, private, "init", "-q")
     for name, target in (("to-root", root.path), ("to-ssh", secret.parent), ("to-home", world.home)):
@@ -732,7 +685,8 @@ def prove_open_refusals(world):
     # A path through a missing folder or a file names no folder, though the folder around it is a good one.
     refused += [(f"{place}/to-ssh/../good", "no folder")]  # `..` after a link is the parent of where the link leads
     refused += [(place / "missing", "no folder"), (good / "missing/..", "no folder"), (good / "notes.txt", "not a folder"), (good / ".git/config/../..", "not a folder"),
-                (locked, "permission"), (good / "src/deep", f"repository {good}:")]
+                (locked, "permission"), (good / "src/deep", f"repository {good}:"),
+                (linked, "linked work tree or submodule"), (reft, "reftable"), (gitlink, "its .git is a link")]  # the reasons a folder under a parent is left out for
     shouted = Path(str(root.path).upper())
     if shouted.exists():  # a volume that ignores case spells the root another way
         refused += [(shouted, ""), (shouted / "REPOS", "")]
@@ -886,7 +840,7 @@ def prove_open_again(world):
     for name in ("alpha", "beta"):
         git(world.home, world.scratch, "clone", "-q", str(world.origin), str(clones / name))
         git(world.home, clones / name, "config", "remote.origin.url", f"https://github.com/example-owner/{name}.git")
-    other = repository(world, clones / "other")  # no GitHub clone, so the project of the folder around it does not have it
+    other = repository(world, place / "other")  # beside the folder of clones, not in it, so that folder's project does not have it
     (place / "link").symlink_to(notes)
     api = FolderApi(root)
     with api.running():
@@ -952,7 +906,6 @@ def main():
         prove_ask_token_budget(world)
         prove_paths_unserved(world)
         prove_shared_member(world)
-        prove_second_clone(world)
         prove_catalog(world)
         prove_reviewer_optional(world)
         prove_open_refusals(world)
