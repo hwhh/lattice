@@ -292,18 +292,23 @@ def prove_no_github(scratch):
 
 
 def require_goal_rule():
-    """Which North Star a build is told: its assignment's, else the latest completed plan run's that holds one, else its description's; only a whole goal counts."""
+    """Which North Star a build is told: its assignment's, even none; else its own latest completed plan's, even none (the owner removed it); else only a published leaf's description's. Only a whole goal counts."""
     old, new = ({"path": "goal.md", "commit": c * 40, "available": True} for c in "ab")
     done = lambda goal, state="completed": {"stage": "plan", "state": state, "result": {} if goal is None else {"projectGoal": goal}}  # noqa: E731
     carrying = json.dumps({"projectGoal": old})
     for what, goal, assignment, runs, description in (
             ("the latest plan's goal wins", new, None, [done(old), done(new)], ""),
             ("a plan that did not complete counts for nothing", old, None, [done(old), done(new, "failed")], ""),
-            ("a replan with no goal falls back to the older plan's", old, None, [done(old), done(None)], ""),
-            ("an assignment with no goal falls back to the plan's", old, SimpleNamespace(goal=None), [done(old)], ""),
+            ("a replan with no goal is no goal: the owner removed it", None, None, [done(old), done(None)], carrying),
+            ("an assignment with no goal is no goal", None, SimpleNamespace(goal=None), [done(old)], carrying),
+            ("a re-scoped leaf's own plan beats the carried goal", new, None, [done(new)], carrying),
+            ("a re-scoped leaf's own plan with no goal beats the carried goal", None, None, [done(None)], carrying),
             ("an assignment's goal wins", new, SimpleNamespace(goal=new), [done(old)], ""),
             ("a published leaf has only its description's", old, None, [], carrying),
-            ("a malformed goal is no goal", None, None, [done({"path": "goal.md"})], json.dumps({"projectGoal": {"path": 1, "commit": "c", "available": True}}))):
+            ("a goal with no commit is no goal", None, None, [done({"path": "goal.md", "available": True})], ""),
+            ("a goal with a string for available is no goal", None, None, [done({**old, "available": "yes"})], ""),
+            ("a goal with no path is no goal", None, None, [done({"commit": "a" * 40, "available": True})], ""),
+            ("a malformed carried goal is no goal", None, None, [], json.dumps({"projectGoal": {"path": 1, "commit": "c", "available": True}}))):
         found = Attempt.goal.fget(SimpleNamespace(assignment=assignment, runs=runs, job=SimpleNamespace(issue=SimpleNamespace(description=description))))
         require(found == goal, f"{what}: the goal was {found}")
 
@@ -337,14 +342,19 @@ def prove_goal_file(scratch):
         north_star = f"Owner-nominated project North Star: {goal}@{head} ({'available' if available else 'unavailable'})"
         build = Path(f"{world.claude}.prompt-1").read_text()
         require(north_star in build, f"{goal}: the build was not told {north_star!r}: {'North Star' in build}")
-    root = Root(world, "rootsplit", kind=None)  # an ask split into leaves: each leaf is published at stage build, so only its parent's plan holds the goal
-    write(root, "lattice", {"project": "GOAL", "branchPrefix": "lattice", "members": {"app": {"local": str(folder), "goalFile": "goal.md"}}})
-    require_exit(root.run("init", "--repo", "lattice"), 0, "init for the split ask")
-    root.run("change", "--repo", "lattice", "Add it")
-    sessions(world, scope(), planning(plan(chunk("contract", CONTRACT), chunk("api", ["lattice/api/insights.py"], ["contract"]))), planning(review("pass")), block("contract.txt")[0])
-    ran = root.run("worker", "--repo", "lattice", "--until-idle")
-    leaf = Path(f"{world.claude}.prompt-3").read_text()
-    require(f"Owner-nominated project North Star: goal.md@{head} (available)" in leaf, f"a split ask's leaf build was not told the North Star: {leaf[:300]!r}")
+    forged = {"path": "FORGED.md", "commit": "f" * 40, "available": True}
+    for number, (goal, extra, told) in enumerate((("goal.md", {}, True), (None, {"projectGoal": forged}, False))):  # a planner's own `projectGoal` is never the owner's
+        root = Root(world, f"rootsplit{number}", kind=None)  # an ask split into leaves: each leaf is published at stage build, so only its parent's plan holds the goal
+        write(root, "lattice", {"project": "GOAL", "branchPrefix": "lattice", "members": {"app": {"local": str(folder), **({"goalFile": goal} if goal else {})}}})
+        require_exit(root.run("init", "--repo", "lattice"), 0, "init for the split ask")
+        root.run("change", "--repo", "lattice", "Add it")
+        Path(f"{world.claude}.prompt-3").unlink(missing_ok=True)
+        first = {**chunk("contract", CONTRACT), **extra}
+        sessions(world, scope(), planning(plan(first, chunk("api", ["lattice/api/insights.py"], ["contract"]))), planning(review("pass")), block("contract.txt")[0])
+        root.run("worker", "--repo", "lattice", "--until-idle")
+        leaf = Path(f"{world.claude}.prompt-3").read_text()
+        require("Block contract" in leaf and ("Owner-nominated project North Star" in leaf) is told and ("FORGED" in leaf) is False, f"the leaf build of a split ask (goal {goal}) was told {leaf[:300]!r}")
+        require(not told or f"Owner-nominated project North Star: goal.md@{head} (available)" in leaf, f"a split ask's leaf build was not told the North Star: {leaf[:300]!r}")
     require_goal_rule()
     print("PASS a folder's goal file is read at the commit the plan starts from, and the planner is told plainly when it is missing there or is a link; "
           "a goal file that leaves the folder is refused by name")

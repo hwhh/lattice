@@ -54,7 +54,7 @@ def _child(plan: Mapping[str, Any], chunk: Chunk, inherited: Mapping[str, Sequen
                   False, DEFAULT_BUILD, DEFAULT_BUILD, skill=skill)
     above = {"slug": plan["slug"], "depth": plan["depth"]}
     apart = {"siblingFiles": _apart(plan, chunk, inherited)}
-    carried = {"projectGoal": goal} if (goal := pinned_goal(plan.get("projectGoal"))) else {}  # a leaf of a one-folder project binds no assignment to hold it
+    carried = {"projectGoal": pinned_goal(plan.get("projectGoal"))}  # the controller's, after the planner's own chunk keys; a leaf of a one-folder project binds no assignment to hold it
     description = json.dumps(
         {"goal": plan["goal"], "plan": above, **chunk, "criteria": _criteria(plan, chunk), **apart, **carried, "scope": scope.as_wire()},
         indent=2)

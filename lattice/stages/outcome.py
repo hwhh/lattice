@@ -171,14 +171,13 @@ class Attempt:
 
     @property
     def goal(self) -> dict | None:
-        """The owner's North Star pinned when the leaf was scoped: its assignment's, else (a one-folder project binds none) the latest plan run
-        of its own that holds one, else the one its publishing plan carried in the description."""
-        if self.assignment is not None and self.assignment.goal is not None:
+        """The owner's North Star pinned when the leaf was scoped, and None when none was set then (the owner may have removed it): its assignment's,
+        else (a one-folder project binds none) its own latest completed plan run's, else only a published leaf's: what its publishing plan carried."""
+        if self.assignment is not None:
             return self.assignment.goal
         for run in reversed(self.runs):
             if run.get("stage") == "plan" and run.get("state") == "completed" and isinstance(result := run.get("result"), dict):
-                if (goal := pinned_goal(result.get("projectGoal"))) is not None:
-                    return goal
+                return pinned_goal(result.get("projectGoal"))
         return carried_goal(self.job.issue.description)
 
     def leaf_work(self) -> tuple[str, str, Scope | None]:
