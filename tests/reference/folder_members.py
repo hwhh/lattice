@@ -307,12 +307,15 @@ def prove_goal_file(scratch):
         write(root, name, {"project": "GOAL", "branchPrefix": "lattice", "members": {"app": {"local": str(folder), "goalFile": goal}}})
         require_exit(root.run("init", "--repo", name), 0, f"init with the goal file {goal}")
         issue = root.run("change", "--repo", name, "Add it").stdout.strip()
-        sessions(world, SCOPED)
+        sessions(world, SCOPED, BUILD)
         ran = root.run("worker", "--repo", name, "--until-idle")
         require(results(root, issue), f"{goal}: no plan was made: {ran.stdout!r} {ran.stderr!r}")
         scoped = results(root, issue)[0][2]
         require(scoped["projectGoal"] == {"path": goal, "commit": head, "available": available}, f"{goal}: the plan was made against {scoped.get('projectGoal')}")
         require(told in Path(f"{world.claude}.prompt-0").read_text(), f"{goal}: the planner was not told {told!r}")
+        north_star = f"Owner-nominated project North Star: {goal}@{head} ({'available' if available else 'unavailable'})"
+        build = Path(f"{world.claude}.prompt-1").read_text()
+        require(north_star in build, f"{goal}: the build was not told {north_star!r}: {'North Star' in build}")
     print("PASS a folder's goal file is read at the commit the plan starts from, and the planner is told plainly when it is missing there or is a link; "
           "a goal file that leaves the folder is refused by name")
 

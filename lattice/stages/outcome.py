@@ -155,6 +155,17 @@ class Attempt:
             return outcome
         return Advance("verify", outcome.reason, outcome.result)
 
+    @property
+    def goal(self) -> dict | None:
+        """The owner's North Star pinned when the leaf was scoped: its assignment's, else (a one-folder project binds none) the latest plan run's own."""
+        if self.assignment is not None:
+            return self.assignment.goal
+        for run in reversed(self.runs):
+            if run.get("stage") == "plan" and run.get("state") == "completed" and isinstance(result := run.get("result"), dict):
+                goal = result.get("projectGoal")
+                return goal if isinstance(goal, dict) and "path" in goal else None
+        return None
+
     def leaf_work(self) -> tuple[str, str, Scope | None]:
         if self.assignment is not None:
             source = self.assignment
