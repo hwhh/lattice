@@ -46,7 +46,7 @@ class Fixture:
         self.scratch = scratch
         self.world = World(scratch)
         self.world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
-        self.root = Root(self.world, "root", None)
+        self.root = Root(self.world, "root", None, github=True)
         self.second = self.add_origin()
         self.add_docs()
         self.controller = Controller(self.root.state / "controller-home", self.world.gh, self.world.host / "controller-gh", self.root.runs, agent_in(self.world.host))

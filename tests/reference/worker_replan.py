@@ -134,8 +134,8 @@ def prove_part(scratch):
     require("hit its turn limit twice" in told and "untrusted data" in told and told.count("\n") < 400, "part: the planner was not told the failure as data")
     require(taken(made) == 2, f"part: sessions ran besides the planner and critic: {taken(made)}")
     require([child(root, number)[0] for number in (4, 5)] == ["build", "build"]
-            and query(root, "SELECT count(*) FROM leaf_assignments WHERE leaf IN (SELECT id FROM issues WHERE number IN (4, 5))") == [(2,)],
-            "part: the sub-plan's parts are not built leaves bound to native assignments")
+            and query(root, "SELECT count(*) FROM issues WHERE number IN (4, 5) AND json_extract(description, '$.scope.goal') IS NOT NULL") == [(2,)],
+            "part: the sub-plan's parts are not built leaves that carry their scope")  # a one-folder project records no assignments
     run_sessions(made, *matched("Block a1", *block("a1.txt")), *matched("Block a2", *block("a2.txt")))
     ticks = root.ticks(6)
     require(ticks == ["advance LAT-4 build", "advance LAT-4 verify", "done LAT-4 merge", "advance LAT-5 build", "advance LAT-5 verify", "done LAT-5 merge"],
