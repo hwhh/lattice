@@ -80,13 +80,6 @@ def _approved(runs: Sequence[Mapping], number: int, head: str, assignment: int |
 _GATE = re.compile(r"^(\.github/(workflows|actions)/|(\.github/|docs/)?codeowners$)", re.IGNORECASE | re.ASCII)  # pr-ready's own gate-file test (ai_skills/scripts/pr-ready)
 
 
-def _owned(path: str, owner_paths: Sequence[str]) -> bool:
-    """Whether a changed file is an owner path or inside one as a directory, in any letter case (as `pr-ready` compares its own
-    gate paths, and the controller's file system does): no glob, and `docs2/x` is not under `docs`."""
-    path = path.casefold()
-    return any(path == entry or path.startswith(f"{entry}/") for entry in (entry.casefold() for entry in owner_paths))
-
-
 @dataclass(frozen=True)
 class MergeStage:
     controller: Controller
@@ -119,11 +112,10 @@ class MergeStage:
         or may be short stops the claim. The read is not pinned to a head: one that has moved is caught by the PR read before the
         merge call and by the pinned merge call, but a force-push away and back between those reads is not (the accepted risk of
         the shared login)."""
-        goal = self.profile.goal_file.casefold() if self.profile.goal_file else None
-        if not self.profile.owner_paths and goal is None:
+        if not self.profile.owner_paths and not self.profile.goal_file:
             return [], []
         files = set(await asyncio.to_thread(changed_files, self.controller, self.profile.github, number))
-        owned = {path for path in files if path.casefold() == goal or _owned(path, self.profile.owner_paths)}
+        owned = {path for path in files if self.profile.owner_path(path)}
         return sorted(owned), sorted(path for path in files - owned if _GATE.search(path))
 
     def _failed_check_details(self, head: str) -> list[str]:

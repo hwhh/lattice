@@ -1,5 +1,5 @@
 """Prove that the owner's one press on a finished ask publishes each git folder it changed, one repo after another, through the real API and worker with
-the stand-in model CLI and gh, the remotes local bare repositories behind an insteadOf: a publish part per repo pushes the ask's branch, opens its pull request,
+the stand-in model CLI and gh, the remotes local bare repositories behind an insteadOf: a publish part per delivery pushes its branch, opens its pull request,
 waits for the checks without holding the merge slot, and squash-merges the commit the press approved. The ask stays done, nothing in either folder moves, and
 what cannot be published is refused or parked with a reason and merges nothing."""
 
@@ -13,13 +13,15 @@ from tempfile import TemporaryDirectory
 from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, branch_of, results, sessions, tip, verified
 from folder_delivery import require_parked_last
 from folder_start import LIVE, asked, card_of, started_notes
+from folder_rework import RED, checked, fix, prompt
 from http_oracle import require
 from parent_verify import block
 from project_files import FolderApi
-from support.folder_publishing import PENDING, SECOND, approve, bare_files, merged, one_repo, part_claims, parts, say, served, settle_state, two_repos
+from support.folder_publishing import PENDING, SECOND, approve, bare_files, gh_state, merged, one_repo, part_claims, parts, say, served, settle_state, two_repos
 from support.published import PLAN, publish, two
-from support.worker_world import GITHUB, git, require_exit
-from worker_scope import query
+from support.worker_world import GITHUB, git, project_file, require_exit
+from worker_scope import SCOPE_MODEL, query
+from worker_verify import finding, report
 
 def prove_two_repos(scratch):
     world, root, folders, branch = two_repos(scratch, "one/web", PENDING, ahead={"a": ["Local a"], "b": ["Local b"]})
@@ -160,30 +162,112 @@ def prove_waiting(scratch):
           "and the next start comment stops naming it")
 
 
-def prove_split_in_one_folder(scratch):
-    """A split ask with a prerequisite in a one-folder project is published as one part, from the ask and not from its prerequisite."""
+def missing_evidence(world, root, api, contract, prerequisite, final):
+    """An incomplete verifier record must stop the first delivery before a push and hold every later one."""
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        claim, evidence = db.execute("SELECT id, result FROM claims WHERE stage = 'verify' AND next_stage = 'merge' ORDER BY rowid LIMIT 1").fetchone()
+        db.execute("UPDATE claims SET result = json_remove(result, '$.output.evidence') WHERE id = ?", (claim,))
+    require_exit(root.worker(), 0, "the first part without evidence")
+    sent = git(world.home, world.scratch, "--git-dir", str(world.origin), "for-each-ref", "--format=%(refname)", "refs/heads/lattice")
+    require(not sent and not gh_state(world)["prs"] and not part_claims(root, prerequisite) and part_claims(root, contract)[-1][2] == "blocked",
+            "a part without evidence reached GitHub or let its successor run")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE claims SET result = ? WHERE id = ?", (evidence, claim))
+    with api.running():
+        require(approve(api)["parts"] == [contract, prerequisite, final], "the stopped publications were replaced")
+
+
+def already_published(root, api, final):
+    """A pre-upgrade database has just the aggregate part, with the source only on its first publishHead update."""
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE issues SET publish_for = NULL WHERE publish_for IS NOT NULL AND number != ?", (final.split("-")[1],))
+        db.execute("""UPDATE outbox SET payload = json_set(payload, '$.issue.description', '{"scope":{}}')
+                      WHERE type = 'issue.created' AND key IN (SELECT id FROM issues WHERE publish_for IS NOT NULL)""")
+    with api.running():
+        require(not say(api, "LAT-1")["parts"], "the earlier aggregate merge left its prefix unpublished")
+
+
+def approve_repair(world, root, folder, branch, api, previous=None):
+    ran = root.worker()
+    require_exit(ran, 0, "the gate-file repair")
+    with api.running():
+        cards = api.send("GET", "/api/issues/LAT-1/trace", 200)["publish"]["repos"]
+        card = cards[-1 if previous else 0]
+        expected = {"contract.txt"} if previous else {"CODEOWNERS", "contract.txt"}
+        review = card["branch"]
+        require(set(card["gateFiles"]) == expected and review != branch and tip(world, folder, review).startswith(card["head"]), f"unreviewable repair: {card}")
+        require(git(world.home, folder, "show", f"{review}:CODEOWNERS") == "* @owner" and len(merged(world, GITHUB)[0]) == (2 if previous else 0), "review branch lacks the pending repair")
+        say(api, "LAT-1", 409, body={"parkClaimId": previous} if previous else {})
+        approve(api)
+        return card["parkClaimId"]
+
+
+def delivered_parts(scratch):
     (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
     missing = {"kind": "blocker", "title": "The change file is missing", "done_when": "change.txt exists",
                "evidence": [{"kind": "command", "command": "test -f change.txt", "result": "exit 1"}]}
     blocked = {"commands": ["test -f contract.txt"], "output": {"status": "blocked", "pr": None, "head": None, "questions": [], "discovered": [missing]}}
-    second["commands"].insert(0, "test -f contract.txt && test -f change.txt")
+    first["commands"][0] = "printf 'one\\n2\\n3\\n4\\n5\\n6\\n7\\n' > contract.txt"
+    second["commands"][:0] = ["test -f contract.txt && test -f change.txt", "sed -e 's/^7$/last/' contract.txt > out && mv out contract.txt", "git add contract.txt"]
     world, root, folder = asked(scratch, "split", first, first_check, blocked, {**SCOPED, "observe": "test -f contract.txt"}, BUILD, CHECK, CHECK, second, second_check,
                                 verified("contract.txt", "api.txt", "change.txt"), PM)
-    served(world, root)
+    (root.path / "repos/lattice.json").write_text(json.dumps(project_file({"local": str(folder), "ownerPaths": ["Contract.txt"]})))
+    served(world, root, state={"check_fields": RED, "bad_count": 1, "main_checks": [], "pr_age": 3600})
     require(asyncio.run(publish(root, two(PLAN))) == "advance", "the plan was not published")
     require_exit(root.worker(), 0, "the split ask")
     require(query(root, "SELECT status FROM issues WHERE number = 1") == [("done",)], f"the ask did not finish: {root.claims()}")
+    return world, root, folder, first_check
+
+
+def prove_split_in_one_folder(scratch):
+    """Three parts in one folder, including a prerequisite. The first and last edit the same file and both need fixes."""
+    world, root, folder, first_check = delivered_parts(scratch)
     branch = branch_of(root, "LAT-1")
     head = tip(world, folder, branch)
     api = FolderApi(root)
     with api.running():
         message = say(api, "LAT-4", 409)["error"]["message"]
         require("LAT-1" in message and "publish LAT-1" in message, f"a press on the prerequisite said {message!r}")
-        require(len(say(api, "LAT-1")["parts"]) == 1, "the ask was not published as one part")
-    require_exit(root.worker(), 0, "the part")
+        contract, prerequisite, final = say(api, "LAT-1")["parts"]
+        say(api, "LAT-1", 409)
+        api.send("PATCH", f"/api/issues/{prerequisite}", 200, {"paused": True})
+    missing_evidence(world, root, api, contract, prerequisite, final)
+    # A rework of a planned block raises the build and its verifier one model tier.
+    sessions(world, {**fix("contract.txt", "fixed\\n2\\n3\\n4\\n5\\n6\\n7", "test ! -f change.txt && test ! -f api.txt",
+                          "echo '* @owner' > CODEOWNERS && git add CODEOWNERS"), "model": SCOPE_MODEL},
+             {**first_check, "model": SCOPE_MODEL})
+    first_stop = approve_repair(world, root, folder, branch, api)
+    ran = root.worker()
+    require_exit(ran, 0, "the first part")
     pulls, pins = merged(world, GITHUB)
-    require(len(pulls) == 1 and pins == [head] and {"contract.txt", "api.txt", "change.txt"} <= bare_files(world, GITHUB), f"{pulls} {pins} {bare_files(world, GITHUB)}")
-    print("PASS a split ask with a prerequisite in a one-folder project is published as one part carrying all its leaves, merged at the approved head, and its prerequisite cannot be pressed")
+    require(len(pulls) == 1 and not {"change.txt", "api.txt"} & bare_files(world, GITHUB) and not part_claims(root, prerequisite),
+            f"later work leaked or first rework failed: {ran.stdout} {ran.stderr} {part_claims(root, contract)}")
+    require("the model validates a recorded response" in prompt(world, 1), "first fix lost its own scope")
+    with api.running():
+        api.send("PATCH", f"/api/issues/{prerequisite}", 200, {"status": "canceled"})
+        middle, final = say(api, "LAT-1")["parts"]
+        api.send("PATCH", f"/api/issues/{final}", 200, {"description": "changed after filing"})
+    broken = report("rework", findings=[finding("the endpoint breaks the contract", lines=[("api.txt", 1)])])
+    sessions(world, verified("change.txt", "contract.txt"), {"commands": ["test -f api.txt"], "output": broken},
+             {**fix("api.txt", "compatible"), "model": SCOPE_MODEL}, {**checked("api.txt"), "model": SCOPE_MODEL})
+    approve_repair(world, root, folder, branch, api, first_stop)
+    ran = root.worker()
+    require_exit(ran, 0, "the remaining parts")
+    pulls, pins = merged(world, GITHUB)
+    require(len(pulls) == len(set(branch for _, branch in pulls)) == 3 and len(pins) == 3, f"{pulls} {pins} {ran.stdout} {ran.stderr}")
+    require(PLAN["done_when"][0] in prompt(world, 1) and "the endpoint breaks the contract" in prompt(world, 2), "the combined result escaped verification")
+    require(tip(world, folder, branch) == head, "publishing moved the combined local branch")
+    for part, pin in zip((contract, middle, final), pins, strict=True):
+        require(any(stage == "verify" and following == "merge" and result["head"] == pin for stage, following, result in results(root, part)), f"{part} merged unverified")
+    for name, content in (("contract.txt", "fixed\n2\n3\n4\n5\n6\nlast"), ("api.txt", "compatible"), ("change.txt", "one")):
+        require(git(world.home, world.scratch, "--git-dir", str(world.origin), "show", f"main:{name}") == content, f"wrong {name} after replay")
+    with api.running():
+        cards = api.send("GET", "/api/issues/LAT-1/trace", 200)["publish"]["repos"]
+        require(len({card["name"] for card in cards}) == 3, f"same-folder deliveries are indistinguishable: {cards}")
+        require([card["pr"]["url"] for card in cards] == [f"https://github.com/{GITHUB}/pull/{number}" for number, _ in pulls], f"missing PR links: {cards}")
+        require(not say(api, "LAT-1")["parts"] and len(gh_state(world)["prs"]) == 3, "repeat publication duplicated a part")
+    already_published(root, api, final)
+    print("PASS one local branch publishes in three verified PRs, preserves the first fix across overlapping edits, verifies the final fix against the whole ask and resumes only outstanding parts")
 
 
 def prove_moved_branch(scratch):

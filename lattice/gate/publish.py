@@ -1,18 +1,6 @@
-"""The publish part of a finished ask, no model: push the ask's branch to GitHub, open its pull request, wait for the checks without holding the
-merge slot, and squash-merge the commit the owner's press approved, and no other. It never writes to the owner's folder, never forces a push and
-never pushes to a default branch (the branch is the ask's own, `lattice/...`). Every claim reads GitHub again and does what is still to do, so a
-part killed at any step ends with one pull request merged once. What only the owner can put right (a branch that is gone or rewritten, a repo that
-is archived or refuses the push, no login, a review a person must give, a closed pull request, checks that never register, a merge rule GitHub names,
-GitHub not answering three times in a row) stops that part alone with a reason that names the cause; the next press or an answer lets it go on.
-
-What Lattice can put right it does itself: a red check, a conflict with main, a branch that must be up to date or a review note send
-the part to build, verify and merge on the ask's branch (`gate/rework.py`), whose verified commit is delivered to the folder's branch, pushed without force
-to the same pull request, awaited and merged once, pinned. The commit that merges is the approved one, or a verified descendant of it that this part's own
-rework made: it comes from this part's own verify run, descends the approved commit, was built from Lattice's own accepted commits (never the folder's
-branch, where the owner may have added more) and reaches the folder's branch only by `deliver`, which refuses a branch that is not where Lattice left it.
-Whatever else sits on the folder's branch or the pull request is never merged: the push is never forced, the pull request must still be at a commit Lattice
-pushed, and the merge is pinned to the commit. A rework that changes a file that decides whether checks pass (`GATE_FILES`) and that main does not
-have the same stops before anything is pushed: the next press approves that commit."""
+"""Publish one approved delivery. A folder with several deliveries keeps the combined local branch.
+Each remote part has its own stable branch. After a squash we replay only the next delta, verify
+that new commit and any fixes before pushing, then use the usual pinned merge and restart checks."""
 
 import asyncio
 from collections.abc import Sequence
@@ -30,18 +18,20 @@ from lattice.runner.github import (
     CheckRun, GithubError, PublishedPull, SignedOut, branch_pulls, check_detail, check_head, check_runs, create_pull, default_branch, evidence_comment,
     evidence_description, evidenced, has_workflows, merge, open_threads, post_comment, post_status, published_pull, resolve_thread, verdict_comment, why_closed,
 )
-from lattice.runner.rundir import GitLoginError, RunDirError, blob_id, clone_path, fetch_main, files_between, in_history, push_to_github, refresh_clone
+from lattice.runner.replay import replay
+from lattice.runner.rundir import GitLoginError, RunDirError, blob_id, clone_path, fetch_main, files_between, in_history, push_to_github
 from lattice.runner.session import Controller
 from lattice.runner.start import folder_github
 from lattice.stages.handoff import Run
-from lattice.stages.outcome import Attempt, Done, Outcome, Park, Retry
+from lattice.stages.outcome import Advance, Attempt, Done, Outcome, Park, Retry
 from lattice.stages.results import owner_park, question
+from lattice.state.deliveries import part_branch
 from lattice.state.park import PUBLISH_CHECKS
-from lattice.worker.queue_models import EvidenceRow
+from lattice.worker.queue_models import EvidenceRow, Issue
 from lattice.worker.profile import RepoProfile
 
 from .local import unmoved
-from .rework import CHECKS_SHOWN, gate_paths, sent_back, sent_heads, sent_threads, thread_note, verified_head, verified_rows
+from .rework import CHECKS_SHOWN, sent_back, sent_heads, sent_threads, thread_note, verified_head, verified_rows
 
 CHECKS = PUBLISH_CHECKS  # the code of the passive wait: its cause clears by itself, and the worker's probe requeues the part when it has
 _WAIT = re.compile(rf"parked:{CHECKS}:(?P<github>[^@]+)@(?P<head>[0-9a-f]{{40}})(?::(?P<until>[0-9]+))?")  # until: when "none registered" stops being a wait
@@ -144,13 +134,20 @@ class Publish:
         issue = attempt.job.issue
         if issue.publishFor is None or issue.publishHead is None:
             return Retry("the issue is no publish part")
-        approved, branch = issue.publishHead, self.profile.base_branch
+        branch = self.profile.base_branch
+        if issue.publishSource:
+            branch = part_branch(branch, issue.publishSource)
         try:
-            head = await asyncio.to_thread(self._head, attempt.runs, approved, branch)
+            github = await asyncio.to_thread(self._repo, issue.publishSource or issue.publishHead, self.profile.base_branch)
+            if not isinstance(github, str):
+                return github
+            head = await asyncio.to_thread(self._head, issue, attempt.runs, issue.publishHead, branch, github)
             if not isinstance(head, str):
                 return head
-            rows = (issue.publishEvidence or []) if head == approved else verified_rows(attempt.runs, head)
-            found = await asyncio.to_thread(self._opened, issue.title, issue.publishFor.identifier, head, branch, attempt.runs, rows)
+            rows = verified_rows(attempt.runs, head) if verified_head(attempt.runs) else (issue.publishEvidence or [])
+            if issue.publishSource and not rows:
+                return _stopped(f"No verification evidence is recorded for this part at {head[:7]}.")
+            found = await asyncio.to_thread(self._opened, github, issue.title, issue.publishFor.identifier, head, branch, attempt.runs, rows)
             if isinstance(found, Opened):
                 await attempt.land()
                 found = await asyncio.to_thread(self._merge, found, head, branch)
@@ -169,17 +166,36 @@ class Publish:
         """Text for GitHub without a path of this Mac: a repository may be public."""
         return unpathed(text, *self._places())
 
-    def _head(self, runs: Sequence[Run], approved: str, branch: str) -> str | Outcome:
-        """The commit to publish: the approved one, or the one a verify of this part's own rework passed when it descends from the approved one. That commit is
-        delivered to the folder's branch first, and a rework that changes a file that decides the checks stops before anything is pushed."""
-        verified = verified_head(runs)
-        if verified is None:
+    def _replayed(self, issue: Issue, clone: Path, previous: str, source: str, verified: str | None, branch: str, github: str) -> str | Outcome:
+        main = self._fetched_main(github, default_branch(self.controller, github))
+        if not issue.publishMerge or not in_history(clone, self.controller, main, issue.publishMerge):
+            return _stopped("The default branch does not contain the preceding pull request's merge.")
+        if not in_history(clone, self.controller, source, previous):
+            return _stopped("The local delivery does not contain its predecessor.")
+        if not verified:
+            head = replay(self.controller, clone, previous, source, main, branch, issue.title)
+            if not head:
+                return _stopped("Git could not apply this part cleanly to the default branch.")
+            return Advance("verify", f"replayed@{head}", {"head": head, "base": main})
+        if not in_history(clone, self.controller, verified, issue.publishMerge):
+            return _stopped("The verified commit does not contain the preceding merge.")
+        return verified
+
+    def _head(self, issue: Issue, runs: Sequence[Run], approved: str, branch: str, github: str) -> str | Outcome:
+        """A split part lives in the controller clone. Only a single delivery can fast-forward the ask's branch with its fix."""
+        verified = verified_head(runs) or issue.publishResume
+        clone = clone_path(self.root, self.profile.origin)
+        if issue.publishPrevious and issue.publishSource:
+            checked = self._replayed(issue, clone, issue.publishPrevious, issue.publishSource, verified, branch, github)
+            if not isinstance(checked, str):
+                return checked
+            verified = checked
+        elif not verified or not in_history(clone, self.controller, verified, approved):
             return approved
-        clone = refresh_clone(self.root, self.controller, self.profile.origin)
-        if verified != approved and not in_history(clone, self.controller, verified, approved):
-            return approved  # a press approved a commit the rework did not start from
-        if (stopped := unmoved(self.profile, deliver(self.root, self.controller, self.profile.origin, branch, verified), verified)) is not None:
-            return stopped
+        if not issue.publishSource:
+            delivered = deliver(self.root, self.controller, self.profile.origin, branch, verified)
+            if (stopped := unmoved(self.profile, delivered, verified)) is not None:
+                return stopped
         if verified != approved and (stop := self._gate_changed(clone, approved, verified, branch)) is not None:
             return stop
         return verified
@@ -187,7 +203,7 @@ class Publish:
     def _gate_changed(self, clone: Path, approved: str, head: str, branch: str) -> Park | None:
         """The stop when the rework changed a file that decides whether checks pass, compared with the approved commit: a file that is now what main has, through
         merging main, is no change."""
-        paths = gate_paths(files_between(self.controller, clone, approved, head))
+        paths = [path for path in files_between(self.controller, clone, approved, head) if self.profile.owner_path(path)]
         github = folder_github(self.controller, clone, self.profile.origin) if paths else None
         if github is None:
             return None
@@ -195,6 +211,11 @@ class Publish:
         changed = [path for path in paths if blob_id(self.controller, clone, head, path) != blob_id(self.controller, clone, main, path)]
         if not changed:
             return None
+        if branch != self.profile.base_branch:
+            # A split fix lives only in the controller. Let the owner inspect it without moving the combined ask.
+            review = deliver(self.root, self.controller, self.profile.origin, branch, head)
+            if review.state != "holds" or review.tip != head:
+                return _stopped(f"Could not put the verified fix on {branch} for review. Check that local branch before publishing again.")
         shown = [self._clean(one_line(path, 120)) for path in changed[:GATE_SHOWN]]
         more = len(changed) - len(shown)
         return owner_park("blocked", f"Lattice's fix changes {', '.join(shown)}{f' and {more} more' if more else ''}, which decide whether the checks pass, so it pushed and "
@@ -210,11 +231,8 @@ class Publish:
         except RunDirError as error:
             raise GithubError(f"git fetch failed: {one_line(str(error), 200)}") from error
 
-    def _opened(self, title: str, ask: str, head: str, branch: str, runs: Sequence[Run], rows: list[EvidenceRow]) -> Opened | Outcome:
+    def _opened(self, github: str, title: str, ask: str, head: str, branch: str, runs: Sequence[Run], rows: list[EvidenceRow]) -> Opened | Outcome:
         """Push the commit and find or open its pull request; what stops the part here, or the pull request that waits for its checks."""
-        github = self._repo(head, branch)
-        if not isinstance(github, str):
-            return github
         base = default_branch(self.controller, github)
         found = self._found(github, base, head, branch, {head, *sent_heads(runs)})
         if isinstance(found, Done | Park):

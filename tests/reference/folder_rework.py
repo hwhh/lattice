@@ -268,7 +268,26 @@ def prove_split_scope(scratch):
     print("PASS on a split ask a fix is verified against the whole ask's done-when, a fix its verify says breaks it is sent back to build with the finding, and the one after it merges")
 
 
-PROOFS = (prove_fixes, prove_ci_change, prove_behind, prove_same_failure, prove_owner_commit, prove_closed_during_fix, prove_hand_merge, prove_split_scope)
+def prove_blocked_fix(scratch):
+    world, root, _, _ = one_repo(scratch, "blocked", SCOPED, BUILD, CHECK, LIVE, PM, state={"check_fields": RED, "bad_count": 1})
+    missing = {"kind": "blocker", "title": "Missing contract", "done_when": "contract is available",
+               "evidence": [{"kind": "command", "command": "test -f contract", "result": "exit 1"}]}
+    blocked = {"commands": ["test ! -f contract"], "output": {"status": "blocked", "pr": None, "head": None, "questions": [], "discovered": [missing]}}
+    api, part = start(world, root, blocked)
+    ran(root, "the blocked repair")
+    with api.running():
+        card, = api.send("GET", "/api/issues/LAT-1/trace", 200)["publish"]["repos"]
+        require(card["state"] == "stopped" and "Missing contract" in card["reason"], f"hidden blocker: {card}")
+        require(query(root, "SELECT count(*) FROM issues") == [(2,)] and not merged(world, GITHUB)[0], "filed an orphan or merged while blocked")
+        say(api, "LAT-1", 409)
+        require(approve(api)["parts"] == [part], "resumed the wrong part")
+    sessions(world, fix("contract"), checked("contract"))
+    ran(root, "the resumed repair")
+    require(len(merged(world, GITHUB)[1]) == 1, "the original pull request did not merge")
+    print("PASS a blocked publication repair stops on the original ask and resumes without filing a new branch")
+
+
+PROOFS = (prove_blocked_fix, prove_fixes, prove_ci_change, prove_behind, prove_same_failure, prove_owner_commit, prove_closed_during_fix, prove_hand_merge, prove_split_scope)
 
 if __name__ == "__main__":
     only = os.environ.get("PROVE", "").split(",")

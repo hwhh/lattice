@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Markdown } from "@/components/ai-elements/markdown";
@@ -15,7 +16,7 @@ import { Tldr } from "@/components/ask/tldr";
 import { TryAgain } from "@/components/ask/try-again";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { WaitingCard } from "@/components/workspace/waiting-card";
+import { issueHref, WaitingCard } from "@/components/workspace/waiting-card";
 import { useIssue, useLayoutWork, useRuns, useSession, useUpdateIssue, type IssueComment, type Trace } from "@/lib/api";
 import type { TracePark } from "@/lib/api-types";
 import { checklist, type Checklist as Card } from "@/lib/domain/checklist";
@@ -315,7 +316,9 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
       {failed && <p role="alert" className="px-2 text-sm text-destructive">Couldn’t load the messages.</p>}
       {notice && <p role="alert" className="px-2 text-sm text-destructive [overflow-wrap:anywhere]">{notice}</p>}
       <LiveLine trace={trace} owner={owner} />
-      {owner && (trace.issue.status === "canceled" && !trace.issue.parentId ? <TryAgain issueRef={trace.issue.identifier} /> : <Composer issueRef={trace.issue.identifier} onSent={sent} />)}
+      {trace.ask ? <Link href={issueHref(trace.ask.identifier)} className="w-fit text-sm font-medium underline underline-offset-4 [overflow-wrap:anywhere]">
+        Back to the conversation · {trace.ask.title}
+      </Link> : owner && (trace.issue.status === "canceled" ? <TryAgain issueRef={trace.issue.identifier} /> : <Composer issueRef={trace.issue.identifier} onSent={sent} />)}
     </div>
   </section>;
 }
