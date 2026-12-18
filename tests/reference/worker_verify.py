@@ -24,7 +24,7 @@ from support.agent_host import lets_owner_in
 from support.plan_world import nominate
 from support.project_http import install_wheel
 from support.worker_world import git, require_exit
-from worker_build import BUNDLE, COMMIT, OPENED, branch_head, case as build_case, gh_called
+from worker_build import BUNDLE, COMMIT, OPENED, case as build_case, gh_called, kept_head
 from worker_scope import SCOPE, query
 
 from lattice.cli import worker as cli_worker
@@ -192,7 +192,7 @@ def prove_reworked(scratch):
     require([run[:2] for run in runs] == [("plan", "build"), ("build", "verify"), ("verify", "build"), ("build", "verify"),
                                           ("verify", "merge")], f"the runs were {[run[:2] for run in runs]}")
     first, found, rebuilt, verified = (run[2] for run in runs[1:])
-    final = branch_head(world, root)
+    final = kept_head(world, root)
     require(found["head"] == first["head"], f"the rework run holds {found}")
     require(found["signature"] == criteria_signature([TWO["done_when"][0]]), f"the rework run records {found.get('signature')}: not its criterion's text")
     require(found["output"]["findings"][0]["claim"] == CLAIM and first["head"] != final, "the finding was cut, or no rebuild")

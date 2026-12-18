@@ -76,8 +76,12 @@ def clone_of(root):
     return clone
 
 
-def branch_head(world, root):
-    """The commit of the build's branch in the controller's clone, "" when it has none."""
+def branch_head(world):
+    return git(world.home, world.origin, "rev-parse", f"refs/heads/{BRANCH}")
+
+
+def kept_head(world, root):
+    """The commit of a folder build's branch in the controller's clone, "" when it has none."""
     return git(world.home, clone_of(root), "for-each-ref", "--format=%(objectname)", f"refs/lattice/{BRANCH}")
 
 
@@ -95,7 +99,7 @@ def prove_built(scratch):
     world, root = case(scratch, "built", [{"commands": FIRST, "output": OPENED, "effort": "medium", "observe": "test -f .git"}, {"output": INFRA, "effort": "medium", "observe": "test -d .git"}])  # the low row's effort, the scope having rated build and verify low
     lat = root.identifier
     require(root.ticks(3) == [f"advance {lat} plan", f"advance {lat} build", f"retry {lat} verify"], "the ticks were not scope, build, then verify's retry")
-    head = branch_head(world, root)
+    head = kept_head(world, root)
     require(head != "" and root.show().splitlines()[:2] == ["status: todo", "stage: verify"], f"show printed {root.show()!r}")
     (built,) = query(root, "SELECT result FROM claims WHERE stage = 'build' AND state = 'completed'")
     result = json.loads(built[0])
@@ -501,7 +505,7 @@ def prove_refusals_count_to_the_issue(scratch):
     require([claim[3] for claim in root.claims()[1:2]] == ["build check failed: head"], f"claims {root.claims()}")
     require(root.journal()["infraStreak"] == 0 and not root.journal().get("paused"), f"journal {root.journal()}")
     require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"claims {root.claims()}")
-    require(branch_head(world, root) == "" and gh_called(world) == "", f"a refused bundle was kept or gh was called: {gh_called(world)}")
+    require(kept_head(world, root) == "" and gh_called(world) == "", f"a refused bundle was kept or gh was called: {gh_called(world)}")
     require(root.show().splitlines()[0] == "status: canceled" and "closed: Closed as failed: the build stage failed the same way repeatedly. The last failure was `build check failed: head`"
             in root.show(), f"show printed {root.show()!r}")
     root.require_clean("two refusals")
@@ -518,7 +522,7 @@ def prove_unusable_bundles(scratch):
         lat = root.identifier
         require(root.ticks(2) == [f"advance {lat} plan", f"retry {lat} build"], f"{name}: claims {root.claims()}")
         require(root.claims()[-1][3] == f"build check failed: {field}", f"{name}: claims {root.claims()}")
-        require(branch_head(world, root) == "" and gh_called(world) == "", f"{name}: a branch was kept or gh called: {gh_called(world)}")
+        require(kept_head(world, root) == "" and gh_called(world) == "", f"{name}: a branch was kept or gh called: {gh_called(world)}")
         root.require_clean(name)
     print("PASS a build that changes nothing is retried as `build check failed: bundle`, and one whose commit is not on the base as "
           "`build check failed: baseCommit`, with no branch kept")
