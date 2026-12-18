@@ -98,7 +98,7 @@ class GuardedStage:
     ) -> OracleArtifact:
         """The session's result at `choice`, the one `_choice` resolved for this launch."""
         await asyncio.to_thread(write_pictures, run, attempt.pictures)
-        if attempt.assignment is not None and (goal := attempt.assignment.goal) is not None:
+        if (goal := attempt.goal) is not None:
             ref = f"{goal['commit']}:{goal['path']}"
             instruction = (
                 f"Read the pinned file with `git show {ref}`. Compare the change to the assigned criteria and project direction. "
