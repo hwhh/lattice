@@ -147,10 +147,11 @@ async def _children(queue: "LocalQueue", identifier: str) -> list[dict]:
     return children
 
 
-async def _read(session: ReadOnlySession, state: Path, slot: int, issue: dict, children: list[dict]) -> tuple[str, bytes]:
-    """The commit the session read and its output; its run directory, `slot`'s, is gone after. A folder is read at the ask's own branch."""
+async def _read(session: ReadOnlySession, state: Path, slot: int, issue: dict, ask: dict, children: list[dict]) -> tuple[str, bytes]:
+    """The commit the session read and its output; its run directory, `slot`'s, is gone after. A folder is read at the branch of the ask `ask`, which is the
+    audited issue's own unless it was filed to serve another (a prerequisite, or the repair of a failed live check): that one's change is on the other's branch."""
     attempt = placeholder_attempt(state, "audit", slot)
-    base = await asyncio.to_thread(session.capture_base, branch_name(issue["identifier"], issue["id"]))
+    base = await asyncio.to_thread(session.capture_base, branch_name(ask["identifier"], ask["id"]))
     try:
         _, head, artifact = await session.run(attempt, lambda head: audit_prompt(
             head=head, title=issue["title"], description=issue["description"], children=children,
@@ -167,7 +168,8 @@ async def audit(
     claim` for one whose evidence checks out, filed at backlog, `refused: claim: why` for the rest. The session runs with `state`, the
     state directory of `slot`, which owns its run directory. Raises AuditRefused when the
     result is not a list of findings; the session's own errors and the queue's propagate."""
-    head, output = await _read(session, state, slot, issue, await _children(queue, issue["identifier"]))
+    ask = await asyncio.to_thread(queue.prerequisite_of, issue["identifier"]) or issue
+    head, output = await _read(session, state, slot, issue, ask, await _children(queue, issue["identifier"]))
     found = findings(output)
     exists = exists_at(controller, clone, head)
     judged = await asyncio.to_thread(lambda: [(finding, refusal(finding, exists)) for finding in found])  # every git read before the first filing

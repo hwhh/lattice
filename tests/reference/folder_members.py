@@ -15,9 +15,9 @@ from folder_projects import commit, repository, require_parked, session_world
 from folder_start import asked
 from http_oracle import require
 from member_plan import member_plan
-from parent_verify import block
+from parent_verify import AUDIT, block
 from project_files import FolderApi, write
-from support.published import publish
+from support.published import PLAN, publish, two
 from support.worker_world import Root, git, project_file, require_exit
 from worker_scope import SCOPE_TOOLS, query
 from worker_verify import finding, report, row
@@ -101,6 +101,27 @@ def prove_failed_check(scratch):
     require(title.startswith("Fix forward") and "it says one line" in description, f"the repair is {title!r}: {description!r}")
     require(not query(root, "SELECT 1 FROM claims WHERE kind = 'owner'") and all(as_left(folder, branch) == left[key] for key, folder in folders.items()), "the owner was asked, or something moved")
     print("PASS a parent's failed check over two folders files one repair for the ask, with no question to the owner")
+
+
+def prove_split_repair_audit(scratch):
+    """The repair of a failed live check that splits is built on the ask's branch, and the milestone audit of it reads that branch."""
+    found = {"commands": ["true"], "output": report("rework", findings=[finding("it says one line", lines=[("change.txt", 1)])])}
+    world, root, folder = asked(scratch, "splitfix", SCOPED, BUILD, CHECK, found)
+    branch = branch_of(root, "LAT-1")
+    require(root.ticks(5)[-1] == "repair LAT-1 verify", f"no repair: {root.claims()}")
+    require(asyncio.run(publish(root, two(PLAN))) == "advance", "the repair's plan was not published")
+    (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
+    second["commands"].insert(0, "test -f contract.txt")
+    seen = scratch / "audit-head"
+    sessions(world, first, first_check, second, second_check, verified("contract.txt", "api.txt"), {**AUDIT, "observe": f"git rev-parse HEAD > {seen}"}, PM, CHECK)
+    result = root.worker()
+    require_exit(result, 0, "the worker")
+    require(result.stdout.splitlines()[-1] == "idle" and "done LAT-1 verify" in result.stdout and not any(line.startswith(("park", "closed", "retry")) for line in result.stdout.splitlines()),
+            f"{result.stdout!r} {result.stderr!r} {root.claims()}")
+    require({"change.txt", "contract.txt", "api.txt"} <= names_at(world, folder, branch), "the repair is not on the ask's branch")
+    require(git(world.home, folder, "for-each-ref", "--format=%(refname:short)", "refs/heads/lattice") == branch, "the repair made a branch of its own")
+    require(seen.exists() and seen.read_text().strip() == tip(world, folder, branch), f"the audit of the repair did not read the ask's branch: {result.stdout!r}")
+    print("PASS the milestone audit of a split repair reads the ask's branch that holds the repair")
 
 
 def prove_repair_two_folders(scratch):
@@ -400,7 +421,7 @@ def prove_settings(scratch):
     print("PASS installCmd and pathPrepend set on a discovered folder reach its build and verify sessions")
 
 
-PROOFS = (prove_delivers_each, prove_failed_check, prove_repair, prove_repair_two_folders, prove_no_github, prove_goal_file, prove_gone_github_ask, prove_old_asks, prove_settings, prove_rewritten_branch, prove_one_checked_out, prove_gated_refused)
+PROOFS = (prove_delivers_each, prove_failed_check, prove_repair, prove_repair_two_folders, prove_split_repair_audit, prove_no_github, prove_goal_file, prove_gone_github_ask, prove_old_asks, prove_settings, prove_rewritten_branch, prove_one_checked_out, prove_gated_refused)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-members-") as scratch:
