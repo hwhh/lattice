@@ -15,6 +15,7 @@ from folder_delivery import require_parked_last
 from folder_start import LIVE, asked, card_of, started_notes
 from folder_rework import RED, checked, fix, prompt
 from http_oracle import require
+from lattice.gate.triggers import on_push
 from parent_verify import AUDIT, block
 from project_files import FolderApi
 from support.folder_publishing import PENDING, SECOND, approve, bare_files, gh_state, merged, one_repo, part_claims, parts, say, served, settle_state, two_repos
@@ -154,7 +155,9 @@ def refused_merge(world, root, part):
 
 
 def late_main(world, root, api, part):
-    settle_state(world, {"workflow_text": "on:\n  push:\n    branches: [main]\n    paths: ['**.py']",
+    workflow = "on: {push: {branches: [main], paths: ['**.py', '!examples/**.py']}}"
+    require(not on_push(workflow, "main", lambda: ["README.md", "examples/nested/sample.py"]), "waited on an excluded path")
+    settle_state(world, {"workflow_text": workflow,
                          "files": [["src/app.py"]], "pr_age": 3600, "main_runs": [], "main_checks": ["unrelated"]})
     require_exit(root.worker(), 0, "the final push workflow still absent after its deadline")
     head = gh_state(world)["prs"][0]["merge_oid"]

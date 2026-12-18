@@ -47,6 +47,7 @@ def _push_filters(push: dict, base: str, files: Callable[[], list[str]]) -> bool
         if not isinstance(patterns, list) or not patterns or not all(isinstance(item, str) and _PATTERN.fullmatch(item) for item in patterns):
             return True
         # GitHub lets embedded ** cross slashes while pathlib only does so for a whole segment.
+        patterns = [re.sub(r"(^!?|/)\*\*(?=\.)", r"\1**/*", pattern) for pattern in patterns]
         if any("**" in part and part != "**" for pattern in patterns for part in pattern.removeprefix("!").split("/")):
             return True
         values = [base] if key.startswith("branches") else files()
