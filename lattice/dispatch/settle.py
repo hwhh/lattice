@@ -87,7 +87,7 @@ def _release(token: str, outcome: Park | Blocked | Closed | Repair) -> dict[str,
         return {"token": token, **_closing(outcome.why, outcome.reply)}
     if isinstance(outcome, Repair):
         return {"token": token, "kind": "repair", "reason": LIVE_CHECK_FAILED,
-                "repair": {"listed": list(outcome.listed), "omitted": outcome.omitted, "reply": outcome.reply}}
+                "repair": {"listed": list(outcome.listed), "omitted": outcome.omitted, "reply": outcome.reply, "audit": outcome.audit}}
     if isinstance(outcome, Blocked):
         blocked = {"discovered": list(outcome.discovered), "result": outcome.result}
         return {"token": token, "kind": "blocked", "reason": outcome.reason, "blocked": blocked}

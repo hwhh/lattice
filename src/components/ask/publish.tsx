@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, type ReactNode } from "react";
+import { Markdown } from "@/components/ai-elements/markdown";
 import { Button } from "@/components/ui/button";
 import { inlineError, usePublish, useUpdateIssue } from "@/lib/api";
 import type { PublishCard, PublishRepo } from "@/lib/api-types";
@@ -41,6 +42,7 @@ function Detail({ repo }: { repo: PublishRepo }) {
     </p>}
     {repo.state === "kept" && <p className="text-sm text-muted-foreground">This folder has no GitHub remote. Add one to publish.</p>}
     {link && <a href={link.url} target="_blank" rel="noreferrer noopener" className="w-fit text-sm underline underline-offset-4">Pull request {link.number}</a>}
+    {repo.state === "checks" && repo.reason && <Markdown className="text-sm [overflow-wrap:anywhere]">{repo.reason}</Markdown>}
     {repo.state === "stopped" && repo.reason && !repo.gateFiles && <p className="text-sm [overflow-wrap:anywhere]">{repo.reason}</p>}
     {repo.state === "stopped" && repo.gateFiles && <p className="text-sm [overflow-wrap:anywhere]">
       Lattice’s fix changed {repo.gateFiles.join(", ")}{repo.gateMore > 0 && ` and ${repo.gateMore} more`}, which decide whether the checks pass.

@@ -11,7 +11,7 @@ from lattice.localqueue.queue import LocalQueue
 from lattice.runner.kept import drop, is_kept, records
 from lattice.runner.rundir import FolderError, RunDirError, rename_paths, sweep
 from lattice.runner.service import NoConfiguredExecutor
-from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Closed, Outcome, Park, Retry, Stage, TurnLimit, Usage
+from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Audit, Closed, Outcome, Park, Retry, Stage, TurnLimit, Usage
 from lattice.stages.replan import TURN_LIMIT, exhausted, replan
 from lattice.state.assignments import NativeCompletion, origins_of
 from lattice.stages.results import folder_park, owner_park, turn_limit
@@ -29,7 +29,7 @@ from .awake import keep_awake
 from .budget import over
 from .probe import whose
 from .settle import admitted, commit_run, failed_run, settle
-from .telemetry import record_sessions, with_live_telemetry
+from .telemetry import _spans, record_sessions, with_live_telemetry
 from .worker import Worker
 
 CLAIM_ORDER = ("merge", "verify", "build", "plan", "answer")
@@ -42,6 +42,7 @@ class Tick(NamedTuple):
 
     word: str
     run: RunRecord | None = None
+    audited: bool = False
 
 
 async def recover(
@@ -68,6 +69,7 @@ def may_claim(worker: Worker) -> bool:
 
 async def step(
     private_root: Path, state: Path, *, worker: Worker, slot: int, queue: LocalQueue, agent: str, repo: str, stages: Iterable[Stage],
+    audit: Audit | None = None,
 ) -> Tick:
     """Do at most one step for the slot whose lock the caller holds and say which: recovered, paused, idle, or how the claim settled."""
     stages = list(stages)
@@ -87,7 +89,7 @@ async def step(
             claimed = await claim_stage(path, queue, stage=stage.stage, agent=agent, repo=repo, slot=slot)
         if claimed is not None:
             with keep_awake():
-                return await _run(worker, path, queue, stage, claimed, state)
+                return await _run(worker, path, queue, stage, claimed, state, audit)
     return Tick("idle")
 
 
@@ -126,7 +128,7 @@ async def _recover(
     return Tick("recovered", run)
 
 
-async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, claimed: tuple[RunRecord, Job], state: Path) -> Tick:
+async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, claimed: tuple[RunRecord, Job], state: Path, audit: Audit | None) -> Tick:
     run, job = claimed
     del run["unlaunched"]
     update(path, run=run)
@@ -142,9 +144,22 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         landed = await queue.landed(job.issue.id) if stage.stage == "verify" else ()
         repair_of = await queue.repair_of(job.issue.id) if stage.stage == "verify" else None
         policy = await queue.scope_policy(job.issue.id)
+        async def admitted_audit(attempt: Attempt, head: str) -> list[str] | Retry | Park:
+            # The budget counts this verify too, even when it finished between telemetry batches.
+            if queue.ask_token_budget is not None:
+                if spans := _spans(run, attempt, started, None):
+                    await queue.telemetry(run["issueId"], run["token"], {"spans": spans})
+                if (parked := await _over_budget(queue, stage, run)) is not None:
+                    return parked
+            if not may_claim(worker):
+                return Retry("milestone audit interrupted")
+            assert audit is not None
+            return await audit(attempt, head)
+
         attempt = Attempt(
             job, run["requestId"], state, run["claimId"], runs, context, pictures,
             assignment=assignment, landed=landed, repair_of=repair_of, scope_policy=policy,
+            audit=admitted_audit if audit else None,
             begin_landing=lambda: queue.begin_landing(run["issueId"], run["token"]),
         )
         started = monotonic()
@@ -158,7 +173,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
                                                                job.issue.description, assignment.id if assignment else None, queue.members))
         outcome = admitted(outcome, run["token"])
         await record_sessions(queue, run, attempt, outcome, started)
-        return Tick(await settle(queue, worker, path, run, outcome), run)
+        return Tick(await settle(queue, worker, path, run, outcome), run, any(s.role == "audit" for s in attempt.sessions))
     except Fenced:
         update(path, run=None)
         return Tick("fenced", run)

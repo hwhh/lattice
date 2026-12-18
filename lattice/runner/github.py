@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Annotated, Literal, NamedTuple, Self
 from urllib.parse import quote
 
-from pydantic import AliasPath, BaseModel, Field, RootModel, TypeAdapter, ValidationError, model_validator
+from pydantic import AliasPath, AwareDatetime, BaseModel, Field, RootModel, TypeAdapter, ValidationError, model_validator
 
 from lattice.domain.scrub import cut, one_line, scrub
 from lattice.worker.processes import ProcessError, run_bounded
@@ -202,6 +202,27 @@ class CheckRun(BaseModel):
     output: CheckOutput | None = None
     app: Identified | None = None
     check_suite: Identified | None = None
+
+
+class ActionJob(BaseModel):
+    created_at: AwareDatetime | None = None
+    runner_id: Annotated[int, Field(strict=True, ge=0)] | None = None
+
+
+def check_job(controller: Controller, github: str, run: CheckRun) -> tuple[str, ActionJob | None]:
+    """A link to the queued check and its optional diagnostics. Only a job URL in this repository identifies an Actions job."""
+    pattern = re.compile(rf"https://github\.com/{re.escape(github)}/actions/runs/[0-9]+/job/([0-9]+)", re.IGNORECASE)
+    for url in (run.details_url, run.html_url):
+        if not url or not (job := pattern.fullmatch(url.partition("?")[0])):
+            continue
+        try:
+            reply = _gh(controller, "api", f"repos/{github}/actions/jobs/{job[1]}")
+            return job[0], _parse(ActionJob, reply, "api actions/jobs")
+        except SignedOut:
+            raise
+        except GithubError:
+            return job[0], None  # A refused diagnostic read must not stop the wait for check runs.
+    return f"https://github.com/{github}/runs/{run.id}", None
 
 
 def check_head(run: CheckRun) -> str:

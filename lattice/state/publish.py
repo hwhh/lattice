@@ -12,11 +12,11 @@ from lattice.domain.graph import WorkGraph
 from lattice.domain.scrub import named
 from lattice.worker.project import folder_hash
 
-from .deliveries import Landing, Part, created, deliveries, part_branch, publications
+from .deliveries import Landing, Part, audit_repair, created, deliveries, part_branch, publications
 from .errors import conflict
 from .issues import insert_issue
 from .dependencies import insert_dependency
-from .park import GITHUB_REPO, PUBLISH_CHECKS, current_park, park_kind, parse_park_record
+from .park import GITHUB_REPO, PUBLISH_CHECKS, current_park, park_kind, park_priority, parse_park_record
 from .ownership import workflows
 from .rows import get_issue, load_graph
 from .workflow import Context, emit_issue_updated, return_to_todo, write
@@ -30,7 +30,11 @@ def _ask_scope(db: sqlite3.Connection, ask: str) -> dict | None:
     runs = [{"stage": stage, "state": state, "nextStage": following, "result": json.loads(result) if result else None} for stage, state, following, result in db.execute(
         "SELECT stage, state, next_stage, result FROM claims WHERE issue_id = ? AND stage = 'plan' ORDER BY rowid", (ask,))]
     scope = whole_scope(runs)
-    return scope.as_wire() if scope is not None else None
+    if scope is None:
+        return None
+    wire = scope.as_wire()
+    wire["done_when"].extend(audit_repair(db, ask)[1])
+    return wire
 
 
 def _file_part(tx: Context, ask: dict, landing: Landing, previous: str | None) -> dict:
@@ -155,6 +159,8 @@ def _open_state(ctx: Context, graph: WorkGraph, part: str, stage: str | None) ->
         return "stopped", {**shown, "parkClaimId": parked["parkClaimId"], "reason": record["questions"][0]["q"], "gateFiles": record.get("gateFiles"), "gateMore": record.get("gateMore", 0)}
     if stage in ("plan", "build", "verify"):
         return "fixing", shown
+    if code == PUBLISH_CHECKS and park_priority(code, stage, parked["parkReason"]) == "P0":
+        shown["reason"] = record["questions"][0]["q"]
     return ("checks" if code == PUBLISH_CHECKS else "publishing"), shown
 
 

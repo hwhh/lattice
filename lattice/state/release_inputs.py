@@ -105,12 +105,15 @@ def _files(value: object) -> bool:
 
 def _repair(value: object) -> dict:
     """A failed live check's repair: the admitted findings it lists and how many did not fit, and the reply that closes the ask."""
-    fields = request_fields(value, ("listed", "omitted", "reply"), (), "repair")
+    fields = request_fields(value, ("listed", "omitted", "reply"), ("audit",), "repair")
+    if "audit" in fields and type(fields["audit"]) is not bool:
+        raise refuse("repair.audit")
     listed, omitted = fields["listed"], fields["omitted"]
     if (not isinstance(listed, list) or not 1 <= len(listed) <= MAX_LISTED_FINDINGS or not all(isinstance(text, str) and 0 < len(text) <= 1000 for text in listed)
             or type(omitted) is not int or omitted < 0):
         raise refuse("repair", "holds 1 to 100 findings of 1 to 1000 characters and a count of the rest")
-    return {"listed": listed, "omitted": omitted, "reply": request_text(fields["reply"], 3000, trim=True, field="repair.reply")}
+    fields["reply"] = request_text(fields["reply"], 3000, trim=True, field="repair.reply")
+    return fields
 
 
 _PAYLOADS = {"blocked": _blocked, "repair": _repair}
