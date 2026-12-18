@@ -1,10 +1,36 @@
 """Local deliveries in landing order. A publication keeps its source even when a fix changes the approved or merged commit."""
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 import json
 import sqlite3
+from typing import Any
 
 from .events import ISSUES_TOPIC
+from .ownership import LIVE_CHECK_FAILED
+from .workflow import ask_tree
+
+
+def _audit_listed(result: dict) -> tuple[str, ...]:
+    blocked = result.get("blocked", {})
+    return tuple(blocked["listed"]) if blocked.get("audit") is True else ()
+
+
+def audit_obligations(runs: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
+    """The audit criteria the parent must prove again after its one repair."""
+    return next((_audit_listed(run.get("result") or {}) for run in runs
+                 if run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED), ())
+
+
+def audit_repair(db: sqlite3.Connection, ask: str) -> tuple[str | None, tuple[str, ...]]:
+    """The repair and its criteria, from the settlement record rather than an editable description."""
+    row = db.execute(
+        """SELECT d.target_issue_id, c.result FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id
+           WHERE d.source_issue_id = ? AND c.kind = 'blocked' AND c.end_reason = ?""", (ask, LIVE_CHECK_FAILED),
+    ).fetchone()
+    if row and (listed := _audit_listed(json.loads(row[1]))):
+        return row[0], listed
+    return None, ()
 
 
 def part_branch(branch: str, source: str) -> str:
@@ -96,7 +122,23 @@ def deliveries(db: sqlite3.Connection, issues: list[str], parts: list[Part]) -> 
     for part in parts:
         if landing := landings.get((part.origin, part.source)):
             landing.parts.append(part)
-    return _sequence(list(landings.values()))
+    ordered = list(landings.values())
+    if len(ordered) > 1 and (repair := audit_repair(db, issues[0])[0]):
+        ordered = _fold_repair(ordered, set(ask_tree(db, repair)))
+    return _sequence(ordered)
+
+
+def _fold_repair(landings: list[Landing], repair: set[str]) -> list[Landing]:
+    """Keep the last planned part's identity, advancing its source through a repair that may itself split.
+    A previously filed source keeps its own boundary, including after cancellation or a merge."""
+    folded: list[Landing] = []
+    for landing in landings:
+        if folded and landing.leaf in repair:
+            prior = folded[-1]
+            if not prior.parts and prior.origin == landing.origin and prior.branch == landing.branch:
+                landing.leaf = folded.pop().leaf
+        folded.append(landing)
+    return folded
 
 
 def _sequence(landings: list[Landing]) -> list[Landing]:

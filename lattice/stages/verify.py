@@ -19,6 +19,7 @@ from lattice.runner.rundir import (
     Run, blob_lines, clone_path, composite_head, diff_text, prepare, prepare_members, refresh_clone, regular_file, tree_changes,
 )
 from lattice.state.assignments import LeafAssignment
+from lattice.state.deliveries import audit_obligations
 from lattice.state.model_tiers import is_top_model
 from lattice.state.park import HEAD_CONVERGENCE_SECONDS, PREVERIFY_CI, PREVERIFY_HEAD, PreverifyReceipt, PublishedPush
 from lattice.state.release_inputs import MAX_LISTED_FINDINGS
@@ -133,22 +134,30 @@ def _kept_findings(findings: Sequence[Finding], repo: str = "") -> dict[str, Any
     return {"listed": listed, "omitted": len(findings) - len(listed)}
 
 
-def _failed_live(attempt: Attempt, findings: Sequence[Finding], head: str, revert: str, repo: str, places: Sequence[Place]) -> Repair | Closed:
+def _failed_live(
+    attempt: Attempt, kept: dict, head: str, revert: str, repo: str, places: Sequence[Place], *, audit: bool = False,
+) -> Repair | Closed:
     """A failed live check: one repair, which the issue then waits on. An issue gets one, whatever its second check finds, and a repair
     gets none, so the queue never files a repair for one. Closed, it tells the owner the change is broken, merged or on its branch (`places`)."""
-    kept = _kept_findings(findings, repo)
-    shown = "; ".join(f"{number}) {cut(text, 200)}" for number, text in enumerate(kept["listed"][:SHOWN_FINDINGS], 1))
-    more = f", and {len(findings) - SHOWN_FINDINGS} more" if len(findings) > SHOWN_FINDINGS else ""
+    listed, omitted = kept["listed"], kept["omitted"]
+    total = len(listed) + omitted
+    shown = "; ".join(f"{number}) {cut(text, 200)}" for number, text in enumerate(listed[:SHOWN_FINDINGS], 1))
+    more = f", and {total - SHOWN_FINDINGS} more" if total > SHOWN_FINDINGS else ""
     if places:
         said = f"The change is {places_of(places)} and fails its live check{f' at {head}' if len(places) == 1 else ''}; it is not published. "
     else:
         said = f"The change is merged and fails its live check at {head}{f' of {repo}' if repo else ''}; to undo it, revert {revert}. "
-    reply = f"{said}The check found {len(findings)} defect(s): {shown}{more}."
+    reply = f"{said}The check found {total} defect(s): {shown}{more}."
     if attempt.repair_of is not None:
         return Closed("the repair failed its own live check", f"{reply} This was the repair of {named(attempt.repair_of)}, so Lattice filed no other. Follow up to try again.")
     if any(run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED for run in attempt.runs):
         return Closed("the live check failed again after its repair", f"{reply} Lattice already tried one repair of it. Follow up to try again.")
-    return Repair(kept["listed"], kept["omitted"], reply)
+    return Repair(listed, omitted, reply, audit=audit)
+
+
+def _parent_scope(attempt: Attempt, plan: Mapping[str, Any]) -> Scope:
+    scope = parent_scope(plan)
+    return replace(scope, done_when=(*scope.done_when, *audit_obligations(attempt.runs)))
 
 
 def _with_done_when(result: dict[str, Any], checked: Sequence[Mapping[str, str]]) -> dict[str, Any]:
@@ -405,7 +414,7 @@ class VerifyStage(GuardedStage):
             head, run_url = main
             checks.append(MemberCheck(key, stage.profile.origin, stage.profile.base_branch, head, stage.profile.install_cmd, run_url))
         head = composite_head({check.key: check.head for check in checks})
-        scope = parent_scope(plan)
+        scope = _parent_scope(attempt, plan)
         checked = await self._session(attempt, scope, None, head, head, _launched(attempt.runs), checks=checks,
                                       profiles=[stage.profile for stage in members.values()])
         live = {check.key: {"live": f"default-branch@{check.head}", "mainRun": check.main_run} for check in checks}
@@ -430,18 +439,24 @@ class VerifyStage(GuardedStage):
             return checked
         claim, output, said = checked
         claim, output = _promoted(claim, output)
+        origin = self.profile.origin
+        repo = "" if isinstance(live, Mapping) else Path(origin).name if self.profile.local else origin  # a folder's path is the owner's alone
         if claim.verdict == "rework":
             if not claim.findings:
                 return Retry("verify rework findings: none")
             kept, dropped = await asyncio.to_thread(admitted, claim.findings, None, lines_of)
             if not _blocking(kept):
                 return Retry(UNBLOCKED, record={"dropped": dropped})
-            origin = self.profile.origin
-            repo = "" if isinstance(live, Mapping) else Path(origin).name if self.profile.local else origin  # a folder's path is the owner's alone
-            return _failed_live(attempt, kept, head, revert, repo, places)
+            return _failed_live(attempt, _kept_findings(kept, repo), head, revert, repo, places)
         checked_criteria = criteria(scope)
         if (reason := _unproven(claim, head, [row["id"] for row in checked_criteria])) is not None:
             return Retry(f"verify result not proven: {reason}")
+        if attempt.audit and attempt.job.children and not attempt.job.ancestors and not audit_obligations(attempt.runs):
+            audit = await attempt.audit(attempt, head)
+            if not isinstance(audit, list):
+                return audit
+            if audit:
+                return _failed_live(attempt, {"listed": audit, "omitted": 0}, head, revert, repo, places, audit=True)
         said = placed(places, said) if places else said
         return Done(f"verified@{head}", _with_done_when({"output": summarized(output, said), "head": head, **merged, "live": live}, checked_criteria))
 
@@ -451,7 +466,7 @@ class VerifyStage(GuardedStage):
 
     async def _parent(self, attempt: Attempt, plan: Mapping[str, Any]) -> Outcome:
         """A parent's last child has merged: its done-when is checked live."""
-        return await self._live(attempt, parent_scope(plan), {}, self._parts(attempt))
+        return await self._live(attempt, _parent_scope(attempt, plan), {}, self._parts(attempt))
 
     async def _landed(self, attempt: Attempt, merge: Mapping[str, Any]) -> Outcome:
         """An issue with no parent has merged: its own work is checked live."""

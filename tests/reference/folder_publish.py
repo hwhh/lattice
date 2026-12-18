@@ -15,13 +15,50 @@ from folder_delivery import require_parked_last
 from folder_start import LIVE, asked, card_of, started_notes
 from folder_rework import RED, checked, fix, prompt
 from http_oracle import require
-from parent_verify import block
+from parent_verify import AUDIT, block
 from project_files import FolderApi
 from support.folder_publishing import PENDING, SECOND, approve, bare_files, gh_state, merged, one_repo, part_claims, parts, say, served, settle_state, two_repos
 from support.published import PLAN, publish, two
 from support.worker_world import GITHUB, git, project_file, require_exit
 from worker_scope import SCOPE_MODEL, query
-from worker_verify import finding, report
+from worker_verify import finding, report, row
+
+
+def queued_checks(world, root, first, second):
+    """Neither a slow PR nor a slow main releases the next part. A fresh job on an old PR waits quietly."""
+    api = FolderApi(root)
+    url = f"https://github.com/{GITHUB}/actions/runs/300/job/410"
+    untrusted = url.replace("github.com", "g\u0131thub.com")
+    check = {"ci / gate": {"status": "queued", "conclusion": None, "details_url": untrusted, "html_url": url}}
+
+    def waiting(priority, merges):
+        require_exit(root.worker(), 0, "the worker with queued checks")
+        with api.running():
+            decision, = (row for row in api.send("GET", "/api/decisions", 200)["summary"] if row["identifier"] == first)
+            card, following = api.send("GET", "/api/issues/LAT-1/trace", 200)["publish"]["repos"]
+        require(card["state"] == "checks" and decision["priority"] == priority, f"wrong wait: {card} {decision}")
+        require(len(merged(world, GITHUB)[0]) == merges and not part_claims(root, second) and following["state"] == "waiting", "advanced past queued checks")
+        if priority == "P3":
+            require(card["reason"] is None, f"a fresh job raised an alarm: {card}")
+            return
+        reason = card["reason"]
+        require(reason == decision["why"] and url in reason and untrusted not in reason, f"missing or unsafe job link: {card} {decision}")
+        claims = part_claims(root, first)
+        require_exit(root.worker(), 0, "another probe during the same wait")
+        require(part_claims(root, first) == claims, "a repeated probe claimed a stalled part again")
+        return reason
+
+    pr = {"pr_age": 3600, "check_fields": check}
+    settle_state(world, {**pr, "jobs": {"410": {"age": 30, "runner_id": 0}}})
+    waiting("P3", 0)
+    settle_state(world, {**pr, "jobs": {"410": {"age": 1200, "runner_id": 0}}})
+    message = waiting("P0", 0)
+    require("20m" in message and "unassigned" in message, f"wrong job age or assignment: {message}")
+    settle_state(world, {"pr_age": 3600, "main_check_fields": check})  # the job read is refused
+    message = waiting("P0", 1)
+    require("main" in message and message.count("unknown") == 2, f"invented job details: {message}")
+    print("PASS a new job waits quietly, each overdue queue alerts once with a trusted link and measured or unknown details, and only settlement releases the part")
+
 
 def prove_two_repos(scratch):
     world, root, folders, branch = two_repos(scratch, "one/web", PENDING, ahead={"a": ["Local a"], "b": ["Local b"]})
@@ -54,7 +91,8 @@ def prove_two_repos(scratch):
     with api.running():
         require(len(api.send("POST", "/api/issues/LAT-1/publish", 200)["parts"]) == 2, "the next press did not file parts again for what is not published")
     first, second = (name for name, status, _ in parts(root) if status != "canceled")
-    settle_state(world, {"main_checks": [], "pr_age": 3600})  # no workflow of A runs on main: none registered in ten minutes is settled
+    queued_checks(world, root, first, second)
+    settle_state(world, {})  # the check on main finished green
     result = root.worker()
     require_exit(result, 0, "the worker")
     say = result.stdout.splitlines()
@@ -69,7 +107,7 @@ def prove_two_repos(scratch):
         require(api.send("POST", "/api/issues/LAT-1/publish", 200)["parts"] == [] and len(parts(root)) == 4, "a press of a published ask filed parts")
     root.require_clean("published")
     print("PASS one press on a finished ask over two repos files a part for each, pushes, opens and squash-merges the approved head of A and then B, leaves the ask done and "
-          "unclaimed and both folders as they were, and a press while the parts run, or after, files nothing; B waits while A's checks run, but not for checks that never register on A's main, and cancelling A cancels B, which merges nothing, "
+          "unclaimed and both folders as they were, and a press while the parts run, or after, files nothing; B waits for A's checks on the PR and main, and cancelling A cancels B, which merges nothing, "
           "so the next press files both again")
 
 
@@ -210,7 +248,7 @@ def delivered_parts(scratch):
     first["commands"][0] = "printf 'one\\n2\\n3\\n4\\n5\\n6\\n7\\n' > contract.txt"
     second["commands"][:0] = ["test -f contract.txt && test -f change.txt", "sed -e 's/^7$/last/' contract.txt > out && mv out contract.txt", "git add contract.txt"]
     world, root, folder = asked(scratch, "split", first, first_check, blocked, {**SCOPED, "observe": "test -f contract.txt"}, BUILD, CHECK, CHECK, second, second_check,
-                                verified("contract.txt", "api.txt", "change.txt"), PM)
+                                verified("contract.txt", "api.txt", "change.txt"), AUDIT, PM)
     (root.path / "repos/lattice.json").write_text(json.dumps(project_file({"local": str(folder), "ownerPaths": ["Contract.txt"]})))
     served(world, root, state={"check_fields": RED, "bad_count": 1, "main_checks": [], "pr_age": 3600})
     require(asyncio.run(publish(root, two(PLAN))) == "advance", "the plan was not published")
@@ -384,7 +422,47 @@ def prove_reopened(scratch):
     print("PASS an ask published with three commits of the owner's and then delivering a newer commit reads as not published, and its card no longer lists the three that the first publish sent")
 
 
-PROOFS = (prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_moved_after_checks, prove_no_remote, prove_replanned, prove_reopened)
+def prove_audit_replay(scratch):
+    """Two findings on the same line. The repair itself splits, but the requested delivery stays in two parts."""
+    findings = [{"claim": claim, "part": part, "correctness": part == "black-box", "evidence": [{"path": "api.txt", "line": 1}]}
+                for claim, part in (("Reject empty input", "black-box"), ("Report its index", "engineering"))]
+    original = verified("contract.txt", "api.txt")
+    world, root, folder = asked(scratch, "audit", *block("contract.txt"), *block("api.txt"), original, {**AUDIT, "output": {"findings": findings}})
+    served(world, root, state={"main_checks": [], "pr_age": 3600})
+    require(asyncio.run(publish(root, two(PLAN))) == "advance", "the plan was not published")
+    require(root.ticks(7)[-1] == "repair LAT-1 verify", f"the audit did not file a repair: {root.claims()}")
+    api = FolderApi(root)
+    with api.running():
+        say(api, "LAT-1", 409)
+    require(asyncio.run(publish(root, two(PLAN))) == "advance", "the repair did not split")
+    checks = ["test -f contract.txt", "grep -q reject api.txt", "grep -q index api.txt"]
+    combined = {"commands": checks, "output": report("verified", [row(f"d{i}", cmd) for i, cmd in enumerate(checks, 1)])}
+    _, check = block("api.txt")
+    sessions(world, fix("api.txt", "reject", "grep -qx one api.txt"), check, fix("api.txt", "reject at index", "grep -qx reject api.txt"), check,
+             original, AUDIT, PM, combined, PM)
+    ran = root.worker()
+    require_exit(ran, 0, "the audit repair")
+    require("done LAT-1 verify" in ran.stdout and not parts(root) and not gh_state(world)["prs"], f"{ran.stdout} {ran.stderr} {root.claims()}")
+    head = tip(world, folder, branch_of(root, "LAT-1"))
+    local = results(root, "LAT-1")[-1][2]
+    require(local["head"] == head and all(item["claim"] in str(local["doneWhen"]) for item in findings), f"missing local verification: {local}")
+    with api.running():
+        first, final = say(api, "LAT-1")["parts"]
+    sessions(world, original, combined)  # the first replay verdict omits both audit criteria
+    ran = root.worker()
+    require_exit(ran, 0, "publication of the repaired ask")
+    pulls, pins = merged(world, GITHUB)
+    require(len(pulls) == len(pins) == 2 and "retry " + final + " verify" in ran.stdout, f"{pulls} {pins} {ran.stdout} {ran.stderr}")
+    replayed = next(result for stage, following, result in results(root, final) if (stage, following) == ("verify", "merge"))
+    require(replayed["doneWhen"] == local["doneWhen"] and replayed["head"] == pins[1] and pins[0] == results(root, "LAT-3")[-1][2]["merge"],
+            f"publication lost the first boundary or the final proof: {replayed}")
+    require(git(world.home, world.origin, "show", "main:api.txt") == "reject at index", "the overlapping repairs did not reach main")
+    with api.running():
+        require(not say(api, "LAT-1")["parts"] and len(parts(root)) == 2, f"{first} or {final} was published twice")
+    print("PASS a split audit repair folds into the second of two ordered PRs and the final replay must prove both findings again")
+
+
+PROOFS = (prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_moved_after_checks, prove_no_remote, prove_replanned, prove_reopened, prove_audit_replay)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-publish-") as scratch:

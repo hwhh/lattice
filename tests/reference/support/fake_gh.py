@@ -729,6 +729,12 @@ def early(state: dict, path: str, argv: list[str], query: str) -> int | None:
         return code
     if "/compare/" in path:
         return compare(state, argv)
+    if match := re.fullmatch(r"repos/[^/]+/[^/]+/actions/jobs/([0-9]+)", path):
+        job = state["merge"].get("jobs", {}).get(match[1])
+        if not job:
+            return fail("Resource not accessible by integration (HTTP 403)")
+        print(json.dumps({"created_at": (datetime.now(UTC) - timedelta(seconds=job["age"])).isoformat(), "runner_id": job["runner_id"]}))
+        return 0
     if re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs/\d+", path):
         return run_head(state, argv)
     if re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs", path) and "head_sha" in query:

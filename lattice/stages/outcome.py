@@ -61,6 +61,14 @@ class Usage:
 
 
 @dataclass(frozen=True, slots=True)
+class Held(Usage):
+    """Release without a strike or a usage cooldown. Keep the existing stop unless a new pause is requested."""
+
+    reason: str
+    pause: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Park:
     code: str
     reason: str
@@ -103,6 +111,7 @@ class Repair:
     listed: Sequence[str]
     omitted: int
     reply: str
+    audit: bool = False
 
 
 class TurnLimit(Exception):
@@ -114,6 +123,8 @@ class TurnLimit(Exception):
 
 
 type Outcome = Advance | Done | Retry | Usage | Park | Blocked | Closed | Repair
+
+type Audit = Callable[[Attempt, str], Awaitable[list[str] | Retry | Park | Held]]
 
 REPLY_PAUSE = 10  # seconds between asks to land while the owner waits for a reply
 
@@ -142,6 +153,8 @@ class Attempt:
     # Called by a merge stage right before its point of no return (`lattice.state.landing.begin_landing`): True marks the claim landing,
     # False is not yet, while the owner waits for a reply whose change may stop the merge; a claim no longer live raises Fenced.
     begin_landing: Callable[[], Awaitable[bool]] = _no_landing
+
+    audit: Audit | None = None
 
     async def land(self) -> None:
         """Wait until the claim may land and is marked landing, for a stage that reads its target again after this."""

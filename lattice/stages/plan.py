@@ -219,6 +219,11 @@ def plan_prompt(
         f"--- skills/plan-work/references/headless.md ---\n{_skill('references/headless.md')}",
         f"--- skills/plan-work/template.md ---\n{_skill('template.md')}",
         f"Caller scope policy: {_policy(repo, head, policy, parent, keys)}",
+        "When the ask specifies viable PR boundaries and order, use them. Check the affected files, consumers and "
+        "gates before considering a different split. Keep prose to a short rationale (aim for 100 words). "
+        "State each decision briefly. Put binding details in the relevant chunk's criteria, the part its builder sees. "
+        "Group related cases under one observable check. Mark program execution as runtime. Verify the combined "
+        "result against the original ask and use the supplied starting revision for whole-change comparisons.",
         DISPLAY_FORMAT_RULE,
         *repo_facts(known),
         *context_lines(context),

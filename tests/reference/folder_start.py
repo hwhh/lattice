@@ -19,7 +19,7 @@ from lattice.stages.readonly import MemberBase, ReadOnlyBase
 from lattice.state.completion_inputs import MAX_START, completion_input
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.oracle import ORACLE_TOOLS
-from parent_verify import block
+from parent_verify import AUDIT, block
 from project_files import FolderApi
 from support.plan_world import CONTRACT, chunk, plan, review
 from support.worker_world import GITHUB, Root, git, project_file, require_exit
@@ -194,7 +194,7 @@ def prove_pinned(scratch):
     two = plan(chunk("contract", CONTRACT), chunk("api", ["lattice/api/insights.py"], ["contract"]))
     (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
     second["commands"].insert(0, "test -f contract.txt")
-    parts = [first, first_check, second, second_check, {**CHECK, "output": CHECK["output"]}, PM]
+    parts = [first, first_check, second, second_check, CHECK, AUDIT, PM]
     world, root, folder = asked(scratch, "pinned", {**scope(), "hold": True})
     pinned = pushed(world, "before")
     worker = started(root, "--until-idle")

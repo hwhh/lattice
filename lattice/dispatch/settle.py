@@ -10,7 +10,7 @@ from lattice.domain.scrub import scrub_all
 from lattice.localqueue.queue import LocalQueue
 from lattice.stages.anchors import bounded_drops
 from lattice.stages.bounds import line, questions
-from lattice.stages.outcome import Advance, Blocked, Closed, Done, Outcome, Park, Repair, Retry, Usage
+from lattice.stages.outcome import Advance, Blocked, Closed, Done, Held, Outcome, Park, Repair, Retry, Usage
 from lattice.stages.results import question
 from lattice.state.completion_inputs import completion_input
 from lattice.state.errors import DomainError
@@ -21,7 +21,6 @@ from lattice.worker.journal import RunRecord, read_journal, recovery_for, update
 from lattice.worker.ladder import BACKSTOP_CAP, INFRA_BLOCKS, Evidence, FailureOutcome, failure_evidence, failure_outcome, failure_signature, infra_question, infra_reporters, infra_said, signature_text, spent
 from lattice.worker.wire import HttpStatusError, Refused
 
-from .probe import PROVIDER_PAUSE, Held
 from .worker import Worker, command
 
 _PUBLICATION = ("children", "edges", "change", "assumption", "start")
@@ -87,7 +86,7 @@ def _release(token: str, outcome: Park | Blocked | Closed | Repair) -> dict[str,
         return {"token": token, **_closing(outcome.why, outcome.reply)}
     if isinstance(outcome, Repair):
         return {"token": token, "kind": "repair", "reason": LIVE_CHECK_FAILED,
-                "repair": {"listed": list(outcome.listed), "omitted": outcome.omitted, "reply": outcome.reply}}
+                "repair": {"listed": list(outcome.listed), "omitted": outcome.omitted, "reply": outcome.reply, "audit": outcome.audit}}
     if isinstance(outcome, Blocked):
         blocked = {"discovered": list(outcome.discovered), "result": outcome.result}
         return {"token": token, "kind": "blocked", "reason": outcome.reason, "blocked": blocked}
@@ -169,8 +168,9 @@ async def settle(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, 
             # The release and the pause under one `settling`, so no claim lands between them, and never over a pause already on
             # file: a peer's pause keeps its own reason.
             async with worker.settling:
-                await queue.release(issue, token, {"kind": "usage", "reason": "provider held"})
-                commit_run(worker, path, {} if read_journal(worker.journal).get("paused") else {"paused": True, "pauseReason": PROVIDER_PAUSE})
+                await queue.release(issue, token, {"kind": "usage", "reason": outcome.reason})
+                pause = outcome.pause and not read_journal(worker.journal).get("paused")
+                commit_run(worker, path, {"paused": True, "pauseReason": outcome.pause} if pause else {})
         case Usage():
             # Closed once the release is accepted, under `settling`: a peer's claim sees the issue taken or the stop, never the freed issue and no stop.
             async with worker.settling:

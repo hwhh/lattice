@@ -25,7 +25,7 @@ from lattice.gate.ready import ToolMissing, merge_path
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
 from lattice.runner.app_token import AppTokenError
 from lattice.runner.github import GithubError, open_pull_requests
-from lattice.runner.rundir import ControllerGitError, GitLoginError, RunDirError, clone_path, is_folder, refreshed_base, require_git, sweep_pm, takes_files
+from lattice.runner.rundir import ControllerGitError, GitLoginError, RunDirError, is_folder, refreshed_base, require_git, sweep_pm, takes_files
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.runner.session import Controller, controller_gh_config
 from lattice.state.model_tiers import TierError
@@ -37,7 +37,7 @@ from lattice.stages.critic import critic_rules
 from lattice.stages.design import DesignCheckError
 from lattice.stages.fault import FaultStage
 from lattice.stages.moved import ELSEWHERE
-from lattice.stages.outcome import INFRA_STREAK_GITHUB, Closed, Stage
+from lattice.stages.outcome import INFRA_STREAK_GITHUB, Audit, Closed, Stage
 from lattice.stages.plan import PlanStage, plan_schema
 from lattice.stages.readonly import ReadOnlySession, Target, member_targets, solo
 from lattice.stages.scope import ScopeStage
@@ -45,7 +45,7 @@ from lattice.stages.verify import VerifyStage, published_receipt
 from lattice.team import reply
 from lattice.team.audit import audit_schema
 from lattice.team.autopilot import Autopilot
-from lattice.team.milestone_audit import MilestoneAudit
+from lattice.team.milestone_audit import milestone_audit
 from lattice.team.pm import ProjectManager
 from lattice.worker.agent_user import agent_can_use_runs
 from lattice.worker.oracle import OracleProtocolError
@@ -147,13 +147,13 @@ def _audit_session(
 
 def _milestone_audit(
     root: Path, host: HostConfig, project: Project, controller: Controller, health: dict[str, Any] | None = None,
-) -> MilestoneAudit:
+) -> Audit | None:
     """The audit reads one repo, at its base (a folder's, the ask's own branch), so a project with not exactly one delivering member has
     none: its audit is a named skip."""
     if len(project.profiles) != 1:
-        return MilestoneAudit(None, controller, None, project.key)
+        return None
     profile = project.profiles[0]
-    return MilestoneAudit(_audit_session(root, host, profile, controller, health), controller, clone_path(root, profile.origin), project.key)
+    return partial(milestone_audit, _audit_session(root, host, profile, controller, health))
 
 
 def _targets(project: Project, *, goal: bool = False) -> tuple[tuple[Target, ...], tuple[str, ...]]:
@@ -373,7 +373,7 @@ class Served(NamedTuple):
     queue: LocalQueue
     stages: list[Stage]
     pm: ProjectManager | None = None
-    audit: MilestoneAudit | None = None
+    audit: Audit | None = None
     replies: ReadOnlySession | None = None
 
 
@@ -528,7 +528,7 @@ async def _step_served(
     turn = turn or [(start + offset) % len(served) for offset in range(len(served))]
     for index in turn:
         tick = await step(root, state, worker=worker, slot=slot, queue=served[index].queue, agent=LOCAL_AGENT,
-                          repo=served[index].repo, stages=served[index].stages)
+                          repo=served[index].repo, stages=served[index].stages, audit=served[index].audit)
         if tick.word != "idle":
             return tick, served[index], index if tick.word == "recovered" else index + 1
     return tick, served[index], start
@@ -665,7 +665,7 @@ async def _drained(
 
 
 async def _parent_done(tick: Tick, queue: LocalQueue) -> bool:
-    """A parent's verify settled done: what the PM and the milestone audit follow. A leaf's live check also ends done at
+    """A parent's verify settled done: what the PM follows. A leaf's live check also ends done at
     verify, but it has no parts, and only a parent has any."""
     if tick.word != "done" or tick.run is None or tick.run["stage"] != "verify":
         return False
@@ -699,7 +699,7 @@ async def _finished(
     slots: _Slots, task: asyncio.Task, root: Path, served: list[Served], outbox: Outbox | None, last: list[str], lock: asyncio.Lock,
     uptime: Uptime,
 ) -> None:
-    """One slot's step is done: report and say what it did, then run milestone audit BEFORE PM so PM triages new findings."""
+    """One slot's step is done: report what it did, then ask the PM for follow-ups."""
     slot = slots.running.pop(task)
     slots.awake.discard(slot)
     if (error := task.exception()) is not None:
@@ -714,9 +714,12 @@ async def _finished(
     if outbox is not None and tick.word != "paused":  # a pause's push goes out with the heal's, in one flush
         await outbox.flush()  # the one flush of the tick, so a stalled receiver holds it for one timeout
     parent_done = await _parent_done(tick, ticked.queue)
-    if parent_done and ticked.audit:
-        if lines := await ticked.audit.run(slots.paths[slot], slot, slots.worker, ticked.queue, tick.run):
-            print(*lines, sep="\n", flush=True)
+    if parent_done and tick.run is not None:
+        name = tick.run["identifier"]
+        if tick.audited:
+            print(f"audit {name} no findings", flush=True)
+        elif ticked.pm and not ticked.audit and (await asyncio.to_thread(ticked.queue.parents)).get(name) is None:
+            print(f"audit {name} skipped: project {ticked.pm.project} has several members, which the audit cannot read", flush=True)
     await _pm_events(slots, served, ticked, tick, parent_done)
 
 
