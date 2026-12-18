@@ -1,5 +1,5 @@
-"""Builder resume: a build sent back by verify or merge resumes the builder's own
-conversation in the fresh worktree, instead of starting cold.
+"""Builder resume for GitHub-backed builds: a build sent back by verify or merge resumes the builder's own
+conversation in the fresh clone, instead of starting cold.
 
 The session id is derived from the issue and the build claim that started the conversation, so it is never stored and
 never read from a run result. Before each persisted launch one record `<root>/state/builder-resume/<claim id>.json`
