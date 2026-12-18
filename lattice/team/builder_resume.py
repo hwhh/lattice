@@ -1,5 +1,5 @@
-"""Builder resume for GitHub-backed builds: a build sent back by verify or merge resumes the builder's own
-conversation in the fresh clone, instead of starting cold.
+"""Builder resume: a build sent back by verify or merge resumes the builder's own
+conversation in the fresh worktree, instead of starting cold.
 
 The session id is derived from the issue and the build claim that started the conversation, so it is never stored and
 never read from a run result. Before each persisted launch one record `<root>/state/builder-resume/<claim id>.json`
@@ -66,6 +66,6 @@ def launch(root: Path, controller: Controller, attempt: Attempt, run: Run, branc
     if origin is None:
         return Continuation(key, False), prompt
     head = _git(controller, run.repo, "rev-parse", "HEAD", git_dir=run.repo / ".git")
-    note = (f"This is your own earlier session, resumed in a fresh clone at {run.repo} on branch {branch} at {head}. "
+    note = (f"This is your own earlier session, resumed in a fresh worktree at {run.repo} on branch {branch} at {head}. "
             "What you remember about files and commits is stale: re-read them. The instructions below replace earlier ones.\n\n")
     return Continuation(key, True), note + prompt

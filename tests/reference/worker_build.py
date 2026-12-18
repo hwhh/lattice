@@ -47,7 +47,6 @@ BUNDLE = [f"git merge -q --no-edit {BASE}", f"git bundle create -q ../brief/chan
 FIRST = ["printf 'one\\n' > change.txt", "git add -- change.txt", COMMIT, *BUNDLE]
 # A retry continues the pushed branch.
 AGAIN = ["printf 'two\\n' >> change.txt", "git add -- change.txt", COMMIT, *BUNDLE]
-CLONE = "test -d .git"  # build and verify keep a full clone: .git is a directory, never a read-only run's worktree gitfile
 OPENED = {"status": "pr-opened", "head": "@HEAD", "questions": []}
 
 
@@ -78,7 +77,7 @@ def stage(root):
 
 def prove_built(scratch):
     # Verify claims next; its session reports an infra block, a retry that waits 5 seconds, so the third tick is the last read.
-    world, root = case(scratch, "built", [{"commands": FIRST, "output": OPENED, "effort": "medium", "observe": CLONE}, {"output": INFRA, "effort": "medium", "observe": CLONE}],  # the low row's effort, the scope having rated build and verify low
+    world, root = case(scratch, "built", [{"commands": FIRST, "output": OPENED, "effort": "medium", "observe": "test -f .git"}, {"output": INFRA, "effort": "medium", "observe": "test -d .git"}],  # the low row's effort, the scope having rated build and verify low
                       login="Worker-Bot")
     lat = root.identifier
     require(root.ticks(3) == [f"advance {lat} plan", f"advance {lat} build", f"retry {lat} verify"], "the ticks were not scope, build, then verify's retry")
@@ -91,6 +90,9 @@ def prove_built(scratch):
     require(sorted(spans) == sorted([("scope", 12, SCOPE_MODEL), ("worker", 12, SONNET), ("worker", 12, SONNET)]),
             f"the session spans were {spans}")
     argv = Path(f"{world.claude}.argv-1").read_text().splitlines()
+    run = Path(argv[argv.index("--settings") + 1]).parent
+    added = {Path(argv[i + 1]) for i, flag in enumerate(argv) if flag == "--add-dir"}
+    require(added == {run / "brief", run / "build.git"}, f"the build's workspace includes {added}")
     opened = next(branch["required"] for branch in json.loads(argv[argv.index("--json-schema") + 1])["properties"]["output"]["oneOf"]
                   if branch["properties"]["status"]["const"] == "pr-opened")
     require("pr" not in opened and "head" in opened, f"a GitHub build's transport schema requires {opened}")
