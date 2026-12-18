@@ -16,7 +16,7 @@ from .deliveries import Landing, Part, audit_repair, created, deliveries, part_b
 from .errors import conflict
 from .issues import insert_issue
 from .dependencies import insert_dependency
-from .park import GITHUB_REPO, PUBLISH_CHECKS, current_park, park_kind, park_priority, parse_park_record
+from .park import GITHUB_REPO, PUBLISH_CHECKS, current_park, final_checks, park_kind, park_priority, parse_park_record
 from .ownership import workflows
 from .rows import get_issue, load_graph
 from .workflow import Context, emit_issue_updated, return_to_todo, write
@@ -159,7 +159,7 @@ def _open_state(ctx: Context, graph: WorkGraph, part: str, stage: str | None) ->
         return "stopped", {**shown, "parkClaimId": parked["parkClaimId"], "reason": record["questions"][0]["q"], "gateFiles": record.get("gateFiles"), "gateMore": record.get("gateMore", 0)}
     if stage in ("plan", "build", "verify"):
         return "fixing", shown
-    if code == PUBLISH_CHECKS and park_priority(code, stage, parked["parkReason"]) == "P0":
+    if code == PUBLISH_CHECKS and (final_checks(code, parked["parkReason"]) or park_priority(code, stage, parked["parkReason"]) == "P0"):
         shown["reason"] = record["questions"][0]["q"]
     return ("checks" if code == PUBLISH_CHECKS else "publishing"), shown
 

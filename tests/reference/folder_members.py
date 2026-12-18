@@ -187,7 +187,7 @@ def repaired(scratch, name, *entries):
 def prove_repair(scratch):
     """The one repair of a failed live check builds on the ask's branch and lands there; then the ask is checked again. A repair that fails its own check closes."""
     fix = block("fix.txt")[0]
-    world, root, folder, branch = repaired(scratch, "repair", SCOPED, fix, verified("fix.txt"), verified("fix.txt"), CHECK)
+    world, root, folder, branch = repaired(scratch, "repair", SCOPED, fix, verified("fix.txt"), CHECK)
     left = as_left(folder, branch)
     result = root.worker()
     require_exit(result, 0, "the worker")
@@ -199,7 +199,13 @@ def prove_repair(scratch):
     require(query(root, "SELECT status FROM issues ORDER BY number") == [("done",), ("done",)] and as_left(folder, branch) == left, "the asks did not both end done, or something else moved")
     require(not query(root, "SELECT 1 FROM claims WHERE kind = 'owner'"), "the owner was asked")
 
-    world, root, folder, branch = repaired(scratch / "lost", "lost", SCOPED, fix, verified("fix.txt"), verified("fix.txt"), CHECK)
+    repair, parent = (results(root, issue)[-1][2] for issue in ("LAT-2", "LAT-1"))
+    require(repair["head"] == parent["head"] == tip(world, folder, branch) and repair["branch"] == branch
+            and repair["output"]["evidence"] == verified("fix.txt")["output"]["evidence"] and parent["output"]["evidence"] == CHECK["output"]["evidence"],
+            "the landed repair did not keep its own proof and get an independent parent check")
+    print("PASS the unchanged local repair uses one verifier and its parent checks the whole ask again")
+
+    world, root, folder, branch = repaired(scratch / "lost", "lost", SCOPED, fix, verified("fix.txt"), CHECK)
     write(root, "lattice", {"project": "LAT", "branchPrefix": "lattice", "paths": [str(folder.parent)]})
     require(root.ticks(5)[-1] == "repair LAT-1 verify", f"no repair: {root.claims()}")
     original = tip(world, folder, branch)
@@ -209,13 +215,22 @@ def prove_repair(scratch):
     print("PASS losing only the repair parks the final check without a session, and restoring it lets the ask finish")
 
     found = {"commands": ["true"], "output": report("rework", findings=[finding("still wrong", lines=[("fix.txt", 1)])])}
-    world, root, folder, branch = repaired(scratch / "again", "again", SCOPED, fix, verified("fix.txt"), found)
-    result = root.worker()
-    said = result.stdout.splitlines()
-    require("closed LAT-2 verify" in said, f"{result.stdout!r} {result.stderr!r}")
-    require(query(root, "SELECT count(*) FROM issues") == [(2,)] and "filed no other" in str(query(root, "SELECT body FROM issue_comments")),
-            f"a second repair was filed, or the close was not explained: {query(root, 'SELECT number, status FROM issues')} {query(root, 'SELECT body FROM issue_comments')} {result.stdout!r}")
-    print("PASS a failed live check files one repair that builds on and lands on the ask's branch, after which the ask is checked again; a repair that fails its own check closes with no second repair")
+    for name, damage in (("changed", None), ("missing", "json_remove(result, '$.output.evidence')"),
+                         ("invalid", "json_set(result, '$.output.gate.exit', 1)"), ("scope", "json_set(result, '$.doneWhen[0]', 'different')")):
+        world, root, folder, branch = repaired(scratch / name, name, SCOPED, fix, verified("fix.txt"), found)
+        require(root.ticks(9)[-1] == "advance LAT-2 merge", f"the repair did not land: {root.claims()}")
+        if damage:
+            with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+                db.execute(f"UPDATE claims SET result = {damage} WHERE next_stage = 'merge' AND issue_id = (SELECT id FROM issues WHERE number = 2)")
+        else:
+            head = tip(world, folder, branch)
+            moved = git(world.home, folder, "commit-tree", "-p", head, "-m", "owner change", f"{head}^{{tree}}")
+            git(world.home, folder, "branch", "-f", branch, moved)
+        result = root.worker()
+        require("closed LAT-2 verify" in result.stdout.splitlines(), f"{name}: {result.stdout!r} {result.stderr!r}")
+        require(query(root, "SELECT count(*) FROM issues") == [(2,)] and "filed no other" in str(query(root, "SELECT body FROM issue_comments")),
+                f"a second repair was filed, or the close was not explained: {result.stdout!r}")
+    print("PASS a changed commit, missing evidence, failed gate or changed scope forces a fresh check whose failure closes without a second repair")
 
 
 def prove_rewritten_branch(scratch):

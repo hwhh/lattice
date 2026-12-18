@@ -20,6 +20,7 @@ from project_files import FolderApi
 from support.folder_publishing import PENDING, SECOND, approve, bare_files, gh_state, merged, one_repo, part_claims, parts, say, served, settle_state, two_repos
 from support.published import PLAN, publish, two
 from support.worker_world import GITHUB, git, project_file, require_exit
+from worker_main_green import run
 from worker_scope import SCOPE_MODEL, query
 from worker_verify import finding, report, row
 
@@ -152,6 +153,19 @@ def refused_merge(world, root, part):
     require_parked_last(root, part, "refused to merge", "prohibits the merge", pull=1)
 
 
+def late_main(world, root, api, part):
+    settle_state(world, {"workflow_text": "on:\n  push:\n    branches: [main]", "pr_age": 3600, "main_runs": [], "main_checks": ["unrelated"]})
+    require_exit(root.worker(), 0, "the final push workflow still absent after its deadline")
+    head = gh_state(world)["prs"][0]["merge_oid"]
+    claims = part_claims(root, part)
+    with api.running():
+        repo, = api.send("GET", "/api/issues/LAT-1/trace", 200)["publish"]["repos"]
+    require(repo["state"] == "checks" and head[:7] in repo["reason"], f"an unrelated check masked a missing main run: {repo}")
+    settle_state(world, {"main_runs": [run(head, 1, event="pull_request"), run(head, 2, branch="other"), run("1" * 40, 3)]})
+    require_exit(root.worker(), 0, "other green runs")
+    require(part_claims(root, part) == claims, "another branch, event or head released the wait")
+
+
 def prove_waiting(scratch):
     """A part waits on pending checks without holding the merge slot: a paused one is not claimed, a later ask is delivered meanwhile, a failing read of GitHub leaves the part waiting
     with the worker running, and the checks finishing is all the part needs."""
@@ -185,6 +199,7 @@ def prove_waiting(scratch):
     refused_merge(world, root, part)
     with api.running():
         part = approve(api)["parts"][0]
+    late_main(world, root, api, part)
     settle_state(world, {})
     result = root.worker()
     require_exit(result, 0, "the worker with finished checks")
@@ -250,7 +265,7 @@ def delivered_parts(scratch):
     world, root, folder = asked(scratch, "split", first, first_check, blocked, {**SCOPED, "observe": "test -f contract.txt"}, BUILD, CHECK, CHECK, second, second_check,
                                 verified("contract.txt", "api.txt", "change.txt"), AUDIT, PM)
     (root.path / "repos/lattice.json").write_text(json.dumps(project_file({"local": str(folder), "ownerPaths": ["Contract.txt"]})))
-    served(world, root, state={"check_fields": RED, "bad_count": 1, "main_checks": [], "pr_age": 3600})
+    served(world, root, state={"check_fields": RED, "bad_count": 1})
     require(asyncio.run(publish(root, two(PLAN))) == "advance", "the plan was not published")
     require_exit(root.worker(), 0, "the split ask")
     require(query(root, "SELECT status FROM issues WHERE number = 1") == [("done",)], f"the ask did not finish: {root.claims()}")
@@ -406,7 +421,7 @@ def prove_reopened(scratch):
         (folder / f"{subject}.txt").write_text(f"{subject}\n")
         git(world.home, folder, "add", ".")
         git(world.home, folder, "commit", "-q", "-m", subject)
-    served(world, root, state={"main_checks": [], "pr_age": 3600})
+    served(world, root, state={"main_checks": [], "workflow_text": "on: pull_request", "main_runs": []})
     require("done LAT-1 verify" in root.worker().stdout.splitlines(), f"the ask did not finish: {root.claims()}")
     first = card_of(root)
     require(first["state"] == "unpublished" and first["commits"] == ["three", "two", "one"], f"the card before publishing says {first}")
@@ -419,7 +434,7 @@ def prove_reopened(scratch):
         db.execute("UPDATE claims SET result = json_set(result, '$.merge', ?) WHERE issue_id = (SELECT id FROM issues WHERE number = 1) AND stage = 'merge' AND state = 'completed'", ("1" * 40,))
     again = card_of(root)
     require(again["state"] == "unpublished" and again["commits"] == [] and again["moreCommits"] == 0 and again["commitsUnknown"] is False, f"the card after the newer delivery says {again}")
-    print("PASS an ask published with three commits of the owner's and then delivering a newer commit reads as not published, and its card no longer lists the three that the first publish sent")
+    print("PASS a PR-only workflow with no checks on main publishes and an ask published with three commits of the owner's and then delivering a newer commit reads as not published, and its card no longer lists the three that the first publish sent")
 
 
 def prove_audit_replay(scratch):
@@ -428,7 +443,7 @@ def prove_audit_replay(scratch):
                 for claim, part in (("Reject empty input", "black-box"), ("Report its index", "engineering"))]
     original = verified("contract.txt", "api.txt")
     world, root, folder = asked(scratch, "audit", *block("contract.txt"), *block("api.txt"), original, {**AUDIT, "output": {"findings": findings}})
-    served(world, root, state={"main_checks": [], "pr_age": 3600})
+    served(world, root)
     require(asyncio.run(publish(root, two(PLAN))) == "advance", "the plan was not published")
     require(root.ticks(7)[-1] == "repair LAT-1 verify", f"the audit did not file a repair: {root.claims()}")
     api = FolderApi(root)

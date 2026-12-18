@@ -194,9 +194,11 @@ def _work(ctx, repo, default_repo, repos, capacities):
         lanes.append(lane(None, standalone))
     lane_leaves.update((node, leaves[node]) for node in [*standalone, *parts])
     desk = _desk(issues, roots, histories, lane_leaves)
-    # A finished ask whose publishing stopped for the owner is open again, reading "needs you", and its row opens the ask: the part has no page of its own.
+    # Local completion unlocks Publish. The ask stays open on the desk until every publication settles.
+    publishing = {roots[part] for part in parts}
+    part_names = {issues[part]["identifier"] for part in parts}
     stopped = {item["ask"]["identifier"] for group in desk for item in group["items"]
-               if item["ask"] and item["priority"] != "P3" and item["identifier"] in {issues[part]["identifier"] for part in parts}}
+               if item["ask"] and item["priority"] != "P3" and item["identifier"] in part_names}
 
     asks_open, asks_done, shipped = [], [], []
     threshold = ctx.now().timestamp() - 86400
@@ -213,8 +215,9 @@ def _work(ctx, repo, default_repo, repos, capacities):
             continue
         tasks = [leaves[node] for node in groups.get(id_, ()) if task(node)]
         row = _ask_row(issue, leaves[id_], tasks, history)
-        if issue["status"] == "done" and issue["identifier"] in stopped:
-            asks_open.append((issue["completedAt"] or issue["createdAt"], {**row, "state": "needs-you", "reason": _status("Needs you · Publishing stopped")}))
+        if issue["status"] == "done" and id_ in publishing:
+            state, label = ("needs-you", "Needs you · Publishing stopped") if issue["identifier"] in stopped else ("queued", "Publishing")
+            asks_open.append((issue["completedAt"] or issue["createdAt"], {**row, "state": state, "reason": _status(label)}))
         elif issue["status"] == "done":
             asks_done.append(row)
         else:

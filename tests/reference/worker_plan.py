@@ -1,6 +1,5 @@
 """Prove the worker plans a multi-PR ask in the scope claim, from an installed wheel: `change`, then `worker`, with a
-scripted stand-in claude. A scope that says `plan` runs the planner, the critic, and on `fix` one repair and a second
-review, then publishes the accepted plan's blocks as children: only the block with no open dependency is built, from
+scripted stand-in claude. A scope that says `plan` runs the planner, the critic, and on `fix` bounded repairs and rechecks, then publishes the accepted plan's blocks as children: only the block with no open dependency is built, from
 the scope it carries, and the parent holds the plan. Bad input: a must-fix still open after the repair parks with one
 question, and the owner's answer reaches the next planner prompt. A plan plan-check refuses is a retry that tells the
 next planner why, and publishes nothing."""
@@ -26,7 +25,7 @@ from support.api_server import available_port, request, serve
 from support.api_server import api_start, get
 from http_oracle import require
 from support.plan_world import defect, review
-from support.plan_world import API, CONTRACT, GOAL, PAGE, chunk, cuttable, sub_plan, criterion, goal_history, nominate, observe_goal, plan, require_goal
+from support.plan_world import API, CONTRACT, GOAL, PAGE, chunk, independent_api, sub_plan, criterion, goal_history, nominate, observe_goal, plan, require_goal
 from support.published import BUILD, VERIFY, rows
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.worker_world import GITHUB, Root, amend_member, git, require_exit
@@ -37,7 +36,6 @@ from worker_verify import UNMERGEABLE, line_of, seed_entries
 from lattice.auth.routes import SESSION_COOKIE
 from lattice.cli import worker as cli_worker
 from lattice.domain.timeline import ScopePolicy
-from lattice.domain.graph import Dependency, GraphIssue, WorkGraph
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.runner.github import GithubError
 from lattice.runner.guarded import TOOLS
@@ -47,7 +45,6 @@ from lattice.stages.anchors import normal, refusal, rejected, with_drops
 from lattice.stages.consult import OWNER_ONLY, PROCEED
 from lattice.stages.critic import _Finding, _passages, critic_prompt, open_question
 from lattice.stages.plan import _rendered
-from lattice.stages.publication import published
 from lattice.worker.scope import parent_scope
 from lattice.stages.results import displayed
 from lattice.state.executors import write_quota_cache
@@ -442,11 +439,11 @@ def prove_replanned(scratch):
 def prove_open_must_fix(scratch):
     world, root = world_and_root(scratch, "open")
     fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
-    scripted(world, scope("tests"), planning(defect()), planning(fix), planning(defect()), planning(fix))
+    scripted(world, scope("tests"), planning(defect()), planning(fix), planning(defect()), deciding(PROCEED, 0.9))
     result = root.worker()
     require_exit(result, 0, "open")
     require(result.stdout == "park LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
-    require(taken(world) == 6, f"{taken(world)} sessions were taken")
+    require(taken(world) == 4, f"an unchanged repair triggered extra sessions: {taken(world)}")
     (claim,) = root.claims()
     require(claim[:3] == ("released", "owner", "needs-input") and claim[3].endswith(":owner-only"), f"claims {root.claims()}")
     require(rows(root, "SELECT oracle_verdict FROM claims") == [("owner-only",)], "the park does not record the owner-only verdict")
@@ -459,7 +456,7 @@ def prove_open_must_fix(scratch):
     require("LAT-1 parked plan needs-input" in root.run("list").stdout, "list does not show the parked plan")
     root.require_clean("open")
 
-    # k7: the park keeps the candidate the second review saw, with what a later run needs to know it is still current.
+    # k7: the park keeps the rejected candidate, with what a later run needs to know it is still current.
     ((title, description, issue),) = rows(root, "SELECT title, description, id FROM issues")
     kept = json.loads(stored)["resume"]
     require(kept == {
@@ -528,7 +525,7 @@ def prove_keep(scratch):
     fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
     big = {**defect(), "prose": "# Plan: insights\n" + "x" * 50_000}
     world, root = world_and_root(scratch, "keep-big")
-    scripted(world, scope(), planning(big), planning(fix), planning(big), planning(fix))
+    scripted(world, scope(), planning(big), planning(fix), planning(big))
     require(root.ticks(1) == ["park LAT-1 plan"], f"a candidate too large to keep did not park: {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     require(json.loads(stored).keys() == {"questions"}, f"the park holds {stored[:300]}")
@@ -537,7 +534,7 @@ def prove_keep(scratch):
     # Written as the queue measures it: big integers are longer in `json.dumps` than in the result encoder the cap counts.
     wide = {**defect(), "plan": {**defect()["plan"], "weights": [10**25] * 3000}}
     world, root = world_and_root(scratch, "keep-wide")
-    scripted(world, scope(), planning(wide), planning(fix), planning(wide), planning(fix))
+    scripted(world, scope(), planning(wide), planning(fix), planning(wide))
     require(root.ticks(1) == ["park LAT-1 plan"], f"the claims are {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     require(len(stored.encode()) <= MAX_RESULT_BYTES and "resume" in json.loads(stored), f"the wide park holds {len(stored)} bytes")
@@ -547,14 +544,14 @@ def prove_keep(scratch):
     # The question is cut to 4,000 characters when stored, so only that cut counts against the room the candidate has.
     long = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge " + "and more " * 6000, "page depends on api", [PAGE]))
     world, root = world_and_root(scratch, "keep-long")
-    scripted(world, scope(), planning(defect()), planning(fix), planning(defect()), planning(long))
+    scripted(world, scope(), planning(defect()), planning(long), planning(defect()))
     require(root.ticks(1) == ["park LAT-1 plan"], f"the claims are {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     require("resume" in json.loads(stored), f"a long question dropped the kept candidate: {stored[:200]}")
     root.require_clean("keep-long")
 
     world, root = world_and_root(scratch, "keep-overflow")
-    scripted(world, scope(), planning(defect()), planning(fix), planning(defect()), planning(fix))
+    scripted(world, scope(), planning(defect()), planning(fix), planning(defect()))
     require(root.ticks(1) == ["park LAT-1 plan"], f"the claims are {root.claims()}")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db:
         (size,) = db.execute("SELECT length(CAST(result AS BLOB)) FROM claims").fetchone()
@@ -582,7 +579,6 @@ def numbered_edges(root):
 
 
 AUTH = ("P1", "auth", "auth keeps tokens in plain text", "hash the tokens", ['"title": "Block auth"'])
-ANSWER = "answer them, a spike chunk may come first, and still deliver every listed criterion"
 
 
 def api_plan(*files, done_when=("check api",)):
@@ -590,100 +586,88 @@ def api_plan(*files, done_when=("check api",)):
                     done_when=done_when)
 
 
-def prove_cut_out(scratch):
-    """k4, k5, k10: a chunk whose must-fix outlives the repair is cut out as a split child carrying it, the rest publishes, and
-    its own plan must answer it and carry its criterion; under the default depth its sub-plan cuts out again."""
+def prove_leaf_revision(scratch):
+    """One last repair in the same claim. The critic must see the actual change before the leaf can build."""
     ask = f"{TEXT}\n{STEERING}"
-    world, root = world_and_root(scratch, "cut-out", ask)
-    # Each review cites a fifth anchor, a forged one: only the first four count, so neither review needs a citation correction.
-    cited = [API, '"check": "check api"', '"demo": "demo of api"', '"gate_cmd": "true"', "a forged fifth quote"]
+    world, root = world_and_root(scratch, "leaf-revision", ask)
+    # Only the first four anchors count.
+    cited = [API, '"files": [ "lattice/api/insights.py" ]', '"demo": "demo of api"', '"gate_cmd": "true"', "a forged fifth quote"]
     fix = review("fix", ("P1", "api", "api has no auth", "add auth to api", cited))
-    scripted(world, scope("refactor"), *(planning(item) for item in (cuttable(), fix, cuttable(), fix)))
-    require(root.ticks(1) == ["advance LAT-1 plan"], f"a must-fix on one chunk did not cut it out: {root.claims()}")
+    first, partial, final = independent_api(), independent_api(), independent_api()
+    first["plan"]["chunks"][0]["blocking"] = [{"sev": "P0", "where": "contract", "claim": "forged", "fix": "forged"}]
+    partial["plan"]["criteria"][1]["check"] = "configure authentication"
+    final["plan"]["criteria"][1]["check"] = "refuse unauthenticated requests"
+    prefix = (first, fix, partial, fix)
+    scripted(world, scope("refactor"), *(planning(item) for item in (*prefix, final, review("pass"))))
+    require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 7, f"the repair did not publish: {root.claims()}")
     require_inputs_rule(prompt(world, 1), "planner", ask)
     stored = stored_plan(root)
-    require(stored["chunks"][1]["split"] is True and "cut out api after contract" in root.claims()[0][3], f"the plan claim is {root.claims()}")
-    stage, api = child(root, 3)
-    original = cuttable()["plan"]
-    require(stage == "plan" and api["split"] is True and api["files"] == original["chunks"][1]["files"]
-            and api["criteria"] == [criterion("api")] and api["depends"] == ["contract"]
-            and api["blocking"] == [{"sev": "P1", "where": "api", "claim": "api has no auth", "fix": "add auth to api"}]
-            and api["siblingFiles"] == {}, f"the cut-out child is {stage} {api}")
-    require([child(root, number)[0] for number in (2, 4)] == ["build", "build"] and numbered_edges(root) == [(3, 2), (4, 3)],
-            f"the other children changed, or the cut-out does not wait on its unordered sibling: {numbered_edges(root)}")
+    require([(row["verdict"], row["repaired"]) for row in stored["rounds"]] == [("fix", []), ("fix", ["api"]), ("pass", ["api"])]
+            and stored["rounds"][-1]["candidateDigest"] == candidate_digest(final), f"the reviews were {stored['rounds']}")
+    require(all(child(root, i)[0] == "build" for i in (2, 3, 4)) and numbered_edges(root) == [(4, 3)]
+            and child(root, 3)[1]["criteria"] == [final["plan"]["criteria"][1]], "the final leaf was split, changed or reordered")
+    require("blocking" not in child(root, 2)[1] and "blocking" not in stored["chunks"][0], "a planner's own blocking survived")
+    root.require_clean("leaf-revision")
 
-    # contract builds while the cut-out waits on it and page on the cut-out; its scope is stripped of the skill, a record from before skills.
+    outside = independent_api()
+    outside["plan"]["chunks"][0]["title"] = "renamed contract"
+    for case, end in (("unchanged", (partial,)), ("reverted", (independent_api(),)), ("outside", (outside,)), ("still-open", (final, fix))):
+        world, root = world_and_root(scratch, case)
+        scripted(world, scope(), *(planning(item) for item in (*prefix, *end)), deciding(PROCEED, 0.9))
+        require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 5 + len(end), f"{case}: repeated repair or PM call")
+        ((stored,),) = rows(root, "SELECT result FROM claims")
+        kept = json.loads(stored)["resume"]
+        require(kept["scope"] == ["api"] and kept["plan"] == (final if case == "still-open" else partial)["plan"]
+                and rows(root, "SELECT count(*) FROM issues") == [(1,)], f"{case}: published or lost the last reviewed plan")
+        root.require_clean(case)
+    print("PASS one remaining leaf gets one locked revision and independent recheck, no extra level or edge. "
+          "An unchanged, reverted or still rejected repair stops without another review, PM decision or publication")
+
+
+def prove_split(scratch):
+    """An explicit split still plans its children, carries its criteria and inherits its skill."""
+    world, root = world_and_root(scratch, "split")
+    made = defect(["api"])
+    made["plan"]["chunks"][1].update(split=True, size="XL", est_loc=1500)
+    scripted(world, scope("refactor"), planning(made), planning(review("pass")))
+    require(root.ticks(1) == ["advance LAT-1 plan"] and child(root, 3)[0] == "plan", f"missing split: {root.claims()}")
+    # contract builds while the split waits on it and page on the split; its scope is stripped of the skill, a record from before skills.
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE issues SET description = json_remove(description, '$.scope.skill') WHERE number = 2")
         db.execute("UPDATE leaf_assignments SET scope = json_remove(scope, '$.skill') WHERE leaf = (SELECT id FROM issues WHERE number = 2)")
     scripted(world, building({"commands": [], "output": blocked(1)}))
     require(root.ticks(1) == ["park LAT-2 build"], f"the claims are {root.claims()}")
     require(playbooks(prompt(world, 0)) == [BUILD_SKILL], f"a leaf whose scope has no skill quotes {playbooks(prompt(world, 0))}")
-    # Dismissing contract, which the cut-out waited on, sends it back to plan with the dropped note like any dependent.
-    require_exit(root.run("dismiss", "LAT-2"), 0, "dismiss the sibling the cut-out waited on")
+    # Dismissing contract, which the split waited on, sends it back to plan with the dropped note like any dependent.
+    require_exit(root.run("dismiss", "LAT-2"), 0, "dismiss the sibling the split waited on")
     stage, api = child(root, 3)
     require(stage == "plan" and [entry["issue"] for entry in api["dropped"]] == ["LAT-2"] and numbered_edges(root) == [(4, 3)],
-            f"the cut-out is {stage} {api}")
+            f"the split is {stage} {api}")
 
     # Its plan may not drop or reword its criterion's check, dropped note or not.
     scripted(world, planning(api_plan(done_when=[])), planning(api_plan(done_when=["api checks pass"])))
     require(root.ticks(1) == ["retry LAT-3 plan"], f"the claims are {root.claims()}")
     refused = root.claims()[-1][3]
     require("criterion api's check verbatim: check api" in refused, f"the refusal was {refused!r}")
-    require("api has no auth" in prompt(world, 0) and ANSWER in prompt(world, 0),
-            "the cut-out child's planner was not given its finding and the deliver-every-criterion line")
     require_inputs_rule(prompt(world, 0), "split child's planner")
     require(rows(root, "SELECT count(*) FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 4") == [(0,)],
-            "page, which needs the cut-out child, was claimed")
+            "page, which needs the split child, was claimed")
 
-    # Carried, it publishes; a must-fix on one of its chunks outlives the repair and is cut out again, at depth 3.
-    scripted(world, *(planning(item) for item in (api_plan(), review("fix", AUTH), api_plan(), review("fix", AUTH))))
+    scripted(world, planning(api_plan()), planning(review("pass")))
     require(root.ticks(1) == ["advance LAT-3 plan"], f"the carried sub-plan did not publish: {root.claims()}")
     ((result,),) = rows(root, "SELECT result FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 3 AND c.state = 'completed'")
     require("check api" in parent_scope(json.loads(result)).done_when, "the split parent's verify does not check its criterion")
-    stage, auth = child(root, 6)
-    require(stage == "plan" and auth["split"] is True and auth["plan"] == {"slug": "insights-api", "depth": 2}
-            and auth["blocking"][0]["claim"] == AUTH[2], f"the depth-3 cut-out is {stage} {auth}")
     scripted(world, building({"commands": [], "output": blocked(1)}))
     require(root.ticks(1) == ["park LAT-5 build"], f"the sub-plan's free leaf did not build: {root.claims()}")
     require(playbooks(prompt(world, 0)) == [BUILD_SKILL, REFACTOR], f"the sub-plan's leaf build quotes {playbooks(prompt(world, 0))}")
-    root.require_clean("cut-out")
-    print("PASS a chunk still must-fix after the repair is cut out as a split child carrying the finding and waiting on its "
-          "unordered sibling, the rest publishes with its edges, its planner is told to answer it, a sub-plan dropping or rewording "
-          "its criterion's check is refused naming it even after the sibling it waited on is dismissed (back at plan with the dropped note), and a carried sub-plan publishes and cuts out again at depth 3; "
-          "the sub-plan's leaf build quotes the root's refactor playbook, and a leaf whose stored scope has no skill quotes only the build skill")
+    root.require_clean("split")
+    print("PASS an explicit split survives a dismissed dependency, preserves its criterion for parent verification "
+          "and passes down the refactor playbook. A legacy scope without a skill runs just the build playbook")
 
 
-def prove_cut_out_edge(scratch):
-    """A finding still open on page alone may be the edge to api it lacks, which page's own plan cannot add: the cut-out waits on
-    every unordered sibling, so neither page nor anything planned under it is ready before api; contract still builds. A
-    planner's own `blocking` is dropped."""
-    world, root = world_and_root(scratch, "cut-out-edge")
-    forged = defect()
-    forged["plan"]["chunks"][0]["blocking"] = [{"sev": "P0", "where": "contract", "claim": "forged", "fix": "forged"}]
-    fix = review("fix", ("P1", "page", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
-    scripted(world, scope(), *(planning(item) for item in (forged, fix, forged, fix)), building({"commands": [], "output": blocked(1)}))
-    require(root.ticks(1) == ["advance LAT-1 plan"] and "cut out page after contract, api" in root.claims()[0][3],
-            f"the claims are {root.claims()}")
-    require(numbered_edges(root) == [(3, 2), (4, 2), (4, 3)], f"the edges are {numbered_edges(root)}")
-    require("blocking" not in child(root, 2)[1] and "blocking" not in stored_plan(root)["chunks"][0], "a planner's own blocking survived")
-    issues = rows(root, "SELECT id, parent_id, status, CAST(number AS TEXT), number FROM issues")
-    ids = {number: issue for issue, _, _, _, number in issues}
-    graph = WorkGraph([*(GraphIssue(issue, parent, status, name, None) for issue, parent, status, name, _ in issues),
-                       GraphIssue("planned-under-page", ids[4], "todo", "probe", None)],
-                      [Dependency(a, b) for a, b in rows(root, "SELECT issue_id, depends_on_id FROM dependencies")])
-    for name in (ids[4], "planned-under-page"):
-        ready = graph.readiness(name)
-        require(ready.state == "blocked" and ids[3] in ready.blocker_ids, f"{name} is {ready} while api is open")
-    require(root.ticks(1) == ["park LAT-2 build"], f"contract did not build: {root.claims()}")
-    root.require_clean("cut-out-edge")
-    print("PASS a chunk cut out for a finding that may be a missing edge waits on every unordered sibling, so it and anything "
-          "planned under it are blocked while api is open, contract builds, and a planner's own blocking is dropped")
-
-
-def prove_cut_out_deep(scratch):
+def prove_split_deep(scratch):
     """A split chunk's plan may not list a file its parent's split chunk could not: the restriction is carried down a level."""
-    world, root = world_and_root(scratch, "cut-out-deep")
+    world, root = world_and_root(scratch, "split-deep")
     wide = {**chunk("wide", ["lattice/wide.py"]), "split": True, "size": "XL", "est_loc": 1500}
     w2 = {**chunk("w2", ["lattice/w2.py"]), "split": True, "size": "XL", "est_loc": 1500}
     second = sub_plan("insights-wide", chunk("w1", ["lattice/w1.py"]), w2, done_when=["check wide"])
@@ -697,7 +681,7 @@ def prove_cut_out_deep(scratch):
             f"the claims are {ticks} {root.claims()}")
     require(child(root, 5)[1]["siblingFiles"] == {"contract": CONTRACT, "w1": ["lattice/w1.py"]}, f"w2 is {child(root, 5)}")
     require(f"chunk deep lists {CONTRACT[0]}, which contract" in root.claims()[-1][3], f"the refusal is {root.claims()[-1]}")
-    root.require_clean("cut-out-deep")
+    root.require_clean("split-deep")
     print("PASS a depth-3 plan listing the file of a depth-1 sibling its grandparent split chunk could not list is refused naming it")
 
 
@@ -741,27 +725,9 @@ def prove_parallel(scratch):
     print("PASS two independent parts of one ask are planned at once and each publishes its own block; the part waiting on one of them is not planned")
 
 
-def prove_cut_out_parks(scratch):
-    """k4 bad inputs: a still-open finding naming every chunk or a part that is no chunk, or a cut-out whose child is over its
-    description cap, parks with the question as before and publishes nothing; a token in a cut-out finding is in no stored byte."""
-    token = "gh" + "p_" + "A1b2" * 9
-    wide = cuttable()
-    wide["plan"]["goal"] += "g" * (49_500 - max(len(one["description"]) for one in published(wide["plan"], "").publication["children"]))
-    for name, candidate, where in (("every-chunk", cuttable(), "contract,api,page"), ("done-when", cuttable(), "api,done_when"),
-                                   ("unordered", defect(), "api,page"),
-                                   ("over-cap", wide, "api")):
-        world, root = world_and_root(scratch, f"cut-out-{name}")
-        fix = review("fix", ("P1", where, "api has no auth " + "é" * 1500, "add auth to api", [API]))
-        scripted(world, scope(), *(planning(item) for item in (candidate, fix, candidate, fix)))
-        require(root.ticks(1) == ["park LAT-1 plan"], f"{name}: the plan did not park: {root.claims()}")
-        ((stored,),) = rows(root, "SELECT result FROM claims")
-        (asked,) = json.loads(stored)["questions"]
-        require("api has no auth" in asked["q"] and rows(root, "SELECT count(*) FROM issues") == [(1,)],
-                f"{name}: the park is {asked} or something was published")
-        root.require_clean(f"cut-out-{name}")
-
+def prove_split_cap(scratch):
     world, root = world_and_root(scratch, "split-over-cap")
-    split = cuttable()
+    split = independent_api()
     split["plan"]["chunks"][1] = {**split["plan"]["chunks"][1], "split": True, "size": "XL", "est_loc": 1500}
     split["plan"]["goal"] = "g" * 50_000
     scripted(world, scope(), planning(split), planning(review("pass")))
@@ -769,55 +735,44 @@ def prove_cut_out_parks(scratch):
             f"an over-cap split child was not refused naming it: {root.claims()}")
     root.require_clean("split-over-cap")
 
-    world, root = world_and_root(scratch, "cut-out-cli")
+    world, root = world_and_root(scratch, "unchanged-cli")
     fix = review("fix", ("P1", "api", "api has no auth", "add auth to api", [API]))
-    scripted(world, *(planning(item) for item in (cuttable(), fix, cuttable(), fix)))
+    scripted(world, *(planning(item) for item in (independent_api(), fix, independent_api())))
     shown = root.run("plan", "--repo", "lattice", TEXT)
-    require_exit(shown, 0, "cut-out-cli")
-    require("block api: Block api\n  blocking: P1 api has no auth Fix: add auth to api\n" in shown.stdout
-            and "cut out api after contract" in shown.stdout, f"plan printed {shown.stdout!r}")
-    root.require_clean("cut-out-cli")
-
-    world, root = world_and_root(scratch, "cut-out-token")
-    fix = review("fix", ("P1", "api", straddling(token, 1000) + " " * 100, f"use {token}", [API]))
-    scripted(world, scope(), *(planning(item) for item in (cuttable(), fix, cuttable(), fix)))
-    require(root.ticks(1) == ["advance LAT-1 plan"], f"the cut-out did not publish: {root.claims()}")
-    (blocking,) = child(root, 3)[1]["blocking"]
-    require(len(blocking["claim"]) == 1000 and blocking["fix"] == "use [hidden]", f"the blocking finding is {blocking}")
-    require_hidden(root, token, "cut-out")
-    require(token[:30] not in repr(rows(root, "SELECT * FROM issues")), "a token reached a published issue")
-    root.require_clean("cut-out-token")
-    print("PASS a still-open finding naming every chunk, the plan's done_when or two unordered chunks, or a cut-out whose child would pass the "
-          "description cap, parks with its question and publishes nothing; a token in a cut-out finding is in no stored byte")
+    require_exit(shown, 1, "unchanged-cli")
+    require("api has no auth" in shown.stdout and taken(world) == 3, f"plan printed {shown.stdout!r}")
+    root.require_clean("unchanged-cli")
+    print("PASS oversized split children are refused and the plan CLI stops on an unchanged rejection")
 
 
 def chart_plan():
-    """api's dependents are page and chart, a split chunk planned again; contract stands alone."""
+    """api's dependents are page and chart, a split chunk planned again. Both depend on contract via api."""
     chart = {**chunk("chart", ["src/app/insights/chart.tsx"], ["api"]), "split": True, "size": "XL", "est_loc": 1500}
-    page = {**chunk("page", ["src/app/insights/page.tsx"], ["api"]), "demo": PAGE}
-    return plan(chunk("contract", CONTRACT), chunk("api", ["lattice/api/insights.py"]), chart, page)
+    # Page still needs chart after api is dismissed, so chart plans first regardless of projected due dates.
+    page = {**chunk("page", ["src/app/insights/page.tsx"], ["api", "chart"]), "demo": PAGE}
+    api = {**chunk("api", ["lattice/api/insights.py"], ["contract"]), "split": True, "size": "XL", "est_loc": 1500}
+    return plan(chunk("contract", CONTRACT), api, chart, page)
 
 
-def prove_cut_out_capped(scratch):
-    """k5 at maxDepth 2, k6, k10: the cut-out child's own still-open finding parks at the cap with nothing published;
+def prove_split_capped(scratch):
+    """k5 at maxDepth 2, k6, k10: the split child's own still-open finding parks at the cap with nothing published;
     dismissing it sends its dependents back to plan with the dropped note, and the split one must still carry its criterion's
     check."""
-    world, root = world_and_root(scratch, "cut-out-capped")
+    world, root = world_and_root(scratch, "split-capped")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE issues SET execution_settings = ? WHERE number = 1", (json.dumps({"maxDepth": 2}),))
-    fix = review("fix", ("P1", "api", "api has no auth", "add auth to api", [API]))
-    scripted(world, scope(), *(planning(item) for item in (chart_plan(), fix, chart_plan(), fix)),
+    scripted(world, scope(), planning(chart_plan()), planning(review("pass")),
              building({"commands": [], "output": blocked(1)}))
     require(root.ticks(2) == ["advance LAT-1 plan", "park LAT-2 build"], f"the claims are {root.claims()}")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
-        db.execute("UPDATE issues SET status = 'done' WHERE number = 2")  # as if contract, which the cut-out waits on, merged
-    scripted(world, *(planning(item) for item in (api_plan(), review("fix", AUTH), api_plan(), review("fix", AUTH))))
+        db.execute("UPDATE issues SET status = 'done' WHERE number = 2")  # as if contract, which the split waits on, merged
+    scripted(world, *(planning(item) for item in (api_plan(), review("fix", AUTH), api_plan())))
     require(root.ticks(1) == ["park LAT-3 plan"], f"the claims are {root.claims()}")
     require(root.claims()[-1][:3] == ("released", "owner", "needs-input") and "auth keeps tokens" in stored_text(root)
             and rows(root, "SELECT count(*) FROM issues WHERE parent_id = (SELECT id FROM issues WHERE number = 3)") == [(0,)],
             f"the depth-2 still-open finding did not park with nothing published: {root.claims()}")
 
-    require_exit(root.run("dismiss", "LAT-3"), 0, "dismiss the cut-out child")
+    require_exit(root.run("dismiss", "LAT-3"), 0, "dismiss the split child")
     for number in (4, 5):
         stage, description = child(root, number)
         require(stage == "plan" and [entry["issue"] for entry in description["dropped"]] == ["LAT-3"],
@@ -830,8 +785,8 @@ def prove_cut_out_capped(scratch):
     require(rows(root, "SELECT count(*) FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 5") == [(0,)]
             and rows(root, "SELECT stage, status FROM issues WHERE number = 1") == [("close", "todo")],
             "page was claimed or the parent left close")
-    root.require_clean("cut-out-capped")
-    print("PASS at maxDepth 2 a cut-out child's own still-open finding parks with no split and no children; dismissing it sends "
+    root.require_clean("split-capped")
+    print("PASS at maxDepth 2 a split child's own still-open finding parks with no split and no children; dismissing it sends "
           "page and the split chart back to plan with the dropped note, page is not claimed, the parent stays at close, and chart's "
           "sub-plan omitting its criterion's check is refused naming it")
 
@@ -1422,7 +1377,7 @@ def straddling(token, cut):
 def parked_question(scratch, name, fix, token):
     """The one question a plan whose must-fix `fix` stays open parks with, once no stored byte holds the token."""
     world, root = world_and_root(scratch, name)
-    scripted(world, scope(), planning(defect()), planning(fix), planning(defect()), planning(fix))
+    scripted(world, scope(), planning(defect()), planning(fix), planning(defect()))
     require(root.ticks(1) == ["park LAT-1 plan"], f"{name}: a plan with an open must-fix did not park: {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     (asked,) = json.loads(stored)["questions"]
@@ -1461,7 +1416,7 @@ def prove_cuts(scratch):
     # The same question with dropped claims after it: the asked part is cut so they fit, and the token straddles that cut.
     unanchored = ("an unanchored challenge", "fix it", [])
     entry = rejected("P1", f"challenge: {unanchored[0]}", refusal([], [], [], lambda path: None))
-    listed = with_drops("", [entry, entry])  # dropped by each of the two reviews
+    listed = with_drops("", [entry])
     fix = review("fix", ("P1", "page,done_when", straddling(token, 4000 - len(listed) - at), "fix it", [PAGE]), challenges=[unanchored])
     asked = parked_question(scratch, "cuts-drops", fix, token)
     require(asked["q"].endswith(listed) and "[hidden]" in asked["q"], f"drops: the question is {asked}")
@@ -1575,7 +1530,7 @@ def answered_park(scratch, name):
     world, root = world_and_root(scratch, name)
     fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
     kept = two(defect())
-    scripted(world, scope(), planning(kept), planning(fix), planning(kept), planning(fix))
+    scripted(world, scope(), planning(kept), planning(fix), planning(kept))
     require(root.ticks(1) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
     require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
     ((park,),) = rows(root, "SELECT id FROM claims WHERE kind = 'owner'")
@@ -1614,8 +1569,8 @@ def wide_finding(world, root, saved, park, locked, wide):
 
     # a resumed run that parks again keeps its finding as written and the parts it may change (not every chunk)
     restored(root, saved)
-    scripted(world, planning(answered()), planning(wide), planning(answered()), planning(wide))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 5, f"the wide finding did not park: {root.claims()}")
+    scripted(world, planning(answered()), planning(wide), planning(answered()))
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 3, f"the wide finding did not park: {root.claims()}")
     ((again,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner' AND id != ?", (park,))
     kept_again = json.loads(again)["resume"]
     require((kept_again["findings"][0]["where"], kept_again["scope"]) == ("chunks,done_when", ["done_when", "page"]), f"the new park keeps {again[:400]}")
@@ -1647,10 +1602,11 @@ def resume_scope(world, root, saved, park, retried):
     # the second review blocks on the first findings' parts and the parts the repair changed, as its prompt says: a finding on
     # `done_when` blocks after a first finding on it; one on `done_when` after a first finding on `page` (in scope, but neither found first nor changed) does not
     restored(root, saved)
-    scripted(world, planning(answered()), planning(done_when), planning(answered()), planning(done_when))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 5, f"a repeated finding on done_when did not park: {root.claims()}")
+    scripted(world, planning(answered()), planning(done_when), planning(answered()))
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 3, f"a repeated finding on done_when did not park: {root.claims()}")
     restored(root, saved)
-    scripted(world, planning(answered()), planning(page), planning(answered()), planning(done_when))
+    revised = with_chunks(answered(), [*chunks[:2], {**chunks[2], "title": "Block page using api"}])
+    scripted(world, planning(answered()), planning(page), planning(revised), planning(done_when))
     require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 4, f"a finding on an untouched done_when blocked: {root.claims()}")
 
     # the fix of a refused repair may change nothing the findings do not name, though the run may change it
@@ -1660,7 +1616,7 @@ def resume_scope(world, root, saved, park, retried):
     # a finding on `contract` and done_when, after a fix of the repair restored `contract`, is ignored when the scope is `page`
     kept_as(root, saved, ["page"])
     scripted(world, planning(answered()), planning(page), planning(with_chunks(answered(), [renamed[0], *shared[1:]])),
-             planning(answered()), planning(review("fix", ("P1", "contract,done_when", "contract lacks a field", "add one", ['"title": "Block contract"']))))
+             planning(revised), planning(review("fix", ("P1", "contract,done_when", "contract lacks a field", "add one", ['"title": "Block contract"']))))
     require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 5, f"the finding on the locked contract blocked: {root.claims()}")
     resumed = published_plan(root)["resumed"]
     require({key: value for key, value in resumed.items() if key != "from"} == {"reviewed": ["page"], "ignored": 1, "changed": ["page"]},
@@ -1671,8 +1627,8 @@ def resume_scope(world, root, saved, park, retried):
     both = review("fix", ("P1", "page,done_when", "the page and its done_when lack the endpoint", "say it", [PAGE]))
     citing = answered()
     citing = with_chunks(citing, [{**item, "criteria": [*item["criteria"], "page"]} if item["id"] == "contract" else item for item in chunks])
-    scripted(world, planning(citing), planning(both), planning(citing), planning(both))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 5, f"the second park did not park: {root.claims()}")
+    scripted(world, planning(citing), planning(both), planning(citing))
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 3, f"the second park did not park: {root.claims()}")
     ((second,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner' AND id != ?", (park,))
     require(json.loads(second)["resume"]["scope"] == ["done_when", "page"], f"the second park keeps {second[:300]}")
     require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
@@ -1716,11 +1672,16 @@ def prove_resume(scratch):
             later=[planning(wide), planning({**locked, "plan": {**locked["plan"], "chunks": chunks}})])
     root.require_clean("resume retries")
 
-    # b: the critic raises done_when again after the planner left it as it was: parked again, not passed
+    # A revision that repeats the kept candidate cannot be approved by a fresh review.
+    restored(root, saved)
+    scripted(world, planning(kept), planning(review("pass")))
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 1, f"an unchanged resume got a review: {root.claims()}")
+
+    # An unchanged repair of a resumed candidate keeps the exact finding.
     again = review("fix", ("P1", "done_when", "the done_when does not say the endpoint", "name it", ["the page lists runs"]))
     restored(root, saved)
-    scripted(world, planning(answered()), planning(again), planning(answered()), planning(again))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 5, f"an unchanged done_when passed: {root.claims()}")
+    scripted(world, planning(answered()), planning(again), planning(answered()))
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 3, f"an unchanged done_when passed: {root.claims()}")
     require(rows(root, "SELECT count(*) FROM issues") == [(1,)] and sum(claim[1] == "owner" for claim in root.claims()) == 2,
             "an unchanged done_when published")
     ((reparked,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner' AND id != ?", (park,))
@@ -1795,7 +1756,7 @@ def prove_assumed_resume(scratch):
     fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
     world, root = world_and_root(scratch, "assumed-kept")
     kept = two(defect())
-    scripted(world, assumed(), planning(kept), planning(fix), planning(kept), planning(fix))
+    scripted(world, assumed(), planning(kept), planning(fix), planning(kept))
     require(root.ticks(1) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
     require(rows(root, "SELECT count(*) FROM issue_comments") == [(0,)], "a parked plan posted the assumption")
     require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
@@ -1806,7 +1767,7 @@ def prove_assumed_resume(scratch):
     root.require_clean("assumed-kept")
 
     world, root = world_and_root(scratch, "assumed-redirect")
-    scripted(world, assumed(), planning(kept), planning(fix), planning(kept), planning(fix))
+    scripted(world, assumed(), planning(kept), planning(fix), planning(kept))
     require(root.ticks(1) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
     scripted(world, scope(), planning(answered()), planning(review("pass")))
     require_exit(root.run("redirect", "LAT-1", "Rename the contract block."), 0, "redirect")
@@ -1819,14 +1780,12 @@ def prove_assumed_resume(scratch):
 
 
 def prove_decided_resume(scratch):
-    """A plan park Lattice's decide settled (not the owner) keeps its reviewed candidate too: the next claim skips scoping, resumes
-    the recorded candidate held to the parts its findings name, and refuses a change to a locked part."""
-    world, root = world_and_root(scratch, "decided-resume")
-    fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
-    kept = two(defect())
-    scripted(world, scope(), planning(kept), planning(fix), planning(kept), planning(fix), deciding(PROCEED, 0.9))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 6, f"the plan did not park and decide: {root.claims()}")
-    require(rows(root, "SELECT oracle_verdict FROM claims WHERE kind = 'owner'") == [("answered",)], f"the park was not decided: {root.claims()}")
+    """A park decided by an older worker still resumes with the same locks."""
+    world, root, _, _, kept = answered_park(scratch, "decided-resume")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE claims SET oracle_verdict = 'answered', result = json_set(result, '$.answeredBy', 'oracle', "
+                   "'$.answers[0].answer', ?, '$.evidence', json(?)) WHERE kind = 'owner'",
+                   (PROCEED, json.dumps([{"index": 0, "cites": ["decide:123456789abc"]}])))
     locked = answered()
     chunks = [{**item, "title": "Block contract, renamed"} if item["id"] == "contract" else item for item in locked["plan"]["chunks"]]
     scripted(world, planning({**locked, "plan": {**locked["plan"], "chunks": chunks}}))
@@ -1887,7 +1846,7 @@ def prove_redirect_fresh(scratch):
     may change a part the kept findings did not name."""
     world, root = world_and_root(scratch, "redirect-fresh")
     fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
-    scripted(world, scope(), planning(two(defect())), planning(fix), planning(two(defect())), planning(fix))
+    scripted(world, scope(), planning(two(defect())), planning(fix), planning(two(defect())))
     require(root.ticks(1) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner'")
     require(json.loads(stored)["resume"]["scope"] == ["done_when", "page"], f"the park keeps {stored[:300]}")
@@ -1905,8 +1864,8 @@ def prove_redirect_fresh(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    claim_cases((prove_planned, prove_replanned, prove_open_must_fix, prove_cut_out, prove_cut_out_edge, prove_cut_out_deep, prove_parallel,
-                 prove_cut_out_parks, prove_cut_out_capped, prove_refused, prove_repair_fixed, prove_anchors,
+    claim_cases((prove_planned, prove_replanned, prove_open_must_fix, prove_leaf_revision, prove_split, prove_split_deep, prove_parallel,
+                 prove_split_cap, prove_split_capped, prove_refused, prove_repair_fixed, prove_anchors,
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,
                  prove_cuts, prove_asked, prove_asked_decided, prove_decide_sees_active_scope,

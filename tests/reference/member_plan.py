@@ -143,17 +143,22 @@ def prove_bad_inputs(fixture):
         overlap = member_plan(("alpha", "a", ["lattice/alpha.py"]), ("wide", NOBODY, theirs, {"split": True, "est_loc": 1500, "size": "XL"}),
                               repos=("a", NOBODY))
         refused(fixture, [overlap, overlap], "chunks alpha and wide list overlapping files with no dependency between them")
-    # A chunk cut out beside another member's chunk sharing its file waits on it, so the split-overlap rule holds and it publishes.
-    shared = member_plan(("alpha", "a", ["lattice/alpha.py"]), ("beta", "b", ["lattice/alpha.py"]), ("gamma", "a", ["lattice/gamma.py"]),
-                         repos=("a", "b"))
+    # Two real leaves in different members can independently edit the same pathname.
+    def shared(check):
+        made = member_plan(("alpha", "a", ["lattice/alpha.py"]), ("beta", "b", ["lattice/alpha.py"]), repos=("a", "b"))
+        made["plan"]["criteria"][0]["check"] = check
+        return made
     fix = review("fix", ("P1", "alpha", "alpha has no auth", "add auth", ['"title": "Block alpha"']))
     identifier = fixture.ask()
-    require(settle(fixture, shared, fix, shared, fix) == "advance" and "cut out alpha after beta, gamma" in fixture.claims(identifier)[0][3],
-            f"a cut-out sharing another member's file did not wait on it: {fixture.claims(identifier)}")
-    fixture.sql("UPDATE issues SET status = 'canceled' WHERE id = ?", fixture.queue.show(identifier)["id"])
-    print("PASS a chunk naming a non-member, an undeliverable member, an empty repo or none, and a split chunk sharing a file with "
-          "another repo's chunk and no dependency, are refused naming the chunk, through the retry, "
-          "with no issue, provenance row or edge published; a cut-out sharing one waits on it and publishes")
+    parent = fixture.queue.show(identifier)["id"]
+    require(settle(fixture, shared("show records"), fix, shared("configure auth"), fix, shared("refuse unauthorized reads"),
+                   review("pass")) == "advance", f"the repair failed: {fixture.claims(identifier)}")
+    require(bound(fixture, parent) == [("Block alpha", GITHUB), ("Block beta", OTHER)]
+            and not fixture.sql("SELECT 1 FROM dependencies d JOIN issues i ON d.issue_id = i.id WHERE i.parent_id = ?", parent),
+            "an in-place repair lost its member binding or added an edge")
+    fixture.sql("UPDATE issues SET status = 'canceled' WHERE id = ?", parent)
+    print("PASS invalid member or split assignments are refused before publication. Two leaves with the same path "
+          "in different members stay independent after a final repair")
 
 
 def prove_question(fixture):
