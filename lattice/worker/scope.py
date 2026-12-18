@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from lattice.state.completion_inputs import MAX_CHANGE_TEXT
+from lattice.domain.goal import pinned_goal
 from lattice.domain.summary import SUMMARY_RULE
 from lattice.state.errors import DomainError
 from lattice.state.events import escape_json_surrogates
@@ -255,6 +256,15 @@ def carried_scope(description: str) -> Scope | None:
         return parse_scope(carried.get("scope"), historical=True)
     except InvalidScopeOutput:
         return None
+
+
+def carried_goal(description: str) -> dict | None:
+    """The North Star a published child's description carries (a folder leaf binds no assignment), else None."""
+    try:
+        carried = json.loads(description)
+    except (ValueError, RecursionError):
+        return None
+    return pinned_goal(carried.get("projectGoal")) if isinstance(carried, dict) else None
 
 
 def _is_agreed_heading(line: str) -> bool:

@@ -6,6 +6,7 @@ import json
 import sqlite3
 from typing import Any
 
+from lattice.domain.goal import pinned_goal
 from lattice.domain.merged import is_merge
 
 from .events import ISSUES_TOPIC
@@ -106,7 +107,7 @@ def published_origin(db: sqlite3.Connection, leaf: str, native: NativeCompletion
 def _goal(raw: str | None, origin: str) -> dict | None:
     """The bound member's goal: a one-member project records its one goal, a project of several one per origin."""
     goal = json.loads(raw) if raw else None
-    return goal if goal is None or "path" in goal else goal.get(origin)
+    return pinned_goal(goal.get(origin) if isinstance(goal, dict) and "path" not in goal else goal)
 
 
 def for_stage(db: sqlite3.Connection, issue: str, projects: Sequence[str], stage: str, runs: Sequence[Mapping[str, Any]]) -> LeafAssignment | None:
