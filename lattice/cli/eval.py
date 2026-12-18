@@ -23,10 +23,10 @@ from lattice.eval.usage import add_usage, beneath, stage_counts, tokens
 from lattice.localqueue.queue import LocalQueue
 from lattice.runner.confined import Unconfined, check_confinement
 from lattice.runner.rundir import RunDirError
-from lattice.gate.onboard import pr_problems
 from lattice.eval.safe import PENDING_HTTP, now_text, write_boundary
 from lattice.runner.app_token import AppTokenError
-from lattice.runner.github import GithubError, MergeablePull, controller_login, mergeable_pull, merge_as, pull_request
+from lattice.runner.github import (GithubError, MergeablePull, PullRequest, check_runs, controller_login, mergeable_pull, merge_as,
+                                   pull_request)
 from lattice.runner.session import Controller, controller_env
 from lattice.worker.control import locked_state
 from lattice.worker.profile import RepoProfile
@@ -69,6 +69,22 @@ def _fixture(args: argparse.Namespace, action) -> None:
     if dirty:
         raise Refused(*(f"{profile.name} is dirty: {problem}" for problem in dirty))
     print(f"{profile.name} is at the tag")
+
+
+def pr_problems(controller: Controller, profile: RepoProfile, label: str, number: int, pull: PullRequest, wanted: dict[str, str]) -> list[str]:
+    """The problems with PR `number`, as read in `pull`: it must target the base branch, and each check named in `wanted` must be
+    one completed run with that conclusion at its head."""
+    if pull.baseRefName != profile.base_branch:
+        return [f"{label} PR #{number} targets {pull.baseRefName}, not {profile.base_branch}"]
+    head, problems = pull.headRefOid, []
+    runs = check_runs(controller, profile.github, head)
+    for name, conclusion in wanted.items():
+        named = [run for run in runs if run.name == name]
+        if len(named) != 1 or named[0].status != "completed":
+            problems.append(f"{label} PR #{number}: {name} is not exactly one completed check run at {head} ({len(named)} found)")
+        elif named[0].conclusion != conclusion:
+            problems.append(f"{label} PR #{number}: {name} ended {named[0].conclusion}, not {conclusion}, at {head}")
+    return problems
 
 
 def _checked_pull(controller: Controller, profile: RepoProfile, pr: int) -> MergeablePull:

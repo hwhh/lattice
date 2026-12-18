@@ -24,7 +24,6 @@ from support.worker_world import GITHUB, Root, git, project_file, require_exit
 from worker_build import AGAIN, BUNDLE, OPENED
 from worker_scope import BUILD_MODEL, SCOPE, SCOPE_MODEL, query
 from worker_verify import finding, report, row
-from worker_verify_ci_wait import local_case
 
 from lattice.runner import rundir
 from lattice.runner.askbranch import accept, deliver, receiving
@@ -255,7 +254,8 @@ def prove_rework_and_failed_check(scratch):
     ((title, description),) = query(root, "SELECT title, description FROM issues WHERE number = 2")
     require(title.startswith("Fix forward") and "it says one line" in description and "(change.txt:1 in " in description, f"the repair is {title!r}: {description!r}")
     require(not query(root, "SELECT 1 FROM claims WHERE kind = 'owner'") and as_left(folder, branch) == left, "the owner was asked, or something else moved")
-    print("PASS a change sent back after the owner switched branch stays on the commit it started from; a failed live check files one repair, with no question to the owner")
+    require_no_paths(root, [lat, "LAT-2"])
+    print("PASS a change sent back after the owner switched branch stays on the commit it started from; a failed live check files one repair, naming the folder and no path, with no question to the owner")
 
 
 def prove_redirect(scratch):
@@ -407,7 +407,7 @@ def controller_of(world, root):
 
 
 def prove_no_git(scratch):
-    """Asked in a folder with no git: parked, and after `git init` and a commit the answer delivers. A folder of several clones parks with what to do."""
+    """Asked in a folder with no git: parked, and after `git init` and a commit the answer delivers. A project whose other folder has no git parks with what to do."""
     world, root, folder = asked(scratch, "plain", SCOPED, SCOPED, BUILD, CHECK, CHECK)
     lat = root.identifier
     (folder / ".git").rename(world.scratch / "away")
@@ -427,26 +427,15 @@ def prove_no_git(scratch):
     require_words(root.worker(), f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
     require_done(world, root, folder, branch, left)
 
-    clones = world.scratch / "several"
-    for name in ("one", "two"):
-        git(world.home, world.scratch, "clone", "-q", "--bare", str(world.origin), str(world.scratch / f"github/example-owner/{name}.git"))
-        git(world.home, world.scratch, "clone", "-q", str(world.origin), str(clones / name))
-        git(world.home, clones / name, "config", "remote.origin.url", f"https://github.com/example-owner/{name}.git")
-    write(root, "several", {"project": "MANY", "branchPrefix": "lattice", "paths": [str(clones)], "members": {name: {"gateCmd": "true"} for name in ("one", "two")}})
-    require_exit(root.run("init", "--repo", "several"), 0, "init several")
-    many = root.run("change", "--repo", "several", "Add it").stdout.strip()
-    sessions(world, SCOPED)
-    require_words(root.run("worker", "--repo", "several", "--until-idle"), f"park {many} plan", "idle")
-    require_parked(root, many, "none of the several repositories here", "open that repository's own folder", "one: missing")
-
-    (clones / "bare").mkdir()
-    write(root, "mixed", {"project": "MIX", "branchPrefix": "lattice", "members": {"code": {"local": str(repository(world, "code"))}, "notes": {"local": str(clones / "bare")}}})
+    bare = world.scratch / "bare"
+    bare.mkdir()
+    write(root, "mixed", {"project": "MIX", "branchPrefix": "lattice", "members": {"code": {"local": str(repository(world, "code"))}, "notes": {"local": str(bare)}}})
     require_exit(root.run("init", "--repo", "mixed"), 0, "init mixed")
     both = root.run("change", "--repo", "mixed", "Add it").stdout.strip()
     sessions(world, SCOPED)
     require_words(root.run("worker", "--repo", "mixed", "--until-idle"), f"park {both} plan", "idle")
     require_parked(root, both, "none of the several repositories here", "open that repository's own folder")
-    print("PASS a change in a folder with no git parks naming git init, and is delivered once there is a commit and an answer; a folder of several clones that each name a gate of their own parks with what to do")
+    print("PASS a change in a folder with no git parks naming git init, and is delivered once there is a commit and an answer")
 
 
 def prove_push(scratch):
@@ -577,23 +566,6 @@ def prove_odd_hook(scratch):
     print("PASS a hook whose name is not UTF-8 parks the merge with nothing pushed, and once it is gone the answer delivers")
 
 
-def prove_gated(scratch):
-    """A local profile with a base and a gate moves its base branch after its gate, and makes no branch of the ask."""
-    scratch.mkdir()
-    world, root = local_case(scratch, "gated")
-    lat, folder = root.identifier, world.scratch / "local"
-    data = json.loads((root.path / "repos/lattice.json").read_text())
-    data["members"]["lattice"]["gateCmd"] = "test -f calc.py && echo ran > gate.txt"
-    (root.path / "repos/lattice.json").write_text(json.dumps(data))
-    git(world.home, folder, "checkout", "-q", "-b", "elsewhere")
-    require(root.ticks(4)[-1] == f"advance {lat} merge", f"not merged: {root.claims()}")
-    _, _, merged = results(root, lat)[-1]
-    require(merged == {"head": merged["head"], "merge": merged["head"]} and tip(world, folder, "main") == merged["head"], f"the base is not at the verified head: {merged}")
-    require(not git(world.home, folder, "for-each-ref", "refs/heads/lattice"), "a gated folder got a branch of the ask")
-    require("the controller runs the owner's own gate" in Path(f"{world.claude}.prompt-1").read_text(), "the build was not told of the gate")
-    print("PASS a local profile with a base branch and a gate moves that branch as before")
-
-
 REPLY = {"match": "You answer one message from the owner", "model": "claude-opus-5-5", "tools": list(SCOPE_TOOLS), "output": {"reply": "Glad it helps."},
          "hold": True}
 
@@ -629,8 +601,7 @@ def held_delivery(world, root, moved, *argv):
 
 
 def prove_held(scratch):
-    """A message sent before the change is delivered holds the delivery while its reply is owed, on the ask's own branch and on a gated local
-    folder's base branch; a reply that asks for nothing lets it go on."""
+    """A message sent before the change is delivered holds the delivery while its reply is owed, on the ask's own branch; a reply that asks for nothing lets it go on."""
     world, root, folder = asked(scratch, "held", REPLY, *({**entry, "match": ""} for entry in (SCOPED, BUILD, CHECK, CHECK)))
     lat, branch = root.identifier, branch_of(root, root.identifier)
     left = as_left(folder, branch)
@@ -638,25 +609,10 @@ def prove_held(scratch):
     words = [f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify", f"reply {lat} answered", f"advance {lat} merge", f"done {lat} verify"]
     require([line for line in out.splitlines() if line != "idle"] == words, f"the worker printed {out!r}")
     require_done(world, root, folder, branch, left)
-    gated = scratch / "gated"
-    gated.mkdir()
-    world, root = local_case(gated, "held-gated")
-    folder = world.scratch / "local"
-    data = json.loads((root.path / "repos/lattice.json").read_text())
-    data["members"]["lattice"]["gateCmd"] = "test -f calc.py"
-    (root.path / "repos/lattice.json").write_text(json.dumps(data))
-    git(world.home, folder, "checkout", "-q", "-b", "elsewhere")
-    sidecar = Path(f"{world.claude}.json")
-    sidecar.write_text(json.dumps({"sessions": [REPLY, *({**entry, "match": ""} for entry in json.loads(sidecar.read_text())["sessions"])]}))
-    base = tip(world, folder, "main")
-    held_delivery(world, root, lambda: tip(world, folder, "main") != base)
-    _, _, merged = results(root, root.identifier)[-1]
-    require(tip(world, folder, "main") == merged["head"] != base, f"the gated folder's base is not at the verified head: {merged}")
-    print("PASS a message sent before delivery held the move of the ask's branch, and of a gated local folder's base branch, until its reply, "
-          "which asked for nothing, and the change was then delivered")
+    print("PASS a message sent before delivery held the move of the ask's branch until its reply, which asked for nothing, and the change was then delivered")
 
 
-PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_none_delivered, prove_split, prove_killed, prove_no_git, prove_gated)
+PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_none_delivered, prove_split, prove_killed, prove_no_git)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-delivery-") as scratch:

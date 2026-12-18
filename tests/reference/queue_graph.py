@@ -24,7 +24,6 @@ from lattice.auth.store import AuthStore
 from lattice.domain.scrub import NAMED_CHARS, named
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.cli.printable import TITLE_CHARS, printable_line
-from lattice.gate.local import _tail
 from lattice.state.assignments import NativeCompletion
 from lattice.state.database import open_db
 from lattice.stages.prerequisites import OWNERS
@@ -399,7 +398,7 @@ def require_unstored(raw, what):
 def prove_write_boundary(api, project):
     """Every cut of worker text scrubs the whole text first, so a cut never leaves part of a token, and the queue scrubs whole tokens at
     its write point: a token that a cut would keep 11, 20, 30 or 39 characters of, in an audit finding's title and description, a PM
-    proposal's description, a failed run's historical claim, or the gate's tail, has no 8 characters of its body in a stored byte."""
+    proposal's description, a failed run's historical claim, has no 8 characters of its body in a stored byte."""
     queue = api.queue
     for chars in (11, 20, 30, 39):
         claim = printable_line(("y" * (TITLE_CHARS - len("audit black-box: ") - chars)) + TOKEN)  # filed_title cuts at the token's `chars`th character
@@ -430,42 +429,7 @@ def prove_write_boundary(api, project):
     raw = api.snapshot()
     require(b"[hidden]" in raw, "no token was stored hidden: the proof did not reach the queue")
     require_unstored(raw, "write boundary")
-
-    class Gate:
-        """The gate's output as two chunks, the second starting inside the token."""
-        def __init__(self, chunks):
-            self.chunks = list(chunks)
-
-        async def read_chunk(self):
-            return self.chunks.pop(0) if self.chunks else b""
-
-    # The last 2,000 raw characters keep the token's last 39, and the first chunk ends inside the token.
-    output = ("w" * 500 + TOKEN + " " + "q" * 1960).encode()
-    tail = asyncio.run(_tail(Gate([output[:520], output[520:]])))
-    require_unstored(tail.encode(), "gate tail")
-    require(len(tail) <= 2000 and tail.endswith("q" * 1960) and tail.startswith("w"), f"gate tail: {tail[:60]!r}")
-    # A cut after three characters of the marker keeps its end, which is dropped with it: no fragment of the token's replacement is left.
-    output = ("w" * 500 + TOKEN + " " + "q" * 1994).encode()
-    tail = asyncio.run(_tail(Gate([output[:700], output[700:]])))
-    require(tail == " " + "q" * 1994, f"gate tail after a cut inside the marker: {tail[:20]!r}")
-    # A window edge inside a token, with 63 more tokens after it, with and without more word characters before the first space: the
-    # leading run can be longer than any token, and scrubbing shrinks the window.
-    for kept, more in ((kept, more) for kept in (20, 30, 39) for more in ("", "q" * 100)):
-        window = TOKEN[-kept:] + more + (" " + TOKEN) * 63 + " " + "q" * (4000 - kept - len(more) - 63 * 41 - 1)
-        tail = asyncio.run(_tail(Gate([("w" * 100 + TOKEN[:-kept]).encode(), window.encode()])))
-        require_unstored(tail.encode(), f"gate tail with a window edge keeping {kept} token characters and {len(more)} more")
-        require(tail.count("[hidden]") >= 50 and tail.endswith("q"), f"gate tail with a window edge keeping {kept}: {tail[:40]!r}")
-    # A token-shaped run longer than any real token, cut by the window's edge 50 characters in, leaves nothing of itself; a long token
-    # after it shrinks the window enough that the tail starts at the edge.
-    long = "ghp_" + ("A1b2C3d4" * 25)[:196]
-    window = long[50:] + " github_pat_" + "x" * 2200 + " " + "q" * 1637
-    tail = asyncio.run(_tail(Gate([("w" * 100 + long[:50]).encode(), window.encode()])))
-    survived = [i for i in range(4, len(long) - 7) if long[i:i + 8] in tail]
-    require(not survived and tail == " [hidden] " + "q" * 1637, f"gate tail after a long run at the edge: {tail[:70]!r}")
-    # No separators: the whole window is the edge's run, so the tail is empty.
-    tail = asyncio.run(_tail(Gate([("w" * 5000 + TOKEN + "q" * 1981).encode()])))
-    require(tail == "", f"gate tail of one unbroken run: {tail[:30]!r}")
-    print("PASS a token that a cut would keep 11 to 39 characters of, in an audit finding, a PM proposal, a failure's reason or the gate's tail, "
+    print("PASS a token that a cut would keep 11 to 39 characters of, in an audit finding, a PM proposal, or a failure's reason, "
           "has no 8 characters of its body in a stored byte")
 
 

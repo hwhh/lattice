@@ -453,18 +453,12 @@ def prove_no_ci(scratch):
 
 
 def local_case(scratch, name):
-    """A local-folder change (no GitHub, so no leaf assignment is ever recorded) whose folder has main checked out, so a verified
-    leaf's merge parks `blocked`."""
+    """A local-folder change, filed and not yet run."""
     world, root = case(scratch, name, [built(2), HONEST], scoped=TWO, filed=False)
     local = world.scratch / "local"
     (world.scratch / "work").rename(local)
     (root.path / "repos/lattice.json").write_text(json.dumps(project_file(
-        {"local": str(local), "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []})))
-    sandbox = world.host / "sandbox-exec"
-    sandbox.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
-    sandbox.chmod(0o700)
-    host = root.path / "host.json"
-    host.write_text(json.dumps({**json.loads(host.read_text()), "sandboxExecBin": str(sandbox)}))
+        {"local": str(local), "baseBranch": "main", "installCmd": "true", "pathPrepend": []})))
     root.identifier = root.run("change", "--repo", "lattice", "Double an integer and check the package imports").stdout.strip()
     return world, root
 
@@ -479,11 +473,10 @@ def prove_local_verify(scratch):
 
 def prove_local_redirect(scratch):
     """A local leaf records no assignment, so the redirect boundary alone keeps a verification from before it from being reused:
-    verified, parked `blocked` at merge, redirected, and rebuilt with no new commit, it is verified again by a session."""
+    verified, redirected before its merge, and rebuilt with no new commit, it is verified again by a session."""
     world, root = local_case(scratch, "ci-local-redirect")
     lat = root.identifier
     require(root.ticks(3)[-1] == f"advance {lat} verify", f"local verify did not advance: {root.claims()}")
-    require(root.worker().stdout == f"park {lat} merge\nidle\n" and root.claims()[-1][2] == "blocked", f"claims {root.claims()}")
     sidecar = Path(f"{world.claude}.json")
     scope, build, verify = json.loads(sidecar.read_text())["sessions"]
     fresh = {**scope, "output": {**TWO, "goal": "Double numbers, as the owner redirected"}}
@@ -493,7 +486,7 @@ def prove_local_redirect(scratch):
             f"the redirected leaf did not replan, rebuild and verify: {root.claims()}")
     require(Path(f"{world.claude}.taken").read_text() == "6", "the verify reused the verification from before the redirect")
     root.require_clean("local-redirect")
-    print("PASS a local leaf redirected after a verified merge park is verified again by a session at the unmoved head")
+    print("PASS a local leaf redirected after it was verified is verified again by a session at the unmoved head")
 
 
 def installed(scratch):

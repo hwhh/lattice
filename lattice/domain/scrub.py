@@ -4,12 +4,9 @@ from collections.abc import Mapping
 from itertools import count
 import os
 import re
-from string import ascii_letters, digits
 from typing import Any
 
 _GITHUB_TOKEN = re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}")
-_WORD = ascii_letters + digits + "_"
-_MARKER = re.compile(r"\[hidden\]")
 NAMED_CHARS = 80
 _SYSTEM_PATH = re.compile(r"(?<![\w.:/-])/(?:Users|home|private|var|tmp|opt|Volumes|Library)(?:/[^\s'\"`<>|)\]}]*)?")
 
@@ -22,21 +19,6 @@ def scrub(text: str) -> str:
 def cut(text: str, limit: int) -> str:
     """The first `limit` characters of `text`, scrubbed whole first: a cut first could leave part of a token that no longer matches."""
     return scrub(text)[:limit]
-
-
-def from_cut(text: str) -> str:
-    """`text` without its leading run of word characters, then scrubbed: a window that starts inside a token keeps a suffix with no
-    `gh*_` prefix, which no scrub can match, so the whole run goes, however long; a token starting after it is matched whole."""
-    return scrub(text.lstrip(_WORD))
-
-
-def tail(text: str, limit: int) -> str:
-    """The last `limit` characters of `text`, scrubbed whole first, so no token is left in it to be cut. A cut inside a `[hidden]`
-    marker drops the marker's rest rather than keep a fragment of it."""
-    whole = scrub(text)
-    start = max(len(whole) - limit, 0)
-    marker = next((found for found in _MARKER.finditer(whole) if found.start() < start < found.end()), None)
-    return whole[marker.end() if marker else start:]
 
 
 def one_line(text: str, limit: int) -> str:

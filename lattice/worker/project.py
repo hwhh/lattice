@@ -22,12 +22,12 @@ _TOP = {"project", "name", "branchPrefix", "askTokenBudget", "members", "paths"}
 # What discovery decides for a member under `paths`, so an override may not set it.
 _IDENTITY = {"github", "baseBranch", "local"}
 # A GitHub repo needs no setting to be delivered to: the checks GitHub requires of a pull request hold its merge. One that names its gate
-# (or a reviewer, which is read beside it) names all three of these. A local folder that names a base branch or a gate sets all of
-# `_LOCAL_DELIVERY` or is refused; one that names neither is delivered to on a branch of each ask (`RepoProfile.by_branch`), also among several
-# plain folders, and may carry `installCmd` and `pathPrepend`. Its own gate runs only when it is the project's one member, and a folder beside a GitHub repository is refused.
+# (or a reviewer, which is read beside it) names all three of these. A local folder that names a base branch sets all of
+# `_LOCAL_DELIVERY` or is refused; one that names none is delivered to on a branch of each ask (`RepoProfile.by_branch`), also among several
+# plain folders, and may carry `installCmd` and `pathPrepend`. A folder beside a GitHub repository is refused.
 _GATE = ("gateCheck", "mainWorkflow", "mainJob")
-_LOCAL_DELIVERY = ("baseBranch", "installCmd", "gateCmd", "pathPrepend")
-_GATED = ("baseBranch", "gateCmd")
+_LOCAL_DELIVERY = ("baseBranch", "installCmd", "pathPrepend")
+_STATED = ("baseBranch",)
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,7 @@ class Member:
     profile: RepoProfile | None  # what delivering to it uses; none exactly when it is undeliverable
     goal_file: str | None = None  # the member's own goalFile: a read-only member keeps it, though it has no profile
     folder: str | None = None  # where it is on this Mac; none for a GitHub repo the file names
-    reading: RepoProfile | None = None  # a GitHub member as `onboard` reads it: the settings it lacks are empty text
+    reading: RepoProfile | None = None  # a GitHub member as its file gives it: the settings it lacks are empty text
 
 
 @dataclass(frozen=True)
@@ -105,13 +105,12 @@ _UNSET = {"installCmd": "", "gateCheck": "", "mainWorkflow": "", "mainJob": "", 
 _BY_BRANCH = {"baseBranch": "", "installCmd": "", "pathPrepend": []}
 
 
-def _member(member: dict, folder: str | None, many: bool, hosted: bool, profile: Callable[[dict], RepoProfile]) -> Member:
+def _member(member: dict, folder: str | None, hosted: bool, profile: Callable[[dict], RepoProfile]) -> Member:
     local = "local" in member
     needed = _LOCAL_DELIVERY if local else _GATE
-    bare = member.keys().isdisjoint(_GATED if local else (*_GATE, "reviewerCheck"))
+    bare = member.keys().isdisjoint(_STATED if local else (*_GATE, "reviewerCheck"))
     missing = [] if bare else [field for field in needed if field not in member]
-    why = (f"missing {', '.join(missing)}" if missing else "a folder with its own gate in a multi-member project" if "gateCmd" in member and many
-           else "a local folder beside a GitHub repository" if local and hosted else None)
+    why = f"missing {', '.join(missing)}" if missing else "a local folder beside a GitHub repository" if local and hosted else None
     made = None if local and why else profile({**(_BY_BRANCH if local else _UNSET), **member})
     return Member(member.get("local") or member["github"], member.get("baseBranch"), local, why, None if why else made, member.get("goalFile"), folder, None if local else made)
 
@@ -217,7 +216,7 @@ def parse_project(path: Path, data: object) -> Project:
         return member_profile(member, name, data["project"], data["branchPrefix"], data.get("askTokenBudget"))
 
     hosted = any("local" not in member for _, member in raw.values())
-    members = {key: _member(member, folder, len(raw) > 1, hosted, profile) for key, (folder, member) in raw.items()}
+    members = {key: _member(member, folder, hosted, profile) for key, (folder, member) in raw.items()}
     again = _again(members, data.get("members", {}))
     if paths:
         skipped += again.values()
