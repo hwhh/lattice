@@ -1,10 +1,9 @@
 """Prove the worker builds a scoped change end to end, from an installed wheel: `change`, then `worker`, with scripted
-stand-in sessions, a fake `gh` and a local origin standing in for GitHub. The session
-commits and writes a bundle; the controller checks it, pushes the profile's branch as its own login, leased on the
-branch's commit when the build started, opens the PR and only then moves the issue to stage verify. A bundle that is not the claim, a thread
-that is not open, a branch that moved or a head that does not descend from the branch's commit is retried, and refused three
-times closes the ask as failed; GitHub refusing the push, or an open PR another login made or into another base, parks; a build that
-cannot proceed parks naming its blocker."""
+stand-in sessions over a project that is a plain git folder. The session commits and writes a bundle; the controller checks it,
+fetches it into its own clone as the ask's branch and only then moves the issue to stage verify. A bundle that is not the claim, a
+build that changes nothing, one whose history does not hold the base or a head the session did not name is retried, and refused three
+times closes the ask as failed; a build that cannot proceed parks naming its blocker. The cases that are only about GitHub (the
+branch push, its lease, open PRs, review threads) name `github=True` and run beside a fake `gh` and a local origin standing in for it."""
 
 from contextlib import closing
 from datetime import UTC, datetime
