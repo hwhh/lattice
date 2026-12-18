@@ -13,7 +13,6 @@ import re
 import shutil
 import sqlite3
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import time
@@ -133,14 +132,14 @@ def prove_one_repo_commands(world):
     require_exit(root.run("init", "--repo", "duo"), 0, "init of two members that can deliver")
     before = (tree(root), rows(root))
     commands = (("plan", "--repo", "duo", "Do it"), ("eval", "reset", "--repo", "duo"), ("eval", "check", "--repo", "duo"),
-                ("audit", "LAT-1", "--repo", "duo"), ("onboard", "--repo", "duo", "--passing-pr", "1", "--break-pr", "2"))
+                ("audit", "LAT-1", "--repo", "duo"))
     for argv in commands:
         result = root.run(*argv)
         require_exit(result, 2, " ".join(argv))
         require("project duo needs one member that can deliver for this command" in result.stderr and "2 members (alpha, beta); this command works on one repo" in result.stderr,
                 f"{argv[0]}: the project and its members were not named: {result.stderr!r}")
         require((tree(root), rows(root)) == before, f"{argv[0]} left something behind: {set(tree(root)) ^ set(before[0])}")
-    print("PASS plan, eval reset and check, audit and onboard refuse a project of two members, naming it, and leave no clone, row or run dir")
+    print("PASS plan, eval reset and check and audit refuse a project of two members, naming it, and leave no clone, row or run dir")
 
 
 def prove_undeliverable(world):
@@ -376,67 +375,6 @@ def prove_paths_unserved(world):
     print("PASS a paths project that finds one work tree, with no delivery settings, is served by the worker with and without --repo")
 
 
-FAKE_GITHUB = """#!{python}
-import json, sys
-from pathlib import Path
-state = json.loads(Path(sys.argv[0] + ".json").read_text())
-argv = sys.argv[1:]
-with open(state["calls"], "a") as log:
-    log.write(" ".join(argv) + "\\n")
-if argv == ["auth", "git-credential", "get"]:
-    print("username=fake\\npassword=fake-stand-in-credential")
-elif argv[:2] == ["api", "graphql"] and "viewer" in " ".join(argv):
-    print("controller-bot")
-elif argv[0] == "pr":
-    pull = state["pulls"][argv[2]]
-    print(json.dumps({{"state": "OPEN", "headRefName": "work", "headRefOid": pull["head"], "baseRefName": "main", "author": {{"login": "worker-bot"}},
-                      "isCrossRepository": False, "mergeCommit": None}}))
-elif argv[-1].endswith("/check-runs?filter=latest&per_page=100"):
-    head = argv[-1].split("/")[4]
-    runs = next(pull["runs"] for pull in state["pulls"].values() if pull["head"] == head)
-    print(json.dumps([{{"check_runs": [{{"id": number, "name": name, "status": "completed", "conclusion": conclusion, "head_sha": head}}
-                                       for number, (name, conclusion) in enumerate(runs.items(), 1)]}}]))
-elif "/actions/runs?head_sha=" in argv[-1]:
-    print(json.dumps([{{"workflow_runs": []}}]))
-elif argv[1].endswith("/statuses?per_page=100"):
-    print("[]")
-elif argv[:3] == ["api", argv[1], "--jq"]:
-    print("true")
-else:
-    sys.exit("unsupported " + " ".join(argv))
-"""
-
-
-def prove_onboard_member(world, root):
-    """`onboard --member app` reads the CI of that member's repo only: its passing PR's checks and its break PR's failing gate."""
-    write(root, "duo", {**duo(), "members": {"app": PROFILE, "beta": {"github": "example-owner/beta", "baseBranch": "main"}}})
-    gh = world.host / "ci-gh"
-    calls, state = world.scratch / "ci-calls", Path(f"{gh}.json")
-    gh.write_text(FAKE_GITHUB.format(python=sys.executable))
-    gh.chmod(0o700)
-    host = json.loads((root.path / "host.json").read_text())
-    (root.path / "host.json").write_text(json.dumps({**host, "ghBin": str(gh)}))
-    green = {PROFILE["gateCheck"]: "success", PROFILE["reviewerCheck"]: "success"}
-    pulls = {"1": {"head": "a" * 40, "runs": green}, "2": {"head": "b" * 40, "runs": {PROFILE["gateCheck"]: "failure"}}}
-    state.write_text(json.dumps({"calls": str(calls), "pulls": pulls}))
-    check = ("onboard", "--repo", "duo", "--passing-pr", "1", "--break-pr", "2")
-    result = root.run(*check, "--member", "app")
-    require_exit(result, 0, "onboard of a member whose CI is right")
-    require(f"{PROFILE['gateCheck']} is green on PR #1 and red on PR #2" in result.stdout, f"onboard said {result.stdout!r}")
-    seen = {part.split("/commits/")[0].split("/actions/")[0].removeprefix("repos/") for line in calls.read_text().splitlines() for part in line.split() if part.startswith("repos/")}
-    seen |= {line.split()[line.split().index("--repo") + 1] for line in calls.read_text().splitlines() if "--repo" in line.split()}
-    require(seen == {"example-owner/lattice"}, f"the calls went to {seen}")
-    pulls["2"]["runs"] = green  # the break PR's gate is green: the planted break is not caught
-    state.write_text(json.dumps({"calls": str(calls), "pulls": pulls}))
-    result = root.run(*check, "--member", "app")
-    require_exit(result, 2, "onboard of a member whose break PR is green")
-    require("PR #2" in result.stderr and "ended success, not failure" in result.stderr, f"the green break PR was not refused: {result.stderr!r}")
-    for member, named in (("beta", "gateCheck: not set"), ("nope", "no member nope")):
-        result = root.run(*check, "--member", member)
-        require_exit(result, 2, f"onboard --member {member}")
-        require(named in result.stderr, f"{named} not in {result.stderr!r}")
-
-
 def prove_shared_member(world):
     """A folder one project file names is also a member of the folder that holds it, and the worker serves both."""
     root = Root(world, "shared", kind=None)
@@ -467,12 +405,11 @@ def prove_shared_member(world):
 
 
 def prove_reviewer_optional(world):
-    """A member with no `reviewerCheck` delivers, is onboarded on its gate check alone and counted by the Any repo gate with an empty reviewerCheck; one that sets
+    """A member with no `reviewerCheck` delivers; one that sets
     a bad `reviewerCheck`, or `hostedReviewRepoId` without it, is refused naming the field."""
     root = Root(world, "no-reviewer", kind=None)
     (root.path / "repos/lattice.json").unlink()  # its member would own the origin `app` has
     bare = {field: value for field, value in PROFILE.items() if field != "reviewerCheck"}
-    gate = PROFILE["gateCheck"]
     write(root, "app", project_file(bare, key="APP", name="app"))
     result = root.run("init", "--repo", "app")
     require_exit(result, 0, "init of a member with no reviewerCheck")
@@ -484,29 +421,12 @@ def prove_reviewer_optional(world):
         require("members.app.reviewerCheck" in result.stderr, f"{name}: reviewerCheck was not named: {result.stderr!r}")
     write(root, "app", project_file({**bare, "reviewerCheck": "ci / review", "hostedReviewRepoId": 414}, key="APP", name="app"))
     require_exit(root.run("init", "--repo", "app"), 0, "init of a member with a reviewer and a hosted review")
-    write(root, "app", project_file(bare, key="APP", name="app"))
-    gh = world.host / "no-reviewer-gh"
-    calls, state = world.scratch / "no-reviewer-calls", Path(f"{gh}.json")
-    gh.write_text(FAKE_GITHUB.format(python=sys.executable))
-    gh.chmod(0o700)
-    host = json.loads((root.path / "host.json").read_text())
-    (root.path / "host.json").write_text(json.dumps({**host, "ghBin": str(gh)}))
-    pulls = {"1": {"head": "a" * 40, "runs": {gate: "success"}}, "2": {"head": "b" * 40, "runs": {gate: "failure"}}}
-    state.write_text(json.dumps({"calls": str(calls), "pulls": pulls}))
-    check = ("onboard", "--repo", "app", "--passing-pr", "1", "--break-pr", "2")
-    require_exit(root.run(*check), 0, "onboard of a member with no reviewerCheck")
-    # Bad input: the gate run missing on the passing PR is refused naming it.
-    pulls["1"]["runs"] = {}  # the gate check is missing on the passing PR: refused naming it
-    state.write_text(json.dumps({"calls": str(calls), "pulls": pulls}))
-    result = root.run(*check)
-    require_exit(result, 2, "onboard with no gate run on the passing PR")
-    require(gate in result.stderr, f"the missing gate check was not named: {result.stderr!r}")
-    print("PASS a member with no reviewerCheck is initialised as can deliver and onboarded on its gate check alone; hostedReviewRepoId without it, an empty one and a two-line one are refused naming reviewerCheck")
+    print("PASS a member with no reviewerCheck is initialised as can deliver; hostedReviewRepoId without it, an empty one and a two-line one are refused naming reviewerCheck")
 
 
 def prove_catalog(world):
     """`paths` beside a `members` override block: init lists every folder member found, with the settings a folder may carry, and says on stderr
-    which child it left out and why; a setting that is about GitHub is refused naming it, and `onboard --member` reads the CI of one GitHub member."""
+    which child it left out and why; a setting that is about GitHub is refused naming it."""
     root = Root(world, "catalog", kind=None)
     fixture = world.scratch / "catalog-fixture"
     fixture.mkdir()
@@ -549,29 +469,34 @@ def prove_catalog(world):
         require_exit(result, 2, f"override {field}")
         require(f"members.app.{field}: not allowed with local" in result.stderr, f"{field} was not refused by name: {result.stderr!r}")
     write(root, "duo", duo_file)
-    prove_onboard_member(world, root)
     prove_local_members(root)
     print("PASS paths with members lists each folder member with can-deliver and the settings a folder may carry, and names each child and override key it left out; "
-          "an override of github, baseBranch, local or any GitHub-only setting is refused naming the field; onboard --member reads that GitHub member; a gated local member, "
-          "or one beside a GitHub repository, cannot deliver, while plain folders together can")
+          "an override of github, baseBranch, local or any GitHub-only setting is refused naming the field; a gateCmd is refused by name, "
+          "a folder beside a GitHub repository cannot deliver, and plain folders together can")
 
 
 def prove_local_members(root):
-    """Bad input: a gated local member in a project of several, and a plain folder beside a GitHub repository, cannot deliver; plain folders
-    together can; a project of one gated local member can."""
-    local = {"local": "/x/one@2/app", "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []}
+    """Bad input: a member with a `gateCmd`, which Lattice no longer runs, is refused by name with what to do; a plain folder beside a GitHub repository
+    cannot deliver; plain folders together can, and a folder that names its base branch with its install settings can."""
+    based = {"local": "/x/one@2/app", "baseBranch": "main", "installCmd": "true", "pathPrepend": []}
     hosted = {**PROFILE, "github": "example-owner/web"}
     plain = {"local": "/x/one@2/app"}
     for members, listed in (
-        ({"app": local, "web": hosted}, ["app  /x/one@2/app  main  can deliver: no (a folder with its own gate in a multi-member project)", "web  example-owner/web  main  can deliver: yes"]),
         ({"app": plain, "web": hosted}, ["app  /x/one@2/app  HEAD  can deliver: no (a local folder beside a GitHub repository)", "web  example-owner/web  main  can deliver: yes"]),
         ({"app": plain, "web": {"local": "/x/one@2/web"}}, ["app  /x/one@2/app  HEAD  can deliver: yes", "web  /x/one@2/web  HEAD  can deliver: yes"]),
-        ({"app": local}, ["app  /x/one@2/app  main  can deliver: yes"]),
+        ({"app": based}, ["app  /x/one@2/app  main  can deliver: yes"]),
     ):
         write(root, "duo", {**duo(), "members": members})
         result = root.run("init", "--repo", "duo")
         require_exit(result, 0, "init of local members")
         require(result.stdout.splitlines() == listed, f"init listed {result.stdout!r}, not {listed}")
+    for members in ({"app": {**based, "gateCmd": "true"}}, {"app": {**plain, "gateCmd": "true"}, "web": {"local": "/x/one@2/web"}}):
+        write(root, "duo", {**duo(), "members": members})
+        for argv in (("init", "--repo", "duo"), ("worker", "--repo", "duo", "--until-idle")):
+            result = root.run(*argv)
+            require_exit(result, 2, f"{argv[0]} of a member with a gateCmd")
+            require("duo.json" in result.stderr and "members.app.gateCmd: Lattice no longer runs a gate in a folder. Delete this setting" in result.stderr
+                    and "Traceback" not in result.stderr, f"{argv[0]}: the gateCmd was not refused by name: {result.stderr!r}")
 
 
 def prove_restart_on_new_profile(world):

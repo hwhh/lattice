@@ -585,15 +585,6 @@ def in_history(clone: Path, controller: Controller, head: str, commit: str) -> b
     return _git(controller, clone, "rev-list", "--count", f"{head}..{commit}", git_dir=clone) == "0"
 
 
-def push_fast_forward(controller: Controller, clone: Path, folder: str, head: str, base: str) -> None:
-    """Move the folder's `base` branch to `head` with a plain push: never forced, so git refuses a head that is not a
-    fast-forward. The receiving git is told to refuse a base checked out there, whatever the folder's own
-    `receive.denyCurrentBranch` says: an owner who checks the base out as the push arrives keeps their index and files."""
-    if not _COMMIT.fullmatch(head) or not _BRANCH.fullmatch(base):
-        raise RunDirError("commit or branch is not valid")
-    _git(controller, clone, "push", f"--receive-pack={_RECEIVE}", folder, f"{head}:refs/heads/{base}", git_dir=clone)
-
-
 def checked_out(controller: Controller, clone: Path, folder: str, base: str) -> bool:
     """Whether the folder, or a linked work tree of it, has `base` checked out. Asked of the folder's own git directory only."""
     with folder_failures(folder):

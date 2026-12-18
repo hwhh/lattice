@@ -28,9 +28,9 @@ _PATTERNS = {
     "mainWorkflow": (r"\.github/workflows/[A-Za-z0-9._-]+\.ya?ml", "must be .github/workflows/<file>.yml"),
 }
 MEMBER_FIELDS = {*_PATTERNS, *_TEXT_FIELDS, "pathPrepend", "ownerPaths", "evalFixture",
-                 "goalFile", "hostedReviewRepoId", "local", "gateCmd"}
+                 "goalFile", "hostedReviewRepoId", "local", "gateCmd"}  # gateCmd is no setting: it stays here so `member_problems` refuses it by name
 # What any member may leave out: only a member the worker delivers to needs them. What a member does set is checked all the same.
-_DELIVERY = frozenset({"installCmd", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "pathPrepend", "gateCmd"})
+_DELIVERY = frozenset({"installCmd", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "pathPrepend"})
 # Folder and hosted fixtures share evalFixture. Only GitHub members carry the hosted gate contract.
 _GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "ownerPaths", "hostedReviewRepoId")
 
@@ -66,7 +66,6 @@ class RepoProfile:
     name: str  # the project file's stem, which is the queue's repo name; see lattice/state/queue_inputs.py
     live: bool
     hub: GithubSettings | None
-    gate_cmd: str | None = None  # a local folder's gate, which the controller runs
     project: str | None = None
     ask_token_budget: int | None = None
     hosted_review_repo_id: int | None = None
@@ -79,8 +78,8 @@ class RepoProfile:
 
     @property
     def by_branch(self) -> bool:
-        """A folder with no delivery settings: each ask's change is delivered to a branch of its own there, and no gate runs."""
-        return self.local and self.gate_cmd is None
+        """A folder: each ask's change is delivered to a branch of its own there, and no gate runs."""
+        return self.local
 
     def _github(self) -> GithubSettings:
         if self.hub is None:
@@ -202,9 +201,12 @@ def member_problems(data: dict) -> list[str]:
     member may leave out what only delivering to it needs, which for a local folder includes its base branch."""
     local = "local" in data
     absent = (_DELIVERY | {"baseBranch"} if local else _DELIVERY) - data.keys()
-    problems = _local_problems(data) if local else (["gateCmd: only a member naming a local folder has one"] if "gateCmd" in data else [])
+    problems = _local_problems(data) if local else []
+    if "gateCmd" in data:
+        problems.append("gateCmd: Lattice no longer runs a gate in a folder. Delete this setting: "
+                        "each change now waits on a branch in the folder until you press Publish")
     problems += _pattern_problems(data, local, absent)
-    for key in ("installCmd", "gateCmd", "toolchainCheck") if local else _TEXT_FIELDS:
+    for key in ("installCmd", "toolchainCheck") if local else _TEXT_FIELDS:
         if (key == "toolchainCheck" and key not in data) or key in absent:
             continue
         entry = data.get(key)
@@ -241,7 +243,7 @@ def member_profile(data: dict, name: str, project: str, branch_prefix: str, ask_
     return RepoProfile(
         origin=data["local"] if local else data["github"], base_branch=data["baseBranch"], install_cmd=data["installCmd"],
         path_prepend=tuple(data["pathPrepend"]), branch_prefix=branch_prefix, toolchain_check=data.get("toolchainCheck"), name=name,
-        live=True, hub=hub, gate_cmd=data.get("gateCmd"), project=project,
+        live=True, hub=hub, project=project,
         ask_token_budget=ask_token_budget, goal_file=data.get("goalFile"), hosted_review_repo_id=data.get("hostedReviewRepoId"),
         eval_fixture=data.get("evalFixture", False),
     )

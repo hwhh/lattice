@@ -18,7 +18,6 @@ from lattice.cli.host import Refused, check_root, load_host, load_project, load_
 from lattice.cli import service
 from lattice.cli.listing import cost_lines, issue_lines, outcome_lines, result_lines, structure_lines, worker_lines
 from lattice.cli.log import add_log
-from lattice.cli.onboard import add_onboard
 from lattice.cli.plan import plan
 from lattice.cli.printable import ERROR_CHARS, TITLE_CHARS, printable_line
 from lattice.cli.provider import provider
@@ -291,7 +290,6 @@ def _parser() -> argparse.ArgumentParser:
     add_audit(commands, _open_queue)
     add_gate(commands)
     add_log(commands)
-    add_onboard(commands)
     return parser
 
 

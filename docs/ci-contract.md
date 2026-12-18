@@ -50,16 +50,16 @@ The worker reads them before every merge: the newest push run of that workflow o
 - `gh` and `jq` must be on the worker's PATH.
 - The worker reads active ruleset status checks. Classic branch protection and direct-push restrictions are outside that read.
 
-## 5. Checklist for `onboard` (block 7.2)
+## 5. Checklist for a repo
 
-Each line is something a machine can test.
+Each line is something a person can check by hand; no command reads them for you.
 
-- [x] The profile loads: every required field is present and valid.
-- [x] `github` exists and `baseBranch` exists in it.
-- [x] The controller's login can read the repo's pull requests, check runs and statuses.
-- [x] Squash merge is allowed on the repo.
-- [ ] `mainWorkflow` exists on `baseBranch` and defines the job `mainJob` (read by the merge stage; not yet checked at onboarding).
-- [x] On a pull request you name (`--passing-pr`), exactly one completed check run is named `gateCheck` and one `reviewerCheck` (when the profile sets one), both successful.
-- [ ] No merge queue is on the base branch (not yet checked).
-- [x] `gateCheck` is green on that pull request.
-- [x] `gateCheck` is red on a pull request you opened with a planted break (`--break-pr`; never merge it). That it failed at the break is yours to confirm.
+- The profile loads: every required field is present and valid.
+- `github` exists and `baseBranch` exists in it.
+- The controller's login can read the repo's pull requests, check runs and statuses.
+- Squash merge is allowed on the repo.
+- `mainWorkflow` exists on `baseBranch` and defines the job `mainJob` (read by the merge stage).
+- On a passing pull request, exactly one completed check run is named `gateCheck` and one `reviewerCheck` (when the profile sets one), both successful.
+- No merge queue is on the base branch.
+- `gateCheck` is green on that pull request.
+- `gateCheck` is red on a pull request you opened with a planted break (never merge it). That it failed at the break is yours to confirm.

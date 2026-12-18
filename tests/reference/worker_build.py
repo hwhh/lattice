@@ -128,7 +128,7 @@ def local_codex_build(scratch, name, blocker_first=False):
     local = world.scratch / "lattice"
     (world.scratch / "work").rename(local)
     profile = root.path / "repos/lattice.json"
-    profile.write_text(json.dumps(project_file({"local": str(local), "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []})))
+    profile.write_text(json.dumps(project_file({"local": str(local), "baseBranch": "main", "installCmd": "true", "pathPrepend": []})))
     root.identifier = root.run("change", "--repo", "lattice", CHANGE).stdout.strip()
     require(bool(root.identifier), "the change was not filed")
     sandbox = world.host / "sandbox-exec"

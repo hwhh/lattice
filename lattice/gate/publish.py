@@ -40,8 +40,7 @@ from lattice.state.park import PUBLISH_CHECKS
 from lattice.worker.queue_models import EvidenceRow
 from lattice.worker.profile import RepoProfile
 
-from .local import unmoved
-from .rework import CHECKS_SHOWN, gate_paths, sent_back, sent_heads, sent_threads, thread_note, verified_head, verified_rows
+from .rework import CHECKS_SHOWN, gate_paths, sent_back, sent_heads, sent_threads, thread_note, unmoved, verified_head, verified_rows
 
 CHECKS = PUBLISH_CHECKS  # the code of the passive wait: its cause clears by itself, and the worker's probe requeues the part when it has
 _WAIT = re.compile(rf"parked:{CHECKS}:(?P<github>[^@]+)@(?P<head>[0-9a-f]{{40}})(?::(?P<until>[0-9]+))?")  # until: when "none registered" stops being a wait

@@ -20,12 +20,10 @@ from lattice.dispatch.worker import Worker, command
 from lattice.eval.evidence import TIME_FORMAT, write_evidence
 from lattice.eval.uptime import Uptime
 from lattice.gate.branch import BranchMergeStage
-from lattice.gate.local import LocalMergeStage, LocalRefused
 from lattice.gate.merge import MergeStage
 from lattice.gate.ready import ToolMissing, merge_path
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
 from lattice.runner.app_token import AppTokenError
-from lattice.runner.confined import Unconfined, check_confinement
 from lattice.runner.github import GithubError, open_pull_requests
 from lattice.runner.rundir import ControllerGitError, GitLoginError, RunDirError, clone_path, is_folder, refreshed_base, require_git, sweep_pm, takes_files
 from lattice.runner.service import NoConfiguredExecutor
@@ -113,22 +111,10 @@ def _controller(root: Path, host: HostConfig) -> Controller:
                       protected=(*hidden.dirs, *hidden.files))
 
 
-def _merge(root: Path, host: HostConfig, profile: RepoProfile, controller: Controller) -> MergeStage | LocalMergeStage | BranchMergeStage:
+def _merge(root: Path, host: HostConfig, profile: RepoProfile, controller: Controller) -> MergeStage | BranchMergeStage:
     if profile.by_branch:
         return BranchMergeStage(root, controller, profile)
-    return _local_merge(root, host, profile, controller) if profile.local else MergeStage(controller, profile)
-
-
-def _local_merge(root: Path, host: HostConfig, profile: RepoProfile, controller: Controller) -> LocalMergeStage:
-    """A gated folder's delivery runs the owner's gate under seatbelt, so the worker will not start where that cannot be confined."""
-    if host.sandboxExecBin is None:
-        raise Refused("host.json: sandboxExecBin: required to run a local profile's gate")
-    hidden = hidden_paths(root, host)
-    try:
-        check_confinement(root, controller.runs, hidden, host.sandboxExecBin)
-    except Unconfined as error:
-        raise Refused(f"the gate cannot be confined here: {printable_line(str(error), ERROR_CHARS)}") from None
-    return LocalMergeStage(root, controller, profile, host.sandboxExecBin, hidden)
+    return MergeStage(controller, profile)
 
 
 def _pm(
@@ -230,7 +216,7 @@ def _warn(problem: str) -> None:
 
 
 def _checked(stages: Sequence[Any]) -> None:
-    """Each stage's own start check, refused with the owner's input it names. A local folder's is only said: its merge parks on it."""
+    """Each stage's own start check, refused with the owner's input it names."""
     for stage in stages:
         try:  # the settings builder holds the path rule; ask it now rather than at the first claim
             stage.check()
@@ -241,8 +227,6 @@ def _checked(stages: Sequence[Any]) -> None:
                           "(a `..` part or a pattern character)") from None
         except ToolMissing as error:
             raise Refused(f"ghBin: {error}") from None
-        except LocalRefused as error:
-            _warn(str(error))
         except GitLoginError as error:
             raise Refused(f"host.json: githubApp: {error}") from None
         except DesignCheckError as error:

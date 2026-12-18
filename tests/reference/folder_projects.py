@@ -1,11 +1,10 @@
 """Prove that a local folder is opened and served by its path alone and that a lost folder harms only its own asks, through the real
 worker and API with the stand-in model CLI. Every folder here is named `app`, so their clones are also told apart by path."""
 
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-from resource import RLIM_INFINITY, RLIMIT_NPROC, getrlimit, setrlimit
 import shutil
 import subprocess
 import sys
@@ -13,21 +12,13 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
 
-from http_oracle import OracleFailure, require
+from http_oracle import require
 from project_files import FolderApi, write
 from support import stand_in_session
-from support.agent_host import agent_in
 from support.api_server import api_start, available_port, get, request, serve
 from support.worker_world import Root, World, git, require_exit
 from worker_scope import query
-from worker_verify import completed, finding, report
-from worker_verify_ci_wait import local_case
 
-from lattice.cli.host import load_repo
-from lattice.gate.local import LocalMergeStage
-from lattice.runner.rundir import ControllerGitError
-from lattice.runner.session import Controller
-from lattice.state.database import open_db
 from lattice.worker.journal import new_request_id, update
 from lattice.worker.oracle import ORACLE_TOOLS
 from lattice.worker.project import load_projects
@@ -275,7 +266,7 @@ def prove_lost_folders(scratch):
     for name, folder, _ in shapes:
         based = name == "based"
         said = opened(root, name, folder, **({"baseBranch": "main"} if based else {}))
-        require(said == f"app  {folder}  {'main' if based else 'HEAD'}  can deliver: {'no (missing installCmd, gateCmd, pathPrepend)' if based else 'yes'}\n", f"init said {said!r}")
+        require(said == f"app  {folder}  {'main' if based else 'HEAD'}  can deliver: {'no (missing installCmd, pathPrepend)' if based else 'yes'}\n", f"init said {said!r}")
     bad = {name: (folder, why) for name, folder, why in unreadable(world)}
     bad |= misplaced(world, bad["broken"][0])
     vanished = repository(world, "vanished")
@@ -386,106 +377,6 @@ def prove_after_loss(world, root, name, folder):
     with serve(command, world.scratch, env, port, [session]):
         repos = {project["repo"] for project in get(port, owner, "/api/projects")["projects"]}
     require({"lost", "vanished", "plain"} <= repos, f"the API named {repos}")
-
-
-def require_git_blamed(root):
-    """With no process left to start, the check before a merge says git could not run, and nothing of the folder."""
-    controller = Controller(root.state / "controller-home", root.world.gh, root.world.host / "controller-gh", root.runs, agent_in(root.world.host))
-    stage = LocalMergeStage(root.path, controller, load_repo(root.path, "lattice"), "", ())
-    soft, hard = getrlimit(RLIMIT_NPROC)
-    setrlimit(RLIMIT_NPROC, (0, hard))
-    try:
-        stage.check()
-    except ControllerGitError as error:
-        require("could not run: helper spawn failed" in str(error), str(error))
-    else:
-        raise OracleFailure("the check passed with no process to start")
-    finally:
-        _, hard = getrlimit(RLIMIT_NPROC)  # macOS lowers it to its own most as one is set
-        setrlimit(RLIMIT_NPROC, (min(soft, hard), hard) if hard != RLIM_INFINITY else (soft, hard))
-
-
-def prove_gated_folder(scratch):
-    """A change built under an earlier build's clone name goes on through verify and merge; a folder lost before the merge parks only that merge.
-    The repair of its failed live check, and the reply when that fails too, name the folder and give no path."""
-    world, root = local_case(scratch, "gated")
-    lat, folder = root.identifier, world.scratch / "local"
-    require(root.ticks(2) == [f"advance {lat} plan", f"advance {lat} build"], f"not built: {root.claims()}")
-    (clone,) = (root.path / "clones").iterdir()
-    old = clone.with_name("local-local")
-    clone.rename(old)
-    require(root.ticks(1) == [f"advance {lat} verify"], f"the built change did not verify: {root.claims()}")
-    away = folder.with_name("away")
-    folder.rename(away)
-    result = root.worker()
-    require_exit(result, 0, "the worker with a gated folder gone")
-    require(result.stdout == f"park {lat} merge\nidle\n" and f"{folder} is not a git work tree" in result.stderr, f"{result.stdout!r} {result.stderr!r}")
-    require_parked(root, lat, "local: local is not a git work tree")
-    away.rename(folder)
-    (folder / ".git").chmod(0)  # git cannot be started in there: still the folder's trouble, and the worker starts
-    result = root.worker()
-    (folder / ".git").chmod(0o700)
-    require(result.stdout == "idle\n" and f"{folder} has no branch main" in result.stderr, f"{result.stdout!r} {result.stderr!r}")
-    require_git_blamed(root)
-    require_exit(root.run("answer", lat, "It is back."), 0, "answer")
-    require(root.worker().stdout == f"park {lat} merge\nidle\n", f"a checked-out base did not park: {root.claims()}")
-    git(world.home, folder, "checkout", "-q", "-b", "elsewhere")
-    require_exit(root.run("answer", lat, "It is free."), 0, "answer")
-    lock = folder / ".git/refs/heads/main.lock"  # the folder refuses the push, and git says where it is
-    lock.touch()
-    require(root.ticks(1) == [f"retry {lat} merge"], f"a locked base did not refuse: {root.claims()}")
-    lock.unlink()
-    require_no_paths(root, [lat])
-    require(root.ticks(1) == [f"advance {lat} merge"], f"the merge did not go on: {root.claims()}")
-    ((_, _, verified),) = [run for run in completed(root) if run[:2] == ("verify", "merge")]
-    require(git(world.home, folder, "rev-parse", "main") == verified["head"], "the folder's base is not at the verified head")
-    require(clone.is_dir() and not old.exists(), "the old-named clone was not renamed")
-    sessions = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
-    fails = {**sessions[-1], "commands": ["true"], "output": report("rework", findings=[finding("it doubles no zero", lines=[("calc.py", 1)])])}
-    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [*sessions, fails, fails]}))
-    require(root.ticks(1) == [f"repair {lat} verify"], f"the failed live check filed no repair: {root.claims()}")
-    require_no_paths(root, [lat, "LAT-2"])
-    ((repair,),) = query(root, "SELECT description FROM issues WHERE number = 2")
-    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
-        db.execute("UPDATE issues SET status = 'done' WHERE number = 2")
-    require(root.ticks(1) == [f"closed {lat} verify"], f"the second failed check did not close the ask: {root.claims()}")
-    require_no_paths(root, [lat, "LAT-2"])
-    require("(calc.py:1 in local)" in repair and " of local; to undo it" in root.run("show", lat).stdout, f"the folder is not named: {repair!r}")
-    print("PASS a gated folder's change built in an old-named clone is verified and merged; with the folder gone the worker starts, says so and parks the merge; "
-          "a repair and the reply of a failed live check name the folder and give no path")
-
-
-def prove_moved_base(scratch):
-    """The folder's base moves on after the verify: the change is sent back to build, and the reason gives no path."""
-    world, root = local_case(scratch, "moved")
-    lat, folder = root.identifier, world.scratch / "local"
-    require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
-    commit(world, folder, "moved on")
-    require(root.ticks(1) == [f"advance {lat} merge"] and "main in local is at" in str(root.claims()[-1]), f"not sent back: {root.claims()}")
-    require_no_paths(root, [lat])
-    print("PASS a folder whose base moved sends the change back to build with a reason that names the folder and gives no path")
-
-
-def prove_failed_gate(scratch):
-    """The gate fails and prints where the folder and the run are, often enough that the kept window starts inside one: neither is stored. The copy a session
-    has does not say where the folder is."""
-    world, root = local_case(scratch, "failed-gate")
-    lat, profile = root.identifier, root.path / "repos/lattice.json"
-    require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
-    gate = f'o={world.scratch}/local; for i in $(seq 99); do echo "$o/a $(pwd)/b $(pwd -P)/c"; done; echo "2 failed, see /etc/hosts and $(git config remote.origin.url)"; exit 1'
-    data = json.loads(profile.read_text())
-    data["members"]["lattice"]["gateCmd"] = gate
-    profile.write_text(json.dumps(data))
-    git(world.home, world.scratch / "local", "checkout", "-q", "-b", "elsewhere")
-    require(root.ticks(1) == [f"advance {lat} merge"], f"the failed gate did not send the change back: {root.claims()}")
-    said = json.loads(query(root, "SELECT result FROM claims ORDER BY claimed_at DESC, rowid DESC LIMIT 1")[0][0])["reasons"][0]
-    start, end, kept = "the owner's gate exited 1: ", " 2 failed, see /etc/hosts and ./local", ("local/a", "/repo/b", "/repo/c")
-    require(said.startswith(start) and said.endswith(end), f"the gate's output is {said!r}")
-    words = said.removeprefix(start).removesuffix(end).split()
-    # The cut may shorten the first word, but leaves no part of a path.
-    require(len(words) > 9 and all(word in kept for word in words[1:]) and any(word.endswith(words[0]) for word in kept), f"the gate's output is {said!r}")
-    require_no_paths(root, [lat])
-    print("PASS a failed gate's output names the folder, says nothing of where the run was, and is otherwise kept")
 
 
 @contextmanager
@@ -712,9 +603,6 @@ def main():
         scratch = Path(raw).resolve()
         prove_lost_folders(scratch / "lost-folders")
         prove_opened_folders(scratch / "opened")
-        prove_gated_folder(scratch)
-        prove_moved_base(scratch)
-        prove_failed_gate(scratch)
         prove_removed_mid_run(scratch / "removed")
         prove_login_outage(scratch / "outage")
         prove_full_disk(scratch / "full")

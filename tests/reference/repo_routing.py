@@ -268,7 +268,7 @@ def prove_local(fixture):
             f"the plan of eta was not accepted: {fixture.claims(identifier)}")
     (eta,) = [issue["identifier"] for issue in fixture.queue.open_issues() if issue["title"] == "Block eta"]
     (fixture.scratch / "app").mkdir()
-    folder = {"local": str(fixture.scratch / "app"), "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []}
+    folder = {"local": str(fixture.scratch / "app"), "baseBranch": "main", "installCmd": "true", "pathPrepend": []}
     fixture.queue = fixture.queue_of(None)  # the queue a worker of a local folder runs: it serves no GitHub origin
     word, calls, started = fixture.run(fixture.routers({"app": folder})["build"])
     require(word == "closed" and not calls and not started, f"eta, bound to a's origin in a local project: {word} {calls} {started}")

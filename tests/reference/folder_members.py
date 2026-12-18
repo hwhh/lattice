@@ -11,7 +11,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from folder_delivery import BUILD, CHECK, PM, SCOPED, answer, as_left, branch_of, names_at, require_parked_last, require_words, results, sessions, tip, verified, worked_in
-from folder_projects import commit, repository, require_parked, session_world
+from folder_projects import commit, repository, session_world
 from folder_start import asked
 from http_oracle import require
 from member_plan import member_plan
@@ -233,29 +233,6 @@ def prove_rewritten_branch(scratch):
     print("PASS an ask branch rewritten in one folder after its part landed parks the parent's check naming that folder, with no session")
 
 
-def prove_gated_refused(scratch):
-    world = session_world(scratch)
-    root = Root(world, "root", kind=None)
-    a, b = worked_in(world, "gated-a"), worked_in(world, "gated-b")
-    gated = {"local": str(b), "baseBranch": "main", "installCmd": "true", "gateCmd": "true", "pathPrepend": []}
-    file = project_file({"local": str(a)})
-    file["members"] = {"a": {"local": str(a)}, "b": gated}
-    (root.path / "repos/lattice.json").write_text(json.dumps(file))
-    result = root.run("init", "--repo", "lattice")
-    require_exit(result, 0, "init")
-    reason = "a folder with its own gate in a multi-member project"
-    require(result.stdout.splitlines() == [f"a  {a}  HEAD  can deliver: yes", f"b  {b}  main  can deliver: no ({reason})"],
-            f"init listed {result.stdout!r}")
-    file["members"] = {"a": {**gated, "local": str(a)}, "b": gated}  # every folder has its own gate: none can deliver, so the ask stops with each reason
-    (root.path / "repos/lattice.json").write_text(json.dumps(file))
-    asked = root.run("change", "--repo", "lattice", "Add the change files").stdout.strip()
-    sessions(world, SCOPED)
-    result = root.run("worker", "--repo", "lattice", "--until-idle")
-    require(result.stdout.splitlines() == [f"park {asked} plan", "idle"], f"the worker printed {result.stdout!r} {result.stderr!r}")
-    require_parked(root, asked, "none of the several repositories here", f"a: {reason}", f"b: {reason}")
-    print("PASS a folder with its own gate among several is refused by name while the plain folder beside it delivers, and several that each have one stop the ask with each reason")
-
-
 def suite_of(world, name):
     """A folder of three git folders: app on a GitHub remote, web on another host's, and a third with no commit yet."""
     suite = world.scratch / name
@@ -452,7 +429,7 @@ def prove_settings(scratch):
     print("PASS installCmd and pathPrepend set on a discovered folder reach its build and verify sessions")
 
 
-PROOFS = (prove_delivers_each, prove_failed_check, prove_repair, prove_repair_two_folders, prove_split_repair_audit, prove_no_github, prove_goal_file, prove_gone_github_ask, prove_old_asks, prove_settings, prove_rewritten_branch, prove_one_checked_out, prove_gated_refused)
+PROOFS = (prove_delivers_each, prove_failed_check, prove_repair, prove_repair_two_folders, prove_split_repair_audit, prove_no_github, prove_goal_file, prove_gone_github_ask, prove_old_asks, prove_settings, prove_rewritten_branch, prove_one_checked_out)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-members-") as scratch:
