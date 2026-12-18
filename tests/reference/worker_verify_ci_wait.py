@@ -18,7 +18,7 @@ from support.worker_world import git, project_file, require_exit
 from worker_build import BRANCH, BUNDLE, branch_head, stage
 from worker_merge import GATE, check, descend, drop_ci, rewrite
 from worker_scope import query
-from worker_verify import HONEST, TWO, built, case, completed
+from worker_verify import HONEST, TWO, built, case as folder_case, completed
 
 from lattice.cli import worker as cli_worker
 
@@ -35,6 +35,11 @@ def verify_wait(root, code="preverify-ci"):
     require(not query(root, "SELECT id FROM claims WHERE state = 'active'"), "a preverification wait kept an active claim")
     root.require_clean(code)
     return claim, json.loads(record) if record else None
+
+
+def case(*args, **kwargs):
+    """The merge stage, CI waits and the PR they wait on are the GitHub route: this file is deleted with it (c5e)."""
+    return folder_case(*args, github=True, **kwargs)
 
 
 def predecessor_case(scratch, name, *, branch=True):

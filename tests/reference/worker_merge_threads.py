@@ -16,10 +16,16 @@ from support.park import set_gh
 from worker_build import BUNDLE, COMMIT, OPENED, branch_head
 from worker_merge import ADDS, CONTROLLER, FIRST_CI, GATE, GREEN, READY_SCRIPT, REVIEW, WORKFLOW, approve, case, check, drop_ci, drop_reviewer, gh, with_live
 from worker_scope import query
-from worker_verify import HONEST, REWORK, TWO, built, case as verified, completed
+from worker_verify import HONEST, REWORK, TWO, built, case as folder_verified, completed
 
 from lattice.cli import worker as cli_worker
 from lattice.runner.github import REPLY_THREAD
+
+
+def verified(*args, **kwargs):
+    """Review threads are the GitHub route's: this file is deleted with it (c5e)."""
+    return folder_verified(*args, github=True, **kwargs)
+
 
 SCRIPT = Path(__file__).resolve()
 TOKEN = "gh" + "p_" + "A1b2" * 9

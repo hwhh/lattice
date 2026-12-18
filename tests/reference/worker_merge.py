@@ -91,7 +91,7 @@ def case(scratch, name, live=True, **kwargs):
     """The scope, build, verify and live check sessions, then the fake GitHub seeded for the merge stage. `live` is False for no
     live check session, or the output the live check session reports."""
     merge = {"checks": GREEN, **kwargs.pop("merge", {})}
-    world, root = verified(scratch, name, [kwargs.pop("build", built(2)), kwargs.pop("verify", HONEST)], scoped=TWO, merge=merge, **kwargs)
+    world, root = verified(scratch, name, [kwargs.pop("build", built(2)), kwargs.pop("verify", HONEST)], scoped=TWO, merge=merge, github=True, **kwargs)
     if live:
         with_live(world, None if live is True else live)
     return world, root
