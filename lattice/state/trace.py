@@ -18,6 +18,7 @@ from .board import (
 from .dispatcher import dispatcher_status
 from .events import iso_timestamp
 from .issue_runs import read_runs
+from .ownership import workflows
 from .park import is_park, park_priority, parse_park_record
 from .projects import get_project
 from .publish import publish_card
@@ -231,11 +232,15 @@ def _assemble(ctx: Context, ref: str) -> dict:
     issue_id = issue["id"]
     graph, graph_rows = load_graph(db)
     ancestors = graph.ancestors(issue_id)
-    descendants = graph.descendants(issue_id)
-    sources = get_issues_by_id(db, [*ancestors, *descendants])
+    roots, groups = workflows(db, graph, graph_rows)
+    ask = roots[issue_id]
+    planned = set(graph.descendants(issue_id))
+    # Verification is tied to the plan tree. The root chat also includes repairs and new prerequisites, each with its own tree.
+    descendants = groups.get(issue_id, []) if ask == issue_id else planned
+    sources = get_issues_by_id(db, [ask, *ancestors, *descendants])
     ordered = sorted((sources[item] for item in descendants), key=lambda item: item["number"])
     open_issues = [item for item in ordered if item["status"] != "canceled"]
-    direct = set(graph.children(issue_id))
+    direct = set(graph.children(issue_id)) | {item["id"] for item in ordered if not item["parentId"]}
     tree = [issue, *ordered]
     tree_ids = [item["id"] for item in tree]
     histories = read_runs(db, tree_ids)
@@ -314,11 +319,11 @@ def _assemble(ctx: Context, ref: str) -> dict:
     chunk_ids = dict(db.execute(
         "SELECT leaf, chunk FROM leaf_provenance WHERE plan_claim = ? AND leaf IN (SELECT value FROM json_each(?))",
         (plan["runId"] if plan else None, json.dumps(list(direct)))).fetchall()) if direct else {}
-    changed_at = [milliseconds(item["updatedAt"]) or 0 for item in tree if item["id"] != issue_id]
+    changed_at = [milliseconds(sources[id_]["updatedAt"]) or 0 for id_ in planned]
     return {
         "issue": issue | {"resolvedAt": resolved_at},
         "park": owner_park["step"] if owner_park else None, "parkClaimId": owner_park["claimId"] if owner_park else None,
-        "parks": parks, "decisions": decisions, "plan": scrub_all(plan), "edges": edges, "proof": scrub_all(proof_of(runs, changed_at, set(descendants))),
+        "parks": parks, "decisions": decisions, "plan": scrub_all(plan), "edges": edges, "proof": scrub_all(proof_of(runs, changed_at, planned)),
         "timeline": _plan_timeline(runs, now.date()), "skill": _skill(issue, runs),
         "story": story, "said": said,
         "progress": progress(parts, histories, bool(descendants)), "waitingOnOwnerMs": waiting_on_owner,
@@ -329,11 +334,11 @@ def _assemble(ctx: Context, ref: str) -> dict:
         "runParts": run_parts, **scope_words(issue["description"]), "liveness": status["liveness"],
         "project": {key: project[key] for key in ("key", "name", "color")},
         "blockedBy": [graph.label(item) for item in graph.readiness(issue_id).blocker_ids],
-        "ask": _part(sources[ancestors[-1]]) if ancestors else _part(get_issue(db, issue["publishFor"])) if issue["publishFor"] else None,
+        "ask": _part(sources[ask]) if ask != issue_id else None,
         "publish": publish_card(ctx, issue, project["name"]), "leaf": leaf(issue),
         "ancestors": [_part(sources[item]) for item in reversed(ancestors)],  # the ask first, the parent last
         "children": [leaf(item) | {"linked": linked[item["identifier"]], "chunkId": chunk_ids.get(item["id"])} for item in ordered if item["id"] in direct],
-        "hasParts": bool(descendants),
+        "hasParts": bool(planned),
         "leaves": [leaf(item) for item in parts] if descendants else [],
         "ring": {"stage": issue["stage"], "state": "done" if issue["status"] == "done" else
                  "running" if issue["claim"] else "queued"},

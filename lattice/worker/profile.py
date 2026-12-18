@@ -28,11 +28,11 @@ _PATTERNS = {
     "mainWorkflow": (r"\.github/workflows/[A-Za-z0-9._-]+\.ya?ml", "must be .github/workflows/<file>.yml"),
 }
 MEMBER_FIELDS = {*_PATTERNS, *_TEXT_FIELDS, "pathPrepend", "ownerPaths", "evalFixture",
-                 "goalFile", "hostedReviewRepoId", "local", "gateCmd"}
+                 "goalFile", "hostedReviewRepoId", "local", "gateCmd"}  # gateCmd is no setting: it stays here so `member_problems` refuses it by name
 # What any member may leave out: only a member the worker delivers to needs them. What a member does set is checked all the same.
-_DELIVERY = frozenset({"installCmd", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "pathPrepend", "gateCmd"})
+_DELIVERY = frozenset({"installCmd", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "pathPrepend"})
 # Folder and hosted fixtures share evalFixture. Only GitHub members carry the hosted gate contract.
-_GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "ownerPaths", "hostedReviewRepoId")
+_GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "hostedReviewRepoId")
 
 # Where a PR changes the checks it is judged by: `pr-ready` merges one only on the owner's approval, so a profile with no `ownerPaths` asks about these.
 GATE_FILES = (".github/workflows", ".github/actions", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
@@ -52,7 +52,6 @@ class GithubSettings:
     reviewer_check: str | None  # none when the repo enrols no CI review: the local verifier and `evidence/verified` stand in
     main_workflow: str
     main_job: str
-    owner_paths: tuple[str, ...]
 
 
 @dataclass(frozen=True, repr=False)
@@ -66,12 +65,19 @@ class RepoProfile:
     name: str  # the project file's stem, which is the queue's repo name; see lattice/state/queue_inputs.py
     live: bool
     hub: GithubSettings | None
-    gate_cmd: str | None = None  # a local folder's gate, which the controller runs
     project: str | None = None
     ask_token_budget: int | None = None
     hosted_review_repo_id: int | None = None
     goal_file: str | None = None
     eval_fixture: bool = False  # a folder Lattice owns for the eval, which `eval reset` may put back to its tag
+    owner_paths: tuple[str, ...] = GATE_FILES
+
+    def owner_path(self, path: str) -> bool:
+        """Match paths and directory descendants in any letter case, as pr-ready and the host file system do."""
+        path = path.casefold()
+        if self.goal_file and path == self.goal_file.casefold():
+            return True
+        return any(path == entry or path.startswith(f"{entry}/") for entry in (entry.casefold() for entry in self.owner_paths))
 
     @property
     def local(self) -> bool:
@@ -79,8 +85,8 @@ class RepoProfile:
 
     @property
     def by_branch(self) -> bool:
-        """A folder with no delivery settings: each ask's change is delivered to a branch of its own there, and no gate runs."""
-        return self.local and self.gate_cmd is None
+        """A folder: each ask's change is delivered to a branch of its own there, and no gate runs."""
+        return self.local
 
     def _github(self) -> GithubSettings:
         if self.hub is None:
@@ -107,10 +113,6 @@ class RepoProfile:
     @property
     def main_job(self) -> str:
         return self._github().main_job
-
-    @property
-    def owner_paths(self) -> tuple[str, ...]:
-        return self._github().owner_paths
 
 
 def read_private_file(path: Path, label: str) -> str:
@@ -202,9 +204,12 @@ def member_problems(data: dict) -> list[str]:
     member may leave out what only delivering to it needs, which for a local folder includes its base branch."""
     local = "local" in data
     absent = (_DELIVERY | {"baseBranch"} if local else _DELIVERY) - data.keys()
-    problems = _local_problems(data) if local else (["gateCmd: only a member naming a local folder has one"] if "gateCmd" in data else [])
+    problems = _local_problems(data) if local else []
+    if "gateCmd" in data:
+        problems.append("gateCmd: Lattice no longer runs a gate in a folder. Delete this setting: "
+                        "each change now waits on a branch in the folder until you press Publish")
     problems += _pattern_problems(data, local, absent)
-    for key in ("installCmd", "gateCmd", "toolchainCheck") if local else _TEXT_FIELDS:
+    for key in ("installCmd", "toolchainCheck") if local else _TEXT_FIELDS:
         if (key == "toolchainCheck" and key not in data) or key in absent:
             continue
         entry = data.get(key)
@@ -236,12 +241,13 @@ def member_profile(data: dict, name: str, project: str, branch_prefix: str, ask_
     local = "local" in data
     hub = None if local else GithubSettings(
         repo=data["github"], gate_check=data["gateCheck"], reviewer_check=data.get("reviewerCheck"), main_workflow=data["mainWorkflow"],
-        main_job=data["mainJob"], owner_paths=tuple(data.get("ownerPaths", GATE_FILES)),
+        main_job=data["mainJob"],
     )
     return RepoProfile(
         origin=data["local"] if local else data["github"], base_branch=data["baseBranch"], install_cmd=data["installCmd"],
         path_prepend=tuple(data["pathPrepend"]), branch_prefix=branch_prefix, toolchain_check=data.get("toolchainCheck"), name=name,
-        live=True, hub=hub, gate_cmd=data.get("gateCmd"), project=project,
+        owner_paths=GATE_FILES + tuple(data.get("ownerPaths", ())) if local else tuple(data.get("ownerPaths", GATE_FILES)),
+        live=True, hub=hub, project=project,
         ask_token_budget=ask_token_budget, goal_file=data.get("goalFile"), hosted_review_repo_id=data.get("hostedReviewRepoId"),
         eval_fixture=data.get("evalFixture", False),
     )

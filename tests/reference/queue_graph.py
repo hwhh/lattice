@@ -24,7 +24,6 @@ from lattice.auth.store import AuthStore
 from lattice.domain.scrub import NAMED_CHARS, named
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.cli.printable import TITLE_CHARS, printable_line
-from lattice.gate.local import _tail
 from lattice.state.assignments import NativeCompletion
 from lattice.state.database import open_db
 from lattice.stages.prerequisites import OWNERS
@@ -399,7 +398,7 @@ def require_unstored(raw, what):
 def prove_write_boundary(api, project):
     """Every cut of worker text scrubs the whole text first, so a cut never leaves part of a token, and the queue scrubs whole tokens at
     its write point: a token that a cut would keep 11, 20, 30 or 39 characters of, in an audit finding's title and description, a PM
-    proposal's description, a failed run's historical claim, or the gate's tail, has no 8 characters of its body in a stored byte."""
+    proposal's description, a failed run's historical claim, has no 8 characters of its body in a stored byte."""
     queue = api.queue
     for chars in (11, 20, 30, 39):
         claim = printable_line(("y" * (TITLE_CHARS - len("audit black-box: ") - chars)) + TOKEN)  # filed_title cuts at the token's `chars`th character
@@ -430,42 +429,7 @@ def prove_write_boundary(api, project):
     raw = api.snapshot()
     require(b"[hidden]" in raw, "no token was stored hidden: the proof did not reach the queue")
     require_unstored(raw, "write boundary")
-
-    class Gate:
-        """The gate's output as two chunks, the second starting inside the token."""
-        def __init__(self, chunks):
-            self.chunks = list(chunks)
-
-        async def read_chunk(self):
-            return self.chunks.pop(0) if self.chunks else b""
-
-    # The last 2,000 raw characters keep the token's last 39, and the first chunk ends inside the token.
-    output = ("w" * 500 + TOKEN + " " + "q" * 1960).encode()
-    tail = asyncio.run(_tail(Gate([output[:520], output[520:]])))
-    require_unstored(tail.encode(), "gate tail")
-    require(len(tail) <= 2000 and tail.endswith("q" * 1960) and tail.startswith("w"), f"gate tail: {tail[:60]!r}")
-    # A cut after three characters of the marker keeps its end, which is dropped with it: no fragment of the token's replacement is left.
-    output = ("w" * 500 + TOKEN + " " + "q" * 1994).encode()
-    tail = asyncio.run(_tail(Gate([output[:700], output[700:]])))
-    require(tail == " " + "q" * 1994, f"gate tail after a cut inside the marker: {tail[:20]!r}")
-    # A window edge inside a token, with 63 more tokens after it, with and without more word characters before the first space: the
-    # leading run can be longer than any token, and scrubbing shrinks the window.
-    for kept, more in ((kept, more) for kept in (20, 30, 39) for more in ("", "q" * 100)):
-        window = TOKEN[-kept:] + more + (" " + TOKEN) * 63 + " " + "q" * (4000 - kept - len(more) - 63 * 41 - 1)
-        tail = asyncio.run(_tail(Gate([("w" * 100 + TOKEN[:-kept]).encode(), window.encode()])))
-        require_unstored(tail.encode(), f"gate tail with a window edge keeping {kept} token characters and {len(more)} more")
-        require(tail.count("[hidden]") >= 50 and tail.endswith("q"), f"gate tail with a window edge keeping {kept}: {tail[:40]!r}")
-    # A token-shaped run longer than any real token, cut by the window's edge 50 characters in, leaves nothing of itself; a long token
-    # after it shrinks the window enough that the tail starts at the edge.
-    long = "ghp_" + ("A1b2C3d4" * 25)[:196]
-    window = long[50:] + " github_pat_" + "x" * 2200 + " " + "q" * 1637
-    tail = asyncio.run(_tail(Gate([("w" * 100 + long[:50]).encode(), window.encode()])))
-    survived = [i for i in range(4, len(long) - 7) if long[i:i + 8] in tail]
-    require(not survived and tail == " [hidden] " + "q" * 1637, f"gate tail after a long run at the edge: {tail[:70]!r}")
-    # No separators: the whole window is the edge's run, so the tail is empty.
-    tail = asyncio.run(_tail(Gate([("w" * 5000 + TOKEN + "q" * 1981).encode()])))
-    require(tail == "", f"gate tail of one unbroken run: {tail[:30]!r}")
-    print("PASS a token that a cut would keep 11 to 39 characters of, in an audit finding, a PM proposal, a failure's reason or the gate's tail, "
+    print("PASS a token that a cut would keep 11 to 39 characters of, in an audit finding, a PM proposal, or a failure's reason, "
           "has no 8 characters of its body in a stored byte")
 
 
@@ -532,7 +496,18 @@ def prove_discovered_blocker(api, project):
     filed = api.owner_call("GET", f"/api/issues/{issue['id']}")
     require([item["id"] for item in filed["blockers"]] == [target.targetIssueId]
             and filed["issue"]["readiness"]["state"] == "blocked", "the claimed issue is not blocked by its discovery")
-    print("PASS discovered work filed against a claim blocks that issue; evidence outside the repo writes nothing")
+    other = api.issue(project, "A different ask needing the same prerequisite", "build")
+    again = api.claim("build", "reuse", other["id"], project)
+    reused, = asyncio.run(api.queue.release(other["id"], again.token, release)).targets
+    require(not reused.created and reused.targetIssueId == target.targetIssueId, "the second blocker was not reused")
+    trace = api.owner_call("GET", f"/api/issues/{issue['id']}/trace")
+    require([item["identifier"] for item in trace["children"]] == [target.targetIdentifier]
+            and not api.owner_call("GET", f"/api/issues/{other['id']}/trace")["children"], "the blocker belongs only to the ask that filed it")
+    api.owner_call("PATCH", f"/api/issues/{issue['id']}", body={"status": "canceled"})
+    require(target.targetIdentifier in {ask["identifier"] for ask in api.owner_call("GET", "/api/work")["asks"]["open"]},
+            "the still-runnable blocker disappeared with its canceled ask")
+    api.owner_call("PATCH", f"/api/issues/{target.targetIssueId}", body={"status": "backlog"})
+    print("PASS a created blocker joins only its original ask and remains visible if that ask stops; evidence outside the repo writes nothing")
 
 
 def prove_repair_release(api, project):
@@ -574,6 +549,42 @@ def prove_repair_release(api, project):
             and asyncio.run(api.queue.repair_of(api.issue(project, "An ordinary follow-up", "build", "backlog")["id"])) is None, "repair_of is not the failed ask alone")
     print("PASS a failed live check's release files one repair at the ask's own discovery depth that the ask waits on at verify; another reason, no findings, "
           "an unmerged verify and a build claim are refused and file nothing")
+    prove_repair_chat(api, project, ask, target)
+
+
+def prove_repair_chat(api, project, ask, target):
+    # Park the repair and answer it with the identifier and claim shown in the original chat.
+    question = {"q": "Which limit?", "options": ["10", "20"], "recommendation": "10", "blocking": True}
+    taken = api.claim("plan", "repair-plan", target.targetIssueId, project)
+    asyncio.run(api.queue.release(target.targetIssueId, taken.token, {
+        "kind": "owner", "code": "needs-input", "reason": "owner decides", "questions": [question],
+    }))
+    work = api.owner_call("GET", "/api/work")
+    asks = {item["identifier"]: item for item in work["asks"]["open"]}
+    require(asks[ask["identifier"]]["state"] == "needs-you" and target.targetIdentifier not in asks,
+            "the repair became its own chat")
+    item, = [item for group in work["desk"] for item in group["items"] if item["identifier"] == target.targetIdentifier]
+    require(item["ask"]["identifier"] == ask["identifier"], "the desk points away from the repair's chat")
+    root = f"/api/issues/{ask['identifier']}"
+    trace = api.owner_call("GET", root + "/trace")
+    park, = trace["parks"]
+    require(park["identifier"] == target.targetIdentifier and park["questions"][0]["q"] == question["q"] and trace["proof"]["state"] == "failed",
+            "the root lost its repair question or live check")
+    body = {"claimId": park["claimId"], "answers": [{"index": 0, "answer": "20"}]}
+    api.refused("stale_run", lambda: api.owner_call("POST", root + "/answers", 409, body))
+    response = api.owner_call("POST", f"/api/issues/{park['identifier']}/answers", body=body)
+    require(response["issue"]["status"] == "todo" and response["issue"]["id"] == target.targetIssueId, "the repair was not requeued")
+    trace = api.owner_call("GET", root + "/trace")
+    require(not trace["parks"] and trace["decisions"][0]["identifier"] == target.targetIdentifier, "the chat lost the decision")
+    api.owner_call("PATCH", f"/api/issues/{target.targetIssueId}", body={"status": "done"})
+    board = api.owner_call("GET", "/api/projects/RP/board")["issues"]
+    require(next(item for item in board if item["id"] == target.targetIssueId)["askId"] == ask["id"], "the finished repair became a separate chat")
+    resumed = asyncio.run(api.queue.claim("verify", LOCAL_AGENT, 60, "verify-again", project_id=project, repo="alpha"))
+    workflow = resumed.job.workflow
+    require(workflow.id == ask["id"] and workflow.parts == workflow.done == 1 and workflow.recent[0]["answer"] == "20",
+            "the PM lost the repair answer on the next live check")
+    asyncio.run(api.queue.complete(ask["id"], resumed.claim.token, "done", "verified", {}))
+    print("PASS the repair parks and resumes under one ask; its answer stays in the chat and PM context; the wrong issue is refused")
 
 
 def prove_duplicate_names_title(api, project):
@@ -648,6 +659,7 @@ def prove_completion(api, project, sibling, beta):
     require(settled.replayed is False and settled.issue.stage == "verify", f"retry did not settle: {settled}")
     target, = settled.targets
     require(target.kind == "follow-up" and target.created is True, f"the follow-up was not filed once: {settled}")
+    require(api.owner_call("GET", f"/api/issues/{target.targetIssueId}/trace")["ask"] is None, "an independent follow-up joined its source chat")
     require(api.rows("SELECT title, project_id FROM issues WHERE id = ?", (target.targetIssueId,))
             == [(FOLLOW_UP["title"], project)], "the filed follow-up is not an issue of the claimed project")
     require(api.rows("SELECT count(*) FROM issues WHERE title = ?", (FOLLOW_UP["title"],)) == [(1,)],

@@ -95,8 +95,9 @@ export function checklist(trace: Trace): Checklist | null {
     return { intro: null, items: [{ key: "plan", title: "Plan", glyph, word: wordOf(trace, leaf, glyph), href: runLink(trace, plan) }] };
   }
   const byId = new Map(children.map((part) => [part.identifier, part]));
-  const parts = children.length > 0 ? childColumns(children, trace.edges).flat().map((id) => byId.get(id)!).filter((part) => !part.canceled).map((part) => partItem(trace, part)) : stageItems(trace);
-  const items = hasLiveCheck(trace) ? [...parts, liveItem(trace)] : parts;
+  const items = childColumns(children, trace.edges).flat().map((id) => byId.get(id)!).filter((part) => !part.canceled).map((part) => partItem(trace, part));
+  if (!trace.hasParts) items.push(...stageItems(trace));
+  if (hasLiveCheck(trace)) items.push(liveItem(trace));
   return items.length > 0 ? { intro: intro(trace), items } : null;
 }
 
@@ -109,7 +110,7 @@ export type Working = { issue: string; claim: string; title: string; stage: stri
  */
 export function workingNow(trace: Trace): Working[] {
   if (trace.liveness !== "live") return [];
-  const leaves = trace.leaves.length > 0 ? trace.leaves : [trace.leaf];
+  const leaves = trace.hasParts ? trace.leaves : [trace.leaf, ...trace.leaves];
   const parts = leaves.flatMap((part) => (part.state === "running" && part.claimId ? [{ issue: part.identifier, claim: part.claimId, title: part.title, stage: working(part.stage), since: part.since }] : []));
   const checks = trace.story.flatMap((event) => event.kind === "live-check" && event.outcome === "open" && !parts.some((part) => part.claim === event.runId)
     ? [{ issue: event.part?.identifier ?? trace.issue.identifier, claim: event.runId, title: event.part?.title ?? trace.issue.title, stage: "live check", since: event.at }] : []);

@@ -16,6 +16,7 @@ from .park import _TRIM, CLOSED, is_park, park_remedy, parse_park_record
 from .projects import get_project
 from .queue import _rank
 from .result_json import MAX_RESULT_BYTES
+from .ownership import workflows
 from .rows import closing_reply, get_issues_by_id, load_graph
 from .workflow import Context, refresh
 
@@ -173,6 +174,7 @@ def _board(ctx: Context, ref: str) -> dict:
     db = ctx.db
     project = get_project(db, ref)
     graph, graph_rows = load_graph(db)
+    roots, _ = workflows(db, graph, graph_rows)
     inside = [row["id"] for row in graph_rows.values() if row["project_id"] == project["id"]]
     members = set(inside)
     linked = [{"issueId": source, "dependsOnId": target} for source, target
@@ -197,7 +199,7 @@ def _board(ctx: Context, ref: str) -> dict:
             full_leaf = leaf_for(issue, history, readiness)
             leaf = {key: full_leaf[key] for key in ("state", "stage", "reason", "pr", "blockedBy")}
             leaf["claimed"] = bool(history)
-        return {**issue, "readiness": {"state": readiness.state, "reasons": readiness.reasons,
+        return {**issue, "askId": roots[issue_id], "readiness": {"state": readiness.state, "reasons": readiness.reasons,
                                       "blockerIds": readiness.blocker_ids}, "parked": parked, "leaf": leaf,
                 "closed": _closed(db, issue, history)}
 

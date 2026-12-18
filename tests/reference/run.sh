@@ -55,7 +55,6 @@ for priority in \
   tests/reference/worker_hosted_review.py \
   tests/reference/deploy_host.py \
   tests/reference/live_ui.py \
-  tests/reference/onboard_facts.py \
   tests/reference/worker_design.py \
   tests/reference/worker_models.py \
   tests/reference/cli_ask.py; do

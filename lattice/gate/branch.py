@@ -16,7 +16,7 @@ from lattice.stages.outcome import Attempt, Done, Outcome, Retry
 from lattice.stages.results import on_branch
 from lattice.worker.profile import RepoProfile
 
-from .local import unmoved
+from .rework import unmoved
 from .publish import CHECKS, Publish, cleared
 
 

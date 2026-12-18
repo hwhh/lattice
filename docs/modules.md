@@ -149,19 +149,16 @@ gate scorecard, and a push when the owner is needed.
 
 ## Optional: local folders (a profile with `local`)
 
-A profile may name a folder on this Mac instead of a GitHub repo. One with no git is read from a copy; to a git one Lattice delivers by moving the folder's base branch
-by fast-forward after its own confined gate, or, with no delivery settings, by making a branch of the ask there (`docs/python-mvp.md`, "The profile"). It is one removable module: no queue,
+A profile may name a folder on this Mac instead of a GitHub repo. One with no git is read from a copy; to a git one Lattice delivers by making a branch of the ask there (`docs/python-mvp.md`, "The profile"), and runs no gate of its own: a `gateCmd` is refused by name. It is one removable module: no queue,
 contract or other stage depends on it, and a profile without `local` runs exactly as before. Removal recipe, every site at head:
 
-- First remove the optional `onboard --break` module (`lattice/gate/recon.py`, the section below): it imports `_tail` from `local.py` and uses `profile.gate_cmd`, so the grep matches it until then.
-- `lattice/gate/local.py`: delete the file (`LocalMergeStage`, `LocalRefused`).
 - `lattice/gate/branch.py` (`BranchMergeStage`) and `lattice/runner/askbranch.py`: delete the files, with the `receive` argument of `push_branch` (`rundir.py`), `Landed.merge` (`lattice/state/assignments.py`), and `prerequisiteOf`
   (`queue_models.py`, `_prerequisite_of` in `lattice/state/queue.py`).
 - `lattice/runner/snapshot.py`: delete the file; `Controller.protected` (`lattice/runner/session.py`) and its value in `_controller`.
-- `lattice/cli/worker.py`: `_merge`, `_local_merge`, the `BranchMergeStage`/`LocalMergeStage`/`LocalRefused`/`Unconfined`/`check_confinement`/`hidden_paths`
-  imports, the `except LocalRefused` in the start-check loop, (keep `MergeStage` in `_stages`), the `by_branch` test in `_milestone_audit` and its words in `lattice/team/milestone_audit.py`;
+- `lattice/cli/worker.py`: `_merge`, the `BranchMergeStage` and `hidden_paths`
+  imports, (keep `MergeStage` in `_stages`), the `by_branch` test in `_milestone_audit` and its words in `lattice/team/milestone_audit.py`;
   in `_git_probe` the two `is_folder(origin)` tests and the `is_folder` import.
-- `lattice/runner/rundir.py`: `is_folder`, the folder branch of `_location`, `push_fast_forward`, `checked_out`, `FolderError`, `folder_failures`, `without_paths`, `rename_paths`,
+- `lattice/runner/rundir.py`: `is_folder`, the folder branch of `_location`, `checked_out`, `FolderError`, `folder_failures`, `without_paths`, `rename_paths`,
   `_adopt_old_clone`, `_git_dirs`, `_protected`, `_has_git`, `_capture`, `_drop_old_captures`, `_capture_message`, `_commit_files`, `is_capture`, `_CAPTURED`, `_CAPTURE_KEPT_S`, `_STAGING`, `_LEFT_OUT_SHOWN`, `_CHECKED_OUT` and the `checked_out` argument of `refresh_clone`
   (`take_bundle` and `refs/lattice/` stay: a GitHub build hands over a bundle too).
 - `lattice/stages/build.py`: the `profile.local` tests (no `gate_check`, a handoff with no PR); `verify.py`: the
@@ -170,33 +167,17 @@ contract or other stage depends on it, and a profile without `local` runs exactl
 - The ask's own branch: `_for_ask` in `members.py`, the `by_branch` half of `GuardedStage._base` (`guarded.py`), of `build.py`'s base and of `_design`, `holding` and
   the `by_branch` tests in `verify.py`, `on_branch`, `placed` and `branch_park` in `results.py`, and the `ask` argument of `capture_base`.
 - `lattice/stages/readonly.py`: `ReadOnlyBase.captured`; `scope.py`: its park in `_undeliverable`.
-- `lattice/cli/listing.py`: `"merge"` and `"branch"` in the `result_lines` pick, and `branch` and `gate` in `SHOWN`; `lattice/cli/onboard.py` and `lattice/cli/eval.py`: the
+- `lattice/cli/listing.py`: `"merge"` and `"branch"` in the `result_lines` pick, and `branch` and `gate` in `SHOWN`; `lattice/cli/eval.py`: the
   `profile.local` refusals.
 - `lattice/dispatch/tick.py`: `_git_failed` (keep its `Retry`); `lattice/stages/results.py`: `folder_park`; `fault.py`: `without_paths`.
-- `lattice/worker/profile.py`: `local`, `gateCmd`, `_GITHUB_ONLY`, `_local_problems`, `RepoProfile.local`/`by_branch`/`gate_cmd`/`hub` being None; `project.py`: `_LOCAL_DELIVERY`, `_BY_BRANCH`.
+- `lattice/worker/profile.py`: `local`, `gateCmd`, `_GITHUB_ONLY`, `_local_problems`, `RepoProfile.local`/`by_branch`/`hub` being None; `project.py`: `_LOCAL_DELIVERY`, `_BY_BRANCH`.
 - Harmless leftovers: `RepoProfile.origin` (the GitHub name), `lattice/runner/confined.py` (also used by `eval`), and any
   `refs/lattice/*`, `refs/lattice-delivered/*`, `refs/lattice-intended/*`, `clones/local-*` or `clones/captured` already on disk.
 
 The grep that lists the sites a local-only name marks (empty after removal, apart from the leftovers). It does not print the
 three sites with no such name: `handoff.py` (`result.get("pr")`), `listing.py` (the `"merge"` pick) and `verify.py` (the
 `number is None` path); find those from the list above.
-`git grep -nE 'profile[.]local|[.]local\b|by_branch|prerequisiteOf|ask_branch|ask_base|askbranch|branch_park|on_branch|gate_cmd|BranchMergeStage|LocalMergeStage|push_fast_forward|checked_out|is_folder|is_capture|[.]captured|copy_folder|_local_checks|_LOCAL_VERIFY|_LOCAL_LIVE|LocalRefused|FolderError|folder_park|without_paths|rename_paths|_local_merge|_GITHUB_ONLY|_local_problems' -- lattice ':(exclude)lattice/ai_skills'`
-
-## Optional: `onboard --break` (a local folder's gate shown to go red)
-
-`onboard --repo <local> --break PATCH` runs the profile's `gateCmd` on the base head and on that head with the owner's patch
-applied, and refuses a gate that stays green (`docs/python-mvp.md`, `onboard`). It is one removable module: nothing else depends
-on it, but it must be removed before local folders (it uses `LocalMergeStage`, `_tail` and `gate_cmd`), and without `--break` the command is what it was. It reuses local delivery's runner (`lattice/runner/confined.py`,
-`supervised_process`) and imports `_tail` from `lattice/gate/local.py` and `_git` from `lattice/runner/rundir.py`, which stay
-as they are. Removal recipe, every site at head:
-
-- Delete `lattice/gate/recon.py`.
-- `lattice/cli/onboard.py`: restore the file as it was before this module (`git show <merge-base>:lattice/cli/onboard.py`): no
-  `--break`, `--passing-pr` and `--break-pr` `required=True`, no slot lock, no patch read; the `profile.local` refusal stays.
-- Revert this module's lines in `docs/python-mvp.md` (the `onboard --break` bullet and the `onboard` limit in the local folder
-  paragraph) and delete this section.
-- Check: `git diff --exit-code <merge-base> -- lattice/cli/onboard.py lattice/gate` exits 0 and
-  `bash tests/reference/run.sh` passes.
+`git grep -nE 'profile[.]local|[.]local\b|by_branch|prerequisiteOf|ask_branch|ask_base|askbranch|branch_park|on_branch|BranchMergeStage|checked_out|is_folder|is_capture|[.]captured|copy_folder|_local_checks|_LOCAL_VERIFY|_LOCAL_LIVE|FolderError|folder_park|without_paths|rename_paths|_GITHUB_ONLY|_local_problems' -- lattice ':(exclude)lattice/ai_skills'`
 
 ## Module proofs
 
@@ -215,7 +196,7 @@ The eval measure is a field of the eval record (`<root>/eval/runs/<time>.json`):
 (`lattice/eval/record.py`, filled in `lattice/cli/eval.py`). `stages.<stage>` holds `runs`, `sendBacks`, `parks` and
 `tokens` for the runs of one stage over the ask and every issue beneath it (`lattice/eval/usage.py`, `stage_counts`);
 the stages are `plan`, `build`, `verify`, `merge` and `answer`, and the scope, planner and critic sessions of one claim
-are one `plan` run. `eval/evidence/<gate>/` records are not in that record: the worker, `answer`, `onboard`
+are one `plan` run. `eval/evidence/<gate>/` records are not in that record: the worker and `answer`
 write them and `gate` reads them. The bracket after a `stages.<stage>` cell names the sub-fields that stage's runs can move
 (a merge claim runs no session: it adds no model tokens and counts one under `tokens.unattributed.missing`). `none` means the eval counts nothing for the module.
 
@@ -263,7 +244,7 @@ write them and `gate` reads them. The bracket after a `stages.<stage>` cell name
 | Surfaces | Insights and observability | `python -m lattice list`, `show`; `GET /api/insights` | `no proof` | `none` | `list` shows each open issue and park, `show` ends with the seconds and usage of the issue and every issue beneath it, the insights route returns the numbers worked out by hand, and a direct call of `source_story` keeps a merge step that brought the branch up to date | `none` |
 | Surfaces | Service and supervision | `python -m lattice service install`, `deploy`, `pause`, `resume` | `no proof` | `none` | The plist has one label per root; a crash restarts the worker and a pause keeps it down (launchd, on macOS only); `deploy` moves the link once per commit and a running worker hands itself over (exit 5; launchd's restart is not proven); `pause` stops the worker and `resume` clears it; a lease expired in a sleep is fenced | `eval/evidence/unattended/*.json` (one per worker invocation, read by the Unattended gate) |
 | Surfaces | Any repo | `eval` | `component proof only` | `tests/reference/eval_fixture.py` | `eval` runs each ask on a local fixture folder and records `delivered`: whether the ask's change is a branch there; `gate any-repo` passes when two distinct folders each have a passed change ask that was delivered | `repo`, `delivered` of each ask |
-| Surfaces | Safe gate | `python -m lattice onboard`, `gate safe` | `component proof only` | `tests/reference/write_session.py` | Through the session runner, not `onboard` or `gate safe`: a build session's planted push to main is blocked, `git credential fill` gives nothing in a build or verify session, a push to an endpoint demanding credentials and `gh pr create` fail for lack of one, and the parser reads each session's result | `eval/evidence/safe-app/*.json` (identity and boundary records, read by the Safe gate) |
+| Surfaces | Safe gate | `gate safe` | `component proof only` | `tests/reference/write_session.py` | Through the session runner, not `gate safe`: a build session's planted push to main is blocked, `git credential fill` gives nothing in a build or verify session, a push to an endpoint demanding credentials and `gh pr create` fail for lack of one, and the parser reads each session's result | `eval/evidence/safe-app/*.json` (identity and boundary records, read by the Safe gate) |
 | Surfaces | Credential-free sessions | the session runner | `component proof only` | `tests/reference/write_session.py` | A build session's planted push to main is blocked, `git credential fill` gives nothing in a build or verify session, a push to an endpoint demanding credentials and `gh pr create` fail for lack of one, and the parser reads each session's result | none |
 | Surfaces | Eval harness and gates | `python -m lattice eval`, `gate` | `no proof` | `none` | `eval` runs the asks through the worker and the held-out acceptance command decides each verdict; an ask the worker parks is no evidence; `gate` judges the eight gates from the newest record, the gates' evidence records and the thresholds and refuses a bad gate name or threshold; asks are listed without their acceptance commands, and a fixture is put back to its tag | `verdict`, `stop`, `asksSha256` |
 | Surfaces | Lattice's own CI | the PR workflow (`.github/workflows/pr.yml`), which runs `bash tests/reference/run.sh` | `no proof` | `none` | `run.sh` scheduling, fixture ownership and failure handling against a fake `uv`; the workflows in `.github/workflows` are not driven | `none` |

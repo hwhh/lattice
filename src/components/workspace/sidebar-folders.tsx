@@ -27,8 +27,7 @@ function FolderAsks({ project, work, pathname, onNavigate }: Props & { project: 
   const board = failed ? undefined : query.data;
   const key = project.key.toUpperCase();
   const mine = openAsks(work).filter((ask) => projectKeyOf(ask.identifier).toUpperCase() === key);
-  // The board lists every issue, so an ask has parts when some issue names its id as its parent.
-  const parents = new Set((board?.issues ?? []).map((issue) => issue.parentId));
+  const parents = new Set((board?.issues ?? []).filter((issue) => !isAsk(issue) && !issue.publishFor).map((issue) => issue.askId));
   const asRow = ({ id, identifier, title }: { id: string; identifier: string; title: string }, state?: "done"): Row => ({ identifier, title, state, line: state && "Done", parts: parents.has(id) });
   const needsYou = new Set(mine.filter((ask) => ask.needsOwner).map((ask) => ask.identifier));
   // An ask that needs the owner stays with its glyph among the open ones, whatever its root's status.

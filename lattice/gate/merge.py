@@ -80,13 +80,6 @@ def _approved(runs: Sequence[Mapping], number: int, head: str, assignment: int |
 _GATE = re.compile(r"^(\.github/(workflows|actions)/|(\.github/|docs/)?codeowners$)", re.IGNORECASE | re.ASCII)  # pr-ready's own gate-file test (ai_skills/scripts/pr-ready)
 
 
-def _owned(path: str, owner_paths: Sequence[str]) -> bool:
-    """Whether a changed file is an owner path or inside one as a directory, in any letter case (as `pr-ready` compares its own
-    gate paths, and the controller's file system does): no glob, and `docs2/x` is not under `docs`."""
-    path = path.casefold()
-    return any(path == entry or path.startswith(f"{entry}/") for entry in (entry.casefold() for entry in owner_paths))
-
-
 @dataclass(frozen=True)
 class MergeStage:
     controller: Controller
@@ -119,11 +112,10 @@ class MergeStage:
         or may be short stops the claim. The read is not pinned to a head: one that has moved is caught by the PR read before the
         merge call and by the pinned merge call, but a force-push away and back between those reads is not (the accepted risk of
         the shared login)."""
-        goal = self.profile.goal_file.casefold() if self.profile.goal_file else None
-        if not self.profile.owner_paths and goal is None:
+        if not self.profile.owner_paths and not self.profile.goal_file:
             return [], []
         files = set(await asyncio.to_thread(changed_files, self.controller, self.profile.github, number))
-        owned = {path for path in files if path.casefold() == goal or _owned(path, self.profile.owner_paths)}
+        owned = {path for path in files if self.profile.owner_path(path)}
         return sorted(owned), sorted(path for path in files - owned if _GATE.search(path))
 
     def _failed_check_details(self, head: str) -> list[str]:
@@ -179,8 +171,10 @@ class MergeStage:
                     kind = "wait"
                 elif receipt == "failed" and kind == "ready":
                     raise ReviewMismatch("the protected review job did not succeed")
+            # Under loose required checks GitHub calls a PR whose base has moved clean, so it would land a combination nothing
+            # checked: a base that moved since verify is merged in and verified again, as a behind PR is.
             if kind == "ready":
-                return None
+                return await self._update_behind(number, head)
             outcome = None if kind == "wait" else await self._answered(answer, number, head, fixed)
             if outcome is not None:
                 return outcome
@@ -205,7 +199,7 @@ class MergeStage:
         return None
 
     async def _update_behind(self, number: int, head: str) -> Outcome | None:
-        """Confirm an explicitly behind PR, just read open at the verified head and base, still needs an update. Update it, then send it back to verify at the new head. The update is no move to count against the
+        """None when the base branch is still in the verified head; else update the PR, just read open at the verified head, from it and send it back to verify at the new head, whether GitHub called it behind or, under loose required checks, clean. The update is no move to count against the
         PR (`once`); a branch rewritten or a PR closed while it ran is decided as anywhere else."""
         controller, github, base = self.controller, self.profile.github, self.profile.base_branch
         if await asyncio.to_thread(contains, controller, github, base, head):
