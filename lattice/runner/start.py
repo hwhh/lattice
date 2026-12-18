@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 from typing import NamedTuple
 
+from lattice.domain.scrub import one_line
 from lattice.worker.agent_user import with_git_config
 
 from .rundir import (
@@ -19,6 +20,7 @@ from .rundir import (
 )
 from .session import Controller, controller_env
 
+LISTED = 5  # the unpushed commits a pin names, and the card lists
 _PINNED = "refs/lattice/start/"  # in the controller's clone, by the ask's branch
 _REMOTE = "refs/lattice/remote/"  # GitHub's default branch as the last start fetched it
 _SEEN = "refs/lattice/folder-origin/"  # what the folder last fetched of it
@@ -31,11 +33,15 @@ class Base(NamedTuple):
     clone: Path
     head: str
     said: str = ""  # what the thread is told of the start; "" where there is nothing to tell
+    commits: tuple[str, ...] = ()  # the subjects of the owner's own unpushed commits the start includes, the newest first, at most LISTED
+    unpushed: int | None = 0  # how many such commits there are; None where it cannot be told (GitHub did not answer and the folder never fetched from it)
 
 
 def _said(pin: dict) -> str:
     line = f"Started from {pin['branch']} at {pin['commit'][:7]}, {pin['source']}."
-    if pin["unpushed"]:
+    if pin["unpushed"] is None:
+        line += " May include commits of yours that are not pushed yet: this folder never fetched from GitHub, so they cannot be counted."
+    elif pin["unpushed"]:
         line += f" Included: {pin['unpushed']} commit{'s' * (pin['unpushed'] > 1)} not pushed yet."
     if pin["warning"]:
         line += f" {pin['warning']}."
@@ -99,8 +105,18 @@ def _left_out(controller: Controller, clone: Path, folder: Path, branch: str) ->
     return left, "Lattice could not check for uncommitted changes" if dirty is None else ""
 
 
-def _pin(branch: str, commit: str, source: str, left: list[str], unpushed: int = 0, warning: str = "") -> dict:
-    return {"branch": branch, "commit": commit, "source": source, "leftOut": left, "unpushed": unpushed, "warning": warning}
+def _pin(branch: str, commit: str, source: str, left: list[str], unpushed: int | None = 0, warning: str = "", commits: list[str] | None = None) -> dict:
+    return {"branch": branch, "commit": commit, "source": source, "leftOut": left, "unpushed": unpushed, "warning": warning, "commits": commits or []}
+
+
+def _subjects(controller: Controller, clone: Path, excluded: str, included: str) -> list[str]:
+    """The first lines of the newest commits in `included` and not in `excluded`, as many as the card on the ask page lists."""
+    listed = _git(controller, clone, "log", f"--max-count={LISTED}", "--format=%s", f"{excluded}..{included}", git_dir=clone)
+    return [one_line(subject, 100) for subject in listed.splitlines() if subject.strip()]
+
+
+def _based(clone: Path, pin: dict) -> Base:
+    return Base(clone, pin["commit"], _said(pin), tuple(pin.get("commits", ())), pin["unpushed"])
 
 
 def _seen(controller: Controller, clone: Path, folder: Path, branch: str) -> str:
@@ -141,20 +157,22 @@ def _from_github(controller: Controller, clone: Path, folder: Path, branch: str)
         return _pin(branch, remote, "fetched from GitHub", left, warning=warning)
     ahead = _count(controller, clone, remote, local)
     if in_history(clone, controller, local, remote):
-        return _pin(branch, local, "from your folder, which has all of GitHub's", left, unpushed=ahead, warning=warning)
+        return _pin(branch, local, "from your folder, which has all of GitHub's", left, unpushed=ahead, warning=warning, commits=_subjects(controller, clone, remote, local))
     if ahead:
         left = [*left, f"{ahead} commit{'s' * (ahead > 1)} on your {branch} that GitHub does not have"]
     return _pin(branch, remote, "fetched from GitHub", left, warning=warning)
 
 
 def _offline(controller: Controller, clone: Path, folder: Path, branch: str, warning: str) -> dict | None:
-    """The newer of the folder's copy of `branch` and what it last fetched from GitHub; a diverged pair is the fetched one."""
+    """The newer of the folder's copy of `branch` and what it last fetched from GitHub; a diverged pair is the fetched one. Its unpushed commits are those
+    past what the folder last fetched; a folder that never fetched has no way to tell."""
     local, seen = branch_tip(controller, clone, branch), _seen(controller, clone, folder, branch)
     commit = local if local and (not seen or in_history(clone, controller, local, seen)) else seen
     if not commit:
         return None
     left, unchecked = _left_out(controller, clone, folder, branch)
-    return _pin(branch, commit, "from what your Mac already had", left, warning=". ".join(filter(None, (warning, unchecked))))
+    ahead, subjects = (None, []) if not seen else (_count(controller, clone, seen, commit), _subjects(controller, clone, seen, commit))
+    return _pin(branch, commit, "from what your Mac already had", left, unpushed=ahead, warning=". ".join(filter(None, (warning, unchecked))), commits=subjects)
 
 
 def _origin_url(controller: Controller, clone: Path, folder: Path) -> str:
@@ -199,11 +217,11 @@ def start_base(root: Path, controller: Controller, folder: str, branch: str | No
             return checked
         if branch and (tip := branch_tip(controller, clone, branch)):
             pin = _read(controller, clone, branch)
-            return Base(clone, tip, "" if pin is None else _said(pin))
+            return Base(clone, tip) if pin is None else _based(clone, pin)._replace(head=tip)
         if branch and (pin := _read(controller, clone, branch)):
-            return Base(clone, pin["commit"], _said(pin))
+            return _based(clone, pin)
         if (pin := _resolve(controller, clone, folder)) is None:
             return checked
         if branch:
             _write(controller, clone, branch, pin)
-        return Base(clone, pin["commit"], _said(pin))
+        return _based(clone, pin)

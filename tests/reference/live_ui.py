@@ -28,7 +28,7 @@ folder in the sidebar lists the failed and stopped asks, so marked; an ask stopp
 a canceled part are not listed."""
 
 import base64
-from contextlib import closing, contextmanager
+from contextlib import closing
 import json
 from pathlib import Path
 import re
@@ -43,11 +43,12 @@ from types import SimpleNamespace
 
 from http_oracle import ROOT, require
 from live_transcript import release, start_worker, stop_worker, wait_held
-from support import ask_thread, browser, skill_menu
-from support.api_server import api_start, available_port, request, serve
+from support import ask_thread, browser, publish_cases, skill_menu
+from support.api_server import request
 from support.plan_world import PAGE, defect, review
 from support.project_http import install_wheel
-from support.ui_preview import MEMBER, Seeder, api, forwarder, private_copy
+from support.ui_preview import Seeder, api, forwarder
+from support.ui_served import PLAIN, press, served, until, viewport
 from support.worker_world import Root, World
 from worker_plan import planning, scope, scripted, world_and_root
 from worker_scope import SCOPE_MODEL, query
@@ -65,7 +66,6 @@ LOADED = f"{MARKER} = true; performance.setResourceTimingBufferSize(100000)"
 # The transcript's live empty state: only a transcript answer with live=true and no rows renders it, and that answer is the one
 # that keeps polling (an error, a 404 or a finished run shows other text), so the first fetch was answered by a live run.
 HELD = "Working; nothing said yet."
-PLAIN = SimpleNamespace(failing=None, refuse_answers=None, delay_answers=0, no_session=False)
 STARTING = "The agent is starting"
 PROSE = "LATTICE_PROSE_7c1d"
 ROLES = ["Reading the code", "Writing the plan", "Critic"]
@@ -96,25 +96,6 @@ def wait_text(tab, wanted, seconds, start=None):
             return elapsed
         sleep(0.1)
     return None
-
-
-@contextmanager
-def served(world, root, host=False):
-    """The built UI on the real API for this root, behind ui_preview's forwarder (the owner's cookie), with its own fault options
-    and an admitted member's session (`proxy.member`) to swap in. With `host` the API may open folders, under the world's HOME."""
-    port = available_port()
-    command, env, owner, session, store = api_start(root, world.scratch, port, host=host)
-    require(store.admit_member(session, str(MEMBER), clock=time) is not None, "admit the member")
-    member = store.create_session(MEMBER, now=int(time()), ttl=900)
-    with serve(command + ["--ui-dir", str(private_copy(ROOT / "out", world.scratch))], world.scratch, env, port, [session]):
-        proxy = forwarder(port, session, SimpleNamespace(**vars(PLAIN)))
-        proxy.member = member
-        Thread(target=proxy.serve_forever, daemon=True).start()
-        try:
-            yield proxy
-        finally:
-            proxy.shutdown()
-            proxy.server_close()
 
 
 def planned(scratch, name, binary, says):
@@ -250,13 +231,6 @@ def unreadable(tab, proxy):
     proxy.session = owner
 
 
-def until(tab, expression, wanted, what, seconds=15):
-    end = time() + seconds
-    while (found := tab.evaluate(expression)) != wanted:
-        require(time() < end, f"{what}: {found!r}")
-        sleep(0.1)
-
-
 def clicked(selector, label):
     """JS that clicks the `selector` match whose text is `label`, true when there was one."""
     return f"""(() => {{ const found = [...document.querySelectorAll('{selector}')].find((node) => node.innerText.trim() === '{label}');
@@ -341,17 +315,6 @@ WIDTHS = """(() => { const pane = document.querySelector('aside'), row = pane.pa
 FRAMES = f"""new Promise((done) => {{ const frames = [], end = performance.now() + 500; (function tick() {{
   frames.push([...{WIDTHS}, innerWidth - document.documentElement.clientWidth]);
   if (performance.now() < end) requestAnimationFrame(tick); else done(frames); }})(); }})"""
-
-
-def viewport(tab, width, height=900):
-    tab.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=False)
-
-
-def press(tab, selector):
-    """A real mouse click at the centre of the first element matching selector, as it sits in the window now."""
-    x, y = tab.evaluate(f"(({{ x, y, width, height }}) => [x + width / 2, y + height / 2])(document.querySelector('{selector}').getBoundingClientRect())")
-    for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
-        tab.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
 
 
 def docked(tab):
@@ -775,6 +738,8 @@ def installed(scratch, binary):
         skill_menu.proof(Path(directory).resolve(), binary)
     with TemporaryDirectory(prefix="lattice-ask-thread-") as directory:
         ask_thread.proof(Path(directory).resolve(), binary)
+    with TemporaryDirectory(prefix="lattice-publish-card-") as directory:
+        publish_cases.proof(Path(directory).resolve(), binary)
 
 
 if __name__ == "__main__":
