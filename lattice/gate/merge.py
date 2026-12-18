@@ -171,8 +171,10 @@ class MergeStage:
                     kind = "wait"
                 elif receipt == "failed" and kind == "ready":
                     raise ReviewMismatch("the protected review job did not succeed")
+            # Under loose required checks GitHub calls a PR whose base has moved clean, so it would land a combination nothing
+            # checked: a base that moved since verify is merged in and verified again, as a behind PR is.
             if kind == "ready":
-                return None
+                return await self._update_behind(number, head)
             outcome = None if kind == "wait" else await self._answered(answer, number, head, fixed)
             if outcome is not None:
                 return outcome
@@ -197,7 +199,7 @@ class MergeStage:
         return None
 
     async def _update_behind(self, number: int, head: str) -> Outcome | None:
-        """Confirm an explicitly behind PR, just read open at the verified head and base, still needs an update. Update it, then send it back to verify at the new head. The update is no move to count against the
+        """None when the base branch is still in the verified head; else update the PR, just read open at the verified head, from it and send it back to verify at the new head, whether GitHub called it behind or, under loose required checks, clean. The update is no move to count against the
         PR (`once`); a branch rewritten or a PR closed while it ran is decided as anywhere else."""
         controller, github, base = self.controller, self.profile.github, self.profile.base_branch
         if await asyncio.to_thread(contains, controller, github, base, head):

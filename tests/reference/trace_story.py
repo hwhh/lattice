@@ -528,6 +528,13 @@ def prove_file_rule(ctx):
                                                     "result": {"pr": 9}}), machine=machine)
     declaring("wants a.py", "a.py")
     require(build()["job"] is None, "an issue idle at verify did not hold its files")
+    for title, description in (("declares no files", "Just do it"), ("declares an absolute path", json.dumps({"files": ["/a.py"]}))):
+        loose = create_issue(ctx, {"projectId": "LAT", "title": title, "description": description, "stage": "plan"})["identifier"]
+        step(ctx, "plan", "build", {"scope": {"goal": "Do it"}})
+        free = build()["job"]
+        require(free is not None and free["issue"]["identifier"] == loose, f"an issue that {title} was held off by another's files")
+        update_issue(ctx, loose, {"status": "canceled"})
+    require(build()["job"] is None, "an issue wanting a.py was claimed while another still holds it")
     update_issue(ctx, held, {"status": "canceled"})
     other = build()
     require(other["job"] is not None, "a canceled holder still held its files")
