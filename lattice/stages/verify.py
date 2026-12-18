@@ -30,7 +30,7 @@ from lattice.worker.profile import RepoProfile, branch_for
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope, parent_scope
 
-from .anchors import MAX_ANCHORS, bounded_drops, plain, refusal, with_drops
+from .anchors import MAX_ANCHORS, bounded_drops, plain, refusal
 from . import facts
 from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
 from .guarded import GuardedStage
@@ -39,7 +39,7 @@ from .moved import ELSEWHERE, closed, once, standing
 from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Repair, Retry
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .prerequisites import Fact, park as park_prerequisites
-from .results import Finding, Place, VerifyResult, admitted, branch_park, github_failed, on_branch, owner_park, park, placed, summarized
+from .results import Finding, Place, VerifyResult, admitted, branch_park, github_failed, on_branch, park, placed, places_of, summarized
 
 
 def _discoveries_ok(claim: VerifyResult) -> bool:
@@ -91,6 +91,19 @@ def _entries(identifier: str, subject: str, criteria: Sequence[Mapping[str, str]
     return entries
 
 
+def _notes(identifier: str, runs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """What the verified build learned about the project, for every later ask; none when an earlier verify of that build already left
+    them. They are stored only now, so the build's own checker never reads them, and the store refuses one it finds malformed."""
+    built = next((at for at in range(len(runs) - 1, -1, -1) if runs[at].get("stage") == "build" and runs[at].get("state") == "completed"), None)
+    if built is None or any(run.get("stage") == "verify" and run.get("nextStage") == "merge" for run in runs[built:]):
+        return []
+    notes = ((runs[built].get("result") or {}).get("output") or {}).get("notes")
+    return [{"kind": "gotcha", "scope": "project", "text": f"{identifier}: {note.get('text')}",
+             "evidence": [{"kind": "command", "command": note.get("command"), "result": note.get("result")}],
+             **({"supersedes": note["replaces"]} if "replaces" in note else {})}
+            for note in (notes if isinstance(notes, list) else [])[:5] if isinstance(note, dict)]
+
+
 # A rework that returned a P0/P1 finding the controller dropped for its anchors has no admitted blocker: one failure to the run cap.
 UNBLOCKED = "verify rework findings: no admitted blocking finding"
 _CI_RED = frozenset({"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"})
@@ -120,30 +133,22 @@ def _kept_findings(findings: Sequence[Finding], repo: str = "") -> dict[str, Any
     return {"listed": listed, "omitted": len(findings) - len(listed)}
 
 
-def _failed_live(attempt: Attempt, findings: Sequence[Finding], head: str, revert: str, repo: str) -> Repair | Closed:
+def _failed_live(attempt: Attempt, findings: Sequence[Finding], head: str, revert: str, repo: str, places: Sequence[Place]) -> Repair | Closed:
     """A failed live check: one repair, which the issue then waits on. An issue gets one, whatever its second check finds, and a repair
-    gets none, so the queue never files a repair for one. Closed, it tells the owner the change is merged and broken."""
+    gets none, so the queue never files a repair for one. Closed, it tells the owner the change is broken, merged or on its branch (`places`)."""
     kept = _kept_findings(findings, repo)
     shown = "; ".join(f"{number}) {cut(text, 200)}" for number, text in enumerate(kept["listed"][:SHOWN_FINDINGS], 1))
     more = f", and {len(findings) - SHOWN_FINDINGS} more" if len(findings) > SHOWN_FINDINGS else ""
-    reply = (f"The change is merged and fails its live check at {head}{f' of {repo}' if repo else ''}; to undo it, revert {revert}. "
-             f"The check found {len(findings)} defect(s): {shown}{more}.")
+    if places:
+        said = f"The change is {places_of(places)} and fails its live check{f' at {head}' if len(places) == 1 else ''}; it is not published. "
+    else:
+        said = f"The change is merged and fails its live check at {head}{f' of {repo}' if repo else ''}; to undo it, revert {revert}. "
+    reply = f"{said}The check found {len(findings)} defect(s): {shown}{more}."
     if attempt.repair_of is not None:
         return Closed("the repair failed its own live check", f"{reply} This was the repair of {named(attempt.repair_of)}, so Lattice filed no other. Follow up to try again.")
     if any(run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED for run in attempt.runs):
         return Closed("the live check failed again after its repair", f"{reply} Lattice already tried one repair of it. Follow up to try again.")
     return Repair(kept["listed"], kept["omitted"], reply)
-
-
-def _branch_failed(findings: Sequence[Finding], dropped: list[dict], places: Sequence[Place]) -> Park:
-    """The owner's park of a failed check of an ask's own branch, in one folder or in each of several. A change filed to fix it would start
-    from what the folder has checked out, not from this branch, so the fix is the owner's to place."""
-    found = scrub("; ".join(f"{number}) [{item.criterion or 'none'}] {item.claim}" for number, item in enumerate(findings, 1)))
-    branch = places[0][1]
-    at = "; ".join(f"{branch} at {head}" if len(places) == 1 else f"{branch} in {name} at {head}" for name, branch, head in places)
-    ask = (f"The check of {at} found {len(findings)} defect(s). Commit a fix on {branch} yourself, or check it out in the folder, ask for "
-           f"the fix there and merge the branch that makes into it. Then answer, and Lattice checks {branch} again. Found: {found}")
-    return owner_park("needs-input", with_drops(ask, dropped))
 
 
 def _with_done_when(result: dict[str, Any], checked: Sequence[Mapping[str, str]]) -> dict[str, Any]:
@@ -372,7 +377,10 @@ class VerifyStage(GuardedStage):
     async def _live(self, attempt: Attempt, scope: Scope, merged: Mapping[str, Any], revert: str) -> Outcome:
         """The live check: what merged is checked from the base branch's fresh head, with no pull request. `merged` is what
         the done result records of the merge, and `revert` what the park of a failed check says to revert."""
-        main = await self._main([merged["merge"]] if "merge" in merged else [leaf.merge for leaf in attempt.landed])
+        commits = [leaf.merge for leaf in attempt.landed]
+        if "merge" in merged:
+            commits.insert(0, merged["merge"])
+        main = await self._main(commits)
         if not isinstance(main, tuple):
             return main
         head, run_url = main
@@ -428,11 +436,9 @@ class VerifyStage(GuardedStage):
             kept, dropped = await asyncio.to_thread(admitted, claim.findings, None, lines_of)
             if not _blocking(kept):
                 return Retry(UNBLOCKED, record={"dropped": dropped})
-            if places:
-                return _branch_failed(kept, dropped, places)
             origin = self.profile.origin
             repo = "" if isinstance(live, Mapping) else Path(origin).name if self.profile.local else origin  # a folder's path is the owner's alone
-            return _failed_live(attempt, kept, head, revert, repo)
+            return _failed_live(attempt, kept, head, revert, repo, places)
         checked_criteria = criteria(scope)
         if (reason := _unproven(claim, head, [row["id"] for row in checked_criteria])) is not None:
             return Retry(f"verify result not proven: {reason}")
@@ -587,4 +593,5 @@ class VerifyStage(GuardedStage):
         subject = "the change" if number is None else f"PR #{number}"
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
         entries = await asyncio.to_thread(_entries, attempt.job.issue.identifier, subject, criteria(scope), claim, lines_of)
+        entries += _notes(attempt.job.issue.identifier, attempt.runs)
         return Advance("merge", f"verified@{head}", result, entries=entries)

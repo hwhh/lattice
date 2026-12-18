@@ -16,18 +16,20 @@ from folder_start import LIVE, asked, card_of, started_notes
 from http_oracle import require
 from parent_verify import block
 from project_files import FolderApi
-from support.folder_publishing import PENDING, SECOND, bare_files, merged, one_repo, part_claims, parts, say, served, settle_state, two_repos
+from support.folder_publishing import PENDING, SECOND, approve, bare_files, merged, one_repo, part_claims, parts, say, served, settle_state, two_repos
 from support.published import PLAN, publish, two
 from support.worker_world import GITHUB, git, require_exit
 from worker_scope import query
 
 def prove_two_repos(scratch):
-    world, root, folders, branch = two_repos(scratch, "both", PENDING)
+    world, root, folders, branch = two_repos(scratch, "one/web", PENDING, ahead={"a": ["Local a"], "b": ["Local b"]})
     left = {key: as_left(folder, branch) for key, folder in folders.items()}
     heads = {key: tip(world, folder, branch) for key, folder in folders.items()}
     claims = query(root, "SELECT count(*) FROM claims WHERE issue_id = (SELECT id FROM issues WHERE number = 1)")
     api = FolderApi(root)
     with api.running():
+        cards = api.send("GET", "/api/issues/LAT-1/trace", 200)["publish"]["repos"]
+        require([(card["name"], card["commits"]) for card in cards] == [("web (a)", ["Local a"]), ("web (b)", ["Local b"])], f"same-named folders show {cards}")
         pressed = api.send("POST", "/api/issues/LAT-1/publish", 200)
         require(len(pressed["parts"]) == 2, f"the press filed {pressed}")
         again = api.send("POST", "/api/issues/LAT-1/publish", 409)
@@ -142,7 +144,7 @@ def prove_waiting(scratch):
     require(f"probe failed: {part}" in result.stdout and part_claims(root, part)[-1][:2] == ("released", "owner") and not merged(world, GITHUB)[0], f"{result.stdout!r} {part_claims(root, part)}")
     refused_merge(world, root, part)
     with api.running():
-        part = say(api, "LAT-1")["parts"][0]
+        part = approve(api)["parts"][0]
     settle_state(world, {})
     result = root.worker()
     require_exit(result, 0, "the worker with finished checks")

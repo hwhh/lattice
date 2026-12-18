@@ -192,8 +192,6 @@ def prove_reworked(scratch):
     require_resumed(world, root)
     prompts = [Path(f"{world.claude}.prompt-{number}").read_text() for number in (1, 3)]
     verify = Path(f"{world.claude}.prompt-2").read_text()
-    require(all("ask --dir" in prompt for prompt in prompts) and "scripts/ask" not in verify,
-            "a build prompt lacks the shepherd's ask tool, or the verify prompt carries it")
     require(f"`git diff {world.head} {first['head']}`" in verify and "against main" in verify, "the verify prompt lacks the comparison of the two shas")
     require(json.dumps([{"id": "d1", "text": TWO["done_when"][0]}, {"id": "d2", "text": TWO["done_when"][1]}]) in verify,
             "the verify prompt lacks the criteria ids and texts")

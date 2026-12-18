@@ -31,10 +31,15 @@ class AskBranch:
     ours: str
 
 
+def branch_name(identifier: str, issue_id: str) -> str:
+    """The id's start keeps the branch apart from a branch of another queue."""
+    return f"lattice/{identifier.lower()}-{issue_id[:4]}"
+
+
 def ask_branch(job: Job) -> str:
-    """The branch of the whole ask: every part of a split one builds on it, and so does a prerequisite a part found missing, and so does its publish part. The id's start keeps it apart from a branch of another queue."""
+    """The branch of the whole ask: every part of a split one builds on it, and so does a prerequisite a part found missing, and so does the repair of its failed live check, and so does its publish part."""
     root = job.issue.publishFor or job.issue.prerequisiteOf or (job.ancestors[0] if job.ancestors else job.issue)
-    return f"lattice/{root.identifier.lower()}-{root.id[:4]}"
+    return branch_name(root.identifier, root.id)
 
 
 def holding(root: Path, controller: Controller, folder: str, branch: str, landed: Sequence[str]) -> AskBranch:

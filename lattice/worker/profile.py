@@ -31,9 +31,9 @@ MEMBER_FIELDS = {*_PATTERNS, *_TEXT_FIELDS, "pathPrepend", "ownerPaths", "evalFi
                  "goalFile", "hostedReviewRepoId", "local", "gateCmd"}
 # What any member may leave out: only a member the worker delivers to needs them. What a member does set is checked all the same.
 _DELIVERY = frozenset({"installCmd", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "pathPrepend", "gateCmd"})
-# What a profile naming a local folder cannot have: every value that is about GitHub, and `goalFile`, whose only protection is
-# the GitHub merge's owner approval.
-_GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "ownerPaths", "evalFixture", "goalFile", "hostedReviewRepoId")
+# What a profile naming a local folder cannot have: every value that is about GitHub. `goalFile` is no longer one: what keeps a goal file
+# from steering a change unseen is the owner's press of Publish.
+_GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "ownerPaths", "evalFixture", "hostedReviewRepoId")
 
 # Where a PR changes the checks it is judged by: `pr-ready` merges one only on the owner's approval, so a profile with no `ownerPaths` asks about these.
 GATE_FILES = (".github/workflows", ".github/actions", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")

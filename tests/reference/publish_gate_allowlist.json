@@ -30,12 +30,6 @@
     "reason": "git config rewriting to the SSH clone-URL form of github.com, not a person's address"
   },
   {
-    "path": "lattice/worker/discovery.py",
-    "rule": "email",
-    "sha256": "4c8b767049b594a36ce35d42bb512306d351cc28d4e5b6f21ce5b017fa7cbfcb",
-    "reason": "comment naming the SSH clone-URL form of github.com, not a person's address"
-  },
-  {
     "path": "scripts/publish_gate.py",
     "rule": "self-hosted",
     "sha256": "9fd8e234acca1316b8b9ba1a8a7b7878bf07bf2595a70819f373da12deee136b",

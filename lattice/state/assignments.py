@@ -9,6 +9,7 @@ from typing import Any
 from lattice.domain.merged import is_merge
 
 from .events import ISSUES_TOPIC
+from .workflow import ask_tree
 
 
 def origins_of(github: str | None, members: Mapping[str, str] | None) -> tuple[str, ...]:
@@ -61,18 +62,16 @@ class Landed:
 
 
 def landed_members(db: sqlite3.Connection, issue: str) -> tuple[Landed, ...]:
-    """Every landed leaf below the issue, through split children, with the origin of its latest bound claim; a leaf whose
-    assignment never landed adds none."""
+    """Landed descendants through splits and live-check repairs. The issue's own merge comes from its run history,
+    and a publish part's merge does not deliver to the ask's branch."""
     rows = db.execute(
-        """WITH RECURSIVE below(id) AS (
-               SELECT id FROM issues WHERE parent_id = ?
-               UNION ALL SELECT i.id FROM issues i JOIN below ON i.parent_id = below.id)
-           SELECT p.key || '-' || i.number,
+        """SELECT p.key || '-' || i.number,
                   (SELECT result FROM claims WHERE issue_id = i.id AND stage = 'merge' AND state = 'completed' ORDER BY rowid DESC LIMIT 1),
                   (SELECT a.github FROM claims c JOIN leaf_assignments a ON a.id = c.assignment_id
                     WHERE c.issue_id = i.id ORDER BY c.rowid DESC LIMIT 1)
-             FROM below JOIN issues i ON i.id = below.id JOIN projects p ON p.id = i.project_id ORDER BY i.number""",
-        (issue,),
+             FROM issues i JOIN projects p ON p.id = i.project_id
+            WHERE i.id IN (SELECT value FROM json_each(?)) AND i.id <> ? AND i.publish_for IS NULL ORDER BY i.number""",
+        (json.dumps(ask_tree(db, issue)), issue),
     )
     return tuple(Landed(leaf, origin, result["merge"]) for leaf, merged, origin in rows
                  if merged and is_merge("merge", "completed", result := json.loads(merged)))
