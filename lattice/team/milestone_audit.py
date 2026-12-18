@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class MilestoneAudit:
-    session: ReadOnlySession | None  # none, with no clone, unless the project has exactly one member that can deliver, to a base branch: the audit reads one repo there, so it is skipped
+    session: ReadOnlySession | None  # none, with no clone, unless the project has exactly one member that can deliver: the audit reads one repo, so it is skipped
     controller: Controller
     clone: Path | None
     project: str
@@ -58,7 +58,7 @@ class MilestoneAudit:
             return None
         name = issue["identifier"]
         if self.session is None or self.clone is None:
-            return [f"audit {name} skipped: project {self.project} has several members or delivers to a branch of each ask, which the audit cannot read"]
+            return [f"audit {name} skipped: project {self.project} has several members, which the audit cannot read"]
         if (held := await self._held(queue, run)) is not None:
             return [printable_line(f"audit {name} skipped: {held}")]
         if (paused := pause_on_file(worker.journal)) is not None:

@@ -179,7 +179,7 @@ contract or other stage depends on it, and a profile without `local` runs exactl
 - `lattice/stages/build.py`: the `profile.local` tests (no `gate_check`, a handoff with no PR); `verify.py`: the
   same test and the `number is None` path; `prompts.py`: `_local_checks`, `_LOCAL_VERIFY`, `_LOCAL_LIVE` and
   their uses, `_NO_INSTALL`, `_install` and the `gated` argument of `build_prompt`; `handoff.py`: the bundle/`merge` rework reading (`result.get("pr")`); `answer.py`: the two `is_folder(github)` guards and the `is_folder` import.
-- The ask's own branch: `_for_ask` in `members.py`, the `by_branch` half of `GuardedStage._base` (`guarded.py`), of `build.py`'s base and of `_design`, `_branch_failed`, `holding` and
+- The ask's own branch: `_for_ask` in `members.py`, the `by_branch` half of `GuardedStage._base` (`guarded.py`), of `build.py`'s base and of `_design`, `holding` and
   the `by_branch` tests in `verify.py`, `on_branch`, `placed` and `branch_park` in `results.py`, and the `ask` argument of `capture_base`.
 - `lattice/stages/readonly.py`: `ReadOnlyBase.captured`; `scope.py`: its park in `_undeliverable`.
 - `lattice/cli/listing.py`: `"merge"` and `"branch"` in the `result_lines` pick, and `branch` and `gate` in `SHOWN`; `lattice/cli/onboard.py` and `lattice/cli/eval.py`: the

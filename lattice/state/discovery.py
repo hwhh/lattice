@@ -167,6 +167,16 @@ def file_repair(tx: Context, source: dict, claim_id: str, repair: dict) -> list[
     return [{"ordinal": 0, "targetIssueId": filed["id"], "targetIdentifier": filed["identifier"], "kind": "follow-up", "created": True}]
 
 
+def repair_source(db: sqlite3.Connection, issue_id: str) -> str | None:
+    """The id of the issue whose failed live check filed this issue as its repair; else None."""
+    row = db.execute(
+        """SELECT d.source_issue_id FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id
+            WHERE d.target_issue_id = ? AND c.kind = 'blocked' AND c.end_reason = ? LIMIT 1""",
+        (issue_id, LIVE_CHECK_FAILED),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
 def repair_of(db: sqlite3.Connection, issue_id: str) -> str | None:
     """The title of the issue whose failed live check filed this issue, or an ancestor of it, as its repair; else None. Only
     a failed live check's claim counts: no other follow-up or blocker is a repair."""

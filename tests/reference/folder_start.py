@@ -11,9 +11,10 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Thread
 
-from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, branch_of, require_done, require_words, results, sessions
-from folder_projects import held, session_world, started
+from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, branch_of, controller_of, require_done, require_words, results, sessions
+from folder_projects import commit, held, repository, session_world, started
 from http_oracle import require
+from lattice.runner import rundir
 from lattice.stages.readonly import MemberBase, ReadOnlyBase
 from lattice.state.completion_inputs import MAX_START, completion_input
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
@@ -249,6 +250,41 @@ def prove_signed_out(scratch):
     print("PASS with no GitHub login the ask finishes as a branch from the folder's main, the thread says Lattice could not sign in, and the worker is not paused")
 
 
+def prove_login_asked(scratch):
+    """Only a call that goes to GitHub is given the login: the first clone of a GitHub repository and the fetch of its main each ask GitHub's git for credentials (gh is
+    asked `auth git-credential`) when GitHub refuses them, though a folder's git asks for none."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    controller = controller_of(world, root)
+    home = root.state / "controller-home/.gitconfig"
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Refusing)
+    Thread(target=server.serve_forever, daemon=True).start()
+    refusing = f'[url "http://127.0.0.1:{server.server_port}/"]\n\tinsteadOf = https://github.com/\n'
+
+    def asked_for_login(call):
+        world.gh_calls.write_text("")
+        home.write_text(refusing)
+        try:
+            call()
+        except rundir.RunDirError:
+            pass
+        finally:
+            home.write_text(world.instead_of)
+        return "auth git-credential" in world.gh_calls.read_text()
+
+    try:
+        folder = repository(world, "login")
+        commit(world, folder, "login")
+        require(asked_for_login(lambda: rundir.refresh_clone(root.path, controller, GITHUB)), "the first clone of a GitHub repository asked for no login")
+        rundir.refresh_clone(root.path, controller, str(folder))
+        require(asked_for_login(lambda: rundir.fetch_main(root.path, controller, str(folder), GITHUB, "main")), "the fetch of GitHub's main asked for no login")
+        require(not asked_for_login(lambda: rundir.refresh_clone(root.path, controller, str(folder))), "the fetch of a folder asked for a login")
+    finally:
+        server.shutdown()
+        server.server_close()
+    print("PASS the first clone of a GitHub repository and the fetch of its main are given the login, and the fetch of a folder is not")
+
+
 def prove_untracked(scratch):
     """A new file the owner has not added is work left out; one their .gitignore names is not. The ask is planned a second time, as a build that cannot finish
     sends it back to: the thread still holds one comment of where it started."""
@@ -344,7 +380,7 @@ def prove_bounded(_):
     print("PASS the start of a project of many folders is one text no longer than the queue takes, and the queue takes it")
 
 
-PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_unreachable_ahead, prove_unreachable_unfetched, prove_long_plan, prove_diverged_by_one, prove_diverged_by_two, prove_pinned, prove_signed_out, prove_untracked, prove_filters, prove_unchecked, prove_bounded, prove_question)
+PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_unreachable_ahead, prove_unreachable_unfetched, prove_long_plan, prove_diverged_by_one, prove_diverged_by_two, prove_pinned, prove_signed_out, prove_login_asked, prove_untracked, prove_filters, prove_unchecked, prove_bounded, prove_question)
 
 
 if __name__ == "__main__":

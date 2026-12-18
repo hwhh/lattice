@@ -144,7 +144,7 @@ def prove_change(fixture):
     both_green(fixture)
     result = fixture.worker()
     require_exit(result, 0, "change")
-    require(f"audit {root} skipped: project DUO has several members or delivers to a branch of each ask, which the audit cannot read\n" in result.stdout,
+    require(f"audit {root} skipped: project DUO has several members, which the audit cannot read\n" in result.stdout,
             f"the worker did not name the audit skip: {result.stdout!r}")
     (event,) = (json.loads(line) for line in (fixture.root.state / "pm.jsonl").read_text().splitlines())
     require(event["parent"] == root and event["outcome"] == "empty", f"the PM's session did not return its empty proposals: {event}")
