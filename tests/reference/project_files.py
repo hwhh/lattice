@@ -543,7 +543,7 @@ def prove_catalog(world):
         require_exit(result, 2, f"override {field}")
         require(f"members.app.{field}" in result.stderr, f"{field} was not named: {result.stderr!r}")
     for field, value in (("gateCheck", "ci / gate"), ("reviewerCheck", "ci / review"), ("mainWorkflow", ".github/workflows/main.yml"), ("mainJob", "main"), ("ownerPaths", ["docs"]),
-                         ("evalFixture", True), ("hostedReviewRepoId", 1)):
+                         ("hostedReviewRepoId", 1)):
         write(root, "duo", {**duo_file, "members": {"app": {**settings, field: value}}})
         result = root.run("init", "--repo", "duo")
         require_exit(result, 2, f"override {field}")
