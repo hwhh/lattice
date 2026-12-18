@@ -386,7 +386,7 @@ def prove_refused_path(scratch):
     for name, other in (("absent", None), ("another", "gh")):
         (scratch / name).mkdir()
         world = World(scratch / name)
-        root = Root(world, "root")
+        root = Root(world, "root", github=True)
         bin = world.host / f"{name}-dir/{'gh-wrapper' if other else 'tool'}"
         bin.parent.mkdir(parents=True)
         shutil.copy(world.gh, bin)

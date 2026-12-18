@@ -655,7 +655,7 @@ def prove_rollback(scratch):
         (root.path / "repos" / f"{name}.json").rename(root.path / f"{name}.json")
     old = kept.with_name("local-app")
     kept.rename(old)
-    left = [member for project in load_projects(root.path / "repos") for member in project.members.values() if member.local]
+    left = [member for project in load_projects(root.path / "repos") for member in project.members.values() if member.local and member.origin != str(world.folder)]  # not the shared project
     require([(member.origin, member.base_branch) for member in left] == [(str(folders["one"]), "main")], f"the earlier build would load {left}")
     for name in ("two", "bare"):
         (root.path / f"{name}.json").rename(root.path / "repos" / f"{name}.json")

@@ -124,6 +124,18 @@ def prove_advance(world):
           "playbook after the build skill, and the claim has one scope session span with the session's tokens and model, and the build after it is a retry")
 
 
+def prove_goal_leaves_folder(world):
+    """A goal file that leads out of the folder, by an absolute path or a `..`, is refused by name before any session starts."""
+    for name, path in (("goal-absolute", str(world.scratch / "outside.md")), ("goal-dotdot", "../outside.md")):
+        root = change(world, name, SCOPE)
+        Path(f"{world.claude}.prompt-0").unlink(missing_ok=True)
+        nominate(root, path)
+        result = root.worker()
+        require(result.returncode != 0 and "goalFile" in result.stderr and not root.claims() and not Path(f"{world.claude}.prompt-0").exists(),
+                f"{name}: {result.returncode} {result.stderr!r} {root.claims()}")
+    print("PASS a goal file that leads out of the folder, by an absolute path or a `..`, is refused by name and no session starts")
+
+
 def asked(world, name, output, text=CHANGE, *later):
     """An `ask` filed with this text; the scope session answers with this output, then each of the later sessions."""
     scripted(world, output)
@@ -588,7 +600,7 @@ def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     world = World(scratch)
     world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
-    for case in (prove_advance, prove_ask_routes, prove_mixed_route, prove_ask_refused, prove_retried, prove_assumes,
+    for case in (prove_advance, prove_goal_leaves_folder, prove_ask_routes, prove_mixed_route, prove_ask_refused, prove_retried, prove_assumes,
                  prove_close, prove_rule_park, prove_rule_once, prove_rule_alone, prove_refusal_told, prove_model_choice, prove_forced_read_only, prove_skill_pick):
         case(world)
 

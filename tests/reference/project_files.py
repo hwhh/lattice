@@ -228,7 +228,7 @@ def prove_bad_files(world):
 def prove_naming(world):
     """`init` names the project from the file's `name`, lists each member with whether the worker can deliver to it, and renames the
     row in place: the id and the issues under it stay."""
-    root = Root(world, "naming")  # files LAT-1
+    root = Root(world, "naming", github=True)  # files LAT-1
     database = root.path / "db/lattice.sqlite"
     write(root, "duo", {**duo(), "name": "Duo Team"})
     result = root.run("init", "--repo", "duo")

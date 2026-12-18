@@ -72,7 +72,7 @@ def onboard(root, state, *argv):
 
 
 def prove_facts(world):
-    root = Root(world, "facts", kind=None)
+    root = Root(world, "facts", kind=None, github=True)
     gh = world.host / "onboard-gh"
     gh.write_text(FAKE_GH.format(python=sys.executable, job=PROFILE["mainJob"]))
     gh.chmod(0o700)
@@ -140,7 +140,7 @@ def prove_refusals(world, root):
     require("letters, digits" in result.stderr and not result.stdout, f"the malformed stack was not refused: {result.stderr!r}")
     result = onboard(root, {}, "--stack", "java-gradle", "--passing-pr", "1", "--break-pr", "2")
     require_exit(result, 2, "onboard with a stack and pull requests")
-    duo = Root(world, "facts-duo", kind=None)
+    duo = Root(world, "facts-duo", kind=None, github=True)
     (duo.path / "host.json").write_text((root.path / "host.json").read_text())
     members = {name: {**PROFILE, "github": f"example-owner/{name}"} for name in ("alpha", "beta")}
     (duo.path / "repos/duo.json").write_text(json.dumps({**project_file(), "project": "DUO", "members": members}))
@@ -159,7 +159,7 @@ def prove_refusals(world, root):
 
 def prove_greenfield(world, root):
     """A member with only `github` and `baseBranch` can be delivered to; its report says what its repo lacks."""
-    bare = Root(world, "facts-bare", kind=None)
+    bare = Root(world, "facts-bare", kind=None, github=True)
     (bare.path / "host.json").write_text((root.path / "host.json").read_text())
     member = {"github": PROFILE["github"], "baseBranch": "main"}
     (bare.path / "repos/lattice.json").write_text(json.dumps(project_file(member)))
@@ -194,7 +194,7 @@ def prove_reviewer_step(world, root):
     result = onboard(root, {"ci": False})
     require_exit(result, 1, "onboard of a repo with no CI and a reviewerCheck")
     require(f"make a check run named `{PROFILE['reviewerCheck']}` report on pull request heads" in result.stdout, f"the reviewer step is missing: {result.stdout!r}")
-    plain = Root(world, "facts-plain", kind=None)
+    plain = Root(world, "facts-plain", kind=None, github=True)
     (plain.path / "host.json").write_text((root.path / "host.json").read_text())
     member = {key: value for key, value in PROFILE.items() if key != "reviewerCheck"}
     (plain.path / "repos/lattice.json").write_text(json.dumps(project_file(member)))
@@ -207,7 +207,7 @@ def prove_reviewer_step(world, root):
 
 
 def prove_partly_configured(world, root):
-    partly = Root(world, "facts-partly", kind=None)
+    partly = Root(world, "facts-partly", kind=None, github=True)
     (partly.path / "host.json").write_text((root.path / "host.json").read_text())
     member = {key: value for key, value in PROFILE.items() if key != "gateCheck"}
     (partly.path / "repos/lattice.json").write_text(json.dumps(project_file(member)))
