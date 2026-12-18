@@ -281,7 +281,8 @@ def _started(db: sqlite3.Connection, ask: str) -> dict[str, tuple[str, list[str]
             counted = item.get("unpushed", 0)
             key = item.get("originHash") or item["folder"]
             if isinstance(key, str):
-                found[key] = (item.get("member", ""), subjects, None if counted is None else max(counted if type(counted) is int else 0, len(subjects)))
+                total = None if counted is None else max(counted if type(counted) is int else 0, len(subjects))
+                found[key] = ("", [], None) if key in found else (item.get("member", ""), subjects, total)
     return found
 
 
