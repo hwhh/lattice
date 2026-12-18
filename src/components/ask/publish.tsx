@@ -75,7 +75,7 @@ export function Publish({ issueRef, card: { repos, stop }, owner }: { issueRef: 
   const once = useSingleFlight();
   const title = useRef<HTMLHeadingElement>(null);
   const failure = inlineError(publish.error) ?? inlineError(halt.error);
-  const stopped = repos.some(({ state }) => state === "stopped");
+  const stopped = repos.find(({ state }) => state === "stopped");
   const unsent = repos.some(({ state }) => state === "unpublished");
   const running = repos.some(({ state }) => RUNNING.has(state));
   const open = stopped || (!running && (unsent || repos.some(({ state }) => state === "kept")));
@@ -88,7 +88,7 @@ export function Publish({ issueRef, card: { repos, stop }, owner }: { issueRef: 
     </p>}
     <ul aria-live="polite" className="flex flex-col gap-4">{repos.map((repo, index) => <Repo key={index} repo={repo} />)}</ul>
     {owner && (open || (running && stop)) && <div className="flex flex-col items-start gap-2">
-      {open && <Button size="lg" className="px-4" disabled={publish.isPending} onClick={() => once((done) => publish.mutate(issueRef, sent(done)))}>{stopped ? "Publish again" : "Publish"}</Button>}
+      {open && <Button size="lg" className="px-4" disabled={publish.isPending} onClick={() => once((done) => publish.mutate({ ref: issueRef, parkClaimId: stopped?.parkClaimId }, sent(done)))}>{stopped ? "Publish again" : "Publish"}</Button>}
       {!open && stop && <Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" disabled={halt.isPending}
         onClick={() => once((done) => halt.mutate({ ref: stop, status: "canceled" }, sent(done)))}>Stop publishing</Button>}
       {failure && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{failure}</p>}

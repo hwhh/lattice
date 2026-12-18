@@ -17,7 +17,7 @@ from folder_delivery import AUTHOR, BUILD, CHECK, PM, SCOPED, require_parked_las
 from folder_start import LIVE
 from http_oracle import require
 from project_files import FolderApi
-from support.folder_publishing import GITHUB, PENDING, bare_files, gh_state, merged, one_repo, part_claims, parts, say, set_state, two_repos
+from support.folder_publishing import GITHUB, PENDING, approve, bare_files, gh_state, merged, one_repo, part_claims, parts, say, set_state, two_repos
 from support.worker_world import git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED
 from worker_verify import finding, report, row
@@ -135,7 +135,11 @@ def prove_ci_change(scratch):
     require_parked_last(root, part, "CODEOWNERS", "pushed and merged nothing", "approve")
     require(head != approved and origin_tip(world, branch) == approved and not merged(world, GITHUB)[0], f"something was pushed or merged: the branch {head}, GitHub {origin_tip(world, branch)}")
     with api.running():
-        require(say(api, "LAT-1")["parts"] == [part], "the press did not take the stopped part")
+        say(api, "LAT-1", 409)  # a stale Publish button with no knowledge of the stop
+        say(api, "LAT-1", 409, body={"parkClaimId": "another-stop"})
+        say(api, "LAT-1", 400, body={"parkClaimId": None})
+        require(query(root, "SELECT publish_head FROM issues WHERE publish_for IS NOT NULL") == [(approved,)], "a stale press approved the unseen fix")
+        require(approve(api)["parts"] == [part], "the press did not take the stopped part")
     require(query(root, "SELECT publish_head FROM issues WHERE publish_for IS NOT NULL") == [(head,)], "the press did not approve the fix")
     result = ran(root, "the worker after the press")
     require(f"done {part} merge" in result.stdout.splitlines() and merged(world, GITHUB)[1] == [head], f"{result.stdout!r}: merged {merged(world, GITHUB)}")
@@ -157,7 +161,7 @@ def prove_behind(scratch):
     require(origin_tip(world, branch) == head and not merged(world, GITHUB)[0], "the fix was not pushed before the part stopped for the reviewer")
     set_state(world, merge={})
     with api.running():
-        say(api, "LAT-1")
+        approve(api)
     result = ran(root, "the worker once the reviewer approved")
     require(f"done {part} merge" in result.stdout.splitlines() and merged(world, GITHUB)[1] == [head] and descends(world, folder, head, news) and head != approved, f"{result.stdout!r}: merged {merged(world, GITHUB)}")
     built = prompt(world, 0)
@@ -222,7 +226,7 @@ def prove_closed_during_fix(scratch):
     git(world.home, folder, "-c", "user.name=owner", "-c", "user.email=owner@example.test", "commit", "-q", "-m", "newer")
     newer = git(world.home, folder, "rev-parse", "HEAD")
     with api.running():
-        say(api, "LAT-1")
+        approve(api)
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:  # the ask was reopened and delivered a newer commit, which the press approved
         db.execute("UPDATE issues SET publish_head = ? WHERE publish_for IS NOT NULL", (newer,))
     ran(root, "the worker with a newer commit approved")

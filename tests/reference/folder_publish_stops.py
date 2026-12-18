@@ -17,7 +17,7 @@ from folder_delivery import BUILD, CHECK, PM, SCOPED, require_parked_last, resul
 from folder_start import LIVE
 from http_oracle import require
 from project_files import FolderApi
-from support.folder_publishing import GITHUB, SECOND, gh_state, merged, one_repo, part_claims, parts, say, set_state, settle_state, two_repos
+from support.folder_publishing import GITHUB, SECOND, approve, gh_state, merged, one_repo, part_claims, parts, say, set_state, settle_state, two_repos
 from support.worker_world import git, require_exit
 from worker_scope import query
 
@@ -60,7 +60,7 @@ def prove_next_repo_waits(scratch):
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE issues SET publish_head = ? WHERE publish_for IS NOT NULL", ("0" * 40,))
     with api.running():
-        require(say(api, "LAT-1")["parts"] == [first, second], "the press on the stopped part did not name the parts behind it")
+        require(approve(api)["parts"] == [first, second], "the press on the stopped part did not name the parts behind it")
         require(heads(root) == live and query(root, f"SELECT status FROM issues WHERE number = {first.split('-')[1]}") == [("todo",)], f"the press left {heads(root)}")
         require("being published" in say(api, "LAT-1", 409)["error"]["message"], "a press on a part that is queued was not refused")
     set_state(world, closed={})
@@ -119,7 +119,7 @@ def prove_killed(scratch):
 def fixed(world, root, api, part, why, *words, pull=None):
     """The press that clears a stop, the run that meets the next one, and the stop it names, linking pull request `pull` where one is given."""
     with api.running():
-        say(api, "LAT-1")
+        approve(api)
     worked(root, why)
     require_parked_last(root, part, *words, pull=pull)
     require(not merged(world, GITHUB)[0], f"{why}: something merged")
@@ -136,7 +136,7 @@ def unverified(world, root, api, part, folder, branch, approved):
     """Checks that have not registered yet are waited for; then the owner's own commit, which no verify checked, is merged with no rows posted."""
     set_state(world, merge={"checks": [], "pr_age": 0}, closed={})
     with api.running():
-        say(api, "LAT-1")
+        approve(api)
     worked(root, "the worker with no check registered yet")
     require(part_claims(root, part)[-1][2] == "publish-checks", f"a repo whose checks have not registered yet did not wait: {part_claims(root, part)}")
     git(world.home, folder, "checkout", "-q", branch)
