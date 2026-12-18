@@ -101,6 +101,21 @@ def prove_let_go(scratch):
     print("PASS canceling an ask deletes the files kept for its build; an unreadable record is dropped")
 
 
+def prove_replaced(scratch):
+    """Another run directory has the same name. It belongs to someone else."""
+    world, root = case(scratch, "replaced", [{"commands": HALF, "usage_limit": True}, {"commands": FIRST, "output": OPENED}])
+    root.ticks(2)
+    old, = root.runs.iterdir()
+    old.rename(scratch / "original")
+    sentinel = old / "pictures" / "foreign"
+    sentinel.parent.mkdir(parents=True)
+    sentinel.write_text("keep")
+    require(root.ticks(1) == [f"advance {root.identifier} build"], f"the new build did not start: {root.claims()}")
+    require(sentinel.read_text() == "keep", "the worker reused another directory")
+    require(conversation(world, 2)[0] == "--session-id", "the worker resumed inside a replacement")
+    print("PASS a replacement directory and its files are untouched and the builder starts fresh")
+
+
 def prove_redirected(scratch):
     """New directions are scoped afresh: the next build starts from the base, not in the old files."""
     world, root = case(scratch, "redirected", [{"commands": HALF, "usage_limit": True}])
@@ -117,7 +132,7 @@ def prove_redirected(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_killed, prove_limit_and_refused, prove_let_go, prove_redirected):
+    for prove in (prove_killed, prove_limit_and_refused, prove_let_go, prove_replaced, prove_redirected):
         prove(scratch)
 
 

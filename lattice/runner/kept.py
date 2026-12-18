@@ -6,9 +6,10 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
-import shutil
 
 from lattice.worker.journal import _write_durable
+
+from .inrun import remove
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,6 @@ def move(root: Path, runs: Path, old: str, new: str, kept: Kept) -> None:
     (notes / new).write_text((notes / old).read_text())
     (runs / old).rename(runs / new)
     (notes / old).unlink()
-    shutil.rmtree(runs / new / "pictures", ignore_errors=True)
-    shutil.rmtree(root / "state" / "conversations" / old, ignore_errors=True)
+    remove(runs / new, runs / new / "pictures")
+    remove(root, root / "state" / "conversations" / old)
     drop(root, old)

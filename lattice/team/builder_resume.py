@@ -21,7 +21,7 @@ import uuid
 
 from lattice.runner.conversation import bind_builder
 from lattice.runner.kept import Kept, drop, keep, move, records
-from lattice.runner.rundir import Run, _git, remove, run_at
+from lattice.runner.rundir import Run, _git, owns_run, remove, run_at
 from lattice.runner.session import Controller
 from lattice.stages.outcome import Attempt
 from lattice.worker.ladder import INTERRUPTED, is_rework
@@ -80,10 +80,11 @@ def carry_on(root: Path, controller: Controller, attempt: Attempt, branch: str, 
     for name, kept in records(root).items():
         if kept.issue != issue:
             continue
+        run = run_at(root, controller.runs, name)
         before = _stopped(earlier, kept.claim)
-        if carried or before is None or (kept.branch, kept.captured) != (branch, captured) or not (controller.runs / name).is_dir():
+        if carried or before is None or (kept.branch, kept.captured) != (branch, captured) or not owns_run(run):
             drop(root, name)
-            remove(run_at(root, controller.runs, name), controller.agent)
+            remove(run, controller.agent)
             continue
         failed = before.get("kind") == "retry" and before.get("endReason") != INTERRUPTED
         fresh = kept.resumed and failed

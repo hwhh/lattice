@@ -120,6 +120,15 @@ def _identity(path: Path) -> str:
     return f"{info.st_dev}:{info.st_ino}"
 
 
+def owns_run(run: Run) -> bool:
+    """A kept build may outlive a change of runsDir. Never follow a same-name replacement."""
+    try:
+        info = run.path.lstat()
+        return stat.S_ISDIR(info.st_mode) and (run.root / "state" / "runs" / run.path.name).read_text() == f"{info.st_dev}:{info.st_ino}"
+    except FileNotFoundError:
+        return False
+
+
 def _make(run: Run) -> None:
     """Make the run directory and the root's note that it made this very one: the note holds the directory's device and
     inode, and `remove` deletes only a directory that matches. runsDir may hold anything else, and a note left by an
