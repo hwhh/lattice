@@ -24,8 +24,8 @@ from .workflow import Context, emit_issue_updated, return_to_todo, write
 LISTED = 5  # the unpublished changes a start comment names
 
 
-def _ask_scope(db: sqlite3.Connection, ask: str) -> dict | None:
-    """What the whole ask is judged by, for a rework of a part to be verified against: the part's own leaf's scope would let a fix break an earlier part's criterion."""
+def ask_scope(db: sqlite3.Connection, ask: str) -> dict | None:
+    """The whole ask's scope for a repair or a publication, including any audit obligations already filed."""
     from lattice.worker.scope import whole_scope  # here: scope.py reaches state.settlement, which imports this module
     runs = [{"stage": stage, "state": state, "nextStage": following, "result": json.loads(result) if result else None} for stage, state, following, result in db.execute(
         "SELECT stage, state, next_stage, result FROM claims WHERE issue_id = ? AND stage = 'plan' ORDER BY rowid", (ask,))]
@@ -40,7 +40,7 @@ def _ask_scope(db: sqlite3.Connection, ask: str) -> dict | None:
 def _file_part(tx: Context, ask: dict, landing: Landing, previous: str | None) -> dict:
     assignment = landing.assignment
     title = ask["title"] if landing.final else get_issue(tx.db, landing.leaf)["title"]
-    scope = _ask_scope(tx.db, ask["id"] if landing.final else landing.leaf)
+    scope = ask_scope(tx.db, ask["id"] if landing.final else landing.leaf)
     if not landing.final and scope is None:  # a planned child carries its scope in the description it was filed with
         scope = json.loads(created(tx.db, landing.leaf)["description"])["scope"]
     prior = landing.parts[-1] if landing.parts else None
