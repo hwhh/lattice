@@ -3,7 +3,6 @@ publishes: to a local folder's clone, or to GitHub, where the controller pushes 
 
 import asyncio
 from dataclasses import dataclass
-from functools import partial
 import json
 from pathlib import Path
 from time import time
@@ -20,12 +19,10 @@ from lattice.runner.rundir import (
     PushRefused, PushResult, Run, branch_tip, clone_path, in_history, prepare_branch, push_branch, run_at, take_bundle,
 )
 from lattice.state.park import HEAD_CONVERGENCE_SECONDS, PublishedPush
-from lattice.worker.difficulty import Choice
 from lattice.worker.ladder import BACKSTOP_CAP, BUILD_INFRA_BLOCK, UNKNOWN, Stall, failure_evidence, stalled_send_back
 from lattice.worker.profile import branch_for
 from lattice.worker.routing import provider_of
-from lattice.team import builder_resume, shepherd
-from lattice.team.decide import Decider
+from lattice.team import builder_resume
 from lattice.worker.scope import Scope
 
 from . import facts
@@ -35,11 +32,11 @@ from .handoff import SentBack, pull_text, sent_back, to_verify
 from .moved import closed
 from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Closed, Outcome, Retry
 from .prompts import build_prompt
+from .replan import NO_PROGRESS, replan
 from .results import BuildResult, github_failed, park, summarized
 
 
 BRANCH_MOVED, BRANCH_DIVERGED = "build check failed: branch moved", "build check failed: branch diverged"
-MAX_BUILD_TURNS = 5000  # the CLI wants a number
 RERUN_READS = 3  # GitHub starts the checks a PR's edit makes about 3 s later; as `UPDATE_READS` in lattice/gate/merge.py
 
 
@@ -60,9 +57,6 @@ class BuildStage(GuardedStage):
     stage = "build"
     tools = BUILD_TOOLS
     deadline_ms = 6 * 60 * 60 * 1000  # the one limit on a build that runs away; its own work decides how many turns it takes
-
-    def _max_turns(self, choice: Choice) -> int:
-        return MAX_BUILD_TURNS
 
     def _add_dirs(self, run: Run) -> list[Path]:
         return [run.path / "brief"]
@@ -87,6 +81,7 @@ class BuildStage(GuardedStage):
         else:
             run = prepare_branch(
                 self.root, self.controller, self.profile.origin, attempt.request_id, branch, base, resume_pushed=prior_build,
+                also=[back.main] if back is not None and back.main else [],
             )
             (run.path / "brief").mkdir(mode=0o700)
         prompt = build_prompt(
@@ -230,7 +225,7 @@ class BuildStage(GuardedStage):
 
     async def _build(self, attempt: Attempt) -> Outcome:
         if (stall := stalled_send_back(attempt.runs, attempt.claim_id)) is not None:
-            return _no_progress(attempt.runs, stall)
+            return replan(attempt, _no_progress(attempt.runs, stall), NO_PROGRESS)
         title, description, scope = attempt.leaf_work()
         if scope is None:
             return Retry("the issue has no scope")
@@ -243,8 +238,7 @@ class BuildStage(GuardedStage):
             builder_resume.launch, self.root, self.controller, attempt, run, branch, base, captured, prompt, carried,
         )
         choice = self._choice(attempt, scope.build)
-        converse = partial(self._converse, attempt, run, choice, continuation=continuation)
-        artifact = await shepherd.alongside(Decider(self.root, self.runner), attempt, scope, run, prompt, converse)
+        artifact = await self._converse(attempt, run, choice, prompt, continuation=continuation)
         if (claim := self._claim(artifact.output)) is None:
             return Retry("malformed build result")
         if claim.status == "infra-block":

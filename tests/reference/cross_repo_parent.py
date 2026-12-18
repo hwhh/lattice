@@ -27,7 +27,7 @@ from worker_verify import DROPPED, REFUSED, UNBLOCKED, line_of, report, row
 from lattice.localqueue.queue import LOCAL_AGENT
 from lattice.runner.rundir import composite_head
 from lattice.stages.prompts import MemberCheck, members_verify_prompt
-from lattice.stages.publication import parent_scope
+from lattice.worker.scope import parent_scope
 from lattice.state.database import open_db
 from lattice.state.issues import update_issue
 from lattice.state.workflow import Context

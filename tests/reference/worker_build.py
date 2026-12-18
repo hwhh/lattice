@@ -190,6 +190,22 @@ def prove_blocked(scratch):
           "told the decision as binding")
 
 
+def prove_pm_carries_decisions(scratch):
+    first = asking_about("Use A or B?", ["A", "B"])
+    second = asking_about("Which format?", ["json", "csv"], "json")
+    world, root = case(scratch, "pm", [{"output": first}, deciding("B"), {"output": second}, deciding("csv"),
+                                      {"commands": FIRST, "output": OPENED}])
+    lat = root.identifier
+    require(root.ticks(4) == [f"advance {lat} plan", f"park {lat} build", f"park {lat} build", f"advance {lat} build"],
+            f"PM did not unblock both decisions: {root.claims()}")
+    state = decided_state(world, 4)
+    require(state["workflow"]["ask"] == lat and state["answers"] == [["Use A or B?", "B"]], f"lost PM context: {state}")
+    prompt = Path(f"{world.claude}.prompt-5").read_text()
+    require("Answer: B" in prompt and "Answer: csv" in prompt and not owner_parks(root), "a choice was lost or sent to the owner")
+    root.require_clean("pm")
+    print("PASS two distinct PM decisions survive separate worker runs and unblock the same build without owner input")
+
+
 def prove_decided(scratch):
     """No `decide` key in host.json: a park whose one blocking question offers options goes to the decider's tool-free session.
     A token in an option, straddling the option's 300-character cut, reaches neither the decider nor the stored park."""
@@ -590,7 +606,7 @@ def prove_build_infra_close(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_built, prove_stripped_cache_fails_the_session, prove_init_refusals, prove_blocked, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
+    for prove in (prove_built, prove_stripped_cache_fails_the_session, prove_init_refusals, prove_blocked, prove_pm_carries_decisions, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
                   prove_pr_identity, prove_build_infra_close):
         prove(scratch)
 

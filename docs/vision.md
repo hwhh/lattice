@@ -11,12 +11,15 @@ Where this document and the history disagree, this document wins. The history ke
 Settled on 2026-11-15, after the first draft:
 
 - The TypeScript system (the dispatcher and the Next.js server) is being deleted now, not kept as legacy (owner decision). The React UI stays and moves onto the Python API.
-- Settled on 2026-12-17 (owner): Lattice never does much worse than the agent it runs on, so it stopped cutting one repository's ask into tickets. In a measured race the cut-up route took 148 minutes against 39 for one Claude Code session on the same ask, and scored lower. See [One strong session per ask](#one-strong-session-per-ask).
 - The owner's planning decisions are recorded under [Owner decisions](#owner-decisions).
+
+## One chat owns the workflow
+
+The PM follows one ask across its plan, builders, verification and publication. A small change can ship alone. A larger ask can yield multiple PRs in one repository. Each builder can resume its part after interruption. The dispatcher owns progress and stores the evidence between sessions.
 
 ## What Lattice is
 
-Lattice is a software engineering team you can deploy into any repo. You type an ask in plain English. It sits on top of Claude Code: one strong agent owns the ask with helpers of its own, and Lattice runs the rest: it starts the work, pauses and resumes it, checks it, merges it and tells you when it is done. It interrupts you only for a real decision.
+Lattice is a software engineering team you can deploy into any repo. You type an ask in plain English. It works out what you mean, researches, splits the work into small pieces, builds them in parallel, checks its own output adversarially, merges, and tells you when it is done. It interrupts you only for a real decision.
 
 The owner, 2026-11-05: "a Codex/Claude replacement I can deploy in any repo, ask it questions, and it executes like a SWE team would, instead of me prompting a single chat thread."
 
@@ -37,10 +40,10 @@ Plain code runs the system; agents only do the work. Lattice is the queue and ho
 | Step | What it does | Next |
 | --- | --- | --- |
 | Ask | Plain English | Scope |
-| Scope | Routes the ask | Answer (a question); Build (anything one repository can hold); Plan (an ask that must land in several repositories) |
+| Scope | Routes the ask | Answer (a question); Build (small: one leaf); Plan (anything bigger) |
 | Answer | Cited, no PR | — |
 | Plan | Planner + critic | Build |
-| Build | One strong session with helpers of its own | Verify |
+| Build | Leaves in parallel | Verify; back to Plan with a blocker |
 | Verify | Real entry point | Merge; back to Build for rework |
 | Merge | Fail-closed gate | Combine |
 | Combine | Parent on main | Done |
@@ -48,7 +51,7 @@ Plain code runs the system; agents only do the work. Lattice is the queue and ho
 | Milestone audit | Black box, quality, course | The orchestrator, with its findings |
 | Orchestrator | Answers findings, sets the next milestone | — |
 
-Scope routes each ask: a question to Answer, a change to one repository straight to Build however big it is, and a change that must land in several repositories to Plan. There are two back-edges: a verifier rejection goes back to its builder, and a blocker becomes a new leaf that the original waits on.
+Scope routes each ask: a question to Answer, a one-leaf change straight to Build, anything bigger to Plan. There are two back-edges: a verifier rejection goes back to its builder, and a blocker becomes a new leaf that the original waits on.
 
 - **Agents are disposable.** Each gets one job, the brief and the repo, then ends. Every agent starts through one executor-agnostic service (`AgentService`), which routes across Claude, Codex and Google Antigravity by role, difficulty, cross-family diversity and live remaining quota. Planning and critique use frontier models, and the critic and verifier prefer a different model family from the planner or builder. A builder is resumed for rework until its issue is done, because it already holds the context.
 - **Outputs are claims.** The dispatcher checks every claim against the artifact: the PR exists at that head, CI (`gateCheck`) is green before spending an LLM verify session, the verifier's verdict and AI reviewer check (`reviewerCheck`) are bound to that head, and `MergeStage` merges autonomously once those gates pass (while `gh pr merge` stays blocked inside `build` sessions and `ownerPaths` such as `.github/workflows/**` still park for one owner approval).
@@ -56,19 +59,9 @@ Scope routes each ask: a question to Answer, a change to one repository straight
 - **Self-healing is crash-only.** A part that dies, hangs or fails is killed, its worktree deleted, its claim released, and the work retried, then parked with the raw error. A park clears itself when its cause clears. There are no per-failure handlers.
 - **Leases and fencing.** One claim per issue; a stale worker's write is refused. A merge is pinned to the verified head and tested against main's current tip.
 
-## One strong session per ask
-
-A change to one repository is one build session, given the whole ask. It is a full Claude Code session on a strong model: it reads the repository, plans for itself, starts its own helpers (subagents) for parts that are independent, runs what it built and has it reviewed before it reports. It holds the whole ask in one head, which is what tickets lose: each ticket's agent works the same things out again, and the seams between tickets are where the defects were.
-
-Lattice does what a session cannot do for itself: it starts the session, keeps it inside its sandbox, notices when it stops, checks its result independently, merges it and tells the owner.
-
-**Pauses are Lattice's job.** A restart, a crash, a sleeping Mac or a usage limit stops a session, not the work: its files and its conversation are kept, and the same session carries on where it was.
-
-**The project learns.** Each build leaves short notes on what it learned about the project, with the command that shows it, and every later agent starts from them. They hold what `AGENTS.md` would if someone kept it current by hand.
-
 ## Building blocks: the work graph
 
-An ask that must land in several repositories becomes a dependency graph of blocks, at least one per repository, because a build session delivers to one. Blocks that don't depend on each other are built in parallel; the rest are built in order, foundations first. Each block is proven on its own, and again when it is combined with the others.
+Every ask becomes a dependency graph of small blocks. Blocks that don't depend on each other are built in parallel; the rest are built in order, foundations first. Each block is proven on its own, and again when it is combined with the others.
 
 **Example: like a house.** Foundations first, independent parts in parallel, then combine. An example ask, for the milestone "teams can pay for seats", split into a dependency graph:
 
@@ -90,7 +83,7 @@ The first four rows are one block each: one PR, built, tested and verified on it
 
 **Incremental progress.** Each merged block leaves main working, and each wave builds on proven blocks. A subgraph that delivers an outcome a person can see is a milestone, and it is audited before the next one starts.
 
-**Changing the graph.** A builder that finds a missing foundation doesn't build it in passing. It reports a blocker; the planner adds a new block and an edge, and the original waits on it. A block whose build cannot finish closes with the reason.
+**Changing the graph.** A builder that finds a missing foundation doesn't build it in passing. It reports a blocker; the planner adds a new block and an edge, and the original waits on it. A block whose build cannot finish (it hits its turn limit twice, or keeps being sent back with no progress) is planned again, once, into smaller blocks that must still deliver what it was to; its siblings go on, and it is verified when its new blocks are merged.
 
 The same rule applies to Lattice itself and to everything Lattice builds: small, well-engineered blocks put together like building blocks, never one large piece. A block that can't be tested, audited and verified on its own is a planning defect, and it is split.
 
@@ -112,7 +105,7 @@ Agents never talk to each other directly, but they don't work blind either. They
 
 **The context store.** Lattice keeps an append-only notebook for each ask and for each repo. An agent's result can add typed entries: a finding, a decision, an interface, a gotcha ("the tests need Postgres running"). Each entry carries its evidence and the run that wrote it, and the dispatcher checks it like any other claim. The next agent's brief includes the entries that matter for its block: its parent's, its dependencies' and the repo's. Nothing is worked out twice.
 
-**The shepherd.** One agent that every other agent can talk to: a hub, never a mesh. A running agent asks it a question through one tool. The question goes into Lattice's event ledger (the outbox already exists). The shepherd answers from the context store and a status snapshot, within a short timeout; if it can't, the agent returns blocked as it does today. The shepherd is also the PM: code calls it when a milestone's gates pass, when a stall is found, and daily. Each call is a fresh agent whose memory is Lattice, so nothing runs long, yet to the other agents it is always there. It advises and proposes. It never runs the system, edits code, touches a gate or merges.
+**The shepherd.** The workflow PM settles a stage’s blocking questions from stored state. A fresh session reads the ask, progress, current scope and previous decisions. The dispatcher records the answer and resumes the stage. An owner-only choice stays in the same chat.
 
 **The autopilot.** The dispatcher is a control loop. Its sensors are the telemetry it already records: outcomes, reworks, parks, tokens and quota per run. Its controls are parameters: model and difficulty, turn limits, critic rounds, slots and budgets. Control laws in code move them inside an envelope the owner sets. A rework raises the difficulty one rung; quota under its reserve holds LLM work; a stage that keeps queueing gets another slot. As on an aircraft, the control law is deterministic and the pilot sets the limits. Where no law applies, the shepherd may propose a change. The dispatcher applies it only inside the envelope, and logs it so it can be undone.
 

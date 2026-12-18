@@ -47,7 +47,8 @@ from lattice.stages.anchors import normal, refusal, rejected, with_drops
 from lattice.stages.consult import OWNER_ONLY, PROCEED
 from lattice.stages.critic import _Finding, _passages, critic_prompt, open_question
 from lattice.stages.plan import _rendered
-from lattice.stages.publication import parent_scope, published
+from lattice.stages.publication import published
+from lattice.worker.scope import parent_scope
 from lattice.stages.results import displayed
 from lattice.state.executors import write_quota_cache
 from lattice.state.queue import DispatchConfig, QueueScope

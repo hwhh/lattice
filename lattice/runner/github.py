@@ -87,10 +87,12 @@ class PullRequest(BaseModel):
 
 
 class PublishedPull(PullRequest):
-    """The pull request as a publish part reads it: when it last changed (a push to its branch counts), when it merged, and what review it still needs."""
+    """The pull request as a publish part reads it: when it last changed (a push to its branch counts), when it merged, what review it still needs, and whether main conflicts with it or it is behind."""
     updatedAt: datetime
     mergedAt: datetime | None
     reviewDecision: str  # `REVIEW_REQUIRED`, `CHANGES_REQUESTED`, `APPROVED`, or "" where no review is asked for
+    mergeable: str  # `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (not yet worked out)
+    mergeStateStatus: str  # `BEHIND` where the repo requires the branch up to date with main and it is not, `DIRTY` for a conflict, `CLEAN`, `BLOCKED`, ...
 
 
 def _run(gh_bin: Path, env: dict[str, str], cwd: Path, *args: str) -> str:

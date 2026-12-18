@@ -245,6 +245,8 @@ def prove_retry_ceiling(scratch):
         ticks = root.ticks(5)
         require(ticks[-1] == f"advance {root.identifier} build", f"{name}: rebuild failed {ticks}")
         require(launched(world, 4) == (OPUS, expected), f"{name}: retry launched {launched(world, 4)}")
+        argv = Path(f"{world.claude}.argv-4").read_text().splitlines()
+        require(argv[argv.index("--max-turns") + 1] == "40", f"{name}: the difficulty ceiling suppressed turn doubling")
     print("PASS default High retry ceiling holds and an owner Max cap raises an X-high rebuild to Max")
 
 

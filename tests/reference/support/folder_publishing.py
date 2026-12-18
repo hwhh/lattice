@@ -1,7 +1,6 @@
 """What the publish proofs share: GitHub as the fake `gh` over the project's repository (and a second one), a finished ask over one or two folders, and what the
 worker left in GitHub and the database after it."""
 
-import asyncio
 import json
 from pathlib import Path
 import sys
@@ -13,8 +12,9 @@ from http_oracle import require
 from member_plan import member_plan
 from parent_verify import block
 from support import fake_gh
-from support.published import publish
+from support.plan_world import review
 from support.worker_world import GITHUB, Root, git, project_file
+from worker_plan import planning, scope
 from worker_scope import query
 from worker_verify import report, row
 
@@ -48,20 +48,26 @@ def clone(world, name, github):
     return folder
 
 
-def two_repos(scratch, name, state=None):
-    """Two folders on two GitHub repositories, a split ask over both delivered to its branches and finished, and the folders as the owner left them."""
+def two_repos(scratch, name, state=None, ahead=None):
+    """Two folders on two GitHub repositories, a split ask over both planned, delivered to its branches and finished by the worker, and the folders as the owner
+    left them. `ahead` are the subjects of commits the owner made in each folder, by its key, that GitHub does not have."""
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
     served(world, root, repos=2, state=state)
     folders = {"a": clone(world, f"{name}-a", GITHUB), "b": clone(world, f"{name}-b", SECOND)}
     folders["b"] = folders["b"].rename(folders["b"].with_name("web"))
+    for key, subjects in (ahead or {}).items():
+        for number, subject in enumerate(subjects):
+            (folders[key] / f"mine{number}.txt").write_text(f"{subject}\n")
+            git(world.home, folders[key], "add", ".")
+            git(world.home, folders[key], "commit", "-q", "-m", subject)
     file = project_file({"local": str(folders["a"])})
     file["members"] = {key: {"local": str(folder)} for key, folder in folders.items()}
     (root.path / "repos/lattice.json").write_text(json.dumps(file))
     root.identifier = root.run("change", "--repo", "lattice", "Add the change files").stdout.strip()
-    require(asyncio.run(publish(root, member_plan(("alpha", "a", ["alpha.txt"]), ("beta", "b", ["beta.txt"]), repos=("a", "b"))["plan"])) == "advance", "the plan was not published")
     (alpha, alpha_check), (beta, beta_check) = BUILDS
-    sessions(world, alpha, alpha_check, beta, beta_check, PARENT, PM)
+    planned = member_plan(("alpha", "a", ["alpha.txt"]), ("beta", "b", ["beta.txt"]), repos=("a", "b"))
+    sessions(world, scope(), planning(planned), planning(review("pass")), alpha, alpha_check, beta, beta_check, PARENT, PM)
     require("done LAT-1 verify" in root.worker().stdout.splitlines(), f"the ask did not finish: {root.claims()}")
     return world, root, folders, branch_of(root, "LAT-1")
 

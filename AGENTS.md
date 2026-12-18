@@ -13,7 +13,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Lattice is a software engineering team in a box for the owner's repos: a standalone Python and React project that runs on the owner's Mac. An ask or a question goes in; merged, verified work or a cited answer comes out.
 
 - A deterministic dispatcher (plain code, no LLM) moves each issue through scope, plan, build, verify and merge. Lattice holds all state.
-- Lattice sits on top of Claude Code. One strong build session owns a whole ask for one repository and runs helpers of its own; it is never cut into tickets. Only an ask that must land in several repositories is planned as a dependency graph of blocks, and its parent is verified again once they are combined.
+- Work is a dependency graph of small blocks, split recursively until each block is one PR. Independent blocks run in parallel, the rest foundations first. Each block is proven alone, and the parent is verified again on main once its blocks are combined.
 - Agents are throwaway, one job each, started through one router that picks Claude or Codex by role, difficulty and remaining quota. Planning and critique use frontier models; the critic comes from the other provider.
 - Agents share findings through a context store and can ask the shepherd (the PM), a fresh agent per call whose memory is Lattice. The dispatcher works like an autopilot: control laws in code move its parameters inside limits the owner sets.
 - Small judgements go through `decide()`: fixed options, a confidence, every decision logged. Code acts only above a threshold.

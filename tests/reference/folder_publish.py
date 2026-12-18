@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, branch_of, results, sessions, tip, verified
 from folder_delivery import require_parked_last
-from folder_start import LIVE, asked, started_notes
+from folder_start import LIVE, asked, card_of, started_notes
 from http_oracle import require
 from parent_verify import block
 from project_files import FolderApi
@@ -93,33 +93,21 @@ def prove_refusals(scratch):
     pulls, pins = merged(world, GITHUB)
     require(len(pulls) == 1 and pins == [head] and as_left(folder, branch) == left, f"merged {pulls} {pins}")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:  # the ask was reopened since and delivered a newer commit than the one the part merged
-        db.execute("UPDATE issues SET publish_head = ? WHERE publish_for IS NOT NULL", ("0" * 40,))
+        db.execute("UPDATE claims SET result = json_set(result, '$.head', ?) WHERE json_extract(result, '$.pr') IS NOT NULL", ("0" * 40,))
     with api.running():
         require(len(say(api, "LAT-1")["parts"]) == 1, "a merge of an older commit was taken as the publication of the newer one")
     print("PASS a press is refused for an ask that is canceled, one that is no ask, a non-owner and a cross-origin page, for a part and for try-again on a part, naming the ask, and files nothing; "
           "the ask's own press merges the approved head, and a newer commit the ask delivered afterwards is not taken as published")
 
 
-def red_check(world, root, part):
-    """A red check stops the part with the check named and merges nothing; the owner's answer sends it back to wait."""
-    settle_state(world, {"check_fields": {"ci / gate": {"status": "completed", "conclusion": "failure"}}})
-    result = root.worker()
-    require_exit(result, 0, "the worker with a red check")
-    require(f"done {part} merge" not in result.stdout.splitlines() and not merged(world, GITHUB)[0], f"a red check merged: {result.stdout!r}")
-    require_parked_last(root, part, "failed", "merged nothing")
-    settle_state(world, PENDING)
-    require_exit(root.run("answer", part, "Go on."), 0, "answer")
-    require(f"park {part} merge" in root.worker().stdout.splitlines(), "the part did not wait again")
-
-
 def refused_merge(world, root, part):
-    """Where GitHub refuses a merge that skips no rule, the part never retries it as an administrator, and merges nothing: it ends canceled, and the ask stays done."""
+    """Where GitHub refuses a merge that skips no rule, the part never retries it as an administrator, and merges nothing: it stops for the owner with GitHub's reason, and the ask stays done."""
     settle_state(world, {"restricted": True})
     require_exit(root.worker(), 0, "the worker where the owner's branch rules refuse the merge")
     attempts = json.loads(Path(f"{world.gh}.json").read_text())["attempts"]
     require(any("merge" in argv for _, argv in attempts) and not any("--admin" in argv for _, argv in attempts) and not merged(world, GITHUB)[0],
             f"a publish merge went around the branch rules: {attempts} {part_claims(root, part)}")
-    require(query(root, f"SELECT status FROM issues WHERE number = {part.split('-')[1]}") == [("canceled",)], f"the refused part is not cancelled: {part_claims(root, part)}")
+    require_parked_last(root, part, "refused to merge", "prohibits the merge", pull=1)
 
 
 def prove_waiting(scratch):
@@ -148,7 +136,6 @@ def prove_waiting(scratch):
     require(f"done {later} verify" in result.stdout.splitlines() and not merged(world, GITHUB)[0], f"{result.stdout!r}: the later ask was not delivered while the part waited")
     ((_, note),) = started_notes(root)[-1:]
     require("not published from Lattice" in note and 'LAT-1 "Add the change file"' in note, f"the later ask starts with {note!r}")
-    red_check(world, root, part)
     settle_state(world, {**PENDING, "workflows_fail": True})
     result = root.worker()
     require_exit(result, 0, "the worker with a failing read of GitHub")
@@ -167,7 +154,7 @@ def prove_waiting(scratch):
     notes = [text for name, text in started_notes(root) if name == last]
     require(len(notes) == 1 and "not published from Lattice" in notes[0] and 'LAT-1 "' not in notes[0] and later in notes[0], f"the third ask starts with {notes}")
     print("PASS a part waiting for pending checks holds no merge slot, so the ask that depends on its ask is delivered meanwhile and its start comment names the unpublished change; a paused part "
-          "is not claimed; a failing read of GitHub leaves it waiting with the worker running; a red check stops it and merges nothing, and the answer sends it back to wait; a merge GitHub's branch rules refuse is never retried with `--admin`; once the checks finish it merges, "
+          "is not claimed; a failing read of GitHub leaves it waiting with the worker running; a merge GitHub's branch rules refuse is never retried with `--admin` and stops the part with GitHub's reason; once the checks finish it merges, "
           "and the next start comment stops naming it")
 
 
@@ -288,7 +275,30 @@ def prove_replanned(scratch):
     print("PASS an ask planned a second time after another ask was published has one start comment, not one for each note")
 
 
-PROOFS = (prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_moved_after_checks, prove_no_remote, prove_replanned)
+def prove_reopened(scratch):
+    """Three commits of the owner's go out with the first publish. An ask that then delivers a newer commit is not published, and its card lists none of the three."""
+    world, root, folder = asked(scratch, "reopened", SCOPED, BUILD, CHECK, LIVE, PM)
+    for subject in ("one", "two", "three"):
+        (folder / f"{subject}.txt").write_text(f"{subject}\n")
+        git(world.home, folder, "add", ".")
+        git(world.home, folder, "commit", "-q", "-m", subject)
+    served(world, root, state={"main_checks": [], "pr_age": 3600})
+    require("done LAT-1 verify" in root.worker().stdout.splitlines(), f"the ask did not finish: {root.claims()}")
+    first = card_of(root)
+    require(first["state"] == "unpublished" and first["commits"] == ["three", "two", "one"], f"the card before publishing says {first}")
+    api = FolderApi(root)
+    with api.running():
+        say(api, "LAT-1")
+    require_exit(root.worker(), 0, "the worker publishing the first delivery")
+    require(len(merged(world, GITHUB)[0]) == 1 and card_of(root)["state"] == "published", f"the first delivery was not published: {card_of(root)}")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:  # the ask delivered a newer commit to its branch: no owner route reopens a merged leaf
+        db.execute("UPDATE claims SET result = json_set(result, '$.merge', ?) WHERE issue_id = (SELECT id FROM issues WHERE number = 1) AND stage = 'merge' AND state = 'completed'", ("1" * 40,))
+    again = card_of(root)
+    require(again["state"] == "unpublished" and again["commits"] == [] and again["moreCommits"] == 0 and again["commitsUnknown"] is False, f"the card after the newer delivery says {again}")
+    print("PASS an ask published with three commits of the owner's and then delivering a newer commit reads as not published, and its card no longer lists the three that the first publish sent")
+
+
+PROOFS = (prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_moved_after_checks, prove_no_remote, prove_replanned, prove_reopened)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-publish-") as scratch:

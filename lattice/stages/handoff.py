@@ -22,6 +22,7 @@ class SentBack:
 
     pr: int | None
     findings: list[Mapping[str, Any]]
+    main: str | None = None  # a commit of main the build is to merge, which the rework of a publish part fetched where the build can reach it
 
 
 def latest(runs: Sequence[Run], stage: str, next_stage: str | None = None) -> Mapping[str, Any] | None:
@@ -60,7 +61,7 @@ def sent_back(runs: Sequence[Run]) -> SentBack | None:
         return None
     result = done[-1]["result"]
     if done[-1]["stage"] == "merge":
-        return SentBack(result.get("pr"), [{"claim": reason} for reason in result["reasons"]])
+        return SentBack(result.get("pr"), [{"claim": reason} for reason in result["reasons"]], result.get("main"))
     return SentBack(result.get("pr"), result["output"]["findings"])
 
 

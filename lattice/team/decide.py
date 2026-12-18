@@ -79,7 +79,7 @@ def replays(record: dict[str, Any]) -> bool:
 
 def prompt(question: str, options: Sequence[str], state: str) -> str:
     asked = json.dumps({"question": question, "options": list(options), "state": state})
-    return ("A session parked an issue with the question below. Choose exactly one of its options, give your confidence "
+    return ("You are the PM for this workflow. Resolve the current part’s question in light of the whole ask. Choose exactly one of its options, give your confidence "
             "from 0 to 1 and the reason in a sentence or two. Give a low confidence when the state does not settle it, or when "
             "the choice is irreversible, costly or goes beyond the ask in the state: below 0.8 the choice is not acted on. "
             "Never choose an option that the state's out_of_scope excludes or that lies outside its scope: choose the option that "
@@ -131,7 +131,7 @@ class Decider:
         """The log id of this decision and its verdict. The session runs in run directory `name` and leaves none."""
         raw, failure = await self.raw(
             state_dir, name, prompt(question, options, state), decision_schema(options), sessions,
-            issue=issue, role="decide", difficulty="low", deadline=deadline,
+            issue=issue, role="pm", difficulty="low", deadline=deadline,
         )
         decided = verdict(options, raw)
         record = {"kind": "decide", "run": name, "question": question, "options": list(options), "raw": raw.decode("utf-8"),

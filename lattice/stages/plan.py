@@ -85,15 +85,16 @@ def _listed(value: object) -> list:
     return value if isinstance(value, list) else []
 
 
-def split_parent(description: str) -> Parent | None:
-    """The split chunk `description` publishes, when it is one."""
+def split_parent(description: str, replan: bool = False) -> Parent | None:
+    """The split chunk `description` publishes, when it is one; with `replan`, any published chunk, which a build that could not
+    finish has planned again as if it were split."""
     if not description.lstrip().startswith("{"):
         return None
     try:
         data = json.loads(description)
     except ValueError:
         return None
-    if not isinstance(data, dict) or not data.get("split"):
+    if not isinstance(data, dict) or not (replan or data.get("split")):
         return None
     above = data.get("plan")
     if not (isinstance(above, dict) and isinstance(above.get("slug"), str) and type(above.get("depth")) is int):
@@ -175,6 +176,8 @@ def _policy(
         + (" The ask's `blocking` lists critic findings its parent plan could not settle: answer them, a spike chunk may come "
            "first, and still deliver every listed criterion." if parent.blocking else "")
     )
+    carried = (f" `done_when` carries each of these checks verbatim, as an entry of its own: {json.dumps(list(policy.carry))}."
+               if policy.carry else "")
     split_rule = (
         f"Any `XL` subsystem that needs its own multi-PR breakdown may set `split: true` (recursive sub-planning up to depth {policy.max_depth})."
         if can_split else "No chunk may set `split: true` at this depth; every block must fit one PR."
@@ -192,7 +195,7 @@ def _policy(
         "mostly changes."
     )
     return (
-        f"{where} {lineage} {sizing}, each an independently mergeable PR with accurate `est_loc` and `size` "
+        f"{where} {lineage}{carried} {sizing}{f', at least {policy.min_blocks}' if policy.min_blocks > 1 else ''}, each an independently mergeable PR with accurate `est_loc` and `size` "
         f"(`S`/`M`/`L`/`XL`) for timeline projection, and fewer when the ask is smaller; {split_rule} "
         "An interface that siblings share is its own first chunk the others depend on. Chunks that edit one file "
         "depend on each other. If the ask cannot be cut within these bounds, return needs-input with the question. "
@@ -367,10 +370,12 @@ def _uncarried(raw: dict, checks: Sequence[tuple[str, str]]) -> list[str]:
     return [f"the plan's done_when does not carry criterion {name}'s check verbatim: {check}" for name, check in checks if check not in done]
 
 
-def _refuse_policy(plan: _Plan, policy: ScopePolicy) -> None:
-    """The plan's block count is within the policy's."""
-    if not 1 <= len(plan.chunks) <= policy.max_blocks:
-        raise PlanRefused(f"the plan has {len(plan.chunks)} blocks; between 1 and {policy.max_blocks} are planned")
+def _refuse_policy(raw: dict, plan: _Plan, policy: ScopePolicy) -> None:
+    """The plan's block count is within the policy's, and it carries the done-when checks the policy asks for."""
+    if not policy.min_blocks <= len(plan.chunks) <= policy.max_blocks:
+        raise PlanRefused(f"the plan has {len(plan.chunks)} blocks; between {policy.min_blocks} and {policy.max_blocks} are planned")
+    if reasons := _uncarried(raw, [(f"done_when {at}", check) for at, check in enumerate(policy.carry, 1)]):
+        raise PlanRefused(*reasons)
 
 
 def _refuse_inherited(raw: dict, plan: _Plan, parent: Parent) -> None:
@@ -437,7 +442,7 @@ class PlanStage:
                 raise PlanRefused(f"the plan is for {', '.join(sorted(set(found) - {repo}))}, not {repo}")
         if expected_depth >= policy.max_depth and (split := [chunk.id for chunk in plan.chunks if chunk.split]):
             raise PlanRefused(f"the plan marks {', '.join(split)} split at max depth {policy.max_depth}; every block must fit one PR")
-        _refuse_policy(plan, policy)
+        _refuse_policy(raw, plan, policy)
         if clash := sorted({chunk.id for chunk in plan.chunks} & {"prose", *raw}):
             raise PlanRefused(f"the plan's chunk ids {', '.join(clash)} are also names of the plan's parts; rename them")
         if parent is not None:

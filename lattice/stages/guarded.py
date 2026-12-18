@@ -43,7 +43,7 @@ class GuardedStage:
         profile = self.profile
         if not profile.by_branch:
             return refreshed_base(self.root, self.controller, profile.origin, profile.base_branch)
-        clone, head, _ = start_base(self.root, self.controller, profile.origin, profile.base_branch)
+        clone, head, *_ = start_base(self.root, self.controller, profile.origin, profile.base_branch)
         if is_capture(clone):
             raise FolderError(profile.origin, "it has no commit to change: run `git init` there and commit the files")
         return clone, head
@@ -61,9 +61,6 @@ class GuardedStage:
         """The choice to launch at: the turn doubling, then the autopilot's laws."""
         return self.autopilot.adjust(attempt, self.stage, choice, self._turns(attempt, choice))  # ty: ignore[missing-attribute]
 
-    def _max_turns(self, choice: Choice) -> int:
-        return choice.maxTurns
-
     def _add_dirs(self, run: Run) -> list[Path]:
         return []
 
@@ -74,7 +71,7 @@ class GuardedStage:
         return AgentCall(
             issue_id=issue, role=self.stage, difficulty=choice.difficulty, access="write", run=run, prompt=prompt,  # ty: ignore[missing-attribute]
             schema=transport_schema(SCHEMAS[self.stage]),  # ty: ignore[missing-attribute]
-            tools=self.tools, max_turns=self._max_turns(choice), deadline_ms=self.deadline_ms, writer=writer,
+            tools=self.tools, max_turns=choice.maxTurns, deadline_ms=self.deadline_ms, writer=writer,
             add_dirs=(*self._add_dirs(run), *((run.pictures,) if pictures else ())),
             continuation=continuation,
         )

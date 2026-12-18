@@ -20,6 +20,7 @@ from .events import iso_timestamp
 from .issue_runs import read_runs
 from .park import is_park, park_priority, parse_park_record
 from .projects import get_project
+from .publish import publish_card
 from .result_json import MAX_RESULT_BYTES, iter_result_json
 from .rows import get_issue, get_issues_by_id, load_graph
 from .token_counts import model_name, priced_counts, session_counts
@@ -328,7 +329,8 @@ def _assemble(ctx: Context, ref: str) -> dict:
         "runParts": run_parts, **scope_words(issue["description"]), "liveness": status["liveness"],
         "project": {key: project[key] for key in ("key", "name", "color")},
         "blockedBy": [graph.label(item) for item in graph.readiness(issue_id).blocker_ids],
-        "ask": _part(sources[ancestors[-1]]) if ancestors else None, "leaf": leaf(issue),
+        "ask": _part(sources[ancestors[-1]]) if ancestors else _part(get_issue(db, issue["publishFor"])) if issue["publishFor"] else None,
+        "publish": publish_card(ctx, issue, project["name"]), "leaf": leaf(issue),
         "ancestors": [_part(sources[item]) for item in reversed(ancestors)],  # the ask first, the parent last
         "children": [leaf(item) | {"linked": linked[item["identifier"]], "chunkId": chunk_ids.get(item["id"])} for item in ordered if item["id"] in direct],
         "hasParts": bool(descendants),

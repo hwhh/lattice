@@ -58,6 +58,9 @@ const REFUSED: Record<string, string> = {
   dependent_not_replannable: "Another ask depends on this one and can’t be planned again without it, so this can’t be canceled.",
   not_replyable: "This can’t be sent back by editing its words.",
   too_many_attachments: "This ask already has as many pictures as it can hold.",
+  publishing: "Publishing is already under way. It stops here if it needs you.",
+  not_finished: "Only a finished ask can be published.",
+  nothing_to_publish: "This ask left no change on a branch to publish.",
 };
 
 /** A refused write's message for inline display. */
@@ -515,6 +518,17 @@ export const useTryAgain = () =>
   useApiMutation(
     ({ ref, text }: { ref: string; text: string }) =>
       request<{ issue: IssueDetail["issue"] }>(`/issues/${encodeURIComponent(ref)}/retry`, { method: "POST", body: { text } }).then((r) => r.issue),
+    undefined,
+    true,
+  );
+
+/** Publishes a finished ask: each repo it changed, one after another. A refusal is shown inline, and so is a press that never reached the server. */
+export const usePublish = () =>
+  useApiMutation(
+    (ref: string) =>
+      request<{ parts: string[] }>(`/issues/${encodeURIComponent(ref)}/publish`, { method: "POST" }).catch((error: unknown) => {
+        throw error instanceof ApiError ? error : new Error("Couldn’t reach Lattice. Press again to retry.");
+      }),
     undefined,
     true,
   );

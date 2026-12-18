@@ -4,6 +4,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 import json
 import re
+from typing import Any
 
 from lattice.state.completion_inputs import MAX_CHANGE_TEXT
 from lattice.domain.summary import SUMMARY_RULE
@@ -12,7 +13,7 @@ from lattice.state.events import escape_json_surrogates
 from lattice.state.input_text import TRIM
 from lattice.state.queue_inputs import request_text
 
-from .difficulty import DIFFICULTIES, MAX_TURNS, Choice, parse_choice
+from .difficulty import DEFAULT_BUILD, DIFFICULTIES, MAX_TURNS, Choice, parse_choice
 from .oracle import decode_output
 from .profile import _JS_SPACE
 from .skills import READ_ONLY, SKILL_NAMES
@@ -30,8 +31,11 @@ _SKILL_RULE = (
     f"{' and '.join(READ_ONLY)} go with question or mixed, none and the other modes with change."
 )
 _PLAN_RULE = (
-    "Set plan true only when the change must land in more than one of the repositories in your checkout, since a builder delivers to "
-    "one. Otherwise plan false, however big or risky the work: one strong builder owns the whole ask and runs helpers of its own."
+    "Set plan true when the work needs more than one independently mergeable PR, when its approach is unknown, or when it is "
+    "risky even as one PR: it migrates stored data, changes the shape of a public API, handles money, changes sign-in, "
+    "permissions or another security control, adds a dependency or service, or must keep concurrent processes or separate stores "
+    "(a database and a file, say) consistent. Judge what the change does, not where it is: a wording, style or test-only edit "
+    "beside such code is not risky. Otherwise one builder does it in one PR: plan false."
 )
 _SCOPE_KEYS = ("goal", "done_when", "scope", "out_of_scope", "plan", "build", "verify")
 _HEADING_SPACE = re.escape(_JS_SPACE)
@@ -88,9 +92,9 @@ def scope_prompt(*, protocol: str, title: str, description: str, skill: str = ""
     lines.extend((
         "Return the goal, the observable done_when conditions, what the work touches (scope) and what it leaves alone (out_of_scope).",
         _PLAN_RULE,
-        "Rate the build and verify separately. Pick the lowest difficulty likely to succeed: low for questions and fixes of a few lines, medium for a small change that follows a pattern already there, high for every other change, xhigh for complex changes spanning systems, max for the hardest reasoning problems.",
+        "Rate the build and verify separately. Pick the lowest difficulty likely to succeed: low for questions and small fixes, medium for most changes, high for big or risky changes, xhigh for complex changes spanning systems, max for the hardest reasoning problems.",
         "The verify is never below the build in difficulty: a lower verify rating launches at the build's.",
-        f"Choose maxTurns (1 to {MAX_TURNS}) for each: the most agent turns the verify may take before it is stopped, enough for the work and no more. The build is not limited by its own.",
+        f"Choose maxTurns (1 to {MAX_TURNS}) for each: the most agent turns that phase may take before it is stopped, enough for the work and no more.",
         "Check this first, before the vague-ask rule, which it overrides. Read AGENTS.md at the root of each repository in your checkout. If doing the ask would break a rule written there, and no quoted owner answer or owner direction below sets that rule aside, return kind change with done_when empty, no assumption and plan false, and put in question the rule, quoted with its path, and the one choice the owner must make; scope other risky work, such as a migration or a gate change the rules allow, as usual. In every other case leave question out.",
         "Otherwise, if the ask is vague, take the most reasonable reading of it that these repositories support and state the reading in assumption: one or two sentences saying what you took the ask to mean. A vague change carries that reading and done_when conditions written for it. A vague question or mixed ask carries the reading with done_when empty and plan false. Never ask the owner. Leave assumption out when the ask is clear.",
         "Only when no reading of the ask fits these repositories, such as an ask for another repository or product, return close: one or two sentences telling the owner why and where to file it, with done_when empty, plan false and no question, assumption or change. Never close an ask because it is hard, large or vague; scope it.",
@@ -223,6 +227,20 @@ def latest_scope(runs: Iterable[ScopeRun]) -> Scope | None:
         except InvalidScopeOutput:
             continue
     return None
+
+
+def parent_scope(plan: Mapping[str, Any]) -> Scope:
+    """What the parent's verify checks on the base branch once every block is merged: the plan's own done-when."""
+    files = ", ".join(file for chunk in plan["chunks"] for file in chunk["files"])
+    return Scope(plan["goal"], tuple(plan["done_when"]), files, tuple(plan["out_of_scope"]), False, DEFAULT_BUILD, DEFAULT_BUILD)
+
+
+def whole_scope(runs: Iterable[ScopeRun]) -> Scope | None:
+    """What the whole of an ask is judged by: its plan's done-when when it was split into blocks, else its own scope."""
+    runs = tuple(runs)
+    plan: Any = next((run["result"] for run in reversed(runs) if run.get("stage") == "plan" and run.get("state") == "completed"
+                      and run.get("nextStage") == "close" and isinstance(run.get("result"), dict)), None)
+    return parent_scope(plan) if plan is not None else latest_scope(runs)
 
 
 def carried_scope(description: str) -> Scope | None:

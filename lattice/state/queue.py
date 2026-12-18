@@ -154,8 +154,9 @@ def prerequisite_of(db: sqlite3.Connection, graph: WorkGraph, issue_id: str) -> 
 
 
 def _verified_rows(db: sqlite3.Connection, head: str) -> list[dict[str, str]]:
-    """The verifier's rows of the newest verify that checked exactly this commit, none when no verify did: the only evidence a commit has."""
-    found = db.execute("SELECT result FROM claims WHERE stage = 'verify' AND state = 'completed' AND json_extract(result, '$.head') = ? ORDER BY rowid DESC LIMIT 1", (head,)).fetchone()
+    """The verifier's rows of the newest verify that passed exactly this commit, none when no verify did: the only evidence a commit has."""
+    found = db.execute("SELECT result FROM claims WHERE stage = 'verify' AND state = 'completed' AND json_extract(result, '$.head') = ? AND json_extract(result, '$.output.verdict') = 'verified' "
+                       "ORDER BY rowid DESC LIMIT 1", (head,)).fetchone()
     rows = (json.loads(found[0]).get("output") or {}).get("evidence") if found else None
     return [{key: str(row.get(key, "")) for key in ("criterion", "check", "result")} for row in rows[:30] if isinstance(row, dict)] if isinstance(rows, list) else []
 
@@ -191,8 +192,12 @@ def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str,
         projected["publishHead"] = issue["publishHead"]
         projected["publishLater"] = bool(later_parts(tx, issue))
         projected["publishEvidence"] = _verified_rows(tx.db, issue["publishHead"])
+    root = issue["publishFor"] or ask or (ancestors[0] if ancestors else issue_id)
+    parts = graph.descendants(root)
     return {
         "job": {
+            "workflow": {"id": root, "identifier": graph.label(root), "title": issues[root]["title"],
+                         "parts": len(parts), "done": sum(issues[part]["status"] == "done" for part in parts)},
             "issue": projected,
             "ancestors": [{"id": related, "identifier": graph.label(related), "stage": issues[related]["stage"]}
                           for related in ancestors],

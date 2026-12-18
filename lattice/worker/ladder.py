@@ -239,18 +239,24 @@ def _question_stop(run: Run) -> bool:
     return run.get("kind") == "owner" and (reason.endswith(f":{OWNER_ONLY_VERDICT}") or was_decided(run.get("result")))
 
 
-def asked_before(runs: Sequence[Run], claim_id: str, stage: str) -> bool:
-    """Whether a session at `stage` already asked a question that was decided, parked as owner-only or left undecided since the
-    stage last completed or the owner last redirected the issue, whatever the owner has answered since: a second question at the
-    stage is not decided again."""
+def asked_before(runs: Sequence[Run], claim_id: str, stage: str, questions: Sequence[str] = ()) -> bool:
+    """Stop repeats and loops. Only a settled PM decision allows a different question in the same stage."""
+    pending = {_normalize(q).casefold() for q in questions}
+    rounds = 0
     for run in _newest(runs, claim_id):
         if redirect_of(run) is not None:
-            return False
+            break
         if run.get("stage") != stage:
             continue
         if run.get("state") == "completed":
-            return False
-        if _question_stop(run):
+            break
+        if not _question_stop(run):
+            continue
+        rounds += 1
+        result = _object(run.get("result"))
+        if not pending or rounds >= 3 or not was_decided(result):
+            return True
+        if any(_normalize(item["q"]).casefold() in pending for item in result["questions"]):
             return True
     return False
 

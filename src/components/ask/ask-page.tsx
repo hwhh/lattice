@@ -3,6 +3,7 @@
 import { PanelRightIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { PageHeader } from "@/components/layout/page-header";
 import { AskMenu } from "@/components/ask/menu";
 import { DetailPane } from "@/components/ask/detail-pane";
@@ -23,6 +24,13 @@ function endStop(trace: Trace): Trace {
   return { ...trace, leaf: { ...trace.leaf, state: "blocked", blockedBy: [], reason: { ...trace.leaf.reason, label: STATUS_LABELS.canceled } } };
 }
 
+/** A publish part is no ask: its address leads to the ask it publishes. */
+function ToTheAsk({ ask }: { ask: string }) {
+  const router = useRouter();
+  useEffect(() => router.replace(issueHref(ask)), [router, ask]);
+  return <div aria-label="Loading" className="mx-auto w-full max-w-(--page-width) px-5 pt-12 sm:px-8"><Skeleton className="h-10 w-3/4" /></div>;
+}
+
 const Column = ({ children }: { children: ReactNode }) => (
   <div className="mx-auto flex w-full max-w-(--page-width) flex-col gap-7 px-5 pt-6 pb-14 sm:px-8 sm:pt-12">{children}</div>
 );
@@ -32,6 +40,7 @@ export function AskPage({ issueRef }: { issueRef: string }) {
   const missing = query.error instanceof ApiError && query.error.status === 404;
   // A deleted ask (here, in another tab or by an agent) must not linger in the pins.
   useEffect(() => { if (missing) forget(issueRef); }, [missing, issueRef]);
+  if (!missing && query.data?.issue.publishFor && query.data.ask) return <ToTheAsk ask={query.data.ask.identifier} />;
   if (!missing && query.data) {
     const stale = query.isError || query.failureCount > 0;
     return <Page key={query.data.issue.id} trace={endStop(stale ? { ...query.data, liveness: "stale" } : query.data)} stale={stale} />;

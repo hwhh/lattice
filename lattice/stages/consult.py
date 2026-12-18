@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from lattice.domain.scrub import cut, scrub, scrub_all
-from lattice.state.worker_history import redirect_of
+from lattice.state.worker_history import decided_pairs, owner_pairs, redirect_of
 from lattice.team.decide import Decider
 from lattice.worker.ladder import OWNER_ONLY_VERDICT, UNDECIDED, asked_before
 from lattice.worker.scope import Scope, carried_scope, latest_scope
@@ -33,6 +33,17 @@ def _fit(known: dict[str, Any], key: str, value: Any) -> dict[str, Any]:
     return {**known, key: value}
 
 
+def _answers(attempt: Attempt) -> list[tuple[str, str]]:
+    answers = []
+    for run in reversed(attempt.runs):
+        if redirect_of(run) or run.get("stage") == attempt.job.issue.stage and run.get("state") == "completed":
+            break
+        if run.get("stage") == attempt.job.issue.stage:
+            result = run.get("result")
+            answers.extend((q, answer) for _, q, answer in owner_pairs(result) + decided_pairs(result))
+    return answers
+
+
 def _state(attempt: Attempt, question: Mapping[str, Any], active: Scope | None) -> str | None:
     """What decide may know of the issue: its ask, the scope that governs the stage, its boundary and what it excludes, the owner's
     latest redirect, the question's recommendation, the description unless it carries the scope, and the context left for it. The
@@ -47,11 +58,17 @@ def _state(attempt: Attempt, question: Mapping[str, Any], active: Scope | None) 
         known["redirect"] = redirect
     if scope:
         known |= {"goal": scope.goal, "scope": scope.scope, "out_of_scope": list(scope.out_of_scope)}
+    if workflow := attempt.job.workflow:
+        known["workflow"] = {"ask": workflow.identifier, "title": cut(workflow.title, 500), "part": issue.identifier,
+                             "done": workflow.done, "parts": workflow.parts, "stage": issue.stage}
     known = scrub_all(known)
     if len(json.dumps(known, ensure_ascii=False)) > STATE_CHARS:
         return None
     if scope:
         known = _fit(known, "done_when", [cut(item, 500) for item in scope.done_when])
+    answers = _answers(attempt)
+    if answers:
+        known = _fit(known, "answers", scrub_all(answers))
     if not carried:
         known = _fit(known, "description", cut(issue.description, 2000))
     return json.dumps(_fit(known, "context", list(attempt.context)), ensure_ascii=False)
@@ -69,8 +86,7 @@ def _asked(question: str) -> str:
 
 def _closed(stage: str, question: str) -> Closed:
     asked = _asked(question)
-    return Closed(f"{stage} asked a second question", f"Closed as failed: the {stage} session asked a question again after Lattice had already "
-                  f"settled or parked one at this stage, so it is not decided again. The question: {asked} Follow up to try again.")
+    return Closed(f"{stage} reached its question limit", f"Closed as failed: the {stage} session asked a question again after a previous stop or reached the PM decision limit. The question: {asked} Follow up to try again.")
 
 
 def owner_asked(attempt: Attempt, ask: str, reason: str) -> Outcome:
@@ -84,7 +100,7 @@ def owner_asked(attempt: Attempt, ask: str, reason: str) -> Outcome:
 
 
 async def consulted(decider: Decider, attempt: Attempt, park: Park, scope: Scope | None = None) -> Outcome:
-    """What a stage stop that asks a question becomes. A second question at the stage closes the ask (the ladder). Otherwise every
+    """What a stage stop that asks a question becomes. The ladder bounds repeated questions. Each
     question is decided in turn (run `<request id>-d<index>`) among its own options, or PROCEED when it has fewer than two, and
     OWNER_ONLY: all accepted is the park answered, so the stage re-runs with each decision binding; OWNER_ONLY is the park for
     the owner, once; any verdict not accepted is a retry that binds nothing. The questions are decided as the queue will store
@@ -99,7 +115,7 @@ async def consulted(decider: Decider, attempt: Attempt, park: Park, scope: Scope
     if not questions:
         return park
     stage = attempt.job.issue.stage
-    if asked_before(attempt.runs, attempt.claim_id, stage):
+    if asked_before(attempt.runs, attempt.claim_id, stage, [item["q"] for item in questions]):
         return _closed(stage, questions[0]["q"])
     answers = []
     for index, question in enumerate(questions):

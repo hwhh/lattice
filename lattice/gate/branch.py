@@ -13,10 +13,10 @@ from lattice.runner.rundir import run_at
 from lattice.runner.session import Controller
 from lattice.stages.handoff import latest
 from lattice.stages.outcome import Attempt, Done, Outcome, Retry
-from lattice.stages.results import branch_park, on_branch, owner_park
+from lattice.stages.results import on_branch
 from lattice.worker.profile import RepoProfile
 
-from .local import rework
+from .local import unmoved
 from .publish import CHECKS, Publish, cleared
 
 
@@ -46,13 +46,6 @@ class BranchMergeStage:
         head, profile = verified["head"], self.profile
         await attempt.land()
         found = await asyncio.to_thread(deliver, self.root, self.controller, profile.origin, profile.base_branch, head)
-        if found.state == "holds":
-            return attempt.after_merge(Done(f"merged@{head}", {"head": head, "merge": head, **on_branch(profile)}))
-        if found.state == "behind":
-            return rework(profile, head, found.tip)
-        if found.state == "foreign":
-            return branch_park(profile, found)
-        if found.state == "checked-out":
-            return owner_park("blocked", f"{Path(profile.origin).name} has {profile.base_branch} checked out, so Lattice will not move it. "
-                              "Check out another branch there, then answer.")
-        return Retry(f"{profile.base_branch} moved as Lattice delivered to it")
+        if (stopped := unmoved(profile, found, head)) is not None:
+            return stopped
+        return attempt.after_merge(Done(f"merged@{head}", {"head": head, "merge": head, **on_branch(profile)}))

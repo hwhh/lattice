@@ -60,12 +60,6 @@ def _child(plan: Mapping[str, Any], chunk: Chunk, inherited: Mapping[str, Sequen
             "stage": "plan" if chunk.get("split") else "build"}
 
 
-def parent_scope(plan: Mapping[str, Any]) -> Scope:
-    """What the parent's verify checks on the base branch once every block is merged: the plan's own done-when."""
-    files = ", ".join(file for chunk in plan["chunks"] for file in chunk["files"])
-    return Scope(plan["goal"], tuple(plan["done_when"]), files, tuple(plan["out_of_scope"]), False, DEFAULT_BUILD, DEFAULT_BUILD)
-
-
 def published(plan: Mapping[str, Any], reason: str, inherited: Mapping[str, Sequence[str]] | None = None, skill: str = "") -> Advance | Retry:
     """The plan claim's outcome: complete it at close, holding the plan, with the chunks published as children; or, when
     their dependencies loop or one has no done-when, a failed run that names the field, so nothing is published."""
