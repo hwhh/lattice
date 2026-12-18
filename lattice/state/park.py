@@ -88,6 +88,7 @@ def prerequisite_names(reason: str) -> list[str] | None:
 
 
 PUBLISH_CHECKS = "publish-checks"  # a publish part waiting for the checks of its pull request on GitHub
+OVERDUE = ":overdue"  # a publish wait already escalated to the owner, still cleared by the probe
 PARKS = {
     "needs-input": ParkKind("owner", "agent has a question", ANSWER, "P1"),
     "blocked": ParkKind("owner", "blocked with no evidenced prerequisite", ANSWER, "P1"),
@@ -116,6 +117,8 @@ def park_kind(code: str | None) -> ParkKind:
 def park_priority(code: str | None, stage: str | None, reason: str | None = None) -> str:
     """P0, P1 or P3: a park with no row is P0, a blocked merge is a merge-gate park, and `prerequisites` is P3 only when every fact its
     `reason` names is missing, not unknown or failed, and clears without the owner."""
+    if code == PUBLISH_CHECKS and (reason or "").endswith(OVERDUE):
+        return "P0"
     if code == "blocked" and stage == "merge":
         return "P0"
     if code == "prerequisites":
