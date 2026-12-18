@@ -818,7 +818,7 @@ def parked_for_approval(root, name):
 def prove_first_ci(scratch):
     """A PR that adds the main workflow to a base without it merges only on the owner's approval of its head and on its own gate
     check, green at that head: no ruleset or main run can exist yet. An approval of another head merges nothing, a red gate check
-    never merges, and a base that gains CI before the merge call is judged by CI's gates."""
+    never merges, and a base that gains CI before the merge call sends the PR back to verify on it, unmerged."""
     name = "first-ci"
     world, root = ci_case(scratch, name, False, ADDS, FIRST_CI, live=True)
     parked_for_approval(root, name)
