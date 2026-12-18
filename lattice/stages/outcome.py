@@ -6,13 +6,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from lattice.domain.goal import pinned_goal
 from lattice.domain.timeline import ScopePolicy
 from lattice.state.assignments import Landed, LeafAssignment, NativeCompletion
 from lattice.state.park import PreverifyReceipt, tabled
 from lattice.worker.oracle import Session
 from lattice.worker.queue_models import IssueStage, Job
 from lattice.worker.queue_models import Stage as StageName
-from lattice.worker.scope import Scope, carried_scope, latest_scope, parse_scope
+from lattice.worker.scope import Scope, carried_goal, carried_scope, latest_scope, parse_scope
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,14 +171,15 @@ class Attempt:
 
     @property
     def goal(self) -> dict | None:
-        """The owner's North Star pinned when the leaf was scoped: its assignment's, else (a one-folder project binds none) the latest plan run's own."""
-        if self.assignment is not None:
+        """The owner's North Star pinned when the leaf was scoped: its assignment's, else (a one-folder project binds none) the latest plan run
+        of its own that holds one, else the one its publishing plan carried in the description."""
+        if self.assignment is not None and self.assignment.goal is not None:
             return self.assignment.goal
         for run in reversed(self.runs):
             if run.get("stage") == "plan" and run.get("state") == "completed" and isinstance(result := run.get("result"), dict):
-                goal = result.get("projectGoal")
-                return goal if isinstance(goal, dict) and "path" in goal else None
-        return None
+                if (goal := pinned_goal(result.get("projectGoal"))) is not None:
+                    return goal
+        return carried_goal(self.job.issue.description)
 
     def leaf_work(self) -> tuple[str, str, Scope | None]:
         if self.assignment is not None:

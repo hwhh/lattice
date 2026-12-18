@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from folder_delivery import BUILD, CHECK, PM, SCOPED, answer, as_left, branch_of, names_at, require_parked_last, require_words, results, sessions, tip, verified, worked_in
 from folder_projects import commit, repository, require_no_paths, session_world
@@ -16,6 +17,8 @@ from folder_start import asked
 from http_oracle import require
 from member_plan import member_plan
 from parent_verify import AUDIT, block
+from support.plan_world import CONTRACT, chunk, plan, review
+from worker_plan import planning, scope
 from project_files import FolderApi, write
 from support.published import PLAN, publish, two
 from support.worker_world import Root, git, project_file, require_exit
@@ -23,6 +26,7 @@ from worker_scope import SCOPE_TOOLS, query
 from worker_verify import finding, report, row
 
 from lattice.runner.rundir import composite_head
+from lattice.stages.outcome import Attempt
 from lattice.state.comments import NOT_CHANGED, TOO_LATE
 from lattice.state.database import open_db
 from lattice.state.publish import unpublished
@@ -287,6 +291,23 @@ def prove_no_github(scratch):
           "and a split ask over two ends as a branch in each with GitHub failing and no token to be had")
 
 
+def require_goal_rule():
+    """Which North Star a build is told: its assignment's, else the latest completed plan run's that holds one, else its description's; only a whole goal counts."""
+    old, new = ({"path": "goal.md", "commit": c * 40, "available": True} for c in "ab")
+    done = lambda goal, state="completed": {"stage": "plan", "state": state, "result": {} if goal is None else {"projectGoal": goal}}  # noqa: E731
+    carrying = json.dumps({"projectGoal": old})
+    for what, goal, assignment, runs, description in (
+            ("the latest plan's goal wins", new, None, [done(old), done(new)], ""),
+            ("a plan that did not complete counts for nothing", old, None, [done(old), done(new, "failed")], ""),
+            ("a replan with no goal falls back to the older plan's", old, None, [done(old), done(None)], ""),
+            ("an assignment with no goal falls back to the plan's", old, SimpleNamespace(goal=None), [done(old)], ""),
+            ("an assignment's goal wins", new, SimpleNamespace(goal=new), [done(old)], ""),
+            ("a published leaf has only its description's", old, None, [], carrying),
+            ("a malformed goal is no goal", None, None, [done({"path": "goal.md"})], json.dumps({"projectGoal": {"path": 1, "commit": "c", "available": True}}))):
+        found = Attempt.goal.fget(SimpleNamespace(assignment=assignment, runs=runs, job=SimpleNamespace(issue=SimpleNamespace(description=description))))
+        require(found == goal, f"{what}: the goal was {found}")
+
+
 def prove_goal_file(scratch):
     """A folder's goal file is read at the commit a plan starts from: a plan is made against it when it is there, and told plainly when it is missing from that commit or
     is a link there, however the working copy stands; only a path that leaves the folder is refused, by name, at load."""
@@ -316,6 +337,15 @@ def prove_goal_file(scratch):
         north_star = f"Owner-nominated project North Star: {goal}@{head} ({'available' if available else 'unavailable'})"
         build = Path(f"{world.claude}.prompt-1").read_text()
         require(north_star in build, f"{goal}: the build was not told {north_star!r}: {'North Star' in build}")
+    root = Root(world, "rootsplit", kind=None)  # an ask split into leaves: each leaf is published at stage build, so only its parent's plan holds the goal
+    write(root, "lattice", {"project": "GOAL", "branchPrefix": "lattice", "members": {"app": {"local": str(folder), "goalFile": "goal.md"}}})
+    require_exit(root.run("init", "--repo", "lattice"), 0, "init for the split ask")
+    root.run("change", "--repo", "lattice", "Add it")
+    sessions(world, scope(), planning(plan(chunk("contract", CONTRACT), chunk("api", ["lattice/api/insights.py"], ["contract"]))), planning(review("pass")), block("contract.txt")[0])
+    ran = root.run("worker", "--repo", "lattice", "--until-idle")
+    leaf = Path(f"{world.claude}.prompt-3").read_text()
+    require(f"Owner-nominated project North Star: goal.md@{head} (available)" in leaf, f"a split ask's leaf build was not told the North Star: {leaf[:300]!r}")
+    require_goal_rule()
     print("PASS a folder's goal file is read at the commit the plan starts from, and the planner is told plainly when it is missing there or is a link; "
           "a goal file that leaves the folder is refused by name")
 
