@@ -18,7 +18,7 @@ from support.agent_host import agent_in
 from support.project_http import install_wheel
 from support.worker_world import require_exit
 from worker_scope import query
-from worker_verify import HONEST, MEDIUM, OPUS, REWORK, SONNET, TOKEN, TWO, built, case, completed, launched, printed, report, require_ticks
+from worker_verify import HONEST, MEDIUM, OPUS, REWORK, SONNET, TOKEN, TWO, built, case, completed, launched, report, require_ticks
 
 from lattice.cli import worker as cli_worker
 from lattice.runner.session import Controller
