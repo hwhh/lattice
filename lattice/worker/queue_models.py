@@ -97,7 +97,16 @@ class Child(RelatedIssue):
     status: Nonempty
 
 
+class Workflow(RelatedIssue):
+    title: str
+    brief: str
+    recent: list[dict[str, str]]
+    parts: int
+    done: int
+
+
 class Job(Projection):
+    workflow: OptionalField[Workflow] = None
     issue: Issue
     ancestors: list[Ancestor]
     children: list[Child]

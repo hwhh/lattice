@@ -460,7 +460,7 @@ def prove_replies_beside_a_build(scratch: Path) -> None:
     build = {"match": "git bundle create", **building({"output": blocked(1)})}
     reply_script(
         world, {"match": "You scope one ticket", **scoped}, {**build, "hold": True}, replying("It is being built."), replying("lost", hold=True),
-        build, {"match": "A session parked an issue", **deciding(OWNER_ONLY, 0.9)},
+        build, {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)},
         replying(f"Still building {TOKEN}.", hold=True, observe=f"ls {root.runs} > {launched(world, 6, 'runs')}"), build,
     )
     worker = quick_worker(root, "--until-idle")
@@ -649,7 +649,7 @@ def prove_fatal_reply_beside_a_build(scratch: Path) -> None:
     world, root = build_case(scratch, "reply-fatal", [])
     (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
     reply_script(world, {"match": "You scope one ticket", **scoped}, {"match": "git bundle create", "hold": True, **building({"output": blocked(1)})},
-                 replying("lost", hold=True), {"match": "A session parked an issue", **deciding(OWNER_ONLY, 0.9)})
+                 replying("lost", hold=True), {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)})
     host = root.path / "host.json"
     host.write_text(json.dumps({**json.loads(host.read_text()), "slots": 2}))
     worker = quick_worker(root)

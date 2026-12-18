@@ -11,6 +11,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from lattice.domain.graph import WorkGraph
+from lattice.domain.scrub import cut, scrub
 from lattice.domain.merged import is_merge
 
 from lattice.worker.skills import SKILL_NAMES
@@ -22,6 +23,7 @@ from .issues import later_parts
 from .file_rule import RULED_STAGES, declared_files, overlaps, snapshot, stored_files
 from .projects import get_project
 from .rows import get_issue, load_graph
+from .worker_history import decided_pairs, owner_pairs
 from .workflow import (
     Context, claim_stamp, emit_issue_updated, return_to_todo, sweep_expired_claims, write,
 )
@@ -167,6 +169,27 @@ def _verified_rows(db: sqlite3.Connection, head: str) -> list[dict[str, str]]:
     return [{key: str(row.get(key, "")) for key in ("criterion", "check", "result")} for row in rows[:30] if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
+def _workflow(db: sqlite3.Connection, graph: WorkGraph, issues: dict[str, sqlite3.Row], root: str, current: str) -> dict:
+    """The root brief and recent answers from other parts, without session transcripts or superseded directions."""
+    parts = graph.descendants(root)
+    members = [part for part in (root, *parts) if part != current and issues[part]["status"] != "canceled"
+               and issues[part]["project_id"] == issues[current]["project_id"]]
+    recent = []
+    if members:
+        for part, result in db.execute(
+            """SELECT c.issue_id, c.result FROM claims c WHERE c.issue_id IN (SELECT value FROM json_each(?))
+               AND c.kind = 'owner' AND c.state = 'released' AND json_type(c.result, '$.answers') = 'array'
+               AND NOT EXISTS (SELECT 1 FROM claims r WHERE r.issue_id IN (c.issue_id, ?) AND r.rowid > c.rowid
+                               AND r.kind = 'owner' AND json_type(r.result, '$.redirect') = 'text')
+               ORDER BY c.rowid DESC LIMIT 4""", (json.dumps(members), root)):
+            record = json.loads(result)
+            for _, question, answer in owner_pairs(record) + decided_pairs(record):
+                recent.append({"part": graph.label(part), "question": cut(scrub(question), 200), "answer": cut(scrub(answer), 200)})
+    return {"id": root, "identifier": graph.label(root), "title": issues[root]["title"],
+            "brief": cut(scrub(get_issue(db, root)["description"]), 1000) if root != current else "",
+            "recent": recent[:4], "parts": len(parts), "done": sum(issues[part]["status"] == "done" for part in parts)}
+
+
 def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str, str]) -> dict:
     issue_id = claim["issue_id"]
     graph, issues = load_graph(tx.db)
@@ -198,8 +221,10 @@ def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str,
         projected["publishHead"] = issue["publishHead"]
         projected["publishLater"] = bool(later_parts(tx, issue))
         projected["publishEvidence"] = _verified_rows(tx.db, issue["publishHead"])
+    root = issue["publishFor"] or ask or (ancestors[0] if ancestors else issue_id)
     return {
         "job": {
+            "workflow": _workflow(tx.db, graph, issues, root, issue_id),
             "issue": projected,
             "ancestors": [{"id": related, "identifier": graph.label(related), "stage": issues[related]["stage"]}
                           for related in ancestors],

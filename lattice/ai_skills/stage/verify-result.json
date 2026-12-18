@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "single-phase verify result",
-  "description": "The one-line final JSON a fresh, read-only verify worker prints, per skills/build/references/evidence-tiers.md#headless-verify.",
+  "description": "The one-line final JSON a fresh, read-only verify worker prints.",
   "type": "object",
   "additionalProperties": false,
   "required": ["verdict", "head", "tier", "gate", "xreview", "evidence", "findings", "questions"],

@@ -223,7 +223,8 @@ class Root:
         return read_journal(self.state / "journal.json")
 
     def require_clean(self, case, *seen_paths):
-        require(not list(self.runs.iterdir()), f"{case}: a run directory remains")
+        kept = {path.stem for path in (self.state / "kept").glob("*.json")}  # a stopped build's, for its next run
+        require({path.name for path in self.runs.iterdir()} <= kept, f"{case}: a run directory remains")
         require(not list(self.state.glob("oracle-process-*")), f"{case}: a process record remains")
         for path in seen_paths:
             require(not group_alive(json.loads(path.read_text())["pgid"]), f"{case}: a stand-in process is alive")

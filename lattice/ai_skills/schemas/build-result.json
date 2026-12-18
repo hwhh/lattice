@@ -123,14 +123,20 @@
         }
       ]
     },
-    "replan": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["chunk", "reason", "evidence"],
-      "properties": {
-        "chunk": { "type": "string", "minLength": 1 },
-        "reason": { "type": "string", "enum": ["too-big", "failed-twice", "approach-flawed"] },
-        "evidence": { "type": "string", "minLength": 1 }
+    "notes": {
+      "description": "Project notes for the agents that work here after you, each shown by a command you ran and what it returned. `replaces` is the id of a project note you were given and found wrong or out of date.",
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "command", "result"],
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 500, "pattern": "\\S" },
+          "command": { "type": "string", "minLength": 1, "maxLength": 1000, "pattern": "\\S" },
+          "result": { "type": "string", "minLength": 1, "maxLength": 1000, "pattern": "\\S" },
+          "replaces": { "type": "string", "minLength": 1, "maxLength": 64 }
+        }
       }
     }
   },

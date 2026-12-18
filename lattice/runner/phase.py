@@ -28,6 +28,7 @@ from .codex import (
 )
 from .confined import Hidden, confined_readonly_argv
 from .inrun import InRunError, make_dir, write_file
+from .kept import is_kept
 from .policy import OLLAMA, Policy, build_policy, refusal, tool_session
 from .rundir import Run, remove
 from .session import HELD_OUT, HELD_OUT_FILES, Controller, Host, session_env
@@ -211,7 +212,7 @@ class SessionRunner:
                 ANTHROPIC_DEFAULT_OPUS_MODEL=model,
                 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
             )
-        return OracleStream(model, spec.tools, spec.run.repo)
+        return OracleStream(model, spec.tools, spec.run.repo, resumed=spec.continuation is not None and spec.continuation.resume)
 
     def _prompt(self, spec: SessionSpec) -> str:
         if spec.route.provider == ANTIGRAVITY and tool_session(spec.access, spec.tools, spec.add_dirs):
@@ -265,6 +266,7 @@ class SessionRunner:
 
 
 async def cleanup_phase(run: Run, state_dir: Path, agent: AgentUser) -> None:
-    """Prove the process group gone, then remove the run directory; unproven keeps the directory. Repeatable."""
+    """Prove the process group gone, then remove the run directory unless its build may carry on; unproven keeps the directory. Repeatable."""
     await cleanup_oracle_process(state_dir, run.path.name, agent)
-    remove(run, agent)
+    if not is_kept(run.root, run.path.name):
+        remove(run, agent)

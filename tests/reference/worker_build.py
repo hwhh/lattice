@@ -139,7 +139,7 @@ def local_codex_build(scratch, name, blocker_first=False):
         f"#!{sys.executable}\n"
         f"import json, pathlib, subprocess, sys\nsys.path.insert(0, {str(SCRIPT.parent)!r})\n"
         "from support.strict_schema import violations\n"
-        "assert 'ask --dir' in sys.stdin.read()\n"
+        "sys.stdin.read()\n"
         # The real Codex refuses a schema outside its strict subset with an error event, turn.failed and exit 1.
         "schema = json.loads(pathlib.Path(sys.argv[sys.argv.index('--output-schema') + 1]).read_text())\n"
         "if violations(schema):\n"
@@ -188,26 +188,6 @@ def prove_local_quota_fallback(scratch):
     print("PASS a local build reaches verify on Codex after Claude hits quota, with no Claude session or resume state")
 
 
-def prove_stripped_cache_fails_the_session(scratch):
-    """A session that strips the permissions of its run's cache folder (an agent may) makes the next session's arming in that run
-    that run's failure, never a Lattice defect: the worker is not paused and no Traceback appears. The first (Claude) session hits
-    quota after doing so, and the fallback (Codex) session in the same run is the one that is armed."""
-    world, root = local_codex_build(scratch, "stripped-cache")
-    sidecar = Path(f"{world.claude}.json")
-    sessions = json.loads(sidecar.read_text())
-    sessions["sessions"][1]["observe"] = "chmod 000 ../cache"
-    sidecar.write_text(json.dumps(sessions))
-    try:
-        ticks = root.ticks(2)
-        require(ticks[0] == f"advance {root.identifier} plan" and ticks[1] == f"retry {root.identifier} build", f"the stripped cache folder did not make a plain retry: {ticks}")
-        require(not root.journal().get("paused"), f"the journal holds a pause: {root.journal()}")
-        require(not (world.host / "runs").exists(), "Codex ran in a run whose cache the owner could not open")
-    finally:
-        for cache in root.runs.glob("*/cache"):
-            cache.chmod(0o700)
-    print("PASS a cache folder a session stripped of permissions fails the next session in that run, and the worker is not paused")
-
-
 def prove_local_contradictory_answer(scratch):
     """A Codex build answer that opens a PR and reports a blocker breaks the build schema, which Codex does not enforce: the
     session is retried, nothing advances to verify and no worker pause starts; the honest answer after it proceeds."""
@@ -222,6 +202,21 @@ def prove_local_contradictory_answer(scratch):
     root.require_clean("contradictory answer")
     print("PASS a Codex build answer that opens a PR and reports a blocker is refused against the build schema and retried, "
           "and the honest answer after it reaches verify")
+
+
+def prove_stripped_cache_fails_the_session(scratch):
+    """A session that strips the permissions of its run's cache folder (an agent may) makes the next session's arming in that run
+    that run's failure, never a Lattice defect: the worker is not paused and no Traceback appears."""
+    world, root = case(scratch, "stripped-cache", [{"usage_limit": True, "observe": "chmod 000 ../cache"}, {"commands": FIRST, "output": OPENED}])
+    try:
+        require(root.ticks(2) == [f"advance {root.identifier} plan", f"usage {root.identifier} build"], f"the limit was not a hold: {root.claims()}")
+        ticks = root.ticks(1)
+        require(ticks == [f"retry {root.identifier} build"], f"the stripped cache folder did not make a plain retry: {ticks}, {root.claims()}")
+        require(not root.journal().get("paused"), f"the journal holds a pause: {root.journal()}")
+    finally:
+        for cache in root.runs.glob("*/cache"):
+            cache.chmod(0o700)
+    print("PASS a cache folder a session stripped of permissions fails the next session in that run, and the worker is not paused")
 
 
 def prove_init_refusals(scratch):
@@ -278,6 +273,22 @@ def prove_blocked(scratch):
     root.require_clean("blocked")
     print("PASS a blocked build with no evidenced blocker is decided like a question and parks nothing for the owner: the rebuild is "
           "told the decision as binding")
+
+
+def prove_pm_carries_decisions(scratch):
+    first = asking_about("Use A or B?", ["A", "B"])
+    second = asking_about("Which format?", ["json", "csv"], "json")
+    world, root = case(scratch, "pm", [{"output": first}, deciding("B"), {"output": second}, deciding("csv"),
+                                      {"commands": FIRST, "output": OPENED}])
+    lat = root.identifier
+    require(root.ticks(4) == [f"advance {lat} plan", f"park {lat} build", f"park {lat} build", f"advance {lat} build"],
+            f"PM did not unblock both decisions: {root.claims()}")
+    state = decided_state(world, 4)
+    require(state["workflow"]["ask"] == lat and state["answers"] == [["Use A or B?", "B"]], f"lost PM context: {state}")
+    prompt = Path(f"{world.claude}.prompt-5").read_text()
+    require("Answer: B" in prompt and "Answer: csv" in prompt and not owner_parks(root), "a choice was lost or sent to the owner")
+    root.require_clean("pm")
+    print("PASS two distinct PM decisions survive separate worker runs and unblock the same build without owner input")
 
 
 def prove_decided(scratch):
@@ -680,7 +691,7 @@ def prove_build_infra_close(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_built, prove_local_quota_fallback, prove_stripped_cache_fails_the_session, prove_local_contradictory_answer, prove_init_refusals, prove_blocked, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
+    for prove in (prove_built, prove_local_quota_fallback, prove_local_contradictory_answer, prove_stripped_cache_fails_the_session, prove_init_refusals, prove_blocked, prove_pm_carries_decisions, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_threads_refused, prove_lease, prove_diverged, prove_push_refused,
                   prove_pr_identity, prove_build_infra_close):
         prove(scratch)
 

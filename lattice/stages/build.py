@@ -3,7 +3,6 @@ publishes: to a local folder's clone, or to GitHub, where the controller pushes 
 
 import asyncio
 from dataclasses import dataclass
-from functools import partial
 import json
 from pathlib import Path
 from time import time
@@ -14,16 +13,16 @@ from lattice.runner.github import (
     GithubError, branch_pulls, check_runs, controller_login, create_pull, link_evidence, open_threads, pull_request, reply_thread, resolve_thread,
     retext_pull, same_login,
 )
+from lattice.runner import kept
+from lattice.runner.guarded import BUILD_TOOLS
 from lattice.runner.rundir import (
-    PushRefused, PushResult, Run, branch_tip, clone_path, in_history, prepare_branch, push_branch, take_bundle,
+    PushRefused, PushResult, Run, branch_tip, clone_path, in_history, prepare_branch, push_branch, run_at, take_bundle,
 )
 from lattice.state.park import HEAD_CONVERGENCE_SECONDS, PublishedPush
-from lattice.worker.oracle import Continuation
 from lattice.worker.ladder import BACKSTOP_CAP, BUILD_INFRA_BLOCK, UNKNOWN, Stall, failure_evidence, stalled_send_back
 from lattice.worker.profile import branch_for
 from lattice.worker.routing import provider_of
-from lattice.team import builder_resume, shepherd
-from lattice.team.decide import Decider
+from lattice.team import builder_resume
 from lattice.worker.scope import Scope
 
 from . import facts
@@ -32,11 +31,12 @@ from .prerequisites import Fact, park as park_prerequisites, workflow_refusal
 from .handoff import SentBack, pull_text, sent_back, to_verify
 from .moved import closed
 from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Closed, Outcome, Retry
-from .prompts import TIER, build_prompt
+from .prompts import build_prompt
 from .replan import NO_PROGRESS, replan
 from .results import BuildResult, github_failed, park, summarized
 
 
+BRANCH_MOVED, BRANCH_DIVERGED = "build check failed: branch moved", "build check failed: branch diverged"
 RERUN_READS = 3  # GitHub starts the checks a PR's edit makes about 3 s later; as `UPDATE_READS` in lattice/gate/merge.py
 
 
@@ -55,6 +55,8 @@ def _no_progress(runs: tuple, stall: Stall) -> Closed:
 class BuildStage(GuardedStage):
     pause_seconds: float = 10
     stage = "build"
+    tools = BUILD_TOOLS
+    deadline_ms = 6 * 60 * 60 * 1000  # the one limit on a build that runs away; its own work decides how many turns it takes
 
     def _add_dirs(self, run: Run) -> list[Path]:
         dirs = [run.path / "brief"]
@@ -65,8 +67,9 @@ class BuildStage(GuardedStage):
     def _prepare(
         self, attempt: Attempt, title: str, description: str, scope: Scope, branch: str, back: SentBack | None,
         threads: list[dict[str, object]],
-    ) -> tuple[Run, str, str, str]:
-        """The run, the base head, the GitHub branch's commit at this fetch ("" when absent: the lease the push is made on) and the prompt."""
+    ) -> tuple[Run, str, str, str, kept.Kept | None]:
+        """The run, the base head, the GitHub branch's commit at this fetch ("" when absent: the lease the push is made on), the prompt,
+        and the stopped build whose files and base this one carries on with, when there is one."""
         clone, base = self._base()
         if (self.profile.by_branch and (built := to_verify(attempt.runs)) is not None
                 and not branch_tip(self.controller, clone, self.profile.base_branch)):
@@ -75,21 +78,21 @@ class BuildStage(GuardedStage):
         prior_build = back is not None or any(
             item.get("stage") in ("build", "merge") and item.get("id") != attempt.claim_id for item in attempt.runs
         )
-        run = prepare_branch(
-            self.root, self.controller, self.profile.origin, attempt.request_id, branch, base, resume_pushed=prior_build,
-            also=[back.main] if back is not None and back.main else [],
-        )
-        brief = json.dumps({"tier": TIER, "title": title, "description": description})
-        brief_path = run.path / "brief/brief.json"
-        brief_path.parent.mkdir(mode=0o700)
-        brief_path.write_text(brief)
+        carried = builder_resume.carry_on(self.root, self.controller, attempt, branch, captured)
+        if carried is not None:
+            run, base = run_at(self.root, self.controller.runs, attempt.request_id), carried.base
+        else:
+            run = prepare_branch(
+                self.root, self.controller, self.profile.origin, attempt.request_id, branch, base, resume_pushed=prior_build,
+                also=[back.main] if back is not None and back.main else [],
+            )
+            (run.path / "brief").mkdir(mode=0o700)
         prompt = build_prompt(
-            protocol=self.protocol, title=title, description=description, scope=scope, brief=brief,
-            brief_path=str(brief_path), branch=branch, base=self.profile.base_branch, base_head=base,
+            title=title, description=description, scope=scope, branch=branch, base=self.profile.base_branch, base_head=base,
             install_cmd=self.profile.install_cmd, gate_check=None if self.profile.local else self.profile.gate_check, back=back,
             threads=threads, gated=not self.profile.by_branch, context=attempt.context, facts=facts.block(self.controller, [self.profile]),
         )
-        return run, base, captured, prompt
+        return run, base, captured, prompt, carried
 
     async def _pinned(self, back: SentBack | None) -> Outcome | list[dict[str, object]]:
         """The review threads still waiting on the PR a rebuild is pinned to (see `open_threads`), whoever sent it back: a
@@ -186,7 +189,7 @@ class BuildStage(GuardedStage):
         title, body, _ = text
         github, base = self.profile.github, self.profile.base_branch
         if captured and not await asyncio.to_thread(in_history, clone, self.controller, head, captured):
-            return Retry("build check failed: branch diverged")
+            return Retry(BRANCH_DIVERGED)
         me = await asyncio.to_thread(controller_login, self.controller)
         pulls = await asyncio.to_thread(branch_pulls, self.controller, github, branch)
         # The push moves the branch under every open PR from it, so each one must be Lattice's own into the base.
@@ -205,7 +208,7 @@ class BuildStage(GuardedStage):
                 return park_prerequisites([Fact("workflow-push", "missing")], self.controller, f"{github} {base}: GitHub refused the push of {branch}: {error}")
             return Retry(f"GitHub refused the push of {branch}: {error}")
         if result is PushResult.STALE:
-            return Retry("build check failed: branch moved")
+            return Retry(BRANCH_MOVED)
         push: PublishedPush | None = None
         if result is PushResult.UPDATED and captured and captured != head:
             now = int(time())
@@ -217,9 +220,15 @@ class BuildStage(GuardedStage):
         return number, push
 
     async def run(self, attempt: Attempt) -> Outcome:
+        outcome = await self._build(attempt)
+        # Any other outcome may be carried on in these files: they hold neither a blocker's work nor a commit someone else pushed.
+        if isinstance(outcome, Advance | Blocked | Closed) or (isinstance(outcome, Retry) and outcome.reason in (BRANCH_MOVED, BRANCH_DIVERGED)):
+            kept.drop(self.root, attempt.request_id)
+        return outcome
+
+    async def _build(self, attempt: Attempt) -> Outcome:
         if (stall := stalled_send_back(attempt.runs, attempt.claim_id)) is not None:
-            closed_for = _no_progress(attempt.runs, stall)
-            return closed_for if attempt.job.issue.publishFor is not None else replan(attempt, closed_for, NO_PROGRESS)  # a publish part is never planned again
+            return replan(attempt, _no_progress(attempt.runs, stall), NO_PROGRESS)
         title, description, scope = attempt.leaf_work()
         if scope is None:
             return Retry("the issue has no scope")
@@ -227,13 +236,12 @@ class BuildStage(GuardedStage):
         if not isinstance(threads := await self._pinned(back), list):
             return threads
         branch = branch_for(self.profile, attempt.job.issue.identifier)
-        run, base, captured, prompt = await asyncio.to_thread(self._prepare, attempt, title, description, scope, branch, back, threads)
-        continuation: Continuation | None = None
-        if not self.profile.local:
-            continuation, prompt = await asyncio.to_thread(builder_resume.launch, self.root, self.controller, attempt, run, branch, prompt)
+        run, base, captured, prompt, carried = await asyncio.to_thread(self._prepare, attempt, title, description, scope, branch, back, threads)
+        continuation, prompt = await asyncio.to_thread(
+            builder_resume.launch, self.root, self.controller, attempt, run, branch, base, captured, prompt, carried, local=self.profile.local,
+        )
         choice = self._choice(attempt, scope.build)
-        converse = partial(self._converse, attempt, run, choice, continuation=continuation)
-        artifact = await shepherd.alongside(Decider(self.root, self.runner), attempt, scope, run, prompt, converse)
+        artifact = await self._converse(attempt, run, choice, prompt, continuation=continuation)
         if (claim := self._claim(artifact.output)) is None:
             return Retry("malformed build result")
         if claim.status == "infra-block":

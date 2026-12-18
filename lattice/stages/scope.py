@@ -26,6 +26,7 @@ from .outcome import Advance, Attempt, Closed, Outcome, Park, Retry
 from .plan import Parent, Planned, PlanStage, resumable, split_parent
 from .publication import published
 from .readonly import ReadOnlyBase, ReadOnlySession
+from .prompts import context_lines
 from .replan import pending, told
 from .resume import Kept
 from .results import displayed, github_failed, owner_park, routed, summarized
@@ -203,9 +204,9 @@ class ScopeStage:
         """One scope session routes the ask by its kind, or turns it down; a forced change skill holds the kind to change. An
         assumption the session states travels with whatever the stage advances to, and is posted on the ask as it settles."""
         issue = attempt.job.issue
-        _, head, artifact = await self._session.run(attempt, lambda head: scope_prompt(
+        _, head, artifact = await self._session.run(attempt, lambda head: "\n".join((scope_prompt(
             protocol=self._protocol, title=issue.title, description=issue.description, skill=forced,
-        ), base=base)
+        ), *context_lines(attempt.context))), base=base)
         try:
             scope, said = parse_scope_output(artifact.output)
         except InvalidScopeOutput:

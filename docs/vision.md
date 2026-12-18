@@ -13,6 +13,10 @@ Settled on 2026-11-15, after the first draft:
 - The TypeScript system (the dispatcher and the Next.js server) is being deleted now, not kept as legacy (owner decision). The React UI stays and moves onto the Python API.
 - The owner's planning decisions are recorded under [Owner decisions](#owner-decisions).
 
+## One chat owns the workflow
+
+The PM follows one ask across its plan, builders, verification and publication. A small change can ship alone. A larger ask can yield multiple PRs in one repository. Each builder can resume its part after interruption. The dispatcher owns progress and stores the evidence between sessions.
+
 ## What Lattice is
 
 Lattice is a software engineering team you can deploy into any repo. You type an ask in plain English. It works out what you mean, researches, splits the work into small pieces, builds them in parallel, checks its own output adversarially, merges, and tells you when it is done. It interrupts you only for a real decision.
@@ -101,7 +105,7 @@ Agents never talk to each other directly, but they don't work blind either. They
 
 **The context store.** Lattice keeps an append-only notebook for each ask and for each repo. An agent's result can add typed entries: a finding, a decision, an interface, a gotcha ("the tests need Postgres running"). Each entry carries its evidence and the run that wrote it, and the dispatcher checks it like any other claim. The next agent's brief includes the entries that matter for its block: its parent's, its dependencies' and the repo's. Nothing is worked out twice.
 
-**The shepherd.** One agent that every other agent can talk to: a hub, never a mesh. A running agent asks it a question through one tool. The question goes into Lattice's event ledger (the outbox already exists). The shepherd answers from the context store and a status snapshot, within a short timeout; if it can't, the agent returns blocked as it does today. The shepherd is also the PM: code calls it when a milestone's gates pass, when a stall is found, and daily. Each call is a fresh agent whose memory is Lattice, so nothing runs long, yet to the other agents it is always there. It advises and proposes. It never runs the system, edits code, touches a gate or merges.
+**The shepherd.** The workflow PM settles a stage’s blocking questions from stored state. A fresh session reads the ask, progress, current scope and previous decisions. The dispatcher records the answer and resumes the stage. An owner-only choice stays in the same chat.
 
 **The autopilot.** The dispatcher is a control loop. Its sensors are the telemetry it already records: outcomes, reworks, parks, tokens and quota per run. Its controls are parameters: model and difficulty, turn limits, critic rounds, slots and budgets. Control laws in code move them inside an envelope the owner sets. A rework raises the difficulty one rung; quota under its reserve holds LLM work; a stage that keeps queueing gets another slot. As on an aircraft, the control law is deterministic and the pilot sets the limits. Where no law applies, the shepherd may propose a change. The dispatcher applies it only inside the envelope, and logs it so it can be undone.
 
