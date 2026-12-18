@@ -7,6 +7,7 @@ from lattice.domain.scrub import cut
 from lattice.runner.rundir import clone_path
 from lattice.stages.outcome import Attempt, Retry
 from lattice.stages.readonly import MemberBase, ReadOnlyBase, ReadOnlySession
+from lattice.worker.scope import whole_scope
 
 from .audit import AuditRefused, Finding, audit_prompt, findings, refusal
 
@@ -28,6 +29,9 @@ def _listed(found: list[Finding], session: ReadOnlySession, base: ReadOnlyBase) 
 async def milestone_audit(session: ReadOnlySession, attempt: Attempt, head: str) -> list[str] | Retry:
     """The verify checkout goes away first. The dispatcher owns cleanup of the replacement, even on a crash."""
     await session.cleanup(attempt.state, attempt.request_id)
+    scope = whole_scope(attempt.runs)
+    if scope is None:
+        return Retry("missing milestone scope")
     target, = session.targets
     clone = clone_path(session.root, target.origin)
     base = ReadOnlyBase((MemberBase(target, clone, head, False),))
@@ -35,7 +39,7 @@ async def milestone_audit(session: ReadOnlySession, attempt: Attempt, head: str)
     merges = {leaf.leaf: leaf.merge for leaf in attempt.landed}
     children = [{"title": child.title, "merge": merges.get(child.identifier)} for child in attempt.job.children]
     _, _, artifact = await session.run(attempt, lambda head: audit_prompt(
-        head=head, title=issue.title, description=issue.description, children=children, milestone=True,
+        head=head, title=issue.title, description=issue.description, children=children, scope=scope,
     ), base=base)
     try:
         found = findings(artifact.output)

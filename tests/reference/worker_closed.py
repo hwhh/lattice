@@ -49,7 +49,7 @@ def capped(scratch, name):
     """A build sent back twice for the same verify finding: the second send-back is the same failure, so the ask closes at its next
     build claim, before a third build session."""
     again = built(2)
-    world, root = case(scratch, name, [built(3), REWORK, again, REWORK, again, HONEST], scoped=TWO)
+    world, root = case(scratch, name, [built(3), REWORK, again, REWORK, again, HONEST], scoped=TWO, github=False)
     root.one_block()
     return world, root
 
@@ -139,7 +139,7 @@ def prove_followup(scratch):
             f"part: followup exited {refused.returncode}: {refused.stderr!r}")
     # An ask the owner dismissed carries no closure reply: it is retried as one the owner stopped.
     rule = "AGENTS.md: the gate job may not be bypassed. Set it aside for this ask?"
-    _, dropped = case(scratch, "dismissed", [], scoped={**SCOPE, "done_when": [], "question": rule})
+    _, dropped = case(scratch, "dismissed", [], scoped={**SCOPE, "done_when": [], "question": rule}, github=False)
     require(dropped.worker().stdout == f"park {dropped.identifier} plan\nidle\n", "dismissed: the ask did not park")
     require_exit(dropped.run("dismiss", dropped.identifier), 0, "dismiss")
     retried = dropped.run("followup", dropped.identifier, "try again")
@@ -154,7 +154,7 @@ def prove_followup(scratch):
 
 def prove_turn_ceiling(scratch):
     """k3: a build session that stops at its turn limit twice closes the ask with a reply naming both limits."""
-    world, root = case(scratch, "turns", [{"turn_limit": True}, {"turn_limit": True}, built(2)], scoped=TWO)
+    world, root = case(scratch, "turns", [{"turn_limit": True}, {"turn_limit": True}, built(2)], scoped=TWO, github=False)
     root.one_block()
     result = root.worker()
     require_exit(result, 0, "turns")

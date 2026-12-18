@@ -25,6 +25,7 @@ from support.worker_world import git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, blocked, case
 from worker_main_green import run
 from worker_merge import GREEN
+from worker_scope import SCOPE
 from worker_verify import BLOCKER, OPUS, near_limit, report, row
 
 from lattice.cli import worker as cli_worker
@@ -231,8 +232,9 @@ def prove_rework(scratch):
     parts = [f'"{title}"' for title, in rows(root, "SELECT title FROM issues WHERE number IN (2, 3)")]
     require(all(any(item["claim"] in text for text in held["listed"]) for item in (FINDING, DOCS)) and all(part in held["reply"] for part in parts) and "LAT-" not in held["reply"],
             f"rework: the repair does not list every finding and the reply the parts to revert: {held}")
-    (repair,) = rows(root, "SELECT i.number, i.stage, i.status FROM issues i WHERE i.number = 4")
-    require(repair == (4, "plan", "todo") and rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id WHERE a.number = 1") == [(1,)],
+    (repair,) = rows(root, "SELECT i.number, i.stage, i.status, i.description FROM issues i WHERE i.number = 4")
+    require(PLAN["out_of_scope"][0] in repair[3], "the live check's repair lost the original exclusion")
+    require(repair[:3] == (4, "plan", "todo") and rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id WHERE a.number = 1") == [(1,)],
             f"rework: the parent's repair is {repair}")
     require(Path(f"{world.claude}.taken").read_text() == "5", "rework: not five sessions")
     edit(root, "UPDATE issues SET status = 'done' WHERE number = 4")
@@ -251,22 +253,30 @@ def prove_audit_repair(scratch):
     other = {**defect, "part": "engineering", "correctness": False, "claim": "Missing regression test"}
     incomplete = parent("verified")
     incomplete["output"]["evidence"].append(row("d2", "test -f api.txt"))
+    plan = {**PLAN, "out_of_scope": ["src/semver.js"]}
     world, root = prepared(scratch, "audit-repair", [
         *block(API[1]), parent("verified"), {**AUDIT, "output": {"findings": [defect, bad]}},
-        parent("verified"), {**AUDIT, "output": {"findings": [defect, other]}}, incomplete, parent("rework", findings=[FINDING]),
-    ])
-    said = root.ticks(len(CHILDREN) + 2)
-    require(said[-2:] == ["retry LAT-1 verify", "repair LAT-1 verify"], f"audit: {said}")
+        parent("verified"), {**AUDIT, "output": {"findings": [defect, other]}}, {**AUDIT, "output": SCOPE},
+        incomplete, parent("rework", findings=[FINDING]),
+    ], plan=plan)
+    said = root.ticks(len(CHILDREN) + 3)
+    require(said[-3:] == ["retry LAT-1 verify", "repair LAT-1 verify", "advance LAT-4 plan"], f"audit: {said}")
+    files = [path for part in two(plan)["chunks"] for path in part["files"]]
+    bounds = [*files, *plan["done_when"], *plan["out_of_scope"]]
+    audit = Path(f"{world.claude}.prompt-7").read_text()
+    repair = Path(f"{world.claude}.prompt-8").read_text()
+    require(all(item in audit for item in bounds), "the audit lost the parent scope")
+    require(all(item in repair for item in [*bounds, defect["claim"], other["claim"]]), "the repair lost the parent scope or a finding")
     require(rows(root, "SELECT number FROM issues ORDER BY number") == [(1,), (2,), (3,), (4,)], "audit filed another issue")
     edit(root, "UPDATE issues SET status = 'done' WHERE number = 4")
     result = root.worker()
     require_exit(result, 0, "audit recheck")
     require(result.stdout.splitlines() == ["retry LAT-1 verify", "closed LAT-1 verify", "idle"], f"audit recheck: {result.stdout!r}")
-    check = Path(f"{world.claude}.prompt-8").read_text()
+    check = Path(f"{world.claude}.prompt-9").read_text()
     require(all(item["claim"] in check for item in (defect, other)), "the recheck lost a finding")
     require(rows(root, "SELECT count(*) FROM issues") == [(4,)], "a failed recheck filed a second repair")
     root.require_clean("audit recheck")
-    print("PASS a bad audit citation prevents repair, both overlapping obligations must pass and a second failure closes the ask")
+    print("PASS a bad citation prevents repair, the audit and repair keep the parent scope, both obligations must pass and a second failure closes the ask")
 
 
 def prove_audit_admission(scratch):
