@@ -280,6 +280,9 @@ def _run(args: argparse.Namespace, open_queue: OpenQueue, file_ask: FileAsk) -> 
             add_usage(total, usage)
             tally[word(result.verdict)] += 1
             row.update(verdict=result.verdict, issue=result.identifier, seconds=round(monotonic() - began), usage=usage, stages=result.stages, delivered=result.delivered, split=result.split, fixtureCommit=result.fixture_commit)
+            if result.delivered:
+                folder = Path(profiles[ask.repo].origin).stat()
+                row["fixtureId"] = f"{folder.st_dev}:{folder.st_ino}"
             name = f"{ask.id} {ask.kind}" + (f" {result.identifier}" if result.identifier else "")
             print(printable_line(f"{name}: {result.verdict}  {round(monotonic() - began)}s  {tokens(usage)}{'' if result.split else '  not split'}"), flush=True)
         for line in _stage_lines(row["stages"] for row in record["asks"]):

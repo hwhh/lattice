@@ -72,6 +72,12 @@ def prove_unsafe_leftovers(world, root, folder):
     head = git(world.home, folder, "rev-parse", first)
     git(world.home, folder, "branch", "lattice/a", head)
     git(world.home, world.scratch, f"--git-dir={clone}", "update-ref", "refs/lattice-delivered/lattice/a", head)
+    git(world.home, folder, "tag", "keep", head)
+    git(world.home, folder, "symbolic-ref", "refs/heads/lattice/a", "refs/tags/keep")
+    require_exit(root.run("eval", "reset", "--repo", "lattice"), 2, "symbolic ask branch")
+    require(git(world.home, folder, "rev-parse", "refs/tags/keep") == head, "reset followed a symbolic ref")
+    git(world.home, folder, "update-ref", "--no-deref", "refs/heads/lattice/a", head)
+    git(world.home, folder, "tag", "-d", "keep")
     work = world.scratch / "work-tree"
     git(world.home, folder, "worktree", "add", "-q", str(work), first)
     before = refs(world, folder), as_left(folder, "none")
@@ -147,6 +153,7 @@ def prove_undelivered(world, root, folder, second):
     (root.path / "repos/other.json").write_text(json.dumps(project_file({"local": str(other)}, key="OTH", name="other")))
     (root.path / "repos/other.json").chmod(0o600)
     rows = [second["asks"][0], {**second["asks"][0], "id": "b", "repo": "other", "delivered": False}]
+    rows.append({**rows[0], "id": "alias", "repo": "other"})
     write_record(root.path, {**second, "started": "20990101T000000.000000Z", "asks": rows})
     gate = root.run("gate", "any-repo")
     require(gate.returncode == 3 and "1 of 2 distinct repos qualify (lattice)" in gate.stdout, f"the any-repo gate said {gate.returncode} {gate.stdout!r}")
@@ -156,6 +163,7 @@ def prove_refusals(world, root, folder):
     """Each folder Lattice may not move is refused by name, and its refs, HEAD, index and files are as they were."""
     plain = world.scratch / "plain"
     plain.mkdir()
+    git(world.home, folder, "config", "status.showUntrackedFiles", "no")
     cases = (
         ("unmarked", lambda: marked(root, folder, evalFixture=False), "not marked evalFixture", None),
         ("dirty", lambda: (folder / "README.txt").write_text("changed\n"), "uncommitted or untracked", lambda: git(world.home, folder, "checkout", "README.txt")),

@@ -42,10 +42,13 @@ def _branches(root: Path, controller: Controller, profile: RepoProfile, git: Cal
     """The problems with the folder's branches, and the ask branches (with their tips) that are what Lattice delivered there."""
     clone = clone_path(root, profile.origin)
     problems, asks = [], []
-    for line in git("for-each-ref", "--format=%(refname:short) %(objectname) %(worktreepath)", "refs/heads").splitlines():
+    for line in git("for-each-ref", "--format=%(refname:short) %(objectname) %(symref) %(worktreepath)", "refs/heads").splitlines():
         branch, _, rest = line.partition(" ")
-        head, _, work_tree = rest.partition(" ")
-        if branch == base and head != tag:
+        head, _, rest = rest.partition(" ")
+        target, _, work_tree = rest.partition(" ")
+        if target:
+            problems.append(f"branch {branch} is a symbolic ref")
+        elif branch == base and head != tag:
             problems.append(f"{base} is at {head[:7]}, not at the tag {TAG} ({tag[:7]}): a commit Lattice did not make")
         elif branch != base and branch.startswith(_ASKS) and clone.is_dir() and delivered(controller, clone, branch) == head:
             asks.append((branch, head))
@@ -95,14 +98,17 @@ def reset(root: Path, controller: Controller, profile: RepoProfile) -> FixtureCh
         return FixtureCheck(None, found.problems)
     git = _git_in(root, controller, profile)
     for branch, head in found.asks:
-        git("update-ref", "-d", f"refs/heads/{branch}", head)
+        git("update-ref", "--no-deref", "-d", f"refs/heads/{branch}", head)
     return check_clean(root, controller, profile)
 
 
 def result_branch(root: Path, controller: Controller, profile: RepoProfile) -> tuple[str, bool]:
     """The branch an ask's result is read on, and whether it is an ask's own: the one `lattice/*` branch, else the folder's own."""
-    git = _git_in(root, controller, profile)
-    names = git("for-each-ref", "--format=%(refname:short)", f"refs/heads/{_ASKS}").split()
-    if len(names) > 1:
-        raise RunDirError(f"{profile.name} holds {len(names)} ask branches, so the result is not one ask's")
-    return (names[0], True) if names else (git("symbolic-ref", "--short", "HEAD"), False)
+    found = _inspect(root, controller, profile)
+    if found.problems:
+        raise RunDirError(found.problems[0])
+    if len(found.asks) > 1:
+        raise RunDirError(f"{profile.name} holds {len(found.asks)} ask branches, so the result is not one ask's")
+    if found.asks:
+        return found.asks[0][0], True
+    return _git_in(root, controller, profile)("symbolic-ref", "--short", "HEAD"), False
