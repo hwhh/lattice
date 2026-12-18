@@ -364,7 +364,10 @@ class VerifyStage(GuardedStage):
     async def _live(self, attempt: Attempt, scope: Scope, merged: Mapping[str, Any], revert: str) -> Outcome:
         """The live check: what merged is checked from the base branch's fresh head, with no pull request. `merged` is what
         the done result records of the merge, and `revert` what the park of a failed check says to revert."""
-        main = await self._main([merged["merge"]] if "merge" in merged else [leaf.merge for leaf in attempt.landed])
+        commits = [leaf.merge for leaf in attempt.landed]
+        if "merge" in merged:
+            commits.insert(0, merged["merge"])
+        main = await self._main(commits)
         if not isinstance(main, tuple):
             return main
         head, run_url = main

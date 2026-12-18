@@ -126,7 +126,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         pictures = () if stage.stage == "merge" else await queue.pictures([*(ancestor.id for ancestor in job.ancestors), job.issue.id])
         runs = tuple(await queue.runs(run["issueId"]))
         assignment = await queue.assignment(job.issue.id, stage.stage, runs)
-        landed = await queue.landed(job.issue.id) if stage.stage == "verify" and job.children else ()
+        landed = await queue.landed(job.issue.id) if stage.stage == "verify" else ()
         repair_of = await queue.repair_of(job.issue.id) if stage.stage == "verify" else None
         policy = await queue.scope_policy(job.issue.id)
         attempt = Attempt(
