@@ -3,6 +3,7 @@
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 import re
+import time
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Literal, NamedTuple, Self
 from urllib.parse import quote
@@ -467,10 +468,15 @@ class RunFailed(NamedTuple):
     rerunnable: bool = False
 
 
+RERUN_SHOWN_SECONDS = 600  # how long GitHub may take to show a re-run it was asked for
+
+
 def rerun_once(controller: Controller, github: str, failed: RunFailed) -> bool:
     """Whether main's red run is being re-run: a rerunnable run has its failed jobs re-run, once whoever reads it and however soon
     GitHub shows the new attempt (a marker per run under the controller's home), so a flaky test does not hold main red until a person
-    re-runs it. False for a run that is not rerunnable: it is red for good."""
+    re-runs it. False for a run that is not rerunnable: it is red for good; and for one asked for more than RERUN_SHOWN_SECONDS ago that
+    GitHub still shows as its first attempt (the ask was lost, or a crash came between the marker and the ask), so it is never waited
+    on quietly for ever."""
     if not failed.rerunnable:
         return False
     marker = controller.home / "main-reruns" / str(failed.id)
@@ -478,7 +484,7 @@ def rerun_once(controller: Controller, github: str, failed: RunFailed) -> bool:
     try:
         marker.touch(exist_ok=False)
     except FileExistsError:
-        return True
+        return time.time() - marker.stat().st_mtime < RERUN_SHOWN_SECONDS
     try:
         _gh(controller, "api", f"repos/{github}/actions/runs/{failed.id}/rerun-failed-jobs", "-X", "POST")
     except GithubError:

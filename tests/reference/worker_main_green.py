@@ -120,12 +120,21 @@ def prove_rerun_once(scratch):
     require(result.stdout == f"requeued {lat} merge\npark {lat} merge\nidle\n" and root.claims()[-1][3] == "parked:prerequisites:main-green!" and pushes(root),
             f"rerun-once: red after its re-run: {result.stdout!r}, {root.claims()[-1]}")
     require(gh(world)["reruns"] == [1] and "merges" not in gh(world), f"rerun-once: a second re-run or a merge: {gh(world)['reruns']}")
+    world, root = case(scratch, "lost-rerun")  # asked over 10 minutes ago and still shown as the first attempt: failed, and the owner told
+    set_gh(world, main_runs=[run(world.head, 1, conclusion="failure", attempt=1)])
+    require_exit(root.worker(), 0, "lost-rerun")
+    marker = root.path / "state/controller-home/main-reruns/1"
+    os.utime(marker, (marker.stat().st_atime, marker.stat().st_mtime - 601))
+    set_gh(world, main_runs=[run(world.head, 1, conclusion="failure", attempt=1)])
+    result = root.worker()
+    require(result.stdout == f"requeued {root.identifier} merge\npark {root.identifier} merge\nidle\n" and root.claims()[-1][3] == "parked:prerequisites:main-green!"
+            and pushes(root) and gh(world)["reruns"] == [1], f"lost-rerun: {result.stdout!r}, {root.claims()[-1]}, {gh(world).get('reruns')}")
     world, root = case(scratch, "cancelled-first")
     set_gh(world, main_runs=[run(world.head, 1, conclusion="cancelled", attempt=1)])
     require_exit(root.worker(), 0, "cancelled-first")
     require("reruns" not in gh(world) and root.claims()[-1][3] == "parked:prerequisites:main-green!", f"cancelled-first: {gh(world).get('reruns')}, {root.claims()[-1]}")
     print("PASS a red first attempt of main's run is re-run once and waited on quietly; red again it parks main-green! with a push and no "
-          "second re-run; a cancelled first attempt is not re-run")
+          "second re-run, as when the re-run is still not shown 10 minutes after it was asked for; a cancelled first attempt is not re-run")
 
 
 def prove_turns_red(scratch):
