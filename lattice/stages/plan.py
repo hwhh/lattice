@@ -2,7 +2,7 @@
 `plan-check` must accept before the controller does."""
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
@@ -27,7 +27,7 @@ from lattice.worker.skills import SKILLS, recheck_pinned_skills
 
 from . import facts
 from .critic import (
-    PlanQuestion, PlanRefused, Review, admitted, changed, correction_note, correction_text, critic_prompt, critic_rules, cut_out,
+    PlanQuestion, PlanRefused, Review, admitted, changed, correction_note, correction_text, critic_prompt, critic_rules,
     fix_text, incomplete_question, named, notes, open_question, parse_review, parts, recheck_text, repair_text, replan_question, resume_record,
     resume_text, resumed_review_text, scoped, still_open,
 )
@@ -71,7 +71,7 @@ class _Plan(BaseModel):
 @dataclass(frozen=True, slots=True)
 class Parent:
     """The published split chunk a sub-plan plans: the parent plan's slug and depth, then from the chunk's description each
-    criterion it must still deliver, the files of each sibling no dependency orders it against, and whether a cut-out left it
+    criterion it must still deliver, the files of each sibling no dependency orders it against, and whether an older publication left it
     findings to answer. `redirected` is the owner's redirect of it: their direction may change the criteria."""
     slug: str
     depth: int
@@ -124,14 +124,12 @@ class Planned:
     base: ReadOnlyBase
     blocks: tuple[Block, ...]
     plan: dict  # the raw plan plan-check accepted, which publication reads
-    review: str  # `passed`, `passed after one repair of <parts>`, or that and `; cut out <chunk> after <siblings>; ...`
+    review: str  # the final verdict and any parts repaired
     notes: tuple[str, ...]
     prose: str  # the accepted candidate's markdown outside the json fence
     rounds: tuple[dict, ...]  # one record per review attempt, for display
     summary: str | None = None
     citation_history: str = ""  # the correction's decision and original rejection, if used
-    parked: dict | None = None  # a cut-out's question, asked instead when its result or a child's description is over its cap
-    resume: dict | None = None  # with `parked`: the reviewed candidate its park keeps
     resumed: dict | None = None  # what an earlier park's kept candidate did for this run: `from`, `reviewed`, `changed`; or `fresh`, why not
 
 
@@ -275,7 +273,7 @@ def _accepted(output: bytes) -> tuple[str, dict, _Plan, str | None]:
         if status != "candidate":
             raise PlanRefused(f"the planner reported {status}: {result.get('reason', '')}")
         plan = _Plan.model_validate(result["plan"])
-        for chunk in result["plan"]["chunks"]:  # only the controller's cut-out sets these
+        for chunk in result["plan"]["chunks"]:  # reserved for older published splits
             chunk.pop("blocking", None)
         stored = json.dumps(result["plan"], ensure_ascii=False)
         if scrub(stored) != stored:  # a key is a part id, so hiding it would merge two parts: the planner is told to drop it
@@ -357,18 +355,6 @@ def _refuse_split_overlaps(plan: _Plan) -> None:
         raise PlanRefused(*reasons)
 
 
-def _waiting(plan: dict, cut: list[str]) -> tuple[dict, dict[str, list[str]]]:
-    """The plan with each cut-out chunk, in turn, also depending on every sibling no dependency path orders against it, and
-    those siblings: a finding still open may be an edge the cut-out's own plan cannot add, so it waits. Only unordered pairs
-    gain an edge, so no loop forms. Returns the siblings each waits on, for the review text."""
-    depends = {chunk["id"]: list(chunk["depends"]) for chunk in plan["chunks"]}
-    waits: dict[str, list[str]] = {}
-    for name in cut:
-        waits[name] = [other for other in depends if other != name and not (reaches(depends, name, other) or reaches(depends, other, name))]
-        depends[name] += waits[name]
-    return {**plan, "chunks": [{**chunk, "depends": depends[chunk["id"]]} for chunk in plan["chunks"]]}, waits
-
-
 def _uncarried(raw: dict, checks: Sequence[tuple[str, str]]) -> list[str]:
     """A reason for each of `checks` (name, text) the plan's done_when, all its parent's verify reads, does not carry verbatim."""
     done = _listed(raw.get("done_when"))
@@ -400,6 +386,10 @@ def _locked(before: tuple, after: tuple, scope: set[str], exempt: set[str] | fro
     if outside := touched - scope - exempt:
         raise PlanRefused(f"the repair changed {', '.join(sorted(outside))}, which no finding names")
     return touched
+
+
+def _one_leaf(plan: _Plan, scope: set[str]) -> bool:
+    return len(scope) == 1 and any(not chunk.split and chunk.id in scope for chunk in plan.chunks)
 
 
 def _parsed(output: bytes, plan: dict, allowed: set[str] | None) -> tuple[Review, Review]:
@@ -547,9 +537,8 @@ class PlanStage:
         policy: ScopePolicy = ScopePolicy(), parent: Parent | None = None, reading: str = "",
     ) -> Planned:
         """The accepted plan: when the owner answered a park that kept its reviewed candidate and the ask and bases are as it was
-        reviewed on, that candidate revised by the planner within the parts the open findings name (`_resumed`); else the
-        planner's candidate, the critic's review, and when the review asks for fixes one repair that may change only the parts
-        the findings name (and those its own fix for the controller's refusal changed) and a second review of those fixes. `reading`
+        reviewed on, that candidate revised by the planner within the parts the open findings name; else the
+        planner's candidate and the critic's review, with bounded repairs of the parts its findings name. `reading`
         is the scope session's reading of a vague ask: every planner and critic prompt quotes it with the ask, and the kept
         candidate's digest and record read only `ask`."""
         told = f"{ask}\n\n{reading}" if reading else ask
@@ -559,115 +548,90 @@ class PlanStage:
         planner = partial(_asked, repo, told, policy, parent, base, known, attempt.context)
         found = resumable(attempt, base, ask, policy, parent)
         if isinstance(found, Kept):
-            found = await self._resumed(attempt, base, rules, repo, ask, told, policy, parent, found, planner)
-            if isinstance(found, Planned):
-                return found
-        first = await self._candidate(attempt, base, repo, planner(), policy, parent)
-        review, dropped, rounds, _ = await self._review(attempt, base, rules, repo, told, first, policy, parent, 1)
-        return await self._settled(
-            attempt, base, rules, repo, ask, told, policy, parent, first, review, dropped, rounds, review.must_fix,
-            {"fresh": found} if found else None, planner,
-        )
+            try:
+                await self._admit((found.prose, found.plan, _Plan.model_validate(found.plan)), repo, policy, parent, base)
+            except PlanRefused as refused:
+                found = f"invalid record: {cut('; '.join(refused.args), 500)}"
+            except ValueError:
+                found = "invalid record: not a plan"
 
-    async def _resumed(
-        self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, ask: str, told: str, policy: ScopePolicy, parent: Parent | None,
-        park: Kept, planner: Callable[..., Callable[[str], str]],
-    ) -> Planned | str:
-        """The kept candidate revised by one planner session that may change only the parts its findings name, then reviewed
-        once on the parts it changed and those the findings named; the plan, or why the kept candidate is no candidate."""
-        before = (park.prose, park.plan)
-        try:
-            await self._admit((*before, _Plan.model_validate(park.plan)), repo, policy, parent, base)
-        except PlanRefused as refused:
-            return f"invalid record: {cut('; '.join(refused.args), 500)}"
-        except ValueError:
-            return "invalid record: not a plan"
-        scope = park.scope
-        revised = await self._candidate(
-            attempt, base, repo, planner("\n" + resume_text(park.findings, scope, *before)), policy, parent,
-        )
-        _locked(before, revised, scope)  # the correction session's changes too: no exemption
-        review, dropped, rounds, ignored = await self._review(
-            attempt, base, rules, repo, told, revised, policy, parent, 1, resumed_review_text(park.findings, scope), allowed=scope,
-        )
-        return await self._settled(
-            attempt, base, rules, repo, ask, told, policy, parent, revised, review, dropped, rounds, review.must_fix,
-            {"from": park.source, "reviewed": sorted(scope), "ignored": ignored}, planner, (before, scope),
-        )
+        keep = partial(resume_record, _heads(base), json.dumps([attempt.job.issue.title, ask]), policy.as_dict(),
+                       _lineage(parent), allowed=found.scope if isinstance(found, Kept) else None)
+
+        async def revise(extra: str, before: tuple, findings: list) -> tuple:
+            try:
+                return await self._candidate(attempt, base, repo, planner("\n" + extra), policy, parent)
+            except PlanQuestion as asked:
+                # A question during a revision belongs to the last reviewed plan, including its locks.
+                raise PlanQuestion(*asked.args, resume=keep(*before[:2], findings)) from None
+
+        if isinstance(found, Kept):
+            before = (found.prose, found.plan)
+            current = await revise(resume_text(found.findings, found.scope, *before), before, found.findings)
+            if not _locked(before, current, found.scope):
+                raise PlanQuestion(open_question(found.findings, []), resume=keep(*before, found.findings))
+        else:
+            current = await self._candidate(attempt, base, repo, planner(), policy, parent)
+        return await self._settled(attempt, base, rules, repo, told, policy, parent, current, revise, keep, found)
 
     async def _settled(
-        self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, ask: str, told: str, policy: ScopePolicy,
-        parent: Parent | None, first: tuple, review: Review, dropped: list[dict], rounds: list[dict], findings: list, resumed: dict | None,
-        planner: Callable[..., Callable[[str], str]], locked: tuple[tuple, set[str]] | None = None,
+        self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, told: str, policy: ScopePolicy,
+        parent: Parent | None, current: tuple, revise: Callable[..., Awaitable[tuple]], keep: Callable[..., dict], found: Kept | str | None,
     ) -> Planned:
-        """The plan from a candidate and its first review, `findings` of which must be fixed: it passes with none; else one
-        repair that may change only the parts they name, a second review of it, and a cut-out or a park for what is still open.
-        A resumed run (`locked`: the kept candidate and the parts it may change) holds every step to those parts, and records
-        what its published plan changed from the kept one."""
-        history = correction_note(rounds)
-        allowed = locked[1] if locked else None
+        """Review once, repair and recheck. One unresolved leaf may get a final locked revision in this claim.
+        A resumed plan already has a locked revision to make. Never review an unchanged or reverted repair."""
+        park = found if isinstance(found, Kept) else None
+        allowed = park.scope if park else None
+        dropped, rounds, reviews = [], [], []
+        seen = [parts(park.prose, park.plan)] if park else []
+        recheck = resumed_review_text(park.findings, park.scope) if park else ""
+        history = ""
+        ignored = 0
+        touched, scope = set(), set()
 
-        def published(candidate: tuple, ignored: int = 0) -> dict | None:
-            if locked is None or resumed is None:
-                return resumed
-            return {**resumed, "ignored": resumed["ignored"] + ignored, "changed": sorted(changed(parts(*locked[0]), parts(*candidate[:2])))}
+        def unresolved(candidate: tuple, findings: list, history: str) -> PlanQuestion:
+            return PlanQuestion(open_question(findings, dropped, history), resume=keep(*candidate[:2], findings))
 
-        if review.verdict == "replan":
-            raise PlanQuestion(replan_question(review, dropped, history))
-        if not findings:
-            return Planned(
-                base, _blocks(first[2]), _recorded(first[1], dropped), "passed", notes((review, []), dropped=dropped),
-                first[0], tuple(rounds), first[4], resumed=published(first),
+        for number in (1, 2, 3):
+            review, more, records, skipped = await self._review(
+                attempt, base, rules, repo, told, current, policy, parent, number, recheck,
+                prior_correction=history, allowed=allowed,
             )
-        scope = set().union(*(named(first[1], finding.where, allowed) for finding in findings))
-        second = await self._candidate(
-            attempt, base, repo, planner("\n" + repair_text(findings, scope, *first[:2])), policy, parent,
-        )
-        # a resumed run has no exemption (as in `_resumed`): the repair and the fix of its own refusal stay inside the findings' parts
-        touched = _locked(first, second, scope, second[5] if allowed is None else frozenset())
-        again, more, rechecked, ignored = await self._review(
-            attempt, base, rules, repo, told, second, policy, parent, 2, recheck_text(findings, touched), prior_correction=history,
-            allowed=allowed,
-        )
-        dropped += more
-        history += correction_note(rechecked)
-        if again.verdict == "replan":
-            raise PlanQuestion(replan_question(again, dropped, history))
-        opened = still_open(again, second[1], scope | (second[5] if allowed is None else touched))
-        repaired = sorted(touched)
-        review_text = f"passed after one repair of {', '.join(repaired) or 'nothing'}"
-        asked = resume = None
-        if opened:
-            asked = open_question(opened, dropped, history)
-            resume = resume_record(
-                _heads(base), json.dumps([attempt.job.issue.title, ask]), policy.as_dict(), _lineage(parent), second[0], second[1], opened,
-                allowed,
-            )
-            second, waits = await self._cut_out(second, opened, asked, resume, repo, policy, parent, base, allowed)
-            review_text += "".join(f"; cut out {name}" + (f" after {', '.join(after)}" if after else "") for name, after in waits.items())
+            dropped.extend(more)
+            history += correction_note(records)
+            ignored += skipped
+            records[-1]["repaired"] = sorted(touched)
+            rounds.extend(records)
+            if review.verdict == "replan":
+                raise PlanQuestion(replan_question(review, dropped, history))
+            findings = review.must_fix if number == 1 else still_open(review, current[1], scope | touched)
+            reviews.append((review, findings))
+            if not findings:
+                break
+            scope = set().union(*(named(current[1], one.where, allowed) for one in findings))
+            if number == 3 or number == 2 and (park or not _one_leaf(current[2], scope)):
+                raise unresolved(current, findings, history)
+            seen.append(parts(*current[:2]))
+            try:
+                revised = await revise(repair_text(findings, scope, *current[:2]), current, findings)
+                # Only the first fresh repair can also fix a controller refusal outside the findings' parts.
+                touched = _locked(current, revised, scope, revised[5] if number == 1 and not park else frozenset())
+            except PlanRefused as refused:
+                if number == 1:
+                    raise
+                raise unresolved(current, findings, history + f"Final revision refused: {cut('; '.join(refused.args), 500)}. ") from None
+            if not touched or any(not changed(previous, parts(*revised[:2])) for previous in seen[:-1]):
+                raise unresolved(current, findings, history)
+            recheck = recheck_text(findings, touched)
+            current = revised
+
+        resumed = {"fresh": found} if found else None
+        if park:
+            resumed = {"from": park.source, "reviewed": sorted(park.scope), "ignored": ignored,
+                       "changed": sorted(changed(seen[0], parts(*current[:2])))}
+        repairs = [", ".join(one["repaired"]) for one in rounds if one["repaired"]]
+        verdict = "passed" + (" after repair of " + " then ".join(repairs) if repairs else "")
         return Planned(
-            base, _blocks(second[2]), _recorded(second[1], dropped), review_text,
-            notes((review, findings), (again, opened), dropped=dropped), second[0],
-            (*rounds, *rechecked[:-1], {**rechecked[-1], "repaired": repaired}), second[4], history, asked, resume, published(second, ignored),
+            base, _blocks(current[2]), _recorded(current[1], dropped), verdict,
+            notes(*reviews, dropped=dropped), current[0], tuple(rounds), current[4], history, resumed=resumed,
         )
-
-    async def _cut_out(
-        self, candidate: tuple, opened: list, asked: dict, resume: dict, repo: str, policy: ScopePolicy, parent: Parent | None,
-        base: ReadOnlyBase, allowed: set[str] | None = None,
-    ) -> tuple[tuple, dict[str, list[str]]]:
-        """The candidate with the chunks the still-open findings name cut out as split chunks that carry them, each with the
-        siblings it now waits on. The owner is asked instead when a finding names any other part, every chunk would be cut, two
-        cut chunks have no dependency path between them (which comes first is the owner's call), or the cut plan fails the
-        bounds (which refuse a split at max depth) or plan-check."""
-        cut = set().union(*(named(candidate[1], finding.where, allowed) for finding in opened))
-        depends = {chunk["id"]: chunk["depends"] for chunk in candidate[1]["chunks"]}
-        if not cut < set(depends) or any(not (reaches(depends, one, other) or reaches(depends, other, one))
-                                         for one in cut for other in cut if one < other):
-            raise PlanQuestion(asked, resume=resume)
-        raw, waits = _waiting(cut_out(candidate[1], opened, cut), sorted(cut))
-        revised = (candidate[0], raw, _Plan.model_validate(raw), *candidate[3:])
-        try:
-            await self._admit(revised, repo, policy, parent, base)
-        except PlanRefused:
-            raise PlanQuestion(asked, resume=resume) from None
-        return revised, waits

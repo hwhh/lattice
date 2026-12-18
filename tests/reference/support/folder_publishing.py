@@ -37,8 +37,8 @@ def served(world, root, *, repos=1, state=None, moved=None):
         git(world.home, seed, "add", ".")
         git(world.home, seed, "commit", "-q", "-m", "seed")
         git(world.home, seed, "push", "-q", str(bare), "main")
-        others = {SECOND: {"origin": bare, "prs": []}}
-    fake_gh.seed(world.gh, world.origin, "worker-bot", [], moved_at_view=moved, merge=state or {}, others=others)
+        others = {SECOND: {"origin": bare, "prs": [], "merge": {"main_checks": []}}}
+    fake_gh.seed(world.gh, world.origin, "worker-bot", [], moved_at_view=moved, merge={"main_check_fields": {}, **(state or {})}, others=others)
 
 
 def clone(world, name, github):

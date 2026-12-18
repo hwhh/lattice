@@ -6,7 +6,6 @@ register and GitHub not answering three times each stop that part with the cause
 part really runs or waits for GitHub."""
 
 from contextlib import closing
-import json
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -16,9 +15,11 @@ from time import monotonic, sleep
 from folder_delivery import BUILD, CHECK, PM, SCOPED, require_parked_last, results, sessions, tip
 from folder_start import LIVE
 from http_oracle import require
+from lattice.team.reply import reply_prompt
 from project_files import FolderApi
 from support.folder_publishing import GITHUB, SECOND, approve, gh_state, merged, one_repo, part_claims, parts, say, set_state, settle_state, two_repos
 from support.worker_world import git, require_exit
+from worker_main_green import run
 from worker_scope import query
 
 FAILING = {"ci / gate": {"status": "completed", "conclusion": "failure"}}
@@ -91,6 +92,41 @@ def killed(root, world, ready, case):
     proc.wait()
 
 
+def final_checks(world, root, api, part):
+    """Only this merge's green push run can release the final part, including across worker restarts."""
+    head = gh_state(world)["prs"][0]["merge_oid"]
+    settle_state(world, {"main_check_fields": {"ci / gate": {"status": "in_progress", "conclusion": None}}})
+    worked(root, "pending final main checks")
+    with api.running():
+        asks = api.send("GET", "/api/work", 200)["asks"]
+        trace = api.send("GET", "/api/issues/LAT-1/trace", 200)
+        repo, = trace["publish"]["repos"]
+    prompt = reply_prompt(head, trace, [], [], {"id": "status", "body": "Is it live?"}, {}, {})
+    require(head[:7] in (repo["reason"] or "") and repo["reason"] in prompt and '"in_progress": true' in prompt,
+            "the owner or PM lacks the outstanding main check")
+    require(repo["state"] == "checks" and repo["pr"]["number"] == 1 and not asks["done"]
+            and [(ask["identifier"], ask["state"]) for ask in asks["open"]] == [("LAT-1", "queued")], f"premature delivery: {repo} {asks}")
+
+    settle_state(world, MAIN_RED)
+    worked(root, "failed final main check")
+    with api.running():
+        repo, = api.send("GET", "/api/issues/LAT-1/trace", 200)["publish"]["repos"]
+        decision, = api.send("GET", "/api/decisions", 200)["summary"]
+        say(api, "LAT-1", 409)
+    require(repo["state"] == "checks" and head[:7] in repo["reason"] and decision["priority"] == "P0", f"red main was not escalated: {repo} {decision}")
+    claims = part_claims(root, part)
+    for case, runs in [
+        ("red", [run(head, 3, conclusion="failure")]),
+        ("cancelled", [run(head, 4, conclusion="cancelled")]),
+        ("rerun pending", [run(head, 5, status="in_progress", conclusion=None)]),
+    ]:
+        settle_state(world, {"main_runs": runs})
+        worked(root, case)
+        require(part_claims(root, part) == claims, f"reclaimed while main was {case}")
+    settle_state(world, {"main_runs": [run(head, 6)]})
+    print("PASS pending final CI leaves the ask open, red alerts once and cancelled and pending reruns cause no repeat claim")
+
+
 def prove_killed(scratch):
     """A kill after the push, after opening the pull request and after the merge each ends with one pull request merged once."""
     world, root, folder, branch = one_repo(scratch, "killed", SCOPED, BUILD, CHECK, LIVE, PM, state={"hold_create": True, "hold": True})
@@ -105,11 +141,12 @@ def prove_killed(scratch):
     killed(root, world, lambda state: state.get("merges"), "the merge never landed")
     Path(f"{world.gh}.release").touch()
     require(len(merged(world, GITHUB)[0]) == 1 and query(root, f"SELECT status FROM issues WHERE number = {part.split('-')[1]}") != [("done",)], "the merge was not left landed with the part unsettled")
+    final_checks(world, root, api, part)
     result = worked(root, "the worker after the kill")
     state = gh_state(world)
     require(f"done {part} merge" in result.stdout.splitlines() and len(state["prs"]) == 1 and len(state["creates"]) == 1 and len(merged(world, GITHUB)[0]) == 1,
             f"{result.stdout!r}: {len(state['prs'])} pull requests, merged {merged(world, GITHUB)}")
-    require(merged(world, GITHUB)[1] == [head] and evidence_at(world, GITHUB, head) == (1, 1), f"merged at {merged(world, GITHUB)[1]}; the evidence {evidence_at(world, GITHUB, head)}")
+    require(len(state["attempts"]) == 1 and merged(world, GITHUB)[1] == [head] and evidence_at(world, GITHUB, head) == (1, 1), f"merged at {merged(world, GITHUB)[1]}; the evidence {evidence_at(world, GITHUB, head)}")
     ((_, _, done),) = results(root, part)[-1:]
     require(done["head"] == head and done["pr"] == 1 and query(root, "SELECT status FROM issues WHERE number = 1") == [("done",)], f"the part ended {done}")
     print("PASS a worker killed after its push, after opening the pull request and after the merge landed, and restarted each time, ends with one pull request merged once at the approved commit, "
@@ -122,7 +159,7 @@ def fixed(world, root, api, part, why, *words, pull=None):
         approve(api)
     worked(root, why)
     require_parked_last(root, part, *words, pull=pull)
-    require(not merged(world, GITHUB)[0], f"{why}: something merged")
+    require(not merged(world, GITHUB)[1], f"{why}: the worker merged something")
 
 
 STATE_STOPS = (
@@ -182,15 +219,13 @@ def prove_stops(scratch):
     set_state(world, merge={"review_decision": "REVIEW_REQUIRED"})
     fixed(world, root, api, part, "the worker with a review required", "needs a person's review", pull=1)
     require(len(gh_state(world)["prs"]) == 1, "another pull request was opened")
-    state = json.loads(Path(f"{world.gh}.json").read_text())
-    state["prs"][0]["state"] = "CLOSED"
-    Path(f"{world.gh}.json").write_text(json.dumps(state))
-    fixed(world, root, api, part, "the worker with the pull request closed", "was closed", pull=1)
-    state["prs"][0].update(state="OPEN", base="elsewhere")
-    Path(f"{world.gh}.json").write_text(json.dumps(state))
-    fixed(world, root, api, part, "the worker with the open pull request aimed elsewhere", "targets elsewhere", pull=1)
-    state["prs"][0]["base"] = "main"
-    Path(f"{world.gh}.json").write_text(json.dumps(state))
+    prs = gh_state(world)["prs"]
+    for status, target, reason in (("CLOSED", "main", "was closed"), ("OPEN", "elsewhere", "targets elsewhere"), ("MERGED", "elsewhere", "elsewhere")):
+        prs[0].update(state=status, base=target)
+        set_state(world, prs=prs)
+        fixed(world, root, api, part, f"{status} against {target}", reason, pull=1)
+    prs[0].update(state="OPEN", base="main")
+    set_state(world, prs=prs)
     git(world.home, folder, "update-ref", f"refs/heads/{branch}", f"{approved}~1")
     fixed(world, root, api, part, "the worker with the branch rewritten", "was rewritten")
     git(world.home, folder, "update-ref", "-d", f"refs/heads/{branch}")

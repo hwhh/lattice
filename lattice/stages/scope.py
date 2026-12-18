@@ -136,8 +136,6 @@ class ScopeStage:
             outcome = published(result, f"planned@{base.head}: {planned.review}", dict(parent.siblings) if parent else None, skill)
             children = outcome.publication["children"] if isinstance(outcome, Advance) and outcome.publication else []
             over = [child["key"] for child in children if len(child["description"]) > MAX_DESCRIPTION]
-            if planned.parked and (result_size(result) > MAX_RESULT_BYTES or over):
-                raise PlanQuestion(planned.parked, resume=planned.resume)  # a cut-out that cannot be stored is asked as the still-open finding it is
             if over:
                 raise PlanRefused(*(f"chunk {key}'s child description is over {MAX_DESCRIPTION} characters" for key in over))
             if planned.citation_history and "rounds" not in result:
@@ -155,7 +153,12 @@ class ScopeStage:
                 return Retry("agent text is not valid unicode")
             resume = {**asked.resume, "skill": skill, **({"assumption": assumed} if assumed else {})} if asked.resume is not None else None
             kept = resume is not None and result_size({"questions": questions, "resume": resume}) + RESUME_HEADROOM <= MAX_RESULT_BYTES
-            park = Park("needs-input", "parked:needs-input:plan", questions, record={"resume": resume} if kept else None)
+            record = {"resume": resume} if kept else None
+            if resume is not None:
+                # A generic PM "proceed" cannot resolve a failed repair or justify repeating it.
+                stop = owner_asked(attempt, questions[0]["q"], "The plan still has an open must-fix finding.")
+                return replace(stop, questions=questions, record=record) if isinstance(stop, Park) else stop
+            park = Park("needs-input", "parked:needs-input:plan", questions)
             return await consulted(Decider(self._session.root, self._session.runner), attempt, park, scope)
         return outcome
 

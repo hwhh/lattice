@@ -291,6 +291,9 @@ def contents(state: dict, path: str, query: str, argv: list[str]) -> int:
         result = subprocess.run(["jq", "-r", argv[argv.index("--jq") + 1]], input=json.dumps(listed), capture_output=True, text=True)
         sys.stdout.write(result.stdout)
         return result.returncode
+    if "Accept: application/vnd.github.raw" in argv:
+        print(state["merge"].get("workflow_text", "on: [pull_request, push]"))
+        return 0
     print("file")
     return 0
 
