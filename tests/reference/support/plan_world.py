@@ -104,8 +104,8 @@ def review(verdict, *findings, challenges=()):
 API = '"title": "Block api"'
 
 
-def cuttable():
-    """contract and api stand alone and page needs api: cutting api out leaves contract free to build and page waiting."""
+def independent_api():
+    """contract and api stand alone and page needs api."""
     page = {**chunk("page", ["src/app/insights/page.tsx"], ["api"]), "demo": PAGE}
     return plan(chunk("contract", CONTRACT), chunk("api", ["lattice/api/insights.py"]), page)
 

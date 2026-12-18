@@ -53,11 +53,8 @@ def _stage(root: Path, host: HostConfig, profile: RepoProfile, controller: Contr
 async def _plan(stage: PlanStage, state: Path, repo: str, ask: str) -> list[str]:
     planned = await stage.run(placeholder_attempt(state, "plan"), repo=repo, ask=ask)
     lines = [f"project goal: {label}"] if (label := planned.base.goal_label()) else []
-    blocking = {chunk["id"]: chunk.get("blocking", []) for chunk in planned.plan["chunks"]}
     for block in planned.blocks:
         lines.append(f"block {printable_line(block.id)}: {printable_line(block.title)}")
-        lines.extend(f"  blocking: {printable_line(one['sev'])} {printable_line(one['claim'])} Fix: {printable_line(one['fix'])}"
-                     for one in blocking[block.id])
         lines.extend(f"  done-when: {printable_line(text)}" for text in block.done_when)
         lines.extend(f"  bad input: {printable_line(text)}" for text in block.bad_inputs)
         lines.append("  needs: " + (", ".join(printable_line(need) for need in block.needs) or "none"))

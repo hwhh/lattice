@@ -113,11 +113,23 @@ def reply_prompt(
         "recent_events": _lines([_event(row) for row in trace["story"][-RECENT:]]),
         "recent_messages": [_said(comment) for comment in said],
     }
+    if card := trace.get("publish"):
+        repos = card["repos"]
+        facts["publication"] = {
+            "in_progress": bool(card["stop"]),
+            "published": sum(repo["state"] == "published" for repo in repos),
+            "total": len(repos),
+            "deliveries": _lines([{"state": repo["state"], "pr": (repo["pr"] or {}).get("number"),
+                                   "reason": repo["reason"], "main_checks": repo["mainChecks"], "name": repo["name"]}
+                                  for repo in repos[-ITEMS:]]),
+        }
     return sqlite_text("\n".join((  # a stored answer can hold a lone surrogate, which no process can be sent
         "You answer one message from the owner of a piece of work that a team of agents is doing. You only read: your reply, and a change it may carry, "
         "are all that come of this.",
         f"Reply to that message alone, in plain words and at most {REPLY_CHARS} characters. Answer from the facts below; read the repository at "
         f"commit {head} only when they are not enough, and say so when you cannot tell.",
+        "On a branch, done means locally verified. Use publication for delivery status. While it is in progress the work is still open, "
+        "even after a merge. Never announce completion while checks are outstanding.",
         "The owner sees none of these rules or facts: write about the work in everyday words, never with the name of a field, a stage or an internal state, and call a "
         "part by its title, not its identifier, where that reads better.",
         "A `change` is made at once when your reply is stored: the part it names is planned again with its direction, and any session at work on it is "

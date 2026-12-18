@@ -487,21 +487,28 @@ def main_green(controller: Controller, github: str, base_branch: str, workflow: 
     return main_run(controller, github, base_branch, workflow, job, head)
 
 
+def push_run(controller: Controller, github: str, base_branch: str, workflow: str, head: str) -> WorkflowRun | None:
+    """The newest push run of this workflow at this exact commit on this branch, if registered."""
+    query = f"head_sha={_sha(head)}&event=push&branch={quote(base_branch, safe='')}&per_page=1"
+    name = quote(PurePosixPath(workflow).name, safe="")
+    reply = _gh(controller, "api", f"repos/{github}/actions/workflows/{name}/runs?{query}")
+    runs = _parse(WorkflowRuns, reply, "api workflow runs").workflow_runs
+    return runs[0] if runs else None
+
+
 def main_run(controller: Controller, github: str, base_branch: str, workflow: str, job: str, head: str) -> str | RunFailed | None:
     """The address of `head`'s finished green push run of `workflow` on the base branch whose one job named `job` is green; `RunFailed`
     when that run finished and is not green (a failed or cancelled run, or a green one without exactly one green `job`); else None
     (no run yet, or still going). The newest such run only, so a rerun that is still going is not yet, and a run of another branch,
     event or sha is not read."""
-    query = f"head_sha={_sha(head)}&event=push&branch={quote(base_branch, safe='')}&per_page=1"
-    reply = _gh(controller, "api", f"repos/{github}/actions/workflows/{PurePosixPath(workflow).name}/runs?{query}")
-    runs = _parse(WorkflowRuns, reply, "api workflow runs").workflow_runs
-    if not runs or runs[0].status != "completed":
+    run = push_run(controller, github, base_branch, workflow, head)
+    if run is None or run.status != "completed":
         return None
-    if runs[0].conclusion != "success":
-        return RunFailed(runs[0].html_url)
-    pages = _gh(controller, "api", f"repos/{github}/actions/runs/{runs[0].id}/jobs?per_page=100", "--paginate", "--slurp")
+    if run.conclusion != "success":
+        return RunFailed(run.html_url)
+    pages = _gh(controller, "api", f"repos/{github}/actions/runs/{run.id}/jobs?per_page=100", "--paginate", "--slurp")
     named = [found for page in _parse(JobPages, pages, "api workflow jobs").root for found in page.jobs if found.name == job]
-    return runs[0].html_url if len(named) == 1 and named[0].conclusion == "success" else RunFailed(runs[0].html_url)
+    return run.html_url if len(named) == 1 and named[0].conclusion == "success" else RunFailed(run.html_url)
 
 
 def has_file(controller: Controller, github: str, ref: str, path: str) -> bool:
@@ -527,26 +534,22 @@ def file_at(controller: Controller, github: str, sha: str, path: str) -> bool:
         raise
 
 
-_WORKFLOW_NAME = re.compile(r"[\w.-]+\.ya?ml")
-
-
 def _workflow_names(controller: Controller, github: str, ref: str) -> list[str]:
     """The workflow files at `ref` (a branch or a commit); none when it has no workflows folder (a 404, as `file_at` takes it)."""
     try:
         names = _gh(controller, "api", f"repos/{github}/contents/.github/workflows?ref={quote(ref, safe='')}", "--jq",
-                    '.[] | select(.type == "file") | .name').split()
+                    '.[] | select(.type == "file") | .name').splitlines()
     except GithubError as error:
         if "HTTP 404" in str(error):
             return []
         raise
-    return [name for name in names if _WORKFLOW_NAME.fullmatch(name)]
+    return [name for name in names if name.endswith((".yml", ".yaml"))]
 
 
-def workflow_texts(controller: Controller, github: str, base_branch: str) -> list[str]:
-    """The text of each workflow file on the base branch; none when it has no workflows folder."""
-    ref = quote(base_branch, safe="")
-    return [_gh(controller, "api", "-H", "Accept: application/vnd.github.raw", f"repos/{github}/contents/.github/workflows/{name}?ref={ref}")
-            for name in _workflow_names(controller, github, base_branch)]
+def workflow_texts(controller: Controller, github: str, commit: str) -> dict[str, str]:
+    """Workflow files at the merge commit, keyed by GitHub's workflow filename."""
+    return {name: _gh(controller, "api", f"repos/{github}/contents/.github/workflows/{quote(name, safe='')}?ref={commit}", "-H", "Accept: application/vnd.github.raw")
+            for name in _workflow_names(controller, github, _sha(commit))}
 
 
 def has_workflows(controller: Controller, github: str, commit: str) -> bool:

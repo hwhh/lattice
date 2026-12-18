@@ -211,6 +211,34 @@ def _verify_choice(scope: Scope, difficulty: str | None) -> Choice:
     return replace(at_least(choice, Choice(difficulty, 1)), maxTurns=choice.maxTurns)
 
 
+def _repair_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: str) -> tuple[VerifyResult, dict, object] | None:
+    """Only an uninterrupted local repair landing can use its verifier again. The waiting ask checks the whole change next."""
+    if not profile.by_branch or attempt.repair_of is None or attempt.job.issue.publishFor is not None:
+        return None
+    match attempt.runs[-3:]:
+        case ({"stage": "verify", "state": "completed", "nextStage": "merge", "models": [_, *_], "result": dict(proof)},
+              {"stage": "merge", "state": "completed", "nextStage": "verify", "result": dict(merge)},
+              {"stage": "verify", "state": "active", "id": current}) if current == attempt.claim_id:
+            pass
+        case _:
+            return None
+    checked = criteria(scope)
+    assignment = attempt.assignment.id if attempt.assignment else None
+    if (merge.get("branch") != profile.base_branch or merge.get("head") != head or merge.get("merge") != head
+            or proof.get("head") != head or "pr" in proof or "assignment" not in proof or proof["assignment"] != assignment
+            or proof.get("doneWhen") != [row["text"] for row in checked]
+            or not isinstance(proof.get("design"), dict) or proof["design"].get("new") != 0):
+        return None
+    try:
+        claim = VerifyResult.model_validate(proof.get("output"))
+    except ValidationError:
+        return None
+    if claim.verdict != "verified" or _unproven(claim, head, [row["id"] for row in checked]):
+        return None
+    output = dict(proof["output"])
+    return claim, output, output.pop("summary", None)
+
+
 def _already_verified(runs: Sequence[Mapping[str, Any]], number: int | None, head: str, hosted: bool) -> dict[str, Any] | None:
     """Prior verified result at `(number, head)`, when the head never moved since verify sent it to merge. Reuse stops at a
     completed plan: the owner's redirect and a send-back re-scope both re-plan before the rebuild, GitHub or local."""
@@ -393,7 +421,8 @@ class VerifyStage(GuardedStage):
         if not isinstance(main, tuple):
             return main
         head, run_url = main
-        checked = await self._session(attempt, scope, None, head, head, _launched(attempt.runs), run_url, gated=run_url is not None)
+        proof = _repair_proof(attempt, scope, self.profile, head) if "merge" in merged else None
+        checked = proof or await self._session(attempt, scope, None, head, head, _launched(attempt.runs), run_url, gated=run_url is not None)
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
         if self.profile.by_branch:
             places = [(Path(self.profile.origin).name, self.profile.base_branch, head)]

@@ -134,8 +134,14 @@ def tabled(code: str) -> str:
     return code
 
 
+def final_checks(code: str | None, reason: str | None) -> bool:
+    return code == PUBLISH_CHECKS and ":final:" in (reason or "")
+
+
 def _park_label(code: str | None, reason: str | None) -> str | None:
     """The cause in words: the code's, or what main's CI did when that is all a `prerequisites` park's reason names."""
+    if final_checks(code, reason):
+        return "Waiting for main's CI"
     if code == "prerequisites":
         facts = prerequisite_facts(reason or "")
         if facts == [("main-green", "")]:
