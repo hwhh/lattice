@@ -122,6 +122,8 @@ export interface Work {
 
 /** A board issue with its work-view projection; `leaf` is null for a canceled issue. */
 interface BoardIssue extends IssueView {
+  /** The root conversation. Includes repairs and prerequisites filed for this work. */
+  askId: string;
   parked: boolean;
   leaf: {
     state: LeafState;
@@ -406,8 +408,9 @@ export interface Trace {
   leaf: TraceLeaf;
   /** The issues above this one, the ask first and its parent last. */
   ancestors: { identifier: string; title: string }[];
+  /** Whether the ask itself is split. A new prerequisite or repair leaves its own stages intact. */
   hasParts: boolean;
-  /** Its direct children, groups included, as the page lists them; `leaves` is every part at the bottom. */
+  /** Its direct parts, including groups, repairs and newly filed prerequisites, as the page lists them; `leaves` is every part at the bottom. */
   /** `linked`: the other children it is in a dependency cycle with. */
   children: (TraceLeaf & { linked: string[]; chunkId: string | null })[];
   leaves: TraceLeaf[];

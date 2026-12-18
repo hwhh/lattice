@@ -16,11 +16,13 @@ from lattice.domain.merged import is_merge
 
 from lattice.worker.skills import SKILL_NAMES
 
+from .deliveries import publications
 from .errors import DomainError, conflict, invalid_request
 from .discovery import repair_source
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp
 from .issues import later_parts
 from .file_rule import RULED_STAGES, declared_files, overlaps, snapshot, stored_files
+from .ownership import workflows
 from .projects import get_project
 from .rows import get_issue, load_graph
 from .worker_history import decided_pairs, owner_pairs
@@ -169,9 +171,30 @@ def _verified_rows(db: sqlite3.Connection, head: str) -> list[dict[str, str]]:
     return [{key: str(row.get(key, "")) for key in ("criterion", "check", "result")} for row in rows[:30] if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
-def _workflow(db: sqlite3.Connection, graph: WorkGraph, issues: dict[str, sqlite3.Row], root: str, current: str) -> dict:
+def _publish_job(tx: Context, graph: WorkGraph, issue: dict, projected: dict) -> None:
+    parts = publications(tx.db, issue["publishFor"])
+    part = next(part for part in parts if part.id == issue["id"])
+    if resume := part.filed.get("resume"):
+        projected["publishResume"] = resume
+    if part.filed.get("split"):
+        projected["description"] = json.dumps(part.filed)
+        projected["publishSource"] = part.source
+        if previous := part.filed.get("previous"):
+            projected["publishPrevious"] = previous
+            prior = next((p for p in parts if p.origin == part.origin and p.source == previous and p.merged), None)
+            if prior:
+                projected["publishMerge"] = prior.result["merge"]
+    projected["publishFor"] = {"id": issue["publishFor"], "identifier": graph.label(issue["publishFor"])}
+    projected["publishHead"] = issue["publishHead"]
+    projected["publishLater"] = bool(later_parts(tx, issue))
+    projected["publishEvidence"] = _verified_rows(tx.db, part.verified or part.approved)
+
+
+def _workflow(db: sqlite3.Connection, graph: WorkGraph, issues: dict[str, sqlite3.Row], current: str) -> dict:
     """The root brief and recent answers from other parts, without session transcripts or superseded directions."""
-    parts = graph.descendants(root)
+    roots, groups = workflows(db, graph, issues)
+    root = roots[current]
+    parts = groups.get(root, [])
     members = [part for part in (root, *parts) if part != current and issues[part]["status"] != "canceled"
                and issues[part]["project_id"] == issues[current]["project_id"]]
     recent = []
@@ -217,14 +240,10 @@ def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str,
     if ask := prerequisite_of(tx.db, graph, issue_id):
         projected["prerequisiteOf"] = {"id": ask, "identifier": graph.label(ask)}
     if issue["publishFor"]:
-        projected["publishFor"] = {"id": issue["publishFor"], "identifier": graph.label(issue["publishFor"])}
-        projected["publishHead"] = issue["publishHead"]
-        projected["publishLater"] = bool(later_parts(tx, issue))
-        projected["publishEvidence"] = _verified_rows(tx.db, issue["publishHead"])
-    root = issue["publishFor"] or ask or (ancestors[0] if ancestors else issue_id)
+        _publish_job(tx, graph, issue, projected)
     return {
         "job": {
-            "workflow": _workflow(tx.db, graph, issues, root, issue_id),
+            "workflow": _workflow(tx.db, graph, issues, issue_id),
             "issue": projected,
             "ancestors": [{"id": related, "identifier": graph.label(related), "stage": issues[related]["stage"]}
                           for related in ancestors],

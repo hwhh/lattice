@@ -532,7 +532,18 @@ def prove_discovered_blocker(api, project):
     filed = api.owner_call("GET", f"/api/issues/{issue['id']}")
     require([item["id"] for item in filed["blockers"]] == [target.targetIssueId]
             and filed["issue"]["readiness"]["state"] == "blocked", "the claimed issue is not blocked by its discovery")
-    print("PASS discovered work filed against a claim blocks that issue; evidence outside the repo writes nothing")
+    other = api.issue(project, "A different ask needing the same prerequisite", "build")
+    again = api.claim("build", "reuse", other["id"], project)
+    reused, = asyncio.run(api.queue.release(other["id"], again.token, release)).targets
+    require(not reused.created and reused.targetIssueId == target.targetIssueId, "the second blocker was not reused")
+    trace = api.owner_call("GET", f"/api/issues/{issue['id']}/trace")
+    require([item["identifier"] for item in trace["children"]] == [target.targetIdentifier]
+            and not api.owner_call("GET", f"/api/issues/{other['id']}/trace")["children"], "the blocker belongs only to the ask that filed it")
+    api.owner_call("PATCH", f"/api/issues/{issue['id']}", body={"status": "canceled"})
+    require(target.targetIdentifier in {ask["identifier"] for ask in api.owner_call("GET", "/api/work")["asks"]["open"]},
+            "the still-runnable blocker disappeared with its canceled ask")
+    api.owner_call("PATCH", f"/api/issues/{target.targetIssueId}", body={"status": "backlog"})
+    print("PASS a created blocker joins only its original ask and remains visible if that ask stops; evidence outside the repo writes nothing")
 
 
 def prove_repair_release(api, project):
@@ -574,6 +585,42 @@ def prove_repair_release(api, project):
             and asyncio.run(api.queue.repair_of(api.issue(project, "An ordinary follow-up", "build", "backlog")["id"])) is None, "repair_of is not the failed ask alone")
     print("PASS a failed live check's release files one repair at the ask's own discovery depth that the ask waits on at verify; another reason, no findings, "
           "an unmerged verify and a build claim are refused and file nothing")
+    prove_repair_chat(api, project, ask, target)
+
+
+def prove_repair_chat(api, project, ask, target):
+    # Park the repair and answer it with the identifier and claim shown in the original chat.
+    question = {"q": "Which limit?", "options": ["10", "20"], "recommendation": "10", "blocking": True}
+    taken = api.claim("plan", "repair-plan", target.targetIssueId, project)
+    asyncio.run(api.queue.release(target.targetIssueId, taken.token, {
+        "kind": "owner", "code": "needs-input", "reason": "owner decides", "questions": [question],
+    }))
+    work = api.owner_call("GET", "/api/work")
+    asks = {item["identifier"]: item for item in work["asks"]["open"]}
+    require(asks[ask["identifier"]]["state"] == "needs-you" and target.targetIdentifier not in asks,
+            "the repair became its own chat")
+    item, = [item for group in work["desk"] for item in group["items"] if item["identifier"] == target.targetIdentifier]
+    require(item["ask"]["identifier"] == ask["identifier"], "the desk points away from the repair's chat")
+    root = f"/api/issues/{ask['identifier']}"
+    trace = api.owner_call("GET", root + "/trace")
+    park, = trace["parks"]
+    require(park["identifier"] == target.targetIdentifier and park["questions"][0]["q"] == question["q"] and trace["proof"]["state"] == "failed",
+            "the root lost its repair question or live check")
+    body = {"claimId": park["claimId"], "answers": [{"index": 0, "answer": "20"}]}
+    api.refused("stale_run", lambda: api.owner_call("POST", root + "/answers", 409, body))
+    response = api.owner_call("POST", f"/api/issues/{park['identifier']}/answers", body=body)
+    require(response["issue"]["status"] == "todo" and response["issue"]["id"] == target.targetIssueId, "the repair was not requeued")
+    trace = api.owner_call("GET", root + "/trace")
+    require(not trace["parks"] and trace["decisions"][0]["identifier"] == target.targetIdentifier, "the chat lost the decision")
+    api.owner_call("PATCH", f"/api/issues/{target.targetIssueId}", body={"status": "done"})
+    board = api.owner_call("GET", "/api/projects/RP/board")["issues"]
+    require(next(item for item in board if item["id"] == target.targetIssueId)["askId"] == ask["id"], "the finished repair became a separate chat")
+    resumed = asyncio.run(api.queue.claim("verify", LOCAL_AGENT, 60, "verify-again", project_id=project, repo="alpha"))
+    workflow = resumed.job.workflow
+    require(workflow.id == ask["id"] and workflow.parts == workflow.done == 1 and workflow.recent[0]["answer"] == "20",
+            "the PM lost the repair answer on the next live check")
+    asyncio.run(api.queue.complete(ask["id"], resumed.claim.token, "done", "verified", {}))
+    print("PASS the repair parks and resumes under one ask; its answer stays in the chat and PM context; the wrong issue is refused")
 
 
 def prove_duplicate_names_title(api, project):
@@ -648,6 +695,7 @@ def prove_completion(api, project, sibling, beta):
     require(settled.replayed is False and settled.issue.stage == "verify", f"retry did not settle: {settled}")
     target, = settled.targets
     require(target.kind == "follow-up" and target.created is True, f"the follow-up was not filed once: {settled}")
+    require(api.owner_call("GET", f"/api/issues/{target.targetIssueId}/trace")["ask"] is None, "an independent follow-up joined its source chat")
     require(api.rows("SELECT title, project_id FROM issues WHERE id = ?", (target.targetIssueId,))
             == [(FOLLOW_UP["title"], project)], "the filed follow-up is not an issue of the claimed project")
     require(api.rows("SELECT count(*) FROM issues WHERE title = ?", (FOLLOW_UP["title"],)) == [(1,)],

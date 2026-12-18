@@ -9,6 +9,7 @@ from time import time
 
 from pydantic import ValidationError
 
+from lattice.domain.scrub import named
 from lattice.runner.github import (
     GithubError, branch_pulls, check_runs, controller_login, create_pull, link_evidence, open_threads, pull_request, reply_thread, resolve_thread,
     retext_pull, same_login,
@@ -33,7 +34,7 @@ from .moved import closed
 from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Closed, Outcome, Retry
 from .prompts import build_prompt
 from .replan import NO_PROGRESS, replan
-from .results import BuildResult, github_failed, park, summarized
+from .results import BuildResult, github_failed, owner_park, park, summarized
 
 
 BRANCH_MOVED, BRANCH_DIVERGED = "build check failed: branch moved", "build check failed: branch diverged"
@@ -71,7 +72,11 @@ class BuildStage(GuardedStage):
         """The run, the base head, the GitHub branch's commit at this fetch ("" when absent: the lease the push is made on), the prompt,
         and the stopped build whose files and base this one carries on with, when there is one."""
         clone, base = self._base()
-        if (self.profile.by_branch and (built := to_verify(attempt.runs)) is not None
+        split = attempt.job.issue.publishSource
+        if split:
+            built = to_verify(attempt.runs)
+            base = built["head"] if built else attempt.job.issue.publishResume or split
+        elif (self.profile.by_branch and (built := to_verify(attempt.runs)) is not None
                 and not branch_tip(self.controller, clone, self.profile.base_branch)):
             base = built["base"]  # the owner may have switched branch since: the change stays on the commit it started from
         captured = "" if self.profile.local else branch_tip(self.controller, clone, branch)
@@ -83,7 +88,7 @@ class BuildStage(GuardedStage):
             run, base = run_at(self.root, self.controller.runs, attempt.request_id), carried.base
         else:
             run = prepare_branch(
-                self.root, self.controller, self.profile.origin, attempt.request_id, branch, base, resume_pushed=prior_build,
+                self.root, self.controller, self.profile.origin, attempt.request_id, branch, base, resume_pushed=prior_build and not split,
                 also=[back.main] if back is not None and back.main else [],
             )
             (run.path / "brief").mkdir(mode=0o700)
@@ -247,7 +252,10 @@ class BuildStage(GuardedStage):
         if claim.status == "infra-block":
             said = claim.questions[0].q if claim.questions else ""
             return Retry(BUILD_INFRA_BLOCK, INFRA_STREAK, said, provider_of(artifact.model) or UNKNOWN)
-        if claim.status == "blocked" and any(item.kind == "blocker" and item.evidence for item in claim.discovered):
+        if claim.status == "blocked" and (blocker := next((item for item in claim.discovered if item.kind == "blocker" and item.evidence), None)):
+            if attempt.job.issue.publishFor:
+                # Publication can only repair the approved part. A new prerequisite would be outside the finished ask.
+                return owner_park("blocked", f"Publishing needs {named(blocker.title)}. Resolve it, then press Publish again.")
             output = json.loads(artifact.output)
             said = output.pop("summary", None)
             return Blocked("blocked", output["discovered"], {"output": summarized(output, said)})

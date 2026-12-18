@@ -32,7 +32,7 @@ MEMBER_FIELDS = {*_PATTERNS, *_TEXT_FIELDS, "pathPrepend", "ownerPaths", "evalFi
 # What any member may leave out: only a member the worker delivers to needs them. What a member does set is checked all the same.
 _DELIVERY = frozenset({"installCmd", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "pathPrepend", "gateCmd"})
 # Folder and hosted fixtures share evalFixture. Only GitHub members carry the hosted gate contract.
-_GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "ownerPaths", "hostedReviewRepoId")
+_GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "hostedReviewRepoId")
 
 # Where a PR changes the checks it is judged by: `pr-ready` merges one only on the owner's approval, so a profile with no `ownerPaths` asks about these.
 GATE_FILES = (".github/workflows", ".github/actions", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
@@ -52,7 +52,6 @@ class GithubSettings:
     reviewer_check: str | None  # none when the repo enrols no CI review: the local verifier and `evidence/verified` stand in
     main_workflow: str
     main_job: str
-    owner_paths: tuple[str, ...]
 
 
 @dataclass(frozen=True, repr=False)
@@ -72,6 +71,14 @@ class RepoProfile:
     hosted_review_repo_id: int | None = None
     goal_file: str | None = None
     eval_fixture: bool = False  # a folder Lattice owns for the eval, which `eval reset` may put back to its tag
+    owner_paths: tuple[str, ...] = GATE_FILES
+
+    def owner_path(self, path: str) -> bool:
+        """Match paths and directory descendants in any letter case, as pr-ready and the host file system do."""
+        path = path.casefold()
+        if self.goal_file and path == self.goal_file.casefold():
+            return True
+        return any(path == entry or path.startswith(f"{entry}/") for entry in (entry.casefold() for entry in self.owner_paths))
 
     @property
     def local(self) -> bool:
@@ -107,10 +114,6 @@ class RepoProfile:
     @property
     def main_job(self) -> str:
         return self._github().main_job
-
-    @property
-    def owner_paths(self) -> tuple[str, ...]:
-        return self._github().owner_paths
 
 
 def read_private_file(path: Path, label: str) -> str:
@@ -236,11 +239,12 @@ def member_profile(data: dict, name: str, project: str, branch_prefix: str, ask_
     local = "local" in data
     hub = None if local else GithubSettings(
         repo=data["github"], gate_check=data["gateCheck"], reviewer_check=data.get("reviewerCheck"), main_workflow=data["mainWorkflow"],
-        main_job=data["mainJob"], owner_paths=tuple(data.get("ownerPaths", GATE_FILES)),
+        main_job=data["mainJob"],
     )
     return RepoProfile(
         origin=data["local"] if local else data["github"], base_branch=data["baseBranch"], install_cmd=data["installCmd"],
         path_prepend=tuple(data["pathPrepend"]), branch_prefix=branch_prefix, toolchain_check=data.get("toolchainCheck"), name=name,
+        owner_paths=GATE_FILES + tuple(data.get("ownerPaths", ())) if local else tuple(data.get("ownerPaths", GATE_FILES)),
         live=True, hub=hub, gate_cmd=data.get("gateCmd"), project=project,
         ask_token_budget=ask_token_budget, goal_file=data.get("goalFile"), hosted_review_repo_id=data.get("hostedReviewRepoId"),
         eval_fixture=data.get("evalFixture", False),
