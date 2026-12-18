@@ -54,7 +54,7 @@ class Project:
     paths: tuple[str, ...]  # the folders its members were found in; none when the file names the members
     skipped: tuple[str, ...]  # what was left out of the members, each with its reason
     ask_token_budget: int | None  # the file's top-level askTokenBudget, which a project with no member that can deliver has no profile to carry
-    fault: str | None = None  # why its folders give it no member, or a member's goal file is not one the folder holds, so its asks park
+    fault: str | None = None  # why its folders give it no member, so its asks park
 
     @property
     def folders(self) -> list[str]:
@@ -173,15 +173,6 @@ def _discovered(paths: list[str], overrides: dict[str, dict], label: str) -> tup
     return merged, skipped, None
 
 
-def _goal_problem(folder: str, goal: str) -> str | None:
-    """Why `goal`, a path in the folder, is not a file the folder holds: it is missing, or a link takes it out of the folder."""
-    root = Path(folder).resolve()
-    found = (root / goal).resolve()
-    if not found.is_relative_to(root):
-        return f"{goal} leads outside the folder"
-    return None if found.is_file() else f"{goal} is not a file in the folder"
-
-
 def _again(members: dict[str, Member], set_up: Collection[str]) -> dict[str, str]:
     """The members that are a repo or folder another member is already (letter case aside, as on the Mac's disk), each with that reason: the one
     that can deliver is the member, then the one the file sets something on, else the first by key."""
@@ -235,8 +226,6 @@ def parse_project(path: Path, data: object) -> Project:
             fault = f"paths: no member is left ({'; '.join(skipped)})"
     elif again:
         raise ProfileError(f"{path.name}: {'; '.join(again.values())}, at {path.parent}")
-    fault = fault or next((f"members.{key}.goalFile: {problem}" for key, member in members.items()
-                           if member.local and member.goal_file and (problem := _goal_problem(member.origin, member.goal_file))), None)
     title = data["name"].strip(TRIM) if "name" in data else None
     return Project(name, title, data["project"], path, members, tuple(paths), tuple(skipped), data.get("askTokenBudget"), fault)
 

@@ -58,7 +58,7 @@ class MilestoneAudit:
             return None
         name = issue["identifier"]
         if self.session is None or self.clone is None:
-            return [f"audit {name} skipped: project {self.project} has several members or delivers to a branch of each ask, which the audit cannot read"]
+            return [f"audit {name} skipped: project {self.project} has several members, which the audit cannot read"]
         if (held := await self._held(queue, run)) is not None:
             return [printable_line(f"audit {name} skipped: {held}")]
         if (paused := pause_on_file(worker.journal)) is not None:

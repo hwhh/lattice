@@ -283,29 +283,33 @@ def prove_no_github(scratch):
 
 
 def prove_goal_file(scratch):
-    """A folder's goal file is what a plan is made against; one the folder lacks, or that leads out of it, is refused by name."""
+    """A folder's goal file is read at the commit a plan starts from: a plan is made against it when it is there, and told plainly when it is missing from that commit or
+    is a link there, however the working copy stands; only a path that leaves the folder is refused, by name, at load."""
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
     folder = repository(world, "goal")
     (folder / "goal.md").write_text("Make it fast.\n")
+    (folder / "link.md").symlink_to("goal.md")
     head = commit(world, folder, "goal").rpartition("@")[2]
-    outside = world.scratch / "outside.md"
-    outside.write_text("elsewhere\n")
-    (folder / "escape.md").symlink_to(outside)
-    for goal, named in (("goal.md", None), ("nothing.md", "is not a file in the folder"), ("escape.md", "leads outside the folder"), ("../outside.md", "goalFile"), (str(outside), "goalFile")):
+    (folder / "goal.md").unlink()  # gone from the working copy, still in the commit the plan starts from
+    for goal in ("../outside.md", str(world.scratch / "outside.md")):
         write(root, "goal", {"project": "GOAL", "branchPrefix": "lattice", "members": {"app": {"local": str(folder), "goalFile": goal}}})
         result = root.run("init", "--repo", "goal")
-        if named is None:
-            require_exit(result, 0, "init with a goal file")
-            continue
-        require(result.returncode == 2 and "goalFile" in result.stderr and named in result.stderr, f"{goal} was not refused by name: {result.returncode} {result.stderr!r}")
-    write(root, "goal", {"project": "GOAL", "branchPrefix": "lattice", "members": {"app": {"local": str(folder), "goalFile": "goal.md"}}})
-    issue = root.run("change", "--repo", "goal", "Add it").stdout.strip()
-    sessions(world, SCOPED)
-    root.run("worker", "--repo", "goal", "--until-idle")
-    scoped = results(root, issue)[0][2]
-    require(scoped["projectGoal"] == {"path": "goal.md", "commit": head, "available": True}, f"the plan was made against {scoped.get('projectGoal')}")
-    print("PASS a folder with a goal file is scoped against it; a goal file the folder lacks, one that leads outside it and a path out of it are refused by name")
+        require(result.returncode == 2 and "goalFile" in result.stderr, f"{goal} was not refused by name: {result.returncode} {result.stderr!r}")
+    (root.path / "repos/goal.json").unlink()
+    for number, (goal, available, told) in enumerate((("goal.md", True, "Read this file"), ("nothing.md", False, "missing at this commit"), ("link.md", False, "a link there"))):
+        root, name = Root(world, f"root{number}", kind=None), "goal"  # a root of its own: the plan's build, with no session left, pauses a worker
+        write(root, name, {"project": "GOAL", "branchPrefix": "lattice", "members": {"app": {"local": str(folder), "goalFile": goal}}})
+        require_exit(root.run("init", "--repo", name), 0, f"init with the goal file {goal}")
+        issue = root.run("change", "--repo", name, "Add it").stdout.strip()
+        sessions(world, SCOPED)
+        ran = root.run("worker", "--repo", name, "--until-idle")
+        require(results(root, issue), f"{goal}: no plan was made: {ran.stdout!r} {ran.stderr!r}")
+        scoped = results(root, issue)[0][2]
+        require(scoped["projectGoal"] == {"path": goal, "commit": head, "available": available}, f"{goal}: the plan was made against {scoped.get('projectGoal')}")
+        require(told in Path(f"{world.claude}.prompt-0").read_text(), f"{goal}: the planner was not told {told!r}")
+    print("PASS a folder's goal file is read at the commit the plan starts from, and the planner is told plainly when it is missing there or is a link; "
+          "a goal file that leaves the folder is refused by name")
 
 
 def prove_gone_github_ask(scratch):
