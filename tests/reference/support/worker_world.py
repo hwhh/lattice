@@ -91,6 +91,9 @@ class World:
         git(self.home, work, "commit", "-m", "seed")
         git(self.home, work, "push", "origin", "main")
         self.origin, self.head = origin, git(self.home, work, "rev-parse", "HEAD")
+        self.folder = scratch / "folder"  # the shared project: a plain folder on the seeded commit, with no remote (a project on GitHub reaches `origin`)
+        git(self.home, scratch, "clone", "-q", str(work), str(self.folder))
+        git(self.home, self.folder, "remote", "remove", "origin")
         hook = origin / "hooks/pre-receive"
         hook.write_text(WORKFLOW_REFUSAL)
         hook.chmod(0o700)
@@ -99,7 +102,7 @@ class World:
         self.host.mkdir()
         self.claude, self.gh, self.impeccable = self.host / "claude", self.host / "gh", self.host / "impeccable"
         self.claude.write_text(f"#!{sys.executable}\n{STAND_IN.read_text()}")
-        self.gh.write_text(f'#!/bin/sh\necho "$@" >> {self.gh_calls}\ncase "$*" in *.archived*) echo "false true true";; esac\n')  # every repository is open to this login
+        self.shut_gh()
         self.impeccable.write_text(f"#!{sys.executable}\n{IMPECCABLE.read_text()}")
         for tool in (self.claude, self.gh, self.impeccable):
             tool.chmod(0o700)
@@ -108,6 +111,15 @@ class World:
         (Path(self.agent["agentHome"]) / ".gitconfig").write_text(self.instead_of)  # the agent's own, as the origin's stand-in for GitHub
         (Path(self.agent["agentHome"]) / ".claude").mkdir()
         self.seen = 0
+
+    def shut_gh(self):
+        """A folder project never reaches GitHub: every call to `gh` fails, and is recorded."""
+        self.gh.write_text(f'#!/bin/sh\necho "$@" >> {self.gh_calls}\nexit 1\n')
+
+    def open_gh(self):
+        """The stand-in `gh` of a project on GitHub: every repository is open to this login. A test's own stand-in is kept."""
+        if self.gh.read_text().endswith("exit 1\n"):
+            self.gh.write_text(f'#!/bin/sh\necho "$@" >> {self.gh_calls}\ncase "$*" in *.archived*) echo "false true true";; esac\n')
 
     def stand_in(self, recording, **config):
         """The next stand-in runs replay this recording, record where they ran (named by return), and may hold."""
@@ -122,7 +134,7 @@ class Root:
     """One private root with its own database, initialised, with one ask filed (a question unless told otherwise; none for
     kind None)."""
 
-    def __init__(self, world, name, kind="question", text=QUESTION):
+    def __init__(self, world, name, kind="question", text=QUESTION, *, github=False):
         self.world, self.path = world, world.scratch / name
         self.state = self.path / "state"
         (self.path / "repos").mkdir(parents=True)
@@ -138,7 +150,10 @@ class Root:
             "runsDir": str(self.runs),
         }
         (self.path / "host.json").write_text(json.dumps(host))
-        (self.path / "repos/lattice.json").write_text(json.dumps(project_file()))
+        member = PROFILE if github else {"local": str(world.folder)}  # a test of the GitHub route names its project
+        if github:
+            world.open_gh()
+        (self.path / "repos/lattice.json").write_text(json.dumps(project_file(member)))
         (self.path / "repos/lattice.json").chmod(0o600)
         self.path.chmod(0o700)
         require(self.run("init", "--repo", "lattice").returncode == 0, "init failed")

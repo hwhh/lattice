@@ -17,21 +17,25 @@ def nominate(root, path):
     amend_member(root, goalFile=path)
 
 
-def goal_history(world):
-    """Publish one synthetic vision. The returned command advances the local origin during the first session."""
-    work = world.scratch / "work"
+def goal_history(world, *, github=False):
+    """Commit one synthetic vision to the shared project. The returned command advances its main during the first session: the folder's, or the origin's of a project on GitHub."""
+    work = world.scratch / "work" if github else world.folder
     (work / "docs").mkdir()
     (work / GOAL).write_text("Keep a local history.\n")
     (work / NEIGHBOR).write_text("Track a different project.\n")
     (work / "docs/link.md").symlink_to("roadmap.md")
     git(world.home, work, "add", "docs")
     git(world.home, work, "commit", "-m", "enroll")
-    git(world.home, work, "push", "origin", "main")
+    if github:
+        git(world.home, work, "push", "origin", "main")
     head = git(world.home, work, "rev-parse", "HEAD")
+    git(world.home, work, "switch", "-c", "later")
     (work / GOAL).write_text("Replace the local history.\n")
     git(world.home, work, "commit", "-am", "amend vision")
-    move = shlex.join(["git", "-C", str(work), "push", "--quiet", str(world.origin), "main"])
-    return head, move
+    git(world.home, work, "switch", "main")
+    if github:
+        return head, shlex.join(["git", "-C", str(work), "push", "--quiet", str(world.origin), "later:main"])
+    return head, shlex.join(["git", "-C", str(work), "merge", "--quiet", "--ff-only", "later"])
 
 
 def observe_goal(world):
@@ -39,10 +43,10 @@ def observe_goal(world):
     return f"{{ git rev-parse HEAD && cat {GOAL}; }} >> {output}"
 
 
-def require_goal(world, head, count):
+def require_goal(world, head, count, *, github=False):
     lines = (world.scratch / "observed-goals").read_text().splitlines()
     require(lines == [head, "Keep a local history."] * count, "a session read another vision or checkout")
-    require(git(world.home, world.origin, "rev-parse", "main") != head, "main never advanced")
+    require(git(world.home, world.origin if github else world.folder, "rev-parse", "main") != head, "main never advanced")
     for number in range(count):
         prompt = Path(f"{world.claude}.prompt-{number}").read_text()
         require(f"{GOAL}@{head} (available)" in prompt and NEIGHBOR not in prompt,

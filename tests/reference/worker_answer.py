@@ -37,8 +37,8 @@ REAL, UNCITED = FIXTURES / "stand-in/answer-real.jsonl", FIXTURES / "stand-in/an
 RATE_LIMIT = FIXTURES / "providers/claude-rate-limit-rejected.jsonl"
 
 
-def origin_refs(world):
-    return git(world.home, world.origin, "for-each-ref", "--format=%(refname)")
+def folder_refs(world):
+    return git(world.home, world.folder, "for-each-ref", "--format=%(refname) %(objectname)")
 
 
 def require_wiring(world, root, session):
@@ -64,6 +64,7 @@ def recorded_spans(root):
 
 def prove_answer(world):
     root = Root(world, "answer")
+    refs = folder_refs(world)
     seen = world.stand_in(REAL)
     result = root.worker()
     require_exit(result, 0, "answer")
@@ -74,7 +75,7 @@ def prove_answer(world):
             f"show printed {shown}")
     require(len(cites) == 7 and all(cite.endswith(f"@{world.head}") for cite in cites)
             and "evidence: src/server/db.ts:334@" + world.head in cites, f"show cited {cites}")
-    require(not world.gh_calls.exists() and origin_refs(world) == "refs/heads/main", "the answer opened a PR or pushed")
+    require(not world.gh_calls.exists() and folder_refs(world) == refs, "the answer opened a PR or changed the folder")
     session = json.loads(seen.read_text())
     require_wiring(world, root, session)
     require("owner-only" not in session["prompt"] and "Never answer" not in session["prompt"],
@@ -314,9 +315,9 @@ def side_world(scratch):
     """A world with a `side` branch commit that is not in main's history; returns it with the side commit."""
     scratch.mkdir()
     world = World(scratch)
-    tree = git(world.home, world.origin, "rev-parse", "main^{tree}")
-    side = git(world.home, world.origin, "commit-tree", tree, "-p", world.head, "-m", "side")
-    git(world.home, world.origin, "update-ref", "refs/heads/side", side)
+    tree = git(world.home, world.folder, "rev-parse", "main^{tree}")
+    side = git(world.home, world.folder, "commit-tree", tree, "-p", world.head, "-m", "side")
+    git(world.home, world.folder, "update-ref", "refs/heads/side", side)
     return world, side
 
 
@@ -397,9 +398,10 @@ def require_unanswered(world, name, evidence, calls, why="", root=None, issue=No
 
 
 def prove_pr_cited(world, other):
-    require_accepted(world, "pr-cited", ["pr:1", "pr:1", "pr:2", "pr:3", "pr:4"], 4)
-    require_unanswered(world, "pr-missing", ["pr:99"], 1)
-    require_unanswered(other, "pr-other-repo", ["pr:1"], 1)
+    """The one case that reaches GitHub, so its projects are named as GitHub's."""
+    require_accepted(world, "pr-cited", ["pr:1", "pr:1", "pr:2", "pr:3", "pr:4"], 4, root=Root(world, "pr-cited", github=True))
+    require_unanswered(world, "pr-missing", ["pr:99"], 1, root=Root(world, "pr-missing", github=True))
+    require_unanswered(other, "pr-other-repo", ["pr:1"], 1, root=Root(other, "pr-other-repo", github=True))
     print("PASS an answer citing pull requests the served repository has is accepted with one pr view per distinct number; "
           "one that is missing or in another repository closes the question without naming the citation")
 

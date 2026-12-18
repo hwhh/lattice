@@ -71,7 +71,7 @@ def prove_chain(scratch):
     """Build and verify through a real DB: each one's summary is stored cleaned beside its output, and the issue reaches verify."""
     builds = [{**built(2), "output": {**OPENED, "summary": SAID}, "effort": "medium"},
               {**HONEST, "output": {**HONEST["output"], "summary": f"**I checked it.**\n**Proof:** {TOKEN}"}, "effort": "medium"}]
-    world, root = verify_case(scratch, "chain", builds, scoped={**TWO, "summary": SAID})
+    world, root = verify_case(scratch, "chain", builds, scoped={**TWO, "summary": SAID}, github=False)
     lat = root.identifier
     require(root.ticks(3) == [f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify"], "the chain did not reach verify")
     require(stored(root, "plan")["summary"] == CLEAN, "the scope claim lost its summary")
@@ -93,13 +93,13 @@ def prove_build_bad(scratch):
     # An output so near the cap that even a short summary would leave the stored result too little room.
     cases["near the cap"] = {**OPENED, "discovered": [{"kind": "follow-up", "title": "x" * 64_400}], "summary": "I did it."}
     for name, output in cases.items():
-        world, root = build_case(scratch, f"build-{slug(name)}", [{"commands": FIRST, "output": output, "effort": "medium"}])
+        world, root = build_case(scratch, f"build-{slug(name)}", [{"commands": FIRST, "output": output, "effort": "medium"}], github=False)
         lat = root.identifier
         require(root.ticks(2) == [f"advance {lat} plan", f"advance {lat} build"], f"{name}: the build did not advance")
         run = stored(root, "build")
         kept = run["output"]
         require("\ud800" not in json.dumps(kept) and kept.get("summary") in (None, "I did it ?"), f"{name}: the build stored {kept.get('summary')!r}")
-        require(kept["status"] == "pr-opened" and run["pr"] == 1 and ("discovered" in kept) == (name == "near the cap"),
+        require(kept["status"] == "pr-opened" and len(run["head"]) == 40 and "pr" not in run and ("discovered" in kept) == (name == "near the cap"),
                 f"{name}: the build run holds {kept}")
         root.require_clean(name)
     print("PASS a build whose summary is 601 characters, empty, blank, a number, an object, holds a control character, a lone carriage return or "
@@ -199,7 +199,7 @@ def prove_mixed_near_cap(world):
 def prove_rework_summary(scratch):
     """A leaf verify rework is stored, so it keeps its summary; the claim still goes back to build."""
     rework = {**REWORK, "output": {**REWORK["output"], "summary": SAID}, "effort": "medium"}
-    world, root = verify_case(scratch, "rework", [{**built(2), "effort": "medium"}, rework], scoped=TWO)
+    world, root = verify_case(scratch, "rework", [{**built(2), "effort": "medium"}, rework], scoped=TWO, github=False)
     lat = root.identifier
     require(root.ticks(3) == [f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify"], "the rework did not settle")
     ((then, result),) = [(row[0], json.loads(row[1])) for row in query(root, "SELECT next_stage, result FROM claims WHERE stage = 'verify' AND state = 'completed'")]
@@ -213,7 +213,7 @@ def prove_blocked_summary(scratch):
     """An evidenced build blocker keeps its summary, and the issue stays blocked at build."""
     output = {**blocked(1), "summary": SAID}
     output["discovered"] = [{"kind": "blocker", "title": "no network", "done_when": "the network works", "evidence": [{"kind": "file", "path": "src/a.py", "line": 1, "observation": "no network"}]}]
-    world, root = build_case(scratch, "blocked-summary", [{"commands": [], "output": output, "effort": "medium"}])
+    world, root = build_case(scratch, "blocked-summary", [{"commands": [], "output": output, "effort": "medium"}], github=False)
     lat = root.identifier
     ticks = root.ticks(2)
     require(ticks == [f"advance {lat} plan", f"blocked {lat} build"], f"the blocked build ticks were {ticks}")
