@@ -361,9 +361,10 @@ class VerifyStage(GuardedStage):
         try:
             run_url = await asyncio.to_thread(main_run, self.controller, profile.github, profile.base_branch,
                                               profile.main_workflow, profile.main_job, head)
-        except GithubError as error:  # the same rule as the merge's read of the fact: a run that cannot be read is not green
+            rerun = isinstance(run_url, RunFailed) and await asyncio.to_thread(rerun_once, self.controller, profile.github, run_url)
+        except GithubError as error:  # the same rule as the merge's read of the fact: a run that cannot be read, or re-run, is not green
             return park_prerequisites([Fact("main-green", "unknown")], self.controller, f"The live check could not read {profile.base_branch} of {profile.github}'s main-gate run at {head}: {error}")
-        if isinstance(run_url, RunFailed) and not await asyncio.to_thread(rerun_once, self.controller, profile.github, run_url):
+        if isinstance(run_url, RunFailed) and not rerun:
             return park_prerequisites([Fact("main-green", "failed", run_url.url)], self.controller, f"The live check judges {profile.base_branch} of {profile.github} at {head} from its main-gate run of {profile.main_job} in {profile.main_workflow}.")
         if not isinstance(run_url, str):  # none yet, still going, or being re-run
             return park_prerequisites([Fact("main-green", "missing")], self.controller, f"The live check judges {profile.base_branch} of {profile.github} at {head} from its main-gate run of {profile.main_job} in {profile.main_workflow}; it has none that is finished and green there.")
