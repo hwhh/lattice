@@ -634,7 +634,8 @@ def workflow_runs(state: dict, query: str) -> dict:
     asked = dict(pair.split("=", 1) for pair in query.split("&"))
     fields = {"head_sha": "head_sha", "event": "event", "branch": "head_branch"}  # a filter the query lacks does not filter, as on GitHub
     kept = [run for run in main_runs(state) if all(run[field] == asked[key] for key, field in fields.items() if key in asked)]
-    shown = [{**{key: run[key] for key in ("id", "status", "conclusion")}, "html_url": f"https://github.com/{served(state).upper()}/actions/runs/{run['id']}"}  # GitHub's spelling, not the profile's
+    # A seeded run has had its one re-run unless it says otherwise: a red one is red for good, and the controller re-runs none.
+    shown = [{**{key: run[key] for key in ("id", "status", "conclusion")}, "run_attempt": run.get("run_attempt", 2), "html_url": f"https://github.com/{served(state).upper()}/actions/runs/{run['id']}"}  # GitHub's spelling, not the profile's
              for run in kept[: int(asked.get("per_page", 30))]]
     return {"total_count": len(kept), "workflow_runs": shown}
 
@@ -654,6 +655,19 @@ def run_head(state: dict, argv: list[str]) -> int:
     if repo != served(state) or run is None:
         return fail("Not Found (HTTP 404)")
     print(run["head_sha"])
+    return 0
+
+
+def rerun(state: dict, argv: list[str], run_id: str) -> int:
+    """`api repos/<served>/actions/runs/<id>/rerun-failed-jobs -X POST`: the run's next attempt starts, as GitHub does; GitHub refuses
+    a run that is still going or has no failed job."""
+    run = next((run for run in state["merge"].get("main_runs", []) if str(run["id"]) == run_id), None)
+    if argv[2:] != ["-X", "POST"] or run is None:
+        return fail(f"unsupported arguments {argv}")
+    if run["status"] != "completed" or run["conclusion"] == "success":
+        return fail("This workflow run cannot be rerun (HTTP 403)")
+    state.setdefault("reruns", []).append(int(run_id))
+    run.update(run_attempt=run.get("run_attempt", 2) + 1, status="in_progress", conclusion=None)
     return 0
 
 
@@ -731,6 +745,8 @@ def early(state: dict, path: str, argv: list[str], query: str) -> int | None:
         return compare(state, argv)
     if re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs/\d+", path):
         return run_head(state, argv)
+    if m := re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs/(\d+)/rerun-failed-jobs", path):
+        return rerun(state, argv, m[1])
     if re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs", path) and "head_sha" in query:
         return head_workflows(state, argv)
     if re.fullmatch(r"repos/[^/]+/[^/]+/(commits/main|actions/.+)", path):

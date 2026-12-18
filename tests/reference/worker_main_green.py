@@ -33,9 +33,9 @@ SCRIPT = Path(__file__).resolve()
 JOB = PROFILE["mainJob"]
 
 
-def run(head, number, jobs=((JOB, "success"),), sha=None, branch="main", event="push", status="completed", conclusion="success"):
+def run(head, number, jobs=((JOB, "success"),), sha=None, branch="main", event="push", status="completed", conclusion="success", attempt=2):
     return {"id": number, "head_sha": sha or head, "head_branch": branch, "event": event, "status": status, "conclusion": conclusion,
-            "jobs": [{"name": name, "conclusion": result} for name, result in jobs]}
+            "run_attempt": attempt, "jobs": [{"name": name, "conclusion": result} for name, result in jobs]}
 
 
 SEEDS = {  # the base branch's runs, newest first, each a world where its head has a finished run that is not green
@@ -100,6 +100,29 @@ def prove_requeued(scratch):
     (call,) = gh(world)["merges"]
     require(call[call.index("--match-head-commit") + 1] == branch_head(world), f"recovers: the merge was not pinned to the head: {call}")
     print("PASS a main-green! park stays parked while main is red, even after a re-run goes red again, and is requeued then merged once it is green")
+
+
+def prove_rerun_once(scratch):
+    """A first attempt that failed has its failed jobs re-run once and the park waits on it quietly; red again, it parks as failed with
+    one push and no second re-run. A cancelled first attempt is not re-run."""
+    world, root = case(scratch, "rerun-once")
+    lat = root.identifier
+    set_gh(world, main_runs=[run(world.head, 1, conclusion="failure", attempt=1)])
+    require_exit(root.worker(), 0, "rerun-once")
+    require(gh(world).get("reruns") == [1] and root.claims()[-1][3] == "parked:prerequisites:main-green" and not pushes(root),
+            f"rerun-once: a red first attempt was not re-run, or the owner was told: {gh(world).get('reruns')}, {root.claims()[-1]}")
+    stays(root, "rerun-once: re-run going")
+    set_gh(world, main_runs=[run(world.head, 1, conclusion="failure", attempt=2)])
+    result = root.worker()
+    require(result.stdout == f"requeued {lat} merge\npark {lat} merge\nidle\n" and root.claims()[-1][3] == "parked:prerequisites:main-green!" and pushes(root),
+            f"rerun-once: red after its re-run: {result.stdout!r}, {root.claims()[-1]}")
+    require(gh(world)["reruns"] == [1] and "merges" not in gh(world), f"rerun-once: a second re-run or a merge: {gh(world)['reruns']}")
+    world, root = case(scratch, "cancelled-first")
+    set_gh(world, main_runs=[run(world.head, 1, conclusion="cancelled", attempt=1)])
+    require_exit(root.worker(), 0, "cancelled-first")
+    require("reruns" not in gh(world) and root.claims()[-1][3] == "parked:prerequisites:main-green!", f"cancelled-first: {gh(world).get('reruns')}, {root.claims()[-1]}")
+    print("PASS a red first attempt of main's run is re-run once and waited on quietly; red again it parks main-green! with a push and no "
+          "second re-run; a cancelled first attempt is not re-run")
 
 
 def prove_turns_red(scratch):
@@ -399,7 +422,7 @@ def prove_final_probe(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_not_green, prove_green, prove_requeued, prove_turns_red, prove_pending_then_red_and_ruleset, prove_ci_then_red_main, prove_live_check, prove_live_unreadable, prove_live_no_ci, prove_wake_while_active, prove_final_probe):
+    for prove in (prove_not_green, prove_green, prove_requeued, prove_rerun_once, prove_turns_red, prove_pending_then_red_and_ruleset, prove_ci_then_red_main, prove_live_check, prove_live_unreadable, prove_live_no_ci, prove_wake_while_active, prove_final_probe):
         prove(scratch)
 
 

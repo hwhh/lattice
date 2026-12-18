@@ -440,6 +440,7 @@ class WorkflowRun(BaseModel):
     status: str
     conclusion: str | None
     html_url: str
+    run_attempt: int
 
 
 class WorkflowRuns(BaseModel):
@@ -474,11 +475,15 @@ def main_run(controller: Controller, github: str, base_branch: str, workflow: st
     """The address of `head`'s finished green push run of `workflow` on the base branch whose one job named `job` is green; `RunFailed`
     when that run finished and is not green (a failed or cancelled run, or a green one without exactly one green `job`); else None
     (no run yet, or still going). The newest such run only, so a rerun that is still going is not yet, and a run of another branch,
-    event or sha is not read."""
+    event or sha is not read. A first attempt that failed or timed out has its failed jobs re-run once and reads as still going: a
+    flaky test would otherwise hold main red until a person re-ran it."""
     query = f"head_sha={_sha(head)}&event=push&branch={quote(base_branch, safe='')}&per_page=1"
     reply = _gh(controller, "api", f"repos/{github}/actions/workflows/{PurePosixPath(workflow).name}/runs?{query}")
     runs = _parse(WorkflowRuns, reply, "api workflow runs").workflow_runs
     if not runs or runs[0].status != "completed":
+        return None
+    if runs[0].conclusion in ("failure", "timed_out") and runs[0].run_attempt == 1:
+        _gh(controller, "api", f"repos/{github}/actions/runs/{runs[0].id}/rerun-failed-jobs", "-X", "POST")
         return None
     if runs[0].conclusion != "success":
         return RunFailed(runs[0].html_url)
