@@ -173,7 +173,8 @@ def _workflow(db: sqlite3.Connection, graph: WorkGraph, issues: dict[str, sqlite
         for part, result in db.execute(
             """SELECT c.issue_id, c.result FROM claims c WHERE c.issue_id IN (SELECT value FROM json_each(?))
                AND c.kind = 'owner' AND c.state = 'released' AND json_type(c.result, '$.answers') = 'array'
-               AND NOT EXISTS (SELECT 1 FROM claims r WHERE r.issue_id IN (c.issue_id, ?) AND r.rowid > c.rowid AND r.code = 'redirected')
+               AND NOT EXISTS (SELECT 1 FROM claims r WHERE r.issue_id IN (c.issue_id, ?) AND r.rowid > c.rowid
+                               AND r.kind = 'owner' AND json_type(r.result, '$.redirect') = 'text')
                ORDER BY c.rowid DESC LIMIT 4""", (json.dumps(members), root)):
             record = json.loads(result)
             for _, question, answer in owner_pairs(record) + decided_pairs(record):
