@@ -11,7 +11,7 @@ from http_oracle import require
 from support.project_http import install_wheel
 from support.worker_world import require_exit
 from worker_build import deciding, stage
-from worker_verify import BLOCKER, DOUBLES, FOUND, HONEST, IMPORTS, PROOF, REWORK, SONNET, TWO, built, case, completed, finding, launched, printed, report, retried, row
+from worker_verify import BLOCKER, DOUBLES, FOUND, HONEST, IMPORTS, PROOF, REWORK, SONNET, TWO, built, case, completed, finding, launched, printed, report, require_ticks, retried, row
 
 from lattice.cli import worker as cli_worker
 from lattice.cli.host import load_host
@@ -45,7 +45,7 @@ def prove_unproven(scratch):
     for name, (commands, output, ending) in unproven.items():
         retried(scratch, name, {"commands": commands, "output": output}, ending)
     # The PR is merged between the controller's read before the session and its read after: the ask closes.
-    world, root = case(scratch, "merged-after", [built(2), HONEST], scoped=TWO, merged_at_view=2)
+    world, root = case(scratch, "merged-after", [built(2), HONEST], scoped=TWO, merged_at_view=2, github=True)
     result = root.worker()
     require_exit(result, 0, "merged-after")
     ticks = ("advance plan", "advance build", "closed verify")
@@ -58,7 +58,7 @@ def prove_unproven(scratch):
     asks = {"commands": [DOUBLES], "output": {**report("needs-input"), "questions": [
         {"q": "is this right?", "options": ["yes", "no"], "recommendation": "no", "blocking": True}]}}
     for name, stale, view in (("moved-rework", [REWORK], 2), ("moved-question", [asks], 2), ("moved-deciding", [asks, deciding(OWNER_ONLY)], 3)):
-        world, root = case(scratch, name, [built(2), *stale, HONEST], scoped=TWO, moved_at_view=view)
+        world, root = case(scratch, name, [built(2), *stale, HONEST], scoped=TWO, moved_at_view=view, github=True)
         result = root.worker()
         require_exit(result, 0, name)
         ticks = ("advance plan", "advance build", "advance verify", "advance verify", "closed merge")
@@ -71,10 +71,7 @@ def prove_unproven(scratch):
     again = built(2)
     world, root = case(scratch, "rework-blocker", [built(3), {**REWORK, "output": {**REWORK["output"], "discovered": [BLOCKER]}}, REWORK, again, HONEST],
                        scoped=TWO)
-    result = root.worker()
-    require_exit(result, 0, "rework-blocker")
-    ticks = ("advance plan", "advance build", "retry verify", "advance verify", "advance build", "advance verify", "closed merge")
-    require(result.stdout == printed(root, *ticks), f"rework-blocker: the worker printed {result.stdout!r}")
+    require_ticks(root, "rework-blocker", "advance plan", "advance build", "retry verify", "advance verify", "advance build", "advance verify", "advance merge")
     retries = [claim for claim in root.claims() if claim[:2] == ("released", "retry")]
     require(len(retries) == 1 and "discoveries" in retries[0][3], f"rework-blocker: claims {root.claims()}")
     root.require_clean("rework-blocker")
@@ -84,7 +81,7 @@ def prove_unproven(scratch):
 
 
 def prove_parks(scratch):
-    world, root = case(scratch, "merged", [built(2)], scoped=TWO, merged_at_view=1)
+    world, root = case(scratch, "merged", [built(2)], scoped=TWO, merged_at_view=1, github=True)
     result = root.worker()
     require_exit(result, 0, "merged")
     require(result.stdout == printed(root, "advance plan", "advance build", "closed verify"), f"merged: the worker printed {result.stdout!r}")
@@ -115,10 +112,7 @@ def prove_parks(scratch):
     # Other criterion texts are progress: a rework of d1 then one of d2 builds a third time, and each verify recorded its criterion's text.
     other = {"commands": [DOUBLES], "output": report("rework", findings=[finding("the package does not import", lines=[("calc.py", 1)], criterion="d2")])}
     world, root = case(scratch, "progress", [built(3), REWORK, again, other, again, HONEST], scoped=TWO)
-    result = root.worker()
-    require_exit(result, 0, "progress")
-    ticks = ("advance plan", *("advance build", "advance verify") * 3, "closed merge")
-    require(result.stdout == printed(root, *ticks), f"progress: the worker printed {result.stdout!r}")
+    require_ticks(root, "progress", "advance plan", *("advance build", "advance verify") * 3, "advance merge")
     sent = [run[2]["signature"] for run in completed(root) if run[:2] == ("verify", "build")]
     require(sent == [criteria_signature([TWO["done_when"][0]]), criteria_signature([TWO["done_when"][1]])], f"progress: recorded {sent}")
     root.require_clean("progress")
@@ -160,10 +154,7 @@ def prove_unnamed(scratch):
     sent = [{"commands": [DOUBLES], "output": report("rework", findings=[finding(claim, lines=[("calc.py", 1)], criterion="none")])}
             for claim in ("the cut-over leaves the old route", "the parser drops a trailing newline")]
     world, root = case(scratch, "unnamed", [built(3), sent[0], built(2, "  # 1"), sent[1], built(2, "  # 2"), HONEST], scoped=TWO)
-    result = root.worker()
-    require_exit(result, 0, "unnamed")
-    ticks = ("advance plan", *("advance build", "advance verify") * 3, "closed merge")
-    require(result.stdout == printed(root, *ticks), f"unnamed: the worker printed {result.stdout!r}")
+    require_ticks(root, "unnamed", "advance plan", *("advance build", "advance verify") * 3, "advance merge")
     texts = [[claim] for claim in ("the cut-over leaves the old route", "the parser drops a trailing newline")]
     recorded = [run[2].get("signature") for run in completed(root) if run[:2] == ("verify", "build")]
     require(recorded == [criteria_signature(text) for text in texts], f"unnamed: recorded {recorded}: not the claims' signatures")
@@ -173,10 +164,7 @@ def prove_unnamed(scratch):
     both = {"commands": [DOUBLES], "output": report("rework", findings=[finding(claim, lines=[("calc.py", 1)], criterion="none") for claim in (first, second)])}
     one = {"commands": [DOUBLES], "output": report("rework", findings=[finding(first, lines=[("calc.py", 1)], criterion="none")])}
     world, root = case(scratch, "unnamed-set", [built(3), both, built(2, "  # 1"), one, built(2, "  # 2"), HONEST], scoped=TWO)
-    result = root.worker()
-    require_exit(result, 0, "unnamed-set")
-    require(result.stdout == printed(root, "advance plan", *("advance build", "advance verify") * 3, "closed merge"),
-            f"unnamed-set: the worker printed {result.stdout!r}")
+    require_ticks(root, "unnamed-set", "advance plan", *("advance build", "advance verify") * 3, "advance merge")
     root.require_clean("unnamed-set")
     # The same wording twice is the same failure, whitespace aside (a double space in the second).
     spaced = {"commands": [DOUBLES], "output": report("rework", findings=[finding(first.replace(" ", "  "), lines=[("calc.py", 1)], criterion="none")])}

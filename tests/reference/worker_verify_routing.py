@@ -18,7 +18,7 @@ from support.agent_host import agent_in
 from support.project_http import install_wheel
 from support.worker_world import require_exit
 from worker_scope import query
-from worker_verify import HONEST, MEDIUM, OPUS, REWORK, SONNET, TOKEN, TWO, built, case, completed, launched, printed, report
+from worker_verify import HONEST, MEDIUM, OPUS, REWORK, SONNET, TOKEN, TWO, built, case, completed, launched, printed, report, require_ticks
 
 from lattice.cli import worker as cli_worker
 from lattice.runner.session import Controller
@@ -192,10 +192,8 @@ def prove_autopilot(scratch):
     world, root = case(scratch, "autopilot", sessions, scoped=MEDIUM)
     host = json.loads((root.path / "host.json").read_text())
     (root.path / "host.json").write_text(json.dumps({**host, "autopilot": {"maxDifficulty": "high", "maxTurns": 400}}))
-    result = root.worker()
-    require_exit(result, 0, "autopilot")
-    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "closed merge")
-    require(result.stdout == printed(root, *ticks), f"autopilot: the worker printed {result.stdout!r}")
+    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "advance merge")
+    require_ticks(root, "autopilot", *ticks)
     lines = [json.loads(line) for line in (root.state / "autopilot.jsonl").read_text().splitlines()]
     require([(line["laws"], line["outcome"], line["to"]["difficulty"]) for line in lines] == [(["difficulty"], "applied", "high")],
             f"autopilot: the log holds {lines}")
@@ -207,9 +205,7 @@ def prove_autopilot(scratch):
     world, root = case(scratch, "autopilot-capped", sessions, scoped=MEDIUM)
     host = json.loads((root.path / "host.json").read_text())
     (root.path / "host.json").write_text(json.dumps({**host, "autopilot": {"maxDifficulty": "medium", "maxTurns": 400}}))
-    result = root.worker()
-    require_exit(result, 0, "autopilot-capped")
-    require(result.stdout == printed(root, *ticks), f"autopilot-capped: the worker printed {result.stdout!r}")
+    require_ticks(root, "autopilot-capped", *ticks)
     lines = [json.loads(line) for line in (root.state / "autopilot.jsonl").read_text().splitlines()]
     require([(line["laws"], line["outcome"], line["to"]["difficulty"]) for line in lines] == [(["difficulty"], "refused", "high")],
             f"autopilot-capped: the log holds {lines}")

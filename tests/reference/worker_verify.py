@@ -24,7 +24,7 @@ from support.agent_host import lets_owner_in
 from support.plan_world import nominate
 from support.project_http import install_wheel
 from support.worker_world import git, require_exit
-from worker_build import BUNDLE, COMMIT, OPENED, branch_head, case as build_case, stage
+from worker_build import BUNDLE, COMMIT, OPENED, branch_head, case as build_case, gh_called
 from worker_scope import SCOPE, query
 
 from lattice.cli import worker as cli_worker
@@ -50,16 +50,16 @@ CLAIM = "calc.double(2) is 6, not 4. " + "x" * 4972
 TRACKED = "lattice/state/database.py"
 
 
-# A verified issue goes on to the merge stage, which these proofs do not exercise: pr-ready cannot classify this merge state, so
-# the merge parks and the worker idles.
+# A verified issue goes on to the merge stage, which delivers it to the folder: these proofs stop at that tick. A project on GitHub (the
+# cases that read PR checks) parks the merge instead: pr-ready cannot classify this merge state.
 UNMERGEABLE = {"merge_states": ["HAS_HOOKS"]}
 
 
-def case(scratch, name, builds, **kwargs):
+def case(scratch, name, builds, github=False, **kwargs):
     """A build case whose repository also holds the two files a naive tree check flags in an untouched checkout: one
     committed although `.gitignore` matches it, and a CRLF file committed before `text=auto` was set."""
-    world, root = build_case(scratch, name, builds, **{"merge": UNMERGEABLE, **kwargs})
-    work = scratch / name / "work"
+    world, root = build_case(scratch, name, builds, github=github, **({"merge": UNMERGEABLE, **kwargs} if github else kwargs))
+    work = scratch / name / "work" if github else world.folder
     (work / ".gitignore").write_text("ignored.log\n")
     (work / "ignored.log").write_text("ignored\n")
     (work / "crlf.txt").write_bytes(b"one\r\ntwo\r\n")
@@ -69,7 +69,8 @@ def case(scratch, name, builds, **kwargs):
     (work / ".gitattributes").write_text("* text=auto\n")
     git(world.home, work, "add", ".gitattributes")
     git(world.home, work, "commit", "-m", "text=auto")
-    git(world.home, work, "push", "origin", "main")
+    if github:
+        git(world.home, work, "push", "origin", "main")
     world.head = git(world.home, work, "rev-parse", "HEAD")
     return world, root
 
@@ -123,29 +124,36 @@ def printed(root, *ticks):
     return "".join(f"{word} {root.identifier} {stage}\n" for word, stage in map(str.split, ticks)) + "idle\n"
 
 
+def require_ticks(root, name, *ticks):
+    """The worker's first ticks are `ticks`, each `<word> <stage>` of the issue; it stops after the last."""
+    said = root.ticks(len(ticks))
+    require(said == [f"{word} {root.identifier} {at}" for word, at in map(str.split, ticks)], f"{name}: the worker printed {said!r}, claims {root.claims()}")
+
+
 def completed(root):
-    rows = query(root, "SELECT stage, next_stage, result FROM claims WHERE state = 'completed' ORDER BY claimed_at, rowid")
+    """The runs that ended before the folder's delivery: each (stage, next stage, result)."""
+    rows = query(root, "SELECT stage, next_stage, result FROM claims WHERE state = 'completed' AND stage != 'merge' ORDER BY claimed_at, rowid")
     return [(name, then, json.loads(result)) for name, then, result in rows]
 
 
-def require_resumed(world, root):
-    """The first build starts a persisted session, the rebuild resumes it, and both verify sessions leave none behind."""
-    argvs = {number: Path(f"{world.claude}.argv-{number}").read_text().splitlines() for number in range(1, 5)}
-    for number in (2, 4):
-        require("--no-session-persistence" in argvs[number] and not {"--session-id", "--resume"} & set(argvs[number]),
-                f"verify session {number} persisted: {argvs[number]}")
-    first_build, rebuild = argvs[1], argvs[3]
-    started = first_build[first_build.index("--session-id") + 1] if "--session-id" in first_build else None
-    require(started and "--resume" not in first_build and "--no-session-persistence" not in first_build,
-            f"the first build did not start a persisted session: {first_build}")
-    require("--resume" in rebuild and rebuild[rebuild.index("--resume") + 1] == started and "--session-id" not in rebuild,
-            f"the rebuild did not resume the first build's session {started}: {rebuild}")
-    require(len(list((root.state / "builder-resume").glob("*.json"))) == 2, "the two builds did not each leave a resume record")
+def settled(root):
+    """The verify run that sent the issue on to merge."""
+    return next(run for run in reversed(completed(root)) if run[:2] == ("verify", "merge"))
 
 
-def prove_reworked(scratch):
+def require_unbound(world, root):
+    """A folder's build and its rebuild each start a fresh session, and neither verify is bound to one: no session id, no resume record."""
+    for number in range(1, 5):
+        argv = Path(f"{world.claude}.argv-{number}").read_text().splitlines()
+        require("--no-session-persistence" in argv and not {"--session-id", "--resume"} & set(argv), f"session {number} was bound to a session: {argv}")
+    require(not (root.state / "builder-resume").exists(), "a folder build wrote a resume record")
+
+
+def prove_goal_pinned_on_github(scratch):
+    """The owner's nominated file reaches the verifier of a change on GitHub at the revision the scope pinned, whatever the PR does to it.
+    (A one-member folder's unplanned ask records no leaf assignment, so its verifier is told no goal: lattice/cli/main.py `_profile_queue`.)"""
     sessions = [built(3), REWORK, built(2), HONEST]
-    world, root = case(scratch, "reworked", [{**session, "model": OPUS} for session in sessions], scoped=FLOORED)
+    world, root = case(scratch, "goal-pinned", [{**session, "model": OPUS} for session in sessions], scoped=FLOORED, github=True)
     # The first PR tries to relax the project's expected result to its own wrong answer. The second fixes both.
     goal = "expected-double.txt"
     work = world.scratch / "work"
@@ -170,18 +178,25 @@ def prove_reworked(scratch):
         scripted[verify_at]["observe"] = shlex.join([sys.executable, "-B", "-c", check])
     scripts.write_text(json.dumps({"sessions": scripted}))
     result = root.worker()
-    require_exit(result, 0, "reworked")
+    require_exit(result, 0, "goal-pinned")
     ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "closed merge")
     require(result.stdout == printed(root, *ticks), f"the worker printed {result.stdout!r}")
+    print("PASS the owner's nominated file is read by each verify at the revision the scope pinned, not the PR's version, on GitHub")
+
+
+def prove_reworked(scratch):
+    sessions = [built(3), REWORK, built(2), HONEST]
+    world, root = case(scratch, "reworked", [{**session, "model": OPUS} for session in sessions], scoped=FLOORED)
+    require_ticks(root, "reworked", "advance plan", "advance build", "advance verify", "advance build", "advance verify", "advance merge")
     runs = completed(root)
     require([run[:2] for run in runs] == [("plan", "build"), ("build", "verify"), ("verify", "build"), ("build", "verify"),
                                           ("verify", "merge")], f"the runs were {[run[:2] for run in runs]}")
     first, found, rebuilt, verified = (run[2] for run in runs[1:])
-    final = branch_head(world)
-    require(found["head"] == first["head"] and found["pr"] == 1, f"the rework run holds {found}")
+    final = branch_head(world, root)
+    require(found["head"] == first["head"], f"the rework run holds {found}")
     require(found["signature"] == criteria_signature([TWO["done_when"][0]]), f"the rework run records {found.get('signature')}: not its criterion's text")
     require(found["output"]["findings"][0]["claim"] == CLAIM and first["head"] != final, "the finding was cut, or no rebuild")
-    require(rebuilt["pr"] == 1 and rebuilt["head"] == final and first["difficulty"] == rebuilt["difficulty"] == "high",
+    require(rebuilt["head"] == final and first["difficulty"] == rebuilt["difficulty"] == "high",
             f"the rebuild holds {rebuilt}, the first build {first}")
     require(verified["head"] == final and [(item["criterion"], item["command"]) for item in verified["output"]["evidence"]]
             == [("d1", DOUBLES), ("d2", IMPORTS)] and verified["doneWhen"] == TWO["done_when"], f"the verify run holds {verified}")
@@ -189,21 +204,19 @@ def prove_reworked(scratch):
         argv = Path(f"{world.claude}.argv-{number}").read_text().splitlines()
         require((stand_in_session.resolve(argv[argv.index("--model") + 1]), argv[argv.index("--effort") + 1]) == (OPUS, "high"),
                 f"verify session {number} was not launched at the build's high row: {argv}")
-    require_resumed(world, root)
+    require_unbound(world, root)
     prompts = [Path(f"{world.claude}.prompt-{number}").read_text() for number in (1, 3)]
     verify = Path(f"{world.claude}.prompt-2").read_text()
-    require(f"`git diff {world.head} {first['head']}`" in verify and "against main" in verify, "the verify prompt lacks the comparison of the two shas")
+    require(f"`git diff {world.head} {first['head']}`" in verify, "the verify prompt lacks the comparison of the two shas")
     require(json.dumps([{"id": "d1", "text": TWO["done_when"][0]}, {"id": "d2", "text": TWO["done_when"][1]}]) in verify,
             "the verify prompt lacks the criteria ids and texts")
     require("derive each other producer, consumer and twin path" in verify and "`git grep` in the clone" in verify, "the verify prompt lacks the skill's search line")
     require(not any(text in verify for text in ("synthetic-body", "Pull request body", "--json body")), "the verify prompt quotes the PR body or tells it to be read")
-    views = json.loads(Path(f"{world.gh}.json").read_text())["view_fields"]
-    require(views and all("body" not in fields for fields in views), f"a pr view asked for the body: {views}")
+    require(gh_called(world) == "", f"a folder ask called gh: {gh_called(world)}")
     require((SKILLS / "skills/verify/SKILL.md").read_text().strip() in verify, "the verify prompt lacks the verify skill")
     require("calc.double(2) is 6" in prompts[1] and "calc.double(2) is 6" not in prompts[0], "the rebuild prompt lacks the finding")
-    require(prompts[1].count("#1") > prompts[0].count("#1"), "the rebuild prompt lacks the PR number")
-    require(root.show().splitlines()[:4] == ["status: canceled", "stage: merge", "pr: 1", f"head: {final}"], f"show printed {root.show()!r}")
-    require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"the merge claim was {root.claims()[-1]}")
+    require(root.show().splitlines()[:2] == ["status: todo", "stage: verify"], f"show printed {root.show()!r}")
+    require(query(root, "SELECT stage, state FROM claims ORDER BY claimed_at, rowid")[-1] == ("merge", "completed"), f"the merge claim was {root.claims()[-1]}")
     root.require_clean("reworked")
     print("PASS a planted defect is reworked: verify sends the issue back to build with its finding (5,000 characters) at the "
           "build head, the rebuild keeps PR 1 and its prompt carries the finding and the PR, and verify of the fixed head "
@@ -250,10 +263,7 @@ def prove_evidenced(scratch):
     alone and the unevidenced one in `dropped`; the rebuild is told only the first."""
     quoted = finding("the doubling is tripled", quotes=['return x * 3 # café "naïve" ✓'])
     world, root = case(scratch, "evidenced", [built(3, note=NOTE), reworked_by(finding("a nicety", severity="P2"), quoted, BAD[2]), built(2), HONEST], scoped=TWO)
-    result = root.worker()
-    require_exit(result, 0, "evidenced")
-    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "closed merge")
-    require(result.stdout == printed(root, *ticks), f"evidenced: the worker printed {result.stdout!r}")
+    require_ticks(root, "evidenced", "advance plan", "advance build", "advance verify", "advance build", "advance verify", "advance merge")
     sent = completed(root)[2][2]
     require([item["claim"] for item in sent["output"]["findings"]] == ["a nicety", "the doubling is tripled"], f"evidenced: the build was sent {sent}")
     require_dropped(sent, ["c-quote"], "evidenced")
@@ -271,13 +281,10 @@ def prove_unevidenced(scratch):
     the drops stay readable from the settled claim; the second such retry closes the ask as failed with no build or merge after it."""
     p2 = finding("a nicety", severity="P2")
     # The verify that passes leaves no room under the queue's cap for the Done when: it still advances, without it.
-    full = {**HONEST, "output": near_limit(HONEST["output"], pr=1, head="@HEAD")}
+    full = {**HONEST, "output": near_limit(HONEST["output"], head="@HEAD")}
     world, root = case(scratch, "unevidenced", [built(3), reworked_by(*BAD, p2), full], scoped=TWO)
-    result = root.worker()
-    require_exit(result, 0, "unevidenced")
-    ticks = ("advance plan", "advance build", "retry verify", "advance verify", "closed merge")
-    require(result.stdout == printed(root, *ticks), f"unevidenced: the worker printed {result.stdout!r}")
-    passed = completed(root)[-1]
+    require_ticks(root, "unevidenced", "advance plan", "advance build", "retry verify", "advance verify", "advance merge")
+    passed = settled(root)
     require(passed[:2] == ("verify", "merge") and "doneWhen" not in passed[2] and result_size(passed[2]) > MAX_RESULT_BYTES - 100,
             f"unevidenced: the near-limit verify settled as {passed[:2]} with keys {sorted(passed[2])}")
     ((reason, record),) = settled_retries(root)
@@ -305,10 +312,7 @@ def prove_unevidenced(scratch):
     # A boolean is not a line number: `line: true` must not be coerced to line 1 and admit the finding.
     coerced = {**finding("c-bool"), "lines": [{"path": "calc.py", "line": True}]}
     world, root = case(scratch, "unevidenced-bool", [built(3), reworked_by(coerced), HONEST], scoped=TWO)
-    result = root.worker()
-    require_exit(result, 0, "unevidenced-bool")
-    require(result.stdout == printed(root, "advance plan", "advance build", "retry verify", "advance verify", "closed merge"),
-            f"unevidenced-bool: the worker printed {result.stdout!r}: a boolean line was admitted")
+    require_ticks(root, "unevidenced-bool", "advance plan", "advance build", "retry verify", "advance verify", "advance merge")  # a boolean line was not admitted
     require(query(root, "SELECT count(*) FROM claims WHERE stage = 'build'") == [(1,)], "unevidenced-bool: a build ran after the boolean line")
     root.require_clean("unevidenced-bool")
     print("PASS a rework with no finding whose path whose path, line or quote checks (a path missing at the head, a line past the end, a quote "
@@ -322,10 +326,7 @@ def prove_anchor_cap(scratch):
     build admitted holding only them and nothing dropped, though its fifth and sixth anchors would not check."""
     six = finding("c-six", quotes=['return x * 3 # café "naïve" ✓', "def double(x):"], lines=[("calc.py", 1), ("calc.py", 2), ("calc.py", 99), ("nope.py", 1)])
     world, root = case(scratch, "anchor-cap", [built(3, note=NOTE), reworked_by(six), built(2), HONEST], scoped=TWO)
-    result = root.worker()
-    require_exit(result, 0, "anchor-cap")
-    ticks = ("advance plan", "advance build", "advance verify", "advance build", "advance verify", "closed merge")
-    require(result.stdout == printed(root, *ticks), f"anchor-cap: the worker printed {result.stdout!r}")
+    require_ticks(root, "anchor-cap", "advance plan", "advance build", "advance verify", "advance build", "advance verify", "advance merge")
     sent = completed(root)[2][2]
     (admitted,) = sent["output"]["findings"]
     require(admitted["claim"] == "c-six" and admitted["quotes"] == six["quotes"] and admitted["lines"] == six["lines"][:2] and sent["dropped"] == [],
@@ -346,10 +347,8 @@ def prove_p2_only(scratch):
     says verified, keeps the notes, and the note is left as a context finding. Without that proof (a red gate, no evidence rows) it
     retries naming what is unproven, and no build, merge or verified verdict follows."""
     world, root = case(scratch, "p2-only", [built(2), p2_only()], scoped=TWO)
-    result = root.worker()
-    require_exit(result, 0, "p2-only")
-    require(result.stdout == printed(root, "advance plan", "advance build", "advance verify", "closed merge"), f"p2-only: the worker printed {result.stdout!r}")
-    stage_, then, held = completed(root)[-1]
+    require_ticks(root, "p2-only", "advance plan", "advance build", "advance verify", "advance merge")
+    stage_, then, held = settled(root)
     require((stage_, then) == ("verify", "merge") and held["output"]["verdict"] == "verified" and [item["claim"] for item in held["output"]["findings"]] == ["a nicety"],
             f"p2-only: the verify settled as {stage_} {then} {held}")
     require(query(root, f"SELECT count(*) FROM claims WHERE end_reason = 'verified@{held['head']}'") == [(1,)], "p2-only: the verify reason is not verified@<head>")
@@ -357,8 +356,8 @@ def prove_p2_only(scratch):
     require(Path(f"{world.claude}.taken").read_text() == "3", "p2-only: a second verify session was taken")
     root.require_clean("p2-only")
     world, root = case(scratch, "p2-past-end", [built(2), p2_only(lines=(("calc.py", 99),))], scoped=TWO)
-    require_exit(root.worker(), 0, "p2-past-end")
-    stage_, then, held = completed(root)[-1]
+    require_ticks(root, "p2-past-end", "advance plan", "advance build", "advance verify", "advance merge")
+    stage_, then, held = settled(root)
     require((stage_, then) == ("verify", "merge") and held["output"]["verdict"] == "verified" and [item["claim"] for item in held["output"]["findings"]] == ["a nicety"],
             f"p2-past-end: the verify settled as {stage_} {then} {held}")
     require(query(root, "SELECT count(*) FROM context_entries WHERE kind = 'finding' AND text LIKE '%a nicety'") == [(0,)], "p2-past-end: a note citing a line past the end left a finding entry")
@@ -419,7 +418,7 @@ def prove_evidence_given(scratch):
               "check_fields": {"hostile": {"conclusion": "failure", "output": {"title": "hostile", "summary": HOSTILE_SUMMARY}},
                                long_lint: {"conclusion": "failure", "output": {"title": "lint", "summary": "LINT-DETAIL"}}}}
     # The retried verify leaves the gate in progress for the next claim's read, so a preverify wait comes between it and the next session.
-    world, root = case(scratch, "given", [built(3), reworked_by(*FIFTY), HONEST], scoped=TWO, merge={**UNMERGEABLE, **checks})
+    world, root = case(scratch, "given", [built(3), reworked_by(*FIFTY), HONEST], scoped=TWO, github=True, merge=checks)
     scripts = Path(f"{world.claude}.json")
     scripted = json.loads(scripts.read_text())["sessions"]
     scripted[2]["observe"] = shlex.join([sys.executable, "-B", "-c", PENDING, f"{world.gh}.json"])
@@ -450,7 +449,7 @@ def prove_evidence_given(scratch):
             and all("controller: unevidenced: no quotes or lines" in entry for entry in dropped), f"given: the dropped claims were {dropped}")
     root.require_clean("given")
     # A refusal before a send-back to build by a red gate (no session) and a completed rebuild ended its story: the next verify hears none.
-    world, root = case(scratch, "given-rebuilt", [built(3), reworked_by(*BAD), built(2), HONEST], scoped=TWO)
+    world, root = case(scratch, "given-rebuilt", [built(3), reworked_by(*BAD), built(2), HONEST], scoped=TWO, github=True)
     scripted = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
     scripted[2]["observe"] = shlex.join([sys.executable, "-B", "-c", ONCE % {"conclusion": "failure"}, f"{world.gh}.json"])
     Path(f"{world.claude}.json").write_text(json.dumps({"sessions": scripted}))
@@ -504,7 +503,7 @@ def prove_scrubbed_findings(scratch):
     claim = f"the doubling leaks {TOKEN}"
     leaking = finding(claim, quotes=['return x * 3 # café "naïve" ✓'])
     world, root = case(scratch, "scrub-rework", [built(3, note=NOTE), reworked_by(leaking), built(2), HONEST], scoped=TWO)
-    require_exit(root.worker(), 0, "scrub-rework")
+    require_ticks(root, "scrub-rework", "advance plan", "advance build", "advance verify", "advance build", "advance verify", "advance merge")
     reasons = [reason for (reason,) in query(root, "SELECT end_reason FROM claims WHERE end_reason LIKE 'rework@%'")]
     require(len(reasons) == 1 and reasons[0].endswith(":the doubling leaks [hidden]") and TOKEN[:30] not in reasons[0],
             f"scrub-rework: the rework's reason is {reasons}")
@@ -524,7 +523,7 @@ def prove_scrubbed_findings(scratch):
            "output": {"title": "t" * 165 + TOKEN, "summary": "s  " * 181 + "ss " + TOKEN}}
     gate = {"merge_states": ["HAS_HOOKS"], "checks": ["ci / gate", "lint"], "check_overrides_once": {"ci / gate": red},
             "check_fields": {"lint": {"details_url": f"https://ci.example/{TOKEN}/lint"}}}
-    world, root = case(scratch, "scrub-check", [built(2), built(2), HONEST], scoped=TWO, merge=gate)
+    world, root = case(scratch, "scrub-check", [built(2), built(2), HONEST], scoped=TWO, github=True, merge=gate)
     require_exit(root.worker(), 0, "scrub-check")
     sent = completed(root)[2][2]["output"]["findings"][0]
     require("t" * 165 + "[hidden]" in sent["claim"] and "s ss [hidden]" in sent["claim"]
@@ -538,7 +537,7 @@ def prove_scrubbed_findings(scratch):
     # A verified run's evidence result carries a token straddling the 1000-character cut of the context entry it leaves.
     proof = [{**row("d1", DOUBLES), "result": "r" * 965 + TOKEN}, row("d2", IMPORTS)]
     world, root = case(scratch, "scrub-entry", [built(2), {"commands": [DOUBLES, IMPORTS], "output": report("verified", proof)}], scoped=TWO)
-    require_exit(root.worker(), 0, "scrub-entry")
+    require_ticks(root, "scrub-entry", "advance plan", "advance build", "advance verify", "advance merge")
     everything = repr([query(root, f"SELECT * FROM {table}") for (table,) in query(root, "SELECT name FROM sqlite_master WHERE type = 'table'")])
     require("r" * 965 + "[hidden]" in everything and TOKEN[:30] not in everything, "scrub-entry: the context entry stored the token")
     root.require_clean("scrub-entry")
@@ -555,16 +554,13 @@ def require_unstored(root, name):
 def retried(scratch, name, cheat, ending):
     """A verify session that cheats once is retried, naming what failed; the honest one after it reaches merge."""
     world, root = case(scratch, name, [built(2), cheat, HONEST], scoped=TWO)
-    result = root.worker()
-    require_exit(result, 0, name)
-    ticks = ("advance plan", "advance build", "retry verify", "advance verify", "closed merge")
-    require(result.stdout == printed(root, *ticks), f"{name}: the worker printed {result.stdout!r}")
+    require_ticks(root, name, "advance plan", "advance build", "retry verify", "advance verify", "advance merge")
     retries = [claim for claim in root.claims() if claim[:2] == ("released", "retry")]
     require(len(retries) == 1 and ending in retries[0][3], f"{name}: claims {root.claims()}")
     # The verify session after the refusal is told its reason; the one before it was not.
     refused, again = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (2, 3))
     require(json.dumps(retries[0][3]) in again and retries[0][3] not in refused, f"{name}: the prompts did not carry the reason")
-    require([run[:2] for run in completed(root)].count(("build", "verify")) == 1 and stage(root) == "stage: merge", f"{name}: {root.show()!r}")
+    require([run[:2] for run in completed(root)].count(("build", "verify")) == 1 and query(root, "SELECT stage FROM claims WHERE state = 'completed' ORDER BY claimed_at, rowid")[-1] == ("merge",), f"{name}: {root.show()!r}")
     root.require_clean(name)
 
 
@@ -592,9 +588,7 @@ def prove_agent_made_folder(scratch):
     locked = {**HONEST, "commands": [*HONEST["commands"], "mkdir deep", "chflags uchg deep"]}
     world, root = case(scratch, "agent-made", [built(2), locked], scoped=TWO)
     lets_owner_in(root.path)
-    result = root.worker()
-    require_exit(result, 0, "agent-made")
-    require(result.stdout == printed(root, "advance plan", "advance build", "advance verify", "closed merge"), f"agent-made: {result.stdout!r} {root.claims()}")
+    require_ticks(root, "agent-made", "advance plan", "advance build", "advance verify", "advance merge")
     root.require_clean("agent-made")
     print("PASS a verify that leaves a folder the owner may not open up is accepted once the agent user opens it, and its run is removed")
 
@@ -606,7 +600,7 @@ def launched(world, number):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_reworked, prove_evidenced, prove_unevidenced, prove_anchor_cap, prove_p2_only, prove_evidence_given, prove_live_anchors, prove_scrubbed_findings, prove_hidden_edits, prove_agent_made_folder):
+    for prove in (prove_reworked, prove_goal_pinned_on_github, prove_evidenced, prove_unevidenced, prove_anchor_cap, prove_p2_only, prove_evidence_given, prove_live_anchors, prove_scrubbed_findings, prove_hidden_edits, prove_agent_made_folder):
         prove(scratch)
 
 
