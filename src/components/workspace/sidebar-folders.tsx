@@ -8,7 +8,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useBoard, type RepoProject, type Work } from "@/lib/api";
-import { finishedAsks, openAsks, projectKeyOf } from "@/lib/domain/work-view";
+import { finishedAsks, isAsk, openAsks, projectKeyOf } from "@/lib/domain/work-view";
 import { folderHint } from "@/lib/folder-hint";
 import { cn } from "@/lib/utils";
 import { AskRow, QUIET, ROW, projectHref, rowOf, type Row } from "./sidebar-asks";
@@ -32,7 +32,7 @@ function FolderAsks({ project, work, pathname, onNavigate }: Props & { project: 
   const asRow = ({ id, identifier, title }: { id: string; identifier: string; title: string }, state?: "done"): Row => ({ identifier, title, state, line: state && "Done", parts: parents.has(id) });
   const needsYou = new Set(mine.filter((ask) => ask.needsOwner).map((ask) => ask.identifier));
   // An ask that needs the owner stays with its glyph among the open ones, whatever its root's status.
-  const backlog = (board?.issues ?? []).filter((issue) => issue.parentId === null && issue.status === "backlog" && !issue.parked && !needsYou.has(issue.identifier));
+  const backlog = (board?.issues ?? []).filter((issue) => isAsk(issue) && issue.status === "backlog" && !issue.parked && !needsYou.has(issue.identifier));
   // A backlog ask the planner has already staged is still waiting to start: it is listed once, under backlog.
   const queued = new Set(backlog.map((issue) => issue.identifier));
   const open = mine.filter((ask) => !queued.has(ask.identifier));

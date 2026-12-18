@@ -17,11 +17,13 @@ from http_oracle import require
 from lattice.runner import rundir
 from lattice.stages.readonly import MemberBase, ReadOnlyBase
 from lattice.state.completion_inputs import MAX_START, completion_input
+from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.oracle import ORACLE_TOOLS
 from parent_verify import block
+from project_files import FolderApi
 from support.plan_world import CONTRACT, chunk, plan, review
 from support.worker_world import GITHUB, Root, git, project_file, require_exit
-from worker_plan import planning, scope
+from worker_plan import near_cap, planning, scope
 from worker_scope import SCOPE, query
 
 LIVE = {**CHECK, "output": {**CHECK["output"], "summary": "**I checked it.**"}}
@@ -103,6 +105,63 @@ def prove_unreachable(scratch):
     ((_, said),) = started_notes(root)
     require(f"Started from main at {fetched[:7]}" in said and "GitHub could not be reached" in said, f"the thread says {said!r}")
     print("PASS with GitHub unreachable the change starts from the newer of the folder's main and its last-fetched origin/main, the thread says GitHub could not be reached, and the ask finishes")
+
+
+def card_of(root):
+    """The one repo of the Publish card the ask page gets from the trace of the finished ask."""
+    api = FolderApi(root)
+    with api.running():
+        return api.send("GET", f"/api/issues/{root.identifier}/trace", 200)["publish"]["repos"][0]
+
+
+def away(scratch, name, mine, forgotten=False):
+    """GitHub does not answer, and the folder holds the commits `mine` that it never pushed; `forgotten` takes away what it last fetched. The ask runs to its end: its base, the thread's words and the card."""
+    world, root, folder = asked(scratch, name, SCOPED, BUILD, CHECK, LIVE, PM)
+    for subject in mine:
+        (folder / f"{subject}.txt").write_text(f"{subject}\n")
+        git(world.home, folder, "add", ".")
+        git(world.home, folder, "commit", "-q", "-m", subject)
+    if forgotten:
+        git(world.home, folder, "update-ref", "-d", "refs/remotes/origin/main")
+        git(world.home, folder, "remote", "set-head", "origin", "-d")
+    world.origin.rename(world.origin.with_name("gone.git"))
+    lat = finish(world, root, folder)
+    require(base_of(root, lat) == git(world.home, folder, "rev-parse", "main"), f"the change was built on {base_of(root, lat)}, not the folder's main")
+    ((_, said),) = started_notes(root)
+    return said, card_of(root)
+
+
+def prove_unreachable_ahead(scratch):
+    """Three commits of the owner's past what the folder last fetched: the thread and the card name them, counted against that."""
+    said, card = away(scratch, "ahead", ("one", "two", "three"))
+    require("GitHub could not be reached" in said and "Included: 3 commits not pushed yet" in said, f"the thread says {said!r}")
+    require(card["commits"] == ["three", "two", "one"] and card["moreCommits"] == 0 and card["commitsUnknown"] is False, f"the card says {card}")
+    print("PASS with GitHub unreachable the three commits of the folder's past what it last fetched are told in the thread and listed on the card, newest first")
+
+
+def prove_unreachable_unfetched(scratch):
+    """GitHub does not answer and the folder never fetched from it: the number of commits is not known, and the thread and the card say so."""
+    said, card = away(scratch, "unfetched", ("mine",), forgotten=True)
+    require("GitHub could not be reached" in said and "May include commits of yours that are not pushed yet" in said and "Included:" not in said, f"the thread says {said!r}")
+    require(card["commits"] == [] and card["moreCommits"] == 0 and card["commitsUnknown"] is True, f"the card says {card}")
+    print("PASS with GitHub unreachable and nothing ever fetched the thread says the folder may include commits not pushed yet, and the card says they cannot be counted")
+
+
+def prove_long_plan(scratch):
+    """A plan whose display text fills the stored result's cap still publishes with the record of the owner's unpushed commits: the prose is cut to leave room for it."""
+    two = plan(chunk("contract", CONTRACT), chunk("api", ["lattice/api/insights.py"], ["contract"]))
+    world, root, folder = asked(scratch, "long", scope())
+    for subject in ("one", "two"):
+        (folder / f"{subject}.txt").write_text(f"{subject}\n")
+        git(world.home, folder, "add", ".")
+        git(world.home, folder, "commit", "-q", "-m", subject)
+    sessions(world, scope(), planning(near_cap(two, 16)), planning(review("pass")))
+    require(root.ticks(1) == [f"advance {root.identifier} plan"], f"a plan that fills the cap did not publish: {root.claims()}")
+    ((stored,),) = query(root, "SELECT result FROM claims WHERE stage = 'plan' AND state = 'completed'")
+    stored = json.loads(stored)
+    require(stored["proseCut"] is True and result_size(stored) <= MAX_RESULT_BYTES, "the prose was not cut to fit")
+    require(stored["start"] == [{"folder": "app", "commits": ["two", "one"], "unpushed": 2}], f"the plan records the start {stored.get('start')}")
+    print("PASS a plan that fills the stored result's cap publishes with its prose cut, and the owner's two unpushed commits recorded beside it")
 
 
 def diverged(scratch, ahead, plural):
@@ -321,7 +380,7 @@ def prove_bounded(_):
     print("PASS the start of a project of many folders is one text no longer than the queue takes, and the queue takes it")
 
 
-PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_diverged_by_one, prove_diverged_by_two, prove_pinned, prove_signed_out, prove_login_asked, prove_untracked, prove_filters, prove_unchecked, prove_bounded, prove_question)
+PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_unreachable_ahead, prove_unreachable_unfetched, prove_long_plan, prove_diverged_by_one, prove_diverged_by_two, prove_pinned, prove_signed_out, prove_login_asked, prove_untracked, prove_filters, prove_unchecked, prove_bounded, prove_question)
 
 
 if __name__ == "__main__":
