@@ -17,7 +17,7 @@ from support.project_http import install_wheel
 from support.worker_world import git, require_exit
 from worker_merge import case, ended
 from worker_plan import enroll, local_queue
-from worker_verify import HONEST, TRACKED, completed, near_limit
+from worker_verify import HONEST, TRACKED, merged_runs as completed, near_limit
 
 from lattice.gate.merge import MergeStage
 from lattice.runner.hosted_check import HostedCheck

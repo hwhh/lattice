@@ -18,7 +18,7 @@ from support.worker_world import git, project_file, require_exit
 from worker_build import BRANCH, BUNDLE, branch_head, stage
 from worker_merge import GATE, check, descend, drop_ci, rewrite
 from worker_scope import query
-from worker_verify import HONEST, TWO, built, case as folder_case, completed
+from worker_verify import HONEST, TWO, built, case as folder_case, merged_runs as completed
 
 from lattice.cli import worker as cli_worker
 

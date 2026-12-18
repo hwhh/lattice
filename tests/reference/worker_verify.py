@@ -130,10 +130,14 @@ def require_ticks(root, name, *ticks):
     require(said == [f"{word} {root.identifier} {at}" for word, at in map(str.split, ticks)], f"{name}: the worker printed {said!r}, claims {root.claims()}")
 
 
-def completed(root):
-    """The runs that ended before the folder's delivery: each (stage, next stage, result)."""
-    rows = query(root, "SELECT stage, next_stage, result FROM claims WHERE state = 'completed' AND stage != 'merge' ORDER BY claimed_at, rowid")
-    return [(name, then, json.loads(result)) for name, then, result in rows]
+def completed(root, merges=False):
+    """The runs that ended before the folder's delivery, or with `merges` the GitHub route's merges too: each (stage, next stage, result)."""
+    rows = query(root, "SELECT stage, next_stage, result FROM claims WHERE state = 'completed' ORDER BY claimed_at, rowid")
+    return [(name, then, json.loads(result)) for name, then, result in rows if merges or name != "merge"]
+
+
+def merged_runs(root):
+    return completed(root, merges=True)
 
 
 def settled(root):
