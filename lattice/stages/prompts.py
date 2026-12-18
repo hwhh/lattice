@@ -254,6 +254,10 @@ def _verify_prompt(
         *body,
         *repo_facts(facts),
         *context_lines(context),
+        "For the bad-input check in each independently delivered part, trace validation from the real entry point. "
+        "Challenge an assumption the examples leave untested. Where relevant, vary a collection's structure (such as a "
+        "missing item) or make the input source fail. Run the case through that entry point and report the command and "
+        "actual outcome against the stated contract.",
         "Evidence: report `verified` only with at least one evidence row per criterion id above and no unknown id; a bad-input check is a row of its "
         "own under the criterion it tests. A defect is `rework`: every finding names in "
         f"`criterion` the id it failed, or `none`. `head` is {head}.",
