@@ -236,7 +236,7 @@ class MergeStage:
                 return False
             if stage == "merge" and verified is not None and await self._mode(verified["pr"], verified["head"]) in ("none", "first"):
                 names = [name for name in names if name != "ruleset"]  # CI's own: with none declared the next claim judges again
-            found = await facts.read_async(self.controller, self.profile, names)
+            found = await facts.read_async(self.controller, self.profile, names, rerun=True)
             if all(fact.state == "present" for fact in found):
                 return True
             if any(fact.state == "failed" and f"{fact.run.rpartition('/')[0]}/" not in asked for fact in found):  # GitHub's own spelling on both sides, not the profile's
@@ -251,7 +251,7 @@ class MergeStage:
 
     async def _prerequisites(self, *names: str) -> Outcome | None:
         """Read the facts once and park naming every one that is not present."""
-        absent = [fact for fact in await facts.read_async(self.controller, self.profile, names) if fact.state != "present"]
+        absent = [fact for fact in await facts.read_async(self.controller, self.profile, names, rerun=True) if fact.state != "present"]
         return prerequisites.park(absent, self.controller, f"{self.profile.github} {self.profile.base_branch}") if absent else None
 
     async def _merge(

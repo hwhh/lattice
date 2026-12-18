@@ -461,8 +461,30 @@ class JobPages(RootModel[list[JobPage]]):
 
 
 class RunFailed(NamedTuple):
-    """A finished run that is not green, at this address."""
+    """A finished run that is not green, at this address; `rerunnable` when it is a first attempt that failed or timed out."""
     url: str
+    id: int = 0
+    rerunnable: bool = False
+
+
+def rerun_once(controller: Controller, github: str, failed: RunFailed) -> bool:
+    """Whether main's red run is being re-run: a rerunnable run has its failed jobs re-run, once whoever reads it and however soon
+    GitHub shows the new attempt (a marker per run under the controller's home), so a flaky test does not hold main red until a person
+    re-runs it. False for a run that is not rerunnable: it is red for good."""
+    if not failed.rerunnable:
+        return False
+    marker = controller.home / "main-reruns" / str(failed.id)
+    marker.parent.mkdir(exist_ok=True)
+    try:
+        marker.touch(exist_ok=False)
+    except FileExistsError:
+        return True
+    try:
+        _gh(controller, "api", f"repos/{github}/actions/runs/{failed.id}/rerun-failed-jobs", "-X", "POST")
+    except GithubError:
+        marker.unlink()
+        raise
+    return True
 
 
 def main_green(controller: Controller, github: str, base_branch: str, workflow: str, job: str) -> str | RunFailed | None:
@@ -475,21 +497,18 @@ def main_run(controller: Controller, github: str, base_branch: str, workflow: st
     """The address of `head`'s finished green push run of `workflow` on the base branch whose one job named `job` is green; `RunFailed`
     when that run finished and is not green (a failed or cancelled run, or a green one without exactly one green `job`); else None
     (no run yet, or still going). The newest such run only, so a rerun that is still going is not yet, and a run of another branch,
-    event or sha is not read. A first attempt that failed or timed out has its failed jobs re-run once and reads as still going: a
-    flaky test would otherwise hold main red until a person re-ran it."""
+    event or sha is not read."""
     query = f"head_sha={_sha(head)}&event=push&branch={quote(base_branch, safe='')}&per_page=1"
     reply = _gh(controller, "api", f"repos/{github}/actions/workflows/{PurePosixPath(workflow).name}/runs?{query}")
     runs = _parse(WorkflowRuns, reply, "api workflow runs").workflow_runs
     if not runs or runs[0].status != "completed":
         return None
-    if runs[0].conclusion in ("failure", "timed_out") and runs[0].run_attempt == 1:
-        _gh(controller, "api", f"repos/{github}/actions/runs/{runs[0].id}/rerun-failed-jobs", "-X", "POST")
-        return None
+    failed = RunFailed(runs[0].html_url, runs[0].id, runs[0].run_attempt == 1 and runs[0].conclusion in ("failure", "timed_out"))
     if runs[0].conclusion != "success":
-        return RunFailed(runs[0].html_url)
+        return failed
     pages = _gh(controller, "api", f"repos/{github}/actions/runs/{runs[0].id}/jobs?per_page=100", "--paginate", "--slurp")
     named = [found for page in _parse(JobPages, pages, "api workflow jobs").root for found in page.jobs if found.name == job]
-    return runs[0].html_url if len(named) == 1 and named[0].conclusion == "success" else RunFailed(runs[0].html_url)
+    return runs[0].html_url if len(named) == 1 and named[0].conclusion == "success" else failed._replace(rerunnable=False)
 
 
 def has_file(controller: Controller, github: str, ref: str, path: str) -> bool:

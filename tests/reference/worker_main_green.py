@@ -112,6 +112,9 @@ def prove_rerun_once(scratch):
     require(gh(world).get("reruns") == [1] and root.claims()[-1][3] == "parked:prerequisites:main-green" and not pushes(root),
             f"rerun-once: a red first attempt was not re-run, or the owner was told: {gh(world).get('reruns')}, {root.claims()[-1]}")
     stays(root, "rerun-once: re-run going")
+    set_gh(world, main_runs=[run(world.head, 1, conclusion="failure", attempt=1)])  # GitHub still shows the first attempt: asked once is enough
+    stays(root, "rerun-once: the new attempt not shown yet")
+    require(gh(world)["reruns"] == [1], f"rerun-once: asked to re-run the same run twice: {gh(world)['reruns']}")
     set_gh(world, main_runs=[run(world.head, 1, conclusion="failure", attempt=2)])
     result = root.worker()
     require(result.stdout == f"requeued {lat} merge\npark {lat} merge\nidle\n" and root.claims()[-1][3] == "parked:prerequisites:main-green!" and pushes(root),

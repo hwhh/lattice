@@ -34,7 +34,7 @@ elif "/actions/runners" in call:
         fail("HTTP 403: Must have admin rights to Repository")
     print(state["runners"])
 elif "/actions/workflows/" in call and "/runs?" in call:
-    print(json.dumps({{"workflow_runs": [{{"id": 1, "status": "completed", "conclusion": "failure" if state["main_green"] == "red" else "success", "html_url": "https://x/runs/1"}}] if state["main_green"] else []}}))
+    print(json.dumps({{"workflow_runs": [{{"id": 1, "status": "completed", "conclusion": "failure" if state["main_green"] == "red" else "success", "run_attempt": 1, "html_url": "https://x/runs/1"}}] if state["main_green"] else []}}))
 elif "/actions/runs/1/jobs" in call:
     print(json.dumps([{{"jobs": [{{"name": "{job}", "conclusion": "success"}}]}}]))
 elif "/commits/" in call:
