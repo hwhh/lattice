@@ -322,7 +322,7 @@ def prove_split(scratch):
 
 def prove_none_delivered(scratch):
     """The owner marks both parts done by hand: there is no branch to check, so the parent parks saying how to name one."""
-    world, root, folder, branch = split_case(scratch, "none", two(PLAN), verified("note.txt"), PM)
+    world, root, folder, branch = split_case(scratch, "none", two(PLAN), verified("note.txt"), AUDIT, PM)
     api = FolderApi(root)
     with api.running():
         for (part,) in query(root, "SELECT id FROM issues WHERE parent_id IS NOT NULL"):
@@ -377,11 +377,12 @@ def prove_killed(scratch):
         build, check = block(name)
         title = next(one["title"] for one in plan["chunks"] if one["id"] == chunk)
         builds.append({**build, "match": f"Branch: work/{leaf} "})
-        checks.append({**check, "match": f'"title": "{title}"'})
+        checks.append({**check, "match": f'"title": "{title}", "description":'})
     # A launch takes the first entry left whose match its prompt holds, and a build's prompt holds its check's match too, so builds come first. A rebuild and its
     # check run a tier higher.
     sessions(world, *({**build, "hold": True} for build in builds), *({**build, "model": SCOPE_MODEL, "commands": [*AUTHOR, *BUNDLE]} for build in builds), *({**check, "hold": True} for check in checks),
-             *checks, *({**check, "model": SCOPE_MODEL} for check in checks), {**verified("contract.txt", "api.txt"), "match": "live check of work that is merged"}, {**PM, "match": ""})
+             *checks, *({**check, "model": SCOPE_MODEL} for check in checks), {**verified("contract.txt", "api.txt"), "match": "live check of work that is merged"},
+             {**AUDIT, "match": ""}, {**PM, "match": ""})
     left = as_left(folder, branch)
     killed_after_push(root, folder, world, branch)
     pushed = tip(world, folder, branch)

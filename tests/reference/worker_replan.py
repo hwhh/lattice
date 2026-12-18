@@ -15,6 +15,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
+from parent_verify import AUDIT
 from support.plan_world import chunk, plan, review, sub_plan
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.published import rows
@@ -144,7 +145,7 @@ def prove_part(scratch):
     require(root.ticks(1) == ["done LAT-2 verify"], f"part: the part was not verified as a parent: {root.claims()}")
     ((stored,),) = query(root, "SELECT result FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 2 AND c.stage = 'verify'")
     require("pr" not in json.loads(stored), f"part: the part's verify read a pull request: {stored}")
-    scripted(made, check)
+    scripted(made, check, AUDIT)
     require(root.worker().stdout.startswith("done LAT-1 verify\n") and status(root, 1)[0] == "done", f"part: the ask did not end done: {root.claims()}")
     root.require_clean("part")
     print("PASS a part whose build hits its turn limit twice is planned under its parent, its sibling merges, the planner is told the "
@@ -182,7 +183,7 @@ def prove_ask(scratch):
     run_sessions(made, *matched("Block b1", *block("b1.txt")), *matched("Block b2", *block("b2.txt")))
     require(root.ticks(6) == ["advance LAT-2 build", "advance LAT-2 verify", "done LAT-2 merge", "advance LAT-3 build", "advance LAT-3 verify", "done LAT-3 merge"],
             f"ask: the parts did not merge: {root.claims()}")
-    scripted(made, building({"commands": [DOUBLES, IMPORTS], "output": report("verified", [row("d1", DOUBLES), row("d2", IMPORTS)])}))
+    scripted(made, building({"commands": [DOUBLES, IMPORTS], "output": report("verified", [row("d1", DOUBLES), row("d2", IMPORTS)])}), AUDIT)
     require(root.worker().stdout.startswith("done LAT-1 verify\n") and status(root, 1)[0] == "done", f"ask: the ask did not end done: {root.claims()}")
     ((stored,),) = query(root, "SELECT result FROM claims WHERE stage = 'verify' AND outcome = 'done'")
     require("pr" not in json.loads(stored), f"ask: the parent's verify read the old pull request: {stored}")

@@ -11,7 +11,7 @@ from typing import Literal
 from lattice.runner.phase import SessionRunner, cleanup_phase
 from lattice.runner.rundir import empty_run
 from lattice.runner.service import AgentCall, AgentService
-from lattice.stages.outcome import Attempt, Outcome, Retry, Usage
+from lattice.stages.outcome import Attempt, Held, Outcome, Retry, Usage
 from lattice.worker.oracle import OracleProtocolError, OracleUsageLimit
 from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError
 
@@ -24,11 +24,6 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["ok"], "
 
 class ProviderDown(Exception):
     """The provider did not answer the probe."""
-
-
-@dataclass(frozen=True, slots=True)
-class Held(Usage):
-    """The provider is down: released as a usage hold (no strike), and the worker pauses on the provider until it answers."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,5 +65,5 @@ async def whose(provider: ProviderProbe | None, attempt: Attempt, failed: Retry,
     if answer == "usage":
         return Usage()
     if answer == "down":
-        return Held()
+        return Held("provider held", PROVIDER_PAUSE)
     return failed

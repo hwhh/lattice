@@ -13,6 +13,7 @@ from .issues import MAX_DISCOVERY_DEPTH, assert_acyclic, insert_issue, raise_dis
 from .result_json import iter_result_json
 from .rows import get_issue, get_issues_by_id, load_graph
 from .ownership import LIVE_CHECK_FAILED
+from .publish import ask_scope
 from .workflow import Context, emit_issue_updated
 
 _WHITESPACE = re.compile("[" + re.escape(_JS_SPACE) + "]+")
@@ -153,7 +154,11 @@ def file_repair(tx: Context, source: dict, claim_id: str, repair: dict) -> list[
     name = named(source["title"])
     listed = "\n".join(f"{number}) {text}" for number, text in enumerate(repair["listed"], 1))
     omitted = f"\n\n{repair['omitted']} more finding(s) did not fit here: read them on the live check of {name}." if repair["omitted"] else ""
-    text = scrub_all(f"Fix forward {name}: its live check found defects\n\n{listed}{omitted}")
+    text = f"Fix forward {name}: its live check found defects\n\n{listed}{omitted}"
+    if scope := ask_scope(tx.db, source["id"]):
+        bounds = {key: scope[key] for key in ("scope", "done_when", "out_of_scope")}
+        text += f"\n\nStay within the original scope and preserve its criteria and exclusions. {_json(bounds)}"
+    text = scrub_all(text)
     filed = insert_issue(tx, {"projectId": source["projectId"], "title": text.splitlines()[0], "description": text, "stage": "plan", "status": "todo"},
                          "ordinary", _source_depth(tx, source))
     tx.db.execute(

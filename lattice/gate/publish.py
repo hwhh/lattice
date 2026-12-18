@@ -15,7 +15,7 @@ from typing import Any, overload
 from lattice.domain.scrub import one_line, unpathed
 from lattice.runner.askbranch import deliver, holding
 from lattice.runner.github import (
-    CheckRun, GithubError, PublishedPull, SignedOut, branch_pulls, check_detail, check_head, check_runs, create_pull, default_branch, evidence_comment,
+    CheckRun, GithubError, PublishedPull, SignedOut, branch_pulls, check_detail, check_head, check_job, check_runs, create_pull, default_branch, evidence_comment,
     evidence_description, evidenced, has_workflows, merge, open_threads, post_comment, post_status, published_pull, resolve_thread, verdict_comment, why_closed,
 )
 from lattice.runner.replay import replay
@@ -26,14 +26,14 @@ from lattice.stages.handoff import Run
 from lattice.stages.outcome import Advance, Attempt, Done, Outcome, Park, Retry
 from lattice.stages.results import owner_park, question
 from lattice.state.deliveries import part_branch
-from lattice.state.park import PUBLISH_CHECKS
+from lattice.state.park import OVERDUE, PUBLISH_CHECKS
 from lattice.worker.queue_models import EvidenceRow, Issue
 from lattice.worker.profile import RepoProfile
 
 from .rework import CHECKS_SHOWN, sent_back, sent_heads, sent_threads, thread_note, unmoved, verified_head, verified_rows
 
 CHECKS = PUBLISH_CHECKS  # the code of the passive wait: its cause clears by itself, and the worker's probe requeues the part when it has
-_WAIT = re.compile(rf"parked:{CHECKS}:(?P<github>[^@]+)@(?P<head>[0-9a-f]{{40}})(?::(?P<until>[0-9]+))?")  # until: when "none registered" stops being a wait
+_WAIT = re.compile(rf"parked:{CHECKS}:(?P<github>[^@]+)@(?P<head>[0-9a-f]{{40}})(?::(?P<until>[0-9]+))?(?P<overdue>{OVERDUE})?")  # until: when "none registered" stops being a wait
 _GREEN = ("success", "neutral", "skipped")
 _PUSH_SIGNED_OUT = re.compile(r"could not read Username|Authentication failed|error: 401")  # git's words when GitHub asks for a login Lattice has not got
 _PUSH_REFUSED = re.compile(r"remote rejected|error: 403|Permission to .* denied")  # a push GitHub's rules, hooks or permissions turn away
@@ -67,8 +67,29 @@ def _halted(why: str) -> Park:
     return owner_park("blocked", f"{why} Sort that out, then press Publish again.")
 
 
-def _wait(github: str, sha: str, until: int, what: str) -> Park:
-    return Park(CHECKS, f"parked:{CHECKS}:{github}@{sha}:{until}", question(f"Waiting for the checks on {what}, which clears by itself."))
+def _overdue(controller: Controller, github: str, runs: list[CheckRun], until: int) -> str | None:
+    """Escalate one queued check at the registration deadline. A fresh job on an old PR gets its own ten minutes."""
+    run = min((run for run in runs if run.status == "queued"), key=lambda run: run.id, default=None)
+    if run is None or time() < until:
+        return None
+    url, job = check_job(controller, github, run)
+    age = "age unknown"
+    if job and job.created_at:
+        seconds = int(time() - job.created_at.timestamp())
+        if seconds < REGISTER_SECONDS:
+            return None
+        age = f"{seconds // 60}m old"
+    runner = "runner assignment unknown"
+    if job and job.runner_id is not None:
+        runner = f"assigned to runner {job.runner_id}" if job.runner_id else "runner unassigned"
+    return f"[GitHub job]({url}) was queued at the last check ({age}, {runner}). Check runner availability. Lattice resumes automatically when checks finish."
+
+
+def _wait(controller: Controller, github: str, sha: str, until: int, what: str, runs: list[CheckRun]) -> Park:
+    reason = f"parked:{CHECKS}:{github}@{sha}:{until}"
+    if notice := _overdue(controller, github, runs, until):
+        return Park(CHECKS, reason + OVERDUE, question(f"Checks delayed on {what}. {notice}"))
+    return Park(CHECKS, reason, question(f"Waiting for the checks on {what}, which clears by itself."))
 
 
 @overload
@@ -328,9 +349,10 @@ class Publish:
         reasons, same, threads, main = self._notes(github, number, pr, base)
         if has_workflows(self.controller, github, head):
             until = int(pr.updatedAt.timestamp()) + REGISTER_SECONDS
-            runs = _settled(check_runs(self.controller, github, head), until)
+            checks = check_runs(self.controller, github, head)
+            runs = _settled(checks, until)
             if runs is None and not reasons:
-                return _pulled(_wait(github, head, until, f"pull request {number}"), github, number)
+                return _pulled(_wait(self.controller, github, head, until, f"pull request {number}", checks), github, number)
             if runs is not None and not runs and not reasons:
                 return _pulled(_stopped(f"No check registered on pull request {number} in {REGISTER_SECONDS // 60} minutes, though {github} has workflow files: a workflow may not run on pull requests."), github, number)
             failed = [run for run in runs or [] if run.conclusion not in _GREEN]
@@ -369,17 +391,22 @@ class Publish:
         if "merge" not in result or not has_workflows(self.controller, result["github"], result["merge"]):
             return done
         until = result["mergedAt"] + REGISTER_SECONDS
-        runs = _settled(check_runs(self.controller, result["github"], result["merge"]), until)
+        checks = check_runs(self.controller, result["github"], result["merge"])
+        runs = _settled(checks, until)
         if runs is None:
-            return _pulled(_wait(result["github"], result["merge"], until, f"the merge of pull request {result['pr']} on main"), result["github"], result["pr"])
+            wait = _wait(self.controller, result["github"], result["merge"], until, f"the merge of pull request {result['pr']} on main", checks)
+            return _pulled(wait, result["github"], result["pr"])
         failed = [check_head(run) for run in runs if run.conclusion not in _GREEN]
         return Done(done.reason, {**result, "mainChecks": failed[:5]}) if failed else done
 
 
 async def cleared(controller: Controller, reason: str) -> bool:
-    """Whether the checks a publish part waits on have all finished, whatever they found, or none registered by the time the wait runs out: the next claim judges them."""
+    """Reclaim once to report a delayed queue, then only on settlement. The fresh claim still judges every check."""
     found = _WAIT.fullmatch(reason)
     if found is None:
         return False
     runs = await asyncio.to_thread(check_runs, controller, found["github"], found["head"])
-    return all(run.status == "completed" for run in runs) and (bool(runs) or time() >= int(found["until"] or 0))
+    until = int(found["until"] or 0)
+    if _settled(runs, until) is not None:
+        return True
+    return not found["overdue"] and await asyncio.to_thread(_overdue, controller, found["github"], runs, until) is not None

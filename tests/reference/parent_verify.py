@@ -25,6 +25,7 @@ from support.worker_world import git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, blocked, case
 from worker_main_green import run
 from worker_merge import GREEN
+from worker_scope import SCOPE
 from worker_verify import BLOCKER, OPUS, near_limit, report, row
 
 from lattice.cli import worker as cli_worker
@@ -37,13 +38,14 @@ from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.dispatch.worker import Worker
 from lattice.worker.control import locked_state
+from lattice.worker.journal import OWNER_PAUSE, pause_request
 from lattice.worker.lease import claim_stage
 from lattice.worker.scope import SCOPE_TOOLS
 
 SCRIPT = Path(__file__).resolve()
 # LAT-1 is the root, LAT-2 the api block, LAT-3 the contract block that api needs: LAT-3 is built first.
 CONTRACT, API = ("work/lat-3", "contract.txt"), ("work/lat-2", "api.txt")
-# After a parent settles done, the audit (read-only) finds nothing, then the PM (no tools) proposes one follow-up citing the parent.
+# The audit (read-only) finds nothing. Once the parent settles done the PM (no tools) proposes one follow-up citing the parent.
 PM = {"model": OPUS, "effort": "high", "tools": [], "output": {"proposals": [{"kind": "file", "title": "follow up", "why": "left over", "evidence": ["LAT-1"]}]}}
 AUDIT = {"model": OPUS, "effort": "high", "tools": list(SCOPE_TOOLS), "output": {"findings": []}}
 FINDING = {"severity": "P1", "claim": "the insights page lists nothing", "evidence": "GET /api/insights was empty", "criterion": "d1",
@@ -155,7 +157,7 @@ def prove_done(scratch):
             "done: the PM's summary lacks the parent's done-when or a block's verify evidence")
     modes = rows(root, "SELECT json_extract(s.attrs, '$.mode') FROM claims c JOIN run_spans s ON s.claim_id = c.id "
                        "JOIN issues i ON i.id = c.issue_id WHERE i.parent_id IS NULL AND c.stage = 'verify' AND s.kind = 'session'")
-    require(modes == [(None,)], f"done: the parent's verify modes were {modes}: it has no writer, whatever an earlier build recorded")
+    require(modes == [(None,), (None,)], f"done: the parent's verify modes were {modes}: it has no writer, whatever an earlier build recorded")
     root.require_clean("done")
     queue = LocalQueue(root.path / "db/lattice.sqlite", DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"))
     for identifier, expected in (("LAT-1", True), ("LAT-3", False)):  # the parent follows the PM and audit; a block's own live check does not
@@ -230,8 +232,9 @@ def prove_rework(scratch):
     parts = [f'"{title}"' for title, in rows(root, "SELECT title FROM issues WHERE number IN (2, 3)")]
     require(all(any(item["claim"] in text for text in held["listed"]) for item in (FINDING, DOCS)) and all(part in held["reply"] for part in parts) and "LAT-" not in held["reply"],
             f"rework: the repair does not list every finding and the reply the parts to revert: {held}")
-    (repair,) = rows(root, "SELECT i.number, i.stage, i.status FROM issues i WHERE i.number = 4")
-    require(repair == (4, "plan", "todo") and rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id WHERE a.number = 1") == [(1,)],
+    (repair,) = rows(root, "SELECT i.number, i.stage, i.status, i.description FROM issues i WHERE i.number = 4")
+    require(PLAN["out_of_scope"][0] in repair[3], "the live check's repair lost the original exclusion")
+    require(repair[:3] == (4, "plan", "todo") and rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id WHERE a.number = 1") == [(1,)],
             f"rework: the parent's repair is {repair}")
     require(Path(f"{world.claude}.taken").read_text() == "5", "rework: not five sessions")
     edit(root, "UPDATE issues SET status = 'done' WHERE number = 4")
@@ -241,6 +244,58 @@ def prove_rework(scratch):
     root.require_clean("rework")
     print("PASS a parent verify that reports rework files one repair listing every finding, waits on it at verify after that one session, "
           "with no session spent sending it back to build, and closes the parent once the repair is done and its live check passes")
+
+
+def prove_audit_repair(scratch):
+    """Invalid evidence cannot trigger a change, a partial recheck cannot pass, and a second failure cannot recurse."""
+    defect = {"claim": "Missing check", "part": "black-box", "correctness": True, "evidence": [{"path": "api.txt", "line": 1}]}
+    bad = {**defect, "evidence": [{"path": "../api.txt"}]}
+    other = {**defect, "part": "engineering", "correctness": False, "claim": "Missing regression test"}
+    incomplete = parent("verified")
+    incomplete["output"]["evidence"].append(row("d2", "test -f api.txt"))
+    plan = {**PLAN, "out_of_scope": ["src/semver.js"]}
+    world, root = prepared(scratch, "audit-repair", [
+        *block(API[1]), parent("verified"), {**AUDIT, "output": {"findings": [defect, bad]}},
+        parent("verified"), {**AUDIT, "output": {"findings": [defect, other]}}, {**AUDIT, "output": SCOPE},
+        incomplete, parent("rework", findings=[FINDING]),
+    ], plan=plan)
+    said = root.ticks(len(CHILDREN) + 3)
+    require(said[-3:] == ["retry LAT-1 verify", "repair LAT-1 verify", "advance LAT-4 plan"], f"audit: {said}")
+    files = [path for part in two(plan)["chunks"] for path in part["files"]]
+    bounds = [*files, *plan["done_when"], *plan["out_of_scope"]]
+    audit = Path(f"{world.claude}.prompt-7").read_text()
+    repair = Path(f"{world.claude}.prompt-8").read_text()
+    require(all(item in audit for item in bounds), "the audit lost the parent scope")
+    require(all(item in repair for item in [*bounds, defect["claim"], other["claim"]]), "the repair lost the parent scope or a finding")
+    require(rows(root, "SELECT number FROM issues ORDER BY number") == [(1,), (2,), (3,), (4,)], "audit filed another issue")
+    edit(root, "UPDATE issues SET status = 'done' WHERE number = 4")
+    result = root.worker()
+    require_exit(result, 0, "audit recheck")
+    require(result.stdout.splitlines() == ["retry LAT-1 verify", "closed LAT-1 verify", "idle"], f"audit recheck: {result.stdout!r}")
+    check = Path(f"{world.claude}.prompt-9").read_text()
+    require(all(item["claim"] in check for item in (defect, other)), "the recheck lost a finding")
+    require(rows(root, "SELECT count(*) FROM issues") == [(4,)], "a failed recheck filed a second repair")
+    root.require_clean("audit recheck")
+    print("PASS a bad citation prevents repair, the audit and repair keep the parent scope, both obligations must pass and a second failure closes the ask")
+
+
+def prove_audit_admission(scratch):
+    request = pause_request(scratch / "audit-budget/root/state/journal.json")
+    paused = {**parent("verified"), "observe": f"touch '{request}'"}
+    verified = {**parent("verified"), "usage": {"input_tokens": 1000}}
+    world, root = prepared(scratch, "audit-budget", [*block(API[1]), paused, paused, verified, AUDIT])
+    project = root.path / "repos/lattice.json"
+    project.write_text(json.dumps({**json.loads(project.read_text()), "askTokenBudget": 1000}))
+    for _ in range(2):
+        require_exit(root.worker(), 3, "audit pause")
+        require(root.journal()["pauseReason"] == OWNER_PAUSE, "audit changed the pause reason")
+        require_exit(root.run("resume"), 0, "resume audit")
+    claims = rows(root, PARENT.format("c.state, c.kind"))
+    require(claims == [("released", "usage")] * 2, f"paused audit charged a failure: {claims}")
+    result = root.worker()
+    require_exit(result, 0, "audit budget")
+    require("parked:over-budget" in root.show() and Path(f"{world.claude}.taken").read_text() == "7", f"audit budget: {result.stdout!r}")
+    print("PASS two pauses before audit spend no retries, then a verify that exhausted the ask's budget parks before launching the audit")
 
 
 def prove_main_not_green(scratch):
@@ -275,6 +330,8 @@ def installed(scratch):
     prove_blocker(scratch)
     prove_failed_child(scratch)
     prove_rework(scratch)
+    prove_audit_repair(scratch)
+    prove_audit_admission(scratch)
     prove_main_not_green(scratch)
 
 
