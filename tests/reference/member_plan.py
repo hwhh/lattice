@@ -22,6 +22,7 @@ from tempfile import TemporaryDirectory
 import lattice
 from lattice.stages.consult import OWNER_ONLY
 from http_oracle import require
+from member_checkout import DOCS
 from member_citations import Pair
 from sqlite_migration import historical
 from support.plan_world import chunk, plan, review
@@ -49,10 +50,11 @@ NOBODY = "none"  # what a split chunk names: the schema wants a repo, but a spli
 class Trio(Pair):
     """Members a and b, which deliver, and docs, which cannot (it names no install, so nothing can be built there)."""
 
-    def __init__(self, scratch):
-        super().__init__(scratch)
+    def __init__(self, scratch, github=False):
+        super().__init__(scratch, github)
         self.members = {"a": self.primary, "b": self.other}
-        self.trio = self.project("trio", "TRI", {"a": self.member(self.primary), "b": self.member(self.other), "docs": {"local": self.docs, "baseBranch": "main"}})
+        docs = {"github": DOCS, "baseBranch": "main", "gateCheck": "docs / gate"} if github else {"local": self.docs, "baseBranch": "main"}
+        self.trio = self.project("trio", "TRI", {"a": self.member(self.primary), "b": self.member(self.other), "docs": docs})
         self.config = DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, "lattice")
         self.queue = self.queue_of(self.members)
         targets, read_only = member_targets(self.trio, goal=True)
@@ -152,7 +154,7 @@ def prove_bad_inputs(fixture):
     parent = fixture.queue.show(identifier)["id"]
     require(settle(fixture, shared("show records"), fix, shared("configure auth"), fix, shared("refuse unauthorized reads"),
                    review("pass")) == "advance", f"the repair failed: {fixture.claims(identifier)}")
-    require(bound(fixture, parent) == [("Block alpha", GITHUB), ("Block beta", OTHER)]
+    require(bound(fixture, parent) == [("Block alpha", fixture.primary), ("Block beta", fixture.other)]
             and not fixture.sql("SELECT 1 FROM dependencies d JOIN issues i ON d.issue_id = i.id WHERE i.parent_id = ?", parent),
             "an in-place repair lost its member binding or added an edge")
     fixture.sql("UPDATE issues SET status = 'canceled' WHERE id = ?", parent)

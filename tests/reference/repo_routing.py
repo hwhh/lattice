@@ -31,6 +31,7 @@ from lattice.dispatch.worker import Worker
 from lattice.eval.evidence import read_evidence
 from lattice.gate.merge import MergeStage
 from lattice.runner.guarded import TOOLS
+from lattice.runner.rundir import clone_path
 from lattice.stages.build import BuildStage
 from lattice.stages.members import MemberRouter
 from lattice.stages.verify import VerifyStage
@@ -47,13 +48,15 @@ HONEST = {"commands": [DOUBLES, IMPORTS], "output": report("verified", PROOF)}
 
 
 class Routed(Trio):
-    """Members a and b over the real plan flow; the fake gh serves a at the world's origin and b at its own."""
+    """Members a and b over the real plan flow. On GitHub the fake gh serves a at the world's origin and b at its own (PRs, checks,
+    hosted review and merges per origin: c5e deletes those with the route); otherwise they are folders and gh is never called."""
 
-    def __init__(self, scratch):
-        super().__init__(scratch)
+    def __init__(self, scratch, github=True):
+        super().__init__(scratch, github=github)
         world = self.world
-        other = {"origin": scratch / f"github/{OTHER}.git", "merge": {"checks": GREEN}, "hosted_repo": {"id": HOSTED_ID}}
-        fake_gh.seed(world.gh, world.origin, "worker-bot", [], merge={"checks": GREEN}, others={OTHER: other})
+        if github:
+            other = {"origin": scratch / f"github/{OTHER}.git", "merge": {"checks": GREEN}, "hosted_repo": {"id": HOSTED_ID}}
+            fake_gh.seed(world.gh, world.origin, "worker-bot", [], merge={"checks": GREEN}, others={OTHER: other})
         subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", self.root.path / "repos/.review-signing-key"], check=True)
         self.projects = 0
 
@@ -125,6 +128,12 @@ class Routed(Trio):
         git(world.home, work, "push", "origin", "main")
         return git(world.home, work, "rev-parse", "HEAD")
 
+    def kept(self, folder):
+        """The leaf branches the controller holds from the builds of a folder member: where each bundle was fetched to."""
+        clone = clone_path(self.root.path, folder)
+        out = subprocess.run(["git", "--git-dir", str(clone), "for-each-ref", "--format=%(refname:strip=3)", "refs/lattice/work/"], capture_output=True, text=True, check=True)
+        return out.stdout.split()
+
     def branches(self, origin):
         out = subprocess.run(["git", "--git-dir", self.gh_state(origin)["origin"], "branch", "--list", "work/*"], capture_output=True, text=True, check=True)
         return out.stdout.split()
@@ -172,6 +181,17 @@ def prove_build(fixture, leaf, routers):
             f"the branches were {fixture.branches(GITHUB)} on a and {fixture.branches(OTHER)} on b")
     require([len(fixture.gh_state(origin)["prs"]) for origin in (GITHUB, OTHER)] == [1, 2], "a PR was opened on the wrong repo")
     print("PASS a leaf bound to b is built on b alone: its branch pushed and its PR opened there, none on a, and a's own leaf the reverse")
+
+
+def prove_build_folders(fixture, leaf, routers):
+    """alpha is built in a's folder alone; beta and gamma in b's: each leaf's bundle is fetched into its own member's clone, none into
+    the other's, and gh is never called."""
+    for name, folder in (("alpha", fixture.primary), ("beta", fixture.other), ("gamma", fixture.other)):
+        word, calls, started = fixture.run(routers["build"], fixture.build(leaf[name]))
+        require(word == "advance" and started == 1 and not calls, f"{name} was not built in {folder}: {word} {started} {calls}")
+    require(fixture.kept(fixture.primary) == ["lat-2"] and fixture.kept(fixture.other) == ["lat-3", "lat-4"],
+            f"the kept branches were {fixture.kept(fixture.primary)} for a and {fixture.kept(fixture.other)} for b")
+    print("PASS a leaf bound to b's folder is built in b's folder alone: its bundle is fetched into b's clone and none into a's, a's own leaf the reverse, and gh is never called")
 
 
 def prove_build_refused(fixture, leaf, routers):
@@ -285,7 +305,18 @@ def prove_no_member(fixture):
     print("PASS an unbound leaf of a project with no member that can deliver closes the ask before any gh call or session")
 
 
+def main_folders(scratch):
+    scratch.mkdir()
+    fixture = Routed(scratch, github=False)
+    leaf = setup(fixture)
+    prove_build_folders(fixture, leaf, fixture.routers(fixture.members))
+    print("repo routing on folders proved")
+
+
 def main(scratch):
+    main_folders(scratch / "folders")
+    scratch = scratch / "github"
+    scratch.mkdir()
     fixture = Routed(scratch)
     leaf = setup(fixture)
     routers = fixture.routers(BOTH)
