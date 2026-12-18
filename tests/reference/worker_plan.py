@@ -611,12 +611,17 @@ def prove_leaf_revision(scratch):
 
     outside = independent_api()
     outside["plan"]["chunks"][0]["title"] = "renamed contract"
-    for case, end in (("unchanged", (partial,)), ("reverted", (independent_api(),)), ("outside", (outside,)), ("still-open", (final, fix))):
+    for case, end in (("unchanged", (partial,)), ("reverted", (independent_api(),)), ("outside", (outside,)),
+                      ("needs-input", (asking(),)), ("still-open", (final, fix))):
         world, root = world_and_root(scratch, case)
         scripted(world, scope(), *(planning(item) for item in (*prefix, *end)), deciding(PROCEED, 0.9))
         require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 5 + len(end), f"{case}: repeated repair or PM call")
         ((stored,),) = rows(root, "SELECT result FROM claims")
-        kept = json.loads(stored)["resume"]
+        record = json.loads(stored)
+        kept = record["resume"]
+        if case == "needs-input":
+            require(record["questions"] == asking()["questions"] and kept["findings"][0]["claim"] == fix["findings"][0]["claim"],
+                    "the blocked revision lost the planner's questions or the critic's finding")
         require(kept["scope"] == ["api"] and kept["plan"] == (final if case == "still-open" else partial)["plan"]
                 and rows(root, "SELECT count(*) FROM issues") == [(1,)], f"{case}: published or lost the last reviewed plan")
         root.require_clean(case)

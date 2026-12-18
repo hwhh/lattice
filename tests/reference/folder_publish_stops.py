@@ -6,7 +6,6 @@ register and GitHub not answering three times each stop that part with the cause
 part really runs or waits for GitHub."""
 
 from contextlib import closing
-import json
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -160,7 +159,7 @@ def fixed(world, root, api, part, why, *words, pull=None):
         approve(api)
     worked(root, why)
     require_parked_last(root, part, *words, pull=pull)
-    require(not merged(world, GITHUB)[0], f"{why}: something merged")
+    require(not merged(world, GITHUB)[1], f"{why}: the worker merged something")
 
 
 STATE_STOPS = (
@@ -220,15 +219,13 @@ def prove_stops(scratch):
     set_state(world, merge={"review_decision": "REVIEW_REQUIRED"})
     fixed(world, root, api, part, "the worker with a review required", "needs a person's review", pull=1)
     require(len(gh_state(world)["prs"]) == 1, "another pull request was opened")
-    state = json.loads(Path(f"{world.gh}.json").read_text())
-    state["prs"][0]["state"] = "CLOSED"
-    Path(f"{world.gh}.json").write_text(json.dumps(state))
-    fixed(world, root, api, part, "the worker with the pull request closed", "was closed", pull=1)
-    state["prs"][0].update(state="OPEN", base="elsewhere")
-    Path(f"{world.gh}.json").write_text(json.dumps(state))
-    fixed(world, root, api, part, "the worker with the open pull request aimed elsewhere", "targets elsewhere", pull=1)
-    state["prs"][0]["base"] = "main"
-    Path(f"{world.gh}.json").write_text(json.dumps(state))
+    prs = gh_state(world)["prs"]
+    for status, target, reason in (("CLOSED", "main", "was closed"), ("OPEN", "elsewhere", "targets elsewhere"), ("MERGED", "elsewhere", "elsewhere")):
+        prs[0].update(state=status, base=target)
+        set_state(world, prs=prs)
+        fixed(world, root, api, part, f"{status} against {target}", reason, pull=1)
+    prs[0].update(state="OPEN", base="main")
+    set_state(world, prs=prs)
     git(world.home, folder, "update-ref", f"refs/heads/{branch}", f"{approved}~1")
     fixed(world, root, api, part, "the worker with the branch rewritten", "was rewritten")
     git(world.home, folder, "update-ref", "-d", f"refs/heads/{branch}")

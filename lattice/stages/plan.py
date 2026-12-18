@@ -2,7 +2,7 @@
 `plan-check` must accept before the controller does."""
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
@@ -388,12 +388,6 @@ def _locked(before: tuple, after: tuple, scope: set[str], exempt: set[str] | fro
     return touched
 
 
-def _unresolved(heads: dict, ask: str, policy: dict, parent: dict | None, allowed: set[str] | None,
-                dropped: list, candidate: tuple, findings: list, history: str = "") -> PlanQuestion:
-    resume = resume_record(heads, ask, policy, parent, *candidate[:2], findings, allowed)
-    return PlanQuestion(open_question(findings, dropped, history), resume=resume)
-
-
 def _one_leaf(plan: _Plan, scope: set[str]) -> bool:
     return len(scope) == 1 and any(not chunk.split and chunk.id in scope for chunk in plan.chunks)
 
@@ -560,11 +554,29 @@ class PlanStage:
                 found = f"invalid record: {cut('; '.join(refused.args), 500)}"
             except ValueError:
                 found = "invalid record: not a plan"
-        return await self._settled(attempt, base, rules, repo, ask, told, policy, parent, planner, found)
+
+        keep = partial(resume_record, _heads(base), json.dumps([attempt.job.issue.title, ask]), policy.as_dict(),
+                       _lineage(parent), allowed=found.scope if isinstance(found, Kept) else None)
+
+        async def revise(extra: str, before: tuple, findings: list) -> tuple:
+            try:
+                return await self._candidate(attempt, base, repo, planner("\n" + extra), policy, parent)
+            except PlanQuestion as asked:
+                # A question during a revision belongs to the last reviewed plan, including its locks.
+                raise PlanQuestion(*asked.args, resume=keep(*before[:2], findings)) from None
+
+        if isinstance(found, Kept):
+            before = (found.prose, found.plan)
+            current = await revise(resume_text(found.findings, found.scope, *before), before, found.findings)
+            if not _locked(before, current, found.scope):
+                raise PlanQuestion(open_question(found.findings, []), resume=keep(*before, found.findings))
+        else:
+            current = await self._candidate(attempt, base, repo, planner(), policy, parent)
+        return await self._settled(attempt, base, rules, repo, told, policy, parent, current, revise, keep, found)
 
     async def _settled(
-        self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, ask: str, told: str, policy: ScopePolicy,
-        parent: Parent | None, planner: Callable[..., Callable[[str], str]], found: Kept | str | None,
+        self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, told: str, policy: ScopePolicy,
+        parent: Parent | None, current: tuple, revise: Callable[..., Awaitable[tuple]], keep: Callable[..., dict], found: Kept | str | None,
     ) -> Planned:
         """Review once, repair and recheck. One unresolved leaf may get a final locked revision in this claim.
         A resumed plan already has a locked revision to make. Never review an unchanged or reverted repair."""
@@ -577,13 +589,8 @@ class PlanStage:
         ignored = 0
         touched, scope = set(), set()
 
-        unresolved = partial(_unresolved, _heads(base), json.dumps([attempt.job.issue.title, ask]), policy.as_dict(),
-                             _lineage(parent), allowed, dropped)
-
-        extra = "\n" + resume_text(park.findings, park.scope, park.prose, park.plan) if park else ""
-        current = await self._candidate(attempt, base, repo, planner(extra), policy, parent)
-        if park and not _locked((park.prose, park.plan), current, park.scope):
-            raise unresolved((park.prose, park.plan), park.findings)
+        def unresolved(candidate: tuple, findings: list, history: str) -> PlanQuestion:
+            return PlanQuestion(open_question(findings, dropped, history), resume=keep(*candidate[:2], findings))
 
         for number in (1, 2, 3):
             review, more, records, skipped = await self._review(
@@ -606,9 +613,7 @@ class PlanStage:
                 raise unresolved(current, findings, history)
             seen.append(parts(*current[:2]))
             try:
-                revised = await self._candidate(
-                    attempt, base, repo, planner("\n" + repair_text(findings, scope, *current[:2])), policy, parent,
-                )
+                revised = await revise(repair_text(findings, scope, *current[:2]), current, findings)
                 # Only the first fresh repair can also fix a controller refusal outside the findings' parts.
                 touched = _locked(current, revised, scope, revised[5] if number == 1 and not park else frozenset())
             except PlanRefused as refused:

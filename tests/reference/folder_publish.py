@@ -154,7 +154,8 @@ def refused_merge(world, root, part):
 
 
 def late_main(world, root, api, part):
-    settle_state(world, {"workflow_text": "on:\n  push:\n    branches: [main]", "pr_age": 3600, "main_runs": [], "main_checks": ["unrelated"]})
+    settle_state(world, {"workflow_text": "on:\n  push:\n    branches: [main]\n    paths: ['**.py']",
+                         "files": [["src/app.py"]], "pr_age": 3600, "main_runs": [], "main_checks": ["unrelated"]})
     require_exit(root.worker(), 0, "the final push workflow still absent after its deadline")
     head = gh_state(world)["prs"][0]["merge_oid"]
     claims = part_claims(root, part)
@@ -164,6 +165,11 @@ def late_main(world, root, api, part):
     settle_state(world, {"main_runs": [run(head, 1, event="pull_request"), run(head, 2, branch="other"), run("1" * 40, 3)]})
     require_exit(root.worker(), 0, "other green runs")
     require(part_claims(root, part) == claims, "another branch, event or head released the wait")
+    settle_state(world, {"main_runs": [run(head, 4, conclusion="failure")]})
+    require_exit(root.worker(), 0, "the late workflow failed")
+    with api.running():
+        repo, = api.send("GET", "/api/issues/LAT-1/trace", 200)["publish"]["repos"]
+    require(repo["state"] == "checks" and "failure" in repo["reason"], f"stale CI alert: {repo}")
 
 
 def prove_waiting(scratch):
