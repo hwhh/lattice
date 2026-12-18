@@ -103,12 +103,12 @@ def prove_advance(world):
     (completed,) = query(root, "SELECT result FROM claims WHERE state = 'completed'")
     scope = json.loads(completed[0])["scope"]
     require(scope["done_when"] == DONE_WHEN and json.loads(completed[0])["head"] == world.head, f"the run holds {completed}")
-    (assigned,) = query(root, "SELECT scope FROM leaf_assignments")
-    require(scope["skill"] == json.loads(assigned[0])["skill"] == "tests" and json.loads(completed[0])["skill"] == "tests"
-            and json.loads(completed[0])["skillForced"] is False, f"the picked skill is not on the scope, its leaf assignment and the record: {completed}")
+    require(not query(root, "SELECT scope FROM leaf_assignments"), "a one-folder project recorded a leaf assignment")  # its build reads the scope from the run
+    require(scope["skill"] == json.loads(completed[0])["skill"] == "tests" and json.loads(completed[0])["skillForced"] is False,
+            f"the picked skill is not on the scope and the record: {completed}")
     require(json.loads(completed[0])["projectGoal"] == {"path": path, "commit": world.head, "available": False}
-            and all(f"{path}@{world.head} (unavailable)" in Path(f"{world.claude}.prompt-{i}").read_text() for i in (0, 1)),
-            "the scoped single-PR change lacks its unavailable source")
+            and f"{path}@{world.head} (unavailable)" in Path(f"{world.claude}.prompt-0").read_text(),
+            "the scope session was not told the nominated file is missing at the start commit")  # only the scope reads it: a one-folder build has no assignment to carry it
     built = playbooks(Path(f"{world.claude}.prompt-1").read_text())
     require(built == [BUILD_SKILL, "skills/tests/SKILL.md"], f"the direct build's prompt quotes {built}, not the tests playbook after the build skill")
     spans = query(root, "SELECT name, input_tokens, output_tokens, json_extract(attrs, '$.model') FROM run_spans "
@@ -527,8 +527,8 @@ def refused_scope(world, name, build):
             f"{name}: show printed {root.show()!r}, or a build session was launched")
 
 
-def stored(world, name, build, model=BUILD_MODEL, stderr=None):
-    """A change scoped at low whose assigned scope, the one its build reads, is then replaced, as one recorded before the scope rated difficulty
+def stored(world, name, build, model=BUILD_MODEL):
+    """A change scoped at low whose scope, the one its build reads from the plan's run, is then replaced, as one recorded before the scope rated difficulty
     would read, by a build choice `build`; the next tick builds from it (its session reports an infra block). The build
     stage is paused while the scope runs, so no build starts before the record is replaced."""
     Path(f"{world.claude}.argv-1").unlink(missing_ok=True)
@@ -537,10 +537,12 @@ def stored(world, name, build, model=BUILD_MODEL, stderr=None):
         db.execute("UPDATE stages SET paused = 1 WHERE name = 'build'")
     require(root.ticks(1) == [f"advance {root.identifier} plan"], f"{name}: the scope did not advance")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
-        (scope,) = db.execute("SELECT scope FROM leaf_assignments").fetchone()
-        db.execute("UPDATE leaf_assignments SET scope = ?", (json.dumps({**json.loads(scope), "build": build, "verify": build}),))
+        (result,) = db.execute("SELECT result FROM claims WHERE stage = 'plan' AND state = 'completed'").fetchone()
+        result = json.loads(result)
+        result["scope"] = {**result["scope"], "build": build, "verify": build}
+        db.execute("UPDATE claims SET result = ? WHERE stage = 'plan' AND state = 'completed'", (json.dumps(result),))
         db.execute("UPDATE stages SET paused = 0 WHERE name = 'build'")
-    return root, root.ticks(1, stderr=stderr)
+    return root, root.ticks(1)
 
 
 def prove_model_choice(world):
@@ -571,17 +573,15 @@ def prove_model_choice(world):
         require(launched(world, 1) == row, f"{name}: the build was launched as {launched(world, 1)}")
     for name, build in (("legacy-gpt", {"model": "gpt", "effort": "low", "maxTurns": 20}),
                         ("legacy-max", {"model": "opus", "effort": "max", "maxTurns": 20})):
-        stderr = Path(f"{world.claude}.stderr-{name}")
-        with stderr.open("w") as sink:
-            stored(world, name, build, stderr=sink)
-        # Not read: the build refuses it (today the worker stops on it, a follow-up), and no build session starts.
-        require("Invalid scope output" in stderr.read_text() and not Path(f"{world.claude}.argv-1").exists(),
-                f"{name}: the stored scope was read, or a build session was launched")
+        root, ticks = stored(world, name, build)
+        # Not read: the build finds no scope in the plan's run and retries, and no build session starts.
+        require(ticks == [f"retry {root.identifier} build"] and root.claims()[-1][3] == "the issue has no scope" and not Path(f"{world.claude}.argv-1").exists(),
+                f"{name}: the stored scope was read, or a build session was launched: {ticks} {root.claims()}")
     print("PASS the build session launches at the table row of the difficulty the scope rated (all five levels, including a v24 upgrade); "
           "a scope rating 'extreme', no difficulty or the old model and effort is "
           "released as an invalid scope output and never reaches build; a stored old scope still builds, opus low at the high "
           "row's effort high and sonnet low with no turn limit at the medium row (effort high) with 200 turns, and one naming gpt or effort max "
-          "is not read, so no build session starts")
+          "is not read, so the build retries and no build session starts")
 
 
 def installed(scratch):

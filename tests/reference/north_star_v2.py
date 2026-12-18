@@ -438,14 +438,14 @@ def tries(root: Root) -> list[tuple]:
 
 def quiet_root(scratch: Path, name: str) -> tuple[World, Root, str]:
     """A root whose one ask waits in backlog, so no stage runs."""
-    world, root = build_case(scratch, name, [], filed=False)
+    world, root = build_case(scratch, name, [], filed=False, github=False)
     return world, root, local_queue(root).file("LAT", stage="plan", title="Quiet ask", description="Nothing to run.", status="backlog")
 
 
 def prove_replies_beside_a_build(scratch: Path) -> None:
     """Two messages during a held build, the worker killed while it answers the second: one reply for the first, and while the second reply
     is held open the build parks and a new build claim starts and settles, canceling the ask, so the held reply is refused."""
-    world, root = build_case(scratch, "reply-build", [])
+    world, root = build_case(scratch, "reply-build", [], github=False)
     (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
     build = {"match": "git bundle create", **building({"output": blocked(1)})}
     reply_script(
@@ -636,7 +636,7 @@ def prove_ask_during_the_last_reply(scratch: Path) -> None:
 
 def prove_fatal_reply_beside_a_build(scratch: Path) -> None:
     """A reply whose session cannot be proven gone stops the worker: the free slot claims nothing more, and the build in flight settles first."""
-    world, root = build_case(scratch, "reply-fatal", [])
+    world, root = build_case(scratch, "reply-fatal", [], github=False)
     (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
     reply_script(world, {"match": "You scope one ticket", **scoped}, {"match": "git bundle create", "hold": True, **building({"output": blocked(1)})},
                  replying("lost", hold=True), {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)})
@@ -860,20 +860,20 @@ async def _requeue_edited_leaf(root: Root, leaf: str, prerequisite: str) -> None
 
 def _check_requeued_leaf(world: World, root: Root) -> None:
     """A published refactor leaf whose text the owner rewrote, sent back to plan by the cancellation, keeps refactor over the fresh
-    scope's pick of none, in its plan run and in its new assignment."""
+    scope's pick of none, in its plan run (a one-folder project records no assignment)."""
     ((leaf, number),) = query(root, "SELECT id, number FROM issues WHERE title = 'Block sub-two'")
     ((prerequisite,),) = query(root, "SELECT number FROM issues WHERE title = 'Block sub-one'")
     asyncio.run(_requeue_edited_leaf(root, f"LAT-{number}", f"LAT-{prerequisite}"))
     scripted(world, {**scope(), "output": {**SCOPE, "skill": "none"}})  # the fresh scope picks none
     require(root.ticks(1) == [f"advance LAT-{number} plan"], "the requeued leaf was not scoped to build")
     ((rescoped,),) = query(root, f"SELECT result FROM claims WHERE issue_id = '{leaf}' AND stage = 'plan'")
-    ((assigned,),) = query(root, f"SELECT scope FROM leaf_assignments WHERE leaf = '{leaf}' ORDER BY id DESC LIMIT 1")
-    kept = (json.loads(rescoped)["skill"], json.loads(rescoped)["scope"]["skill"], json.loads(assigned)["skill"])
-    require(kept == ("refactor",) * 3, f"the edited, requeued leaf lost its inherited skill to the fresh pick: {kept}")
+    kept = (json.loads(rescoped)["skill"], json.loads(rescoped)["scope"]["skill"])
+    require(kept == ("refactor",) * 2 and not query(root, "SELECT 1 FROM leaf_assignments"),
+            f"the edited, requeued leaf lost its inherited skill to the fresh pick, or a one-folder project recorded an assignment: {kept}")
 
 
 def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
-    world, _ = build_case(scratch, "p3-plan", [], merge={"merge_states": ["HAS_HOOKS"]})
+    world, _ = build_case(scratch, "p3-plan", [], github=False)
     root = Root(world, "epic", "change", "Platform overhaul\nMulti-wave architecture with recursive subsystem")
     top_plan = _five_chunk_plan()
     child_plan = _sub_plan(top_plan["plan"]["slug"])

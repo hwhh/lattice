@@ -397,9 +397,10 @@ def require_unanswered(world, name, evidence, calls, why="", root=None, issue=No
 
 
 def prove_pr_cited(world, other):
-    require_accepted(world, "pr-cited", ["pr:1", "pr:1", "pr:2", "pr:3", "pr:4"], 4)
-    require_unanswered(world, "pr-missing", ["pr:99"], 1)
-    require_unanswered(other, "pr-other-repo", ["pr:1"], 1)
+    """The one case that reaches GitHub, so its projects are named as GitHub's."""
+    require_accepted(world, "pr-cited", ["pr:1", "pr:1", "pr:2", "pr:3", "pr:4"], 4, root=Root(world, "pr-cited", github=True))
+    require_unanswered(world, "pr-missing", ["pr:99"], 1, root=Root(world, "pr-missing", github=True))
+    require_unanswered(other, "pr-other-repo", ["pr:1"], 1, root=Root(other, "pr-other-repo", github=True))
     print("PASS an answer citing pull requests the served repository has is accepted with one pr view per distinct number; "
           "one that is missing or in another repository closes the question without naming the citation")
 

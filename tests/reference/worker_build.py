@@ -54,17 +54,20 @@ INFRA = {"verdict": "infra-block", "reason": "held", "head": "@HEAD", "tier": "T
          "findings": [], "questions": [], "gate": {"exit": None, "tree_clean_before": True, "tree_clean_after": True}}
 
 
-def case(scratch, name, builds, login="worker-bot", prs=None, scoped=SCOPE, merged_at_view=None, moved_at_view=None, merge=None, filed=True):
-    """A world and a root with one change filed (none when not `filed`), whose sessions are the scope, then each of the builds."""
+def case(scratch, name, builds, login="worker-bot", prs=None, scoped=SCOPE, merged_at_view=None, moved_at_view=None, merge=None, filed=True, github=True):
+    """A world and a root with one change filed (none when not `filed`), whose sessions are the scope, then each of the builds. The project
+    is on GitHub, with the fake `gh` seeded by the arguments, or the shared folder, whose `gh` fails every call."""
     (scratch / name).mkdir()
     world = World(scratch / name)
     world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
     world.gh.write_text(f"#!{sys.executable}\n{Path(fake_gh.__file__).read_text()}")
     fake_gh.seed(world.gh, world.origin, login, prs, merged_at_view, moved_at_view, merge)
+    if not github:
+        world.shut_gh()
     scope = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": scoped}
     sessions = [scope, *({"model": SONNET, "tools": list(TOOLS), **build} for build in builds)]
     Path(f"{world.claude}.json").write_text(json.dumps({"sessions": sessions}))
-    return world, Root(world, "root", "change" if filed else None, CHANGE)
+    return world, Root(world, "root", "change" if filed else None, CHANGE, github=github)
 
 
 def branch_head(world):
