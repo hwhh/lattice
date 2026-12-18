@@ -22,10 +22,12 @@ _TOP = {"project", "name", "branchPrefix", "askTokenBudget", "members", "paths"}
 # What discovery decides for a member under `paths`, so an override may not set it.
 _IDENTITY = {"github", "baseBranch", "local"}
 # A GitHub repo needs no setting to be delivered to: the checks GitHub requires of a pull request hold its merge. One that names its gate
-# (or a reviewer, which is read beside it) names all three of these. A local folder sets all of its own or none, and with none is delivered to
-# on a branch of each ask (`RepoProfile.by_branch`), also among several plain folders; its own gate runs only when it is the project's one member, and a folder beside a GitHub repository is refused.
+# (or a reviewer, which is read beside it) names all three of these. A local folder that names a base branch or a gate sets all of
+# `_LOCAL_DELIVERY` or is refused; one that names neither is delivered to on a branch of each ask (`RepoProfile.by_branch`), also among several
+# plain folders, and may carry `installCmd` and `pathPrepend`. Its own gate runs only when it is the project's one member, and a folder beside a GitHub repository is refused.
 _GATE = ("gateCheck", "mainWorkflow", "mainJob")
 _LOCAL_DELIVERY = ("baseBranch", "installCmd", "gateCmd", "pathPrepend")
+_GATED = ("baseBranch", "gateCmd")
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,7 @@ class Project:
     paths: tuple[str, ...]  # the folders its members were found in; none when the file names the members
     skipped: tuple[str, ...]  # what was left out of the members, each with its reason
     ask_token_budget: int | None  # the file's top-level askTokenBudget, which a project with no member that can deliver has no profile to carry
-    fault: str | None = None  # why its folders give it no member, so its asks park; only a project with no member has one
+    fault: str | None = None  # why its folders give it no member, so its asks park
 
     @property
     def folders(self) -> list[str]:
@@ -106,7 +108,7 @@ _BY_BRANCH = {"baseBranch": "", "installCmd": "", "pathPrepend": []}
 def _member(member: dict, folder: str | None, many: bool, hosted: bool, profile: Callable[[dict], RepoProfile]) -> Member:
     local = "local" in member
     needed = _LOCAL_DELIVERY if local else _GATE
-    bare = member.keys().isdisjoint(needed if local else (*_GATE, "reviewerCheck"))
+    bare = member.keys().isdisjoint(_GATED if local else (*_GATE, "reviewerCheck"))
     missing = [] if bare else [field for field in needed if field not in member]
     why = (f"missing {', '.join(missing)}" if missing else "a folder with its own gate in a multi-member project" if "gateCmd" in member and many
            else "a local folder beside a GitHub repository" if local and hosted else None)
@@ -214,7 +216,7 @@ def parse_project(path: Path, data: object) -> Project:
     def profile(member: dict) -> RepoProfile:
         return member_profile(member, name, data["project"], data["branchPrefix"], data.get("askTokenBudget"))
 
-    hosted = any("local" not in member for _, member in raw.values())  # a member found through `paths` is a GitHub one
+    hosted = any("local" not in member for _, member in raw.values())
     members = {key: _member(member, folder, len(raw) > 1, hosted, profile) for key, (folder, member) in raw.items()}
     again = _again(members, data.get("members", {}))
     if paths:

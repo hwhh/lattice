@@ -179,15 +179,16 @@ def github_url(github: str) -> str:
 
 def _git(
     controller: Controller, cwd: Path, verb: str, *args: str, git_dir: Path | None = None, work_tree: Path | None = None,
-    config: Sequence[str] = (), env: Mapping[str, str] | None = None, strip: bool = True, deadline_ms: int = _GIT_DEADLINE_MS,
+    config: Sequence[str] = (), env: Mapping[str, str] | None = None, strip: bool = True, deadline_ms: int = _GIT_DEADLINE_MS, login: bool = False,
 ) -> str:
     """Controller git with its own fixed environment. Given a repository, git is told which and never searches for one.
-    `strip` False keeps the output byte for byte."""
+    `strip` False keeps the output byte for byte. `login` is for the call that really goes to GitHub: only it asks for the controller's token,
+    so reading or fetching a folder on this Mac needs none."""
     where = tuple(part for entry in config for part in ("-c", entry))
     where += () if git_dir is None else (f"--git-dir={git_dir}",)
     where += () if work_tree is None else (f"--work-tree={work_tree}",)
     try:
-        result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env={**controller_env(controller), **(env or {})},
+        result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env={**controller_env(controller, login=login), **(env or {})},
                              deadline_ms=deadline_ms, max_output_bytes=_GIT_OUTPUT_BYTES)
     except AppTokenError as error:
         raise GitLoginError(f"git {verb} could not run: {error}") from error
@@ -420,12 +421,12 @@ def _fetch(controller: Controller, url: str, clone: Path) -> None:
     if not clone.exists():
         # Quiet, so the first line of a failure is its reason. A folder is read as a remote is: linking its objects takes what was never committed
         # too, and fails on one the folder's own maintenance packs away meanwhile, as it does after a large commit.
-        _git(controller, clone.parent, "clone", "--quiet", "--bare", "--no-local", url, clone.name)
+        _git(controller, clone.parent, "clone", "--quiet", "--bare", "--no-local", url, clone.name, login=not is_folder(url))
         return
     remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
     if remote != url and (is_folder(url) or remote.lower() != url.lower()):
         raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
-    _git(controller, clone, "fetch", "--update-shallow", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone)  # else git keeps the old commit of a shallow folder, and says nothing
+    _git(controller, clone, "fetch", "--update-shallow", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone, login=not is_folder(url))  # else git keeps the old commit of a shallow folder, and says nothing
 
 
 def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_out: bool = False) -> Path:
@@ -577,14 +578,14 @@ def in_history(clone: Path, controller: Controller, head: str, commit: str) -> b
 def tag_head(root: Path, controller: Controller, github: str, tag: str) -> tuple[Path, str]:
     """The controller clone, freshly fetched, and the commit `tag` names on GitHub."""
     clone = refresh_clone(root, controller, github)
-    _git(controller, clone, "fetch", "--force", "origin", f"+refs/tags/{tag}:refs/tags/{tag}", git_dir=clone)
+    _git(controller, clone, "fetch", "--force", "origin", f"+refs/tags/{tag}:refs/tags/{tag}", git_dir=clone, login=True)
     return clone, _git(controller, clone, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}", git_dir=clone)
 
 
 def force_branch(controller: Controller, clone: Path, branch: str, commit: str) -> None:
     """Force the existing GitHub branch to `commit`, which the clone has."""
     base_head(clone, controller, branch)
-    _git(controller, clone, "push", "--force", "origin", f"{commit}:refs/heads/{branch}", git_dir=clone)
+    _git(controller, clone, "push", "--force", "origin", f"{commit}:refs/heads/{branch}", git_dir=clone, login=True)
 
 
 def prune_branches(controller: Controller, clone: Path, prefix: str, base: str) -> list[str]:
@@ -594,7 +595,7 @@ def prune_branches(controller: Controller, clone: Path, prefix: str, base: str) 
     refs = _git(controller, clone, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{prefix}*", git_dir=clone)
     names = [name for name in refs.splitlines() if name and name != base and name.startswith(prefix)]
     if names:
-        _git(controller, clone, "push", "origin", *(f":refs/heads/{name}" for name in names), git_dir=clone)
+        _git(controller, clone, "push", "origin", *(f":refs/heads/{name}" for name in names), git_dir=clone, login=True)
         _git(controller, clone, "branch", "-D", *names, git_dir=clone)
     return names
 
@@ -722,7 +723,7 @@ def push_branch(controller: Controller, clone: Path, branch: str, head: str, exp
     command, env = ("git-receive-pack", None) if receive is None else receive
     argv = (*_GIT, f"--git-dir={clone}", "push", "--porcelain", f"--receive-pack={command}", f"--force-with-lease={ref}:{expected}", "origin", f"{head}:{ref}")
     try:
-        result = run_bounded(argv, cwd=clone, env=env or controller_env(controller), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
+        result = run_bounded(argv, cwd=clone, env=env or controller_env(controller, login=receive is None), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
     except (ProcessError, AppTokenError) as error:
         raise RunDirError(f"git push could not run: {error}") from error
     # Porcelain reports `<flag>\t<from>:<to>\t<summary>` for each ref. `=` succeeds even if the lease's old head differs.
@@ -748,7 +749,7 @@ def fetch_main(root: Path, controller: Controller, folder: str, github: str, bas
         raise RunDirError("branch is not valid")
     clone, ref = clone_path(root, folder), f"refs/lattice-main/{base}"
     with _clones_locked(clone.parent):
-        _git(controller, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", github_url(github), f"+refs/heads/{base}:{ref}", git_dir=clone)
+        _git(controller, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", github_url(github), f"+refs/heads/{base}:{ref}", git_dir=clone, login=True)
         return _git(controller, clone, "rev-parse", "--verify", f"{ref}^{{commit}}", git_dir=clone)
 
 
@@ -767,7 +768,7 @@ def push_to_github(controller: Controller, clone: Path, github: str, branch: str
     """Push `head`, which the clone has, to GitHub's `branch`, never forced: a branch that holds other commits refuses it, and git says so."""
     if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(head):
         raise RunDirError("branch or commit is not valid")
-    _git(controller, clone, "push", github_url(github), f"{head}:refs/heads/{branch}", git_dir=clone)
+    _git(controller, clone, "push", github_url(github), f"{head}:refs/heads/{branch}", git_dir=clone, login=True)
 
 
 def _bundle_bytes(path: Path) -> bytes | None:
