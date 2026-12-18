@@ -39,6 +39,7 @@ for priority in \
   tests/reference/worker_verify_routing.py \
   tests/reference/worker_build.py \
   tests/reference/cross_repo_parent.py \
+  tests/reference/worker_merge_boundary.py \
   tests/reference/project_files.py \
   tests/reference/folder_projects.py \
   tests/reference/folder_finder.py \

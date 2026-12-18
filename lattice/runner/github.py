@@ -21,6 +21,7 @@ EVIDENCE = "evidence/verified"
 _SHA = re.compile(r"[0-9a-f]{40}")
 _LOGIN = re.compile(r"[A-Za-z0-9-]+(?:\[bot\])?")  # a user's or an App's
 _SIGNED_OUT = re.compile(r"gh auth login|HTTP 401")  # gh's words when it has no login or GitHub refuses the one it has
+_STATUS_LINE = re.compile(r"HTTP/[0-9.]+ ([0-9]{3})(?: .*)?")
 FILES_CAP = 3000  # GitHub stops listing a PR's files here, so a list this long may be cut short
 MAX_THREADS = 10
 SHIPYARD_BOT = "github-actions"
@@ -141,6 +142,38 @@ def same_login(author: str, viewer: str) -> bool:
     return author.casefold() == viewer.casefold()
 
 
+class MergeAnswer(BaseModel):
+    message: str = ""
+
+
+def merge_as(gh_bin: Path, env: dict[str, str], cwd: Path, github: str, number: int, head: str) -> tuple[int | None, str]:
+    """Ask GitHub's REST endpoint to squash-merge pinned to `head` as the login in `env`, and give the HTTP status it answered with (None when
+    no status line was read: a timeout, a `gh` that failed before any response, output that is not a response) and the `message` of its JSON
+    body (empty when there is none). `gh api` exits 1 on an HTTP error and still prints the response, so the exit status decides nothing: the
+    caller wants the outcome of an attempt that may be refused, so only a `gh` that could not start is an error here, and a 403 or 429 that
+    GitHub's rate limit gave (a `retry-after` header, `x-ratelimit-remaining: 0`, or a message that names a rate limit; the message only ever rules
+    a refusal out): that answer says nothing about the login's authority."""
+    argv = (str(gh_bin), "api", "-i", "-X", "PUT", f"repos/{github}/pulls/{number}/merge", "-f", f"sha={_sha(head)}", "-f", "merge_method=squash")
+    try:
+        result = run_bounded(argv, cwd=cwd, env=env, deadline_ms=_DEADLINE_MS, max_output_bytes=_OUTPUT_BYTES)
+    except ProcessError as error:
+        raise GithubError(f"gh api could not run: {error}") from error
+    if result.timed_out:
+        return None, ""
+    first, _, rest = result.stdout.partition("\n")
+    if not (line := _STATUS_LINE.fullmatch(first.rstrip("\r"))) or not 100 <= (status := int(line[1])) <= 599:
+        return None, ""
+    head_lines, separator, body = rest.replace("\r\n", "\n").partition("\n\n")
+    headers = {name.strip().casefold(): value.strip() for name, _, value in (line.partition(":") for line in head_lines.split("\n"))}
+    try:
+        message = MergeAnswer.model_validate_json(body if separator else "").message
+    except ValidationError:
+        message = ""
+    if status in (403, 429) and ("retry-after" in headers or headers.get("x-ratelimit-remaining") == "0" or "rate limit" in message.casefold()):
+        raise GithubError("GitHub rate-limited the merge request: run the drill again later")
+    return status, message
+
+
 class OpenPull(BaseModel):
     number: int
 
@@ -219,6 +252,10 @@ def _sha(value: str) -> str:
     return value
 
 
+class MergeablePull(PullRequest):
+    mergeable: str  # `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (not yet worked out)
+
+
 def _pull[Pull: PullRequest](controller: Controller, github: str, number: int, model: type[Pull]) -> Pull:
     fields = ",".join(model.model_fields)
     return _parse(model, _gh(controller, "pr", "view", str(number), "--repo", github, "--json", fields), "pr view")
@@ -230,6 +267,11 @@ def pull_request(controller: Controller, github: str, number: int) -> PullReques
 
 def published_pull(controller: Controller, github: str, number: int) -> PublishedPull:
     return _pull(controller, github, number, PublishedPull)
+
+
+def mergeable_pull(controller: Controller, github: str, number: int) -> MergeablePull:
+    """The PR as `pull_request` reads it, with GitHub's `mergeable` in the same read."""
+    return _pull(controller, github, number, MergeablePull)
 
 
 def workflow_run_commit(controller: Controller, github: str, run_id: int) -> str:

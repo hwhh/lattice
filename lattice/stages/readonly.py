@@ -68,6 +68,8 @@ class MemberBase:
     head: str
     available: bool  # the goal file is a regular file at `head`
     said: str = ""  # what the thread is told of where the folder's start was taken
+    commits: tuple[str, ...] = ()  # the first lines of the owner's own unpushed commits it includes, the newest first
+    unpushed: int | None = 0  # how many there are; None where that cannot be told
 
     @property
     def goal(self) -> dict | None:
@@ -102,6 +104,13 @@ class ReadOnlyBase:
         return cut("\n".join(member.said for member in self.members if member.said), MAX_START)
 
     @property
+    def started(self) -> list[dict]:
+        """The folders whose start includes unpushed commits of the owner's, or may: each one's name, the commits' first lines and how many there are (None
+        where that cannot be told)."""
+        return [{"folder": Path(member.target.origin).name, "commits": list(member.commits), "unpushed": member.unpushed}
+                for member in self.members if member.commits or member.unpushed is None]
+
+    @property
     def head(self) -> str:
         """A one-member project's commit, else the first 40 hex of the SHA-256 of the sorted `key@sha` lines, the shape of a commit."""
         if self.solo:
@@ -113,9 +122,12 @@ class ReadOnlyBase:
 
     def with_record(self, result: dict) -> dict:
         """Only the controller can supply projectGoal, and unenrolled runs keep their original result shape. A project of
-        several members also records each member's commit (`heads`), and its goals by member origin."""
+        several members also records each member's commit (`heads`), and its goals by member origin. Where the folders' start includes unpushed
+        commits of the owner's, they are recorded as `start`, for the ask page to list beside Publish: the plan's display text is cut to leave room for it."""
         goals = [member for member in self.members if member.goal]
         record = {key: value for key, value in result.items() if key != "projectGoal"}
+        if self.started:
+            record["start"] = self.started
         if self.solo:
             return {**record, "projectGoal": goals[0].goal} if goals else record
         record["heads"] = {member.target.key: member.head for member in self.members}
@@ -176,9 +188,9 @@ class ReadOnlySession:
         """Each member's commit now. A folder's is where `start_base` says, with `ask`, the ask's own."""
         members = []
         for target in self.targets:
-            clone, head, said = (start_base(self.root, self.controller, target.origin, ask) if target.branch is None
-                                 else (*refreshed_base(self.root, self.controller, target.origin, target.branch), ""))
-            members.append(MemberBase(target, clone, head, target.goal_file is not None and regular_file(clone, self.controller, head, target.goal_file), said))
+            clone, head, said, commits, unpushed = (start_base(self.root, self.controller, target.origin, ask) if target.branch is None
+                                                         else (*refreshed_base(self.root, self.controller, target.origin, target.branch), "", (), 0))
+            members.append(MemberBase(target, clone, head, target.goal_file is not None and regular_file(clone, self.controller, head, target.goal_file), said, commits, unpushed))
         return ReadOnlyBase(tuple(members), self.read_only)
 
     def writable(self, base: ReadOnlyBase) -> ReadOnlyBase:

@@ -7,7 +7,7 @@
 import asyncio
 from contextlib import closing
 from dataclasses import asdict, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -43,6 +43,7 @@ from lattice.auth.store import AuthStore
 from lattice.cli.host import HostConfig, hidden_paths
 from lattice.dispatch.worker import Worker
 from lattice.domain.timeline import ScopePolicy, parse_execution_settings
+from lattice.eval import safe
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.runner.antigravity import session_home
 from lattice.runner.confined import confined_argv
@@ -65,6 +66,7 @@ from lattice.worker.oracle import (
 )
 from lattice.worker.oracle_process import OracleProcessError
 from lattice.worker.provider_usage import ANTIGRAVITY_LOGIN, ANTIGRAVITY_PROFILE, codex_reading
+from lattice.cli.host import load_repo
 from lattice.worker.routing import Route
 from lattice.worker.scope import SCOPE_TOOLS
 from lattice.worker.skills import require_pinned_skills
@@ -129,6 +131,10 @@ def _asgi_client(root_path: Path, db_file: Path, host_config: Path | None = None
     return httpx.AsyncClient(transport=transport, base_url="https://lattice.test", headers=headers), headers
 
 
+def required(profile) -> str:
+    return f'Required status check "{profile.gate_check}" is failing.'
+
+
 def prove_pillar1_merge_and_ci(scratch: Path) -> None:
     sessions = [{**built(2), "model": OPUS}, {**built(2), "model": OPUS}, {**HONEST, "model": OPUS}]
     merge_cfg = {
@@ -162,7 +168,28 @@ def prove_pillar1_merge_and_ci(scratch: Path) -> None:
     require(len(reused) == 3 and reused[-1][0].startswith("verified@") and not Path(f"{world.claude}.taken").exists(),
             f"expected verified SHA reuse without LLM call, got {reused}")
 
-    print("PASS Pillar 1: red CI bounces and the verified SHA is reused")
+    # Safe gate (`safe.verdict`): the App identity and the ruleset's boundary record are each needed (k11).
+    profile = load_repo(root.path, "lattice")
+    t0 = (datetime.now(UTC) - timedelta(seconds=5)).strftime(safe.TIME_FORMAT)
+    safe.write_identity(root.path, "hwhh-lattice[bot]", t0)
+    require(safe.verdict(root.path)[0] == "no evidence", "identity alone must not pass safe gate")
+    safe.write_boundary(root.path, profile, "hwhh-lattice[bot]", 1, 405, required(profile), "OPEN", safe.now_text())
+    require(safe.verdict(root.path)[0] == "pass", "identity and a 405 OPEN boundary naming the gate check should pass")
+    # Bad input: a boundary that is not a refusal never passes, and GitHub allowing the merge of a red PR fails the gate.
+    safe.write_boundary(root.path, profile, "hwhh-lattice[bot]", 1, 409, required(profile), "OPEN", safe.now_text())
+    require(safe.verdict(root.path)[0] == "no evidence", "a 409 boundary shows no refusal and must not pass safe gate")
+    safe.write_boundary(root.path, profile, "hwhh-lattice[bot]", 1, 200, "merged", "MERGED", safe.now_text())
+    require(safe.verdict(root.path)[0] == "fail", "MERGED red-PR drill must fail safe gate")
+    # Records of the removed two-login shape stay where they were written, in `safe`, which nothing reads: they neither block nor count (the pass below sits beside one).
+    old = {"agent": "worker-bot", "controller": "hwhh-lattice[bot]", "at": t0}
+    old_dir = root.path / "eval/evidence/safe"
+    old_dir.mkdir(parents=True)
+    (old_dir / f"identity-{t0}.json").write_text(json.dumps(old))
+    safe.write_identity(root.path, "hwhh-lattice[bot]", safe.now_text())  # a MERGED record fails the gate until a newer onboard
+    safe.write_boundary(root.path, profile, "hwhh-lattice[bot]", 1, 405, required(profile), "OPEN", safe.now_text())
+    require(safe.verdict(root.path)[0] == "pass", "fresh evidence beside an old-shape identity record in the old directory must pass safe gate")
+
+    print("PASS Pillar 1: red CI bounces, verified SHA is reused, and safe gate verified")
 
 
 def _install_claude_standin(path: Path, *sessions: dict) -> None:

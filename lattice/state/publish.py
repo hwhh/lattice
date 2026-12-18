@@ -3,7 +3,10 @@ merges each (lattice/gate/publish.py). A part is linked to its ask by `issues.pu
 ask would reopen it. Nothing is stored for "finished, not published": it is a done ask whose delivered repos have no part that merged."""
 
 import json
+from pathlib import Path
+import re
 import sqlite3
+from typing import NamedTuple
 
 from lattice.domain.graph import WorkGraph
 from lattice.domain.scrub import named
@@ -11,12 +14,18 @@ from lattice.domain.scrub import named
 from .errors import conflict
 from .issues import insert_issue
 from .dependencies import insert_dependency
-from .park import current_park, park_kind
+from .park import GITHUB_REPO, PUBLISH_CHECKS, current_park, park_kind, parse_park_record
 from .queue import prerequisite_of
 from .rows import get_issue, load_graph
 from .workflow import Context, ask_tree, emit_issue_updated, return_to_todo, write
 
 LISTED = 5  # the unpublished changes a start comment names
+
+
+class Landing(NamedTuple):
+    head: str  # the commit the latest delivery left on the branch
+    assignment: int | None
+    branch: str | None  # the ask's branch there; None for a repo only a rework delivered to
 
 
 def _root(graph: WorkGraph, issue_id: str) -> str:
@@ -50,7 +59,7 @@ def _branch_issues(db: sqlite3.Connection, graph: WorkGraph, ask: str) -> list[s
     return found
 
 
-def _landings(db: sqlite3.Connection, issue_ids: list[str]) -> dict[str | None, tuple[str, int | None]]:
+def _landings(db: sqlite3.Connection, issue_ids: list[str]) -> dict[str | None, Landing]:
     """Each repo the issues delivered to a branch, in the order of its first delivery, with the commit its latest delivery left there and the
     assignment that bound it. A repo is the origin of the delivering leaf's binding; None for a leaf never bound, which is the one member of a
     one-folder project. A publish part's own merge is no delivery, but a rework of it that a verify passed is one: the branch holds it from then on."""
@@ -63,15 +72,15 @@ def _landings(db: sqlite3.Connection, issue_ids: list[str]) -> dict[str | None, 
            ORDER BY c.rowid""",
         {"ids": json.dumps(issue_ids)},
     )
-    repos: dict[str | None, tuple[str, int | None]] = {}
+    repos: dict[str | None, Landing] = {}
     for origin, assignment, stage, stored in rows:
         result = json.loads(stored) if stored else None
         if not isinstance(result, dict):
             continue
         if stage == "verify" and result.get("head"):  # a rework of a publish part Lattice verified, then delivered to the branch
-            repos[origin] = (result["head"], assignment)
+            repos[origin] = Landing(result["head"], assignment, repos[origin].branch if origin in repos else None)
         elif stage == "merge" and result.get("merge") and result.get("branch"):
-            repos[origin] = (result["merge"], assignment)
+            repos[origin] = Landing(result["merge"], assignment, result["branch"])
     return repos
 
 
@@ -87,11 +96,11 @@ def _parts(db: sqlite3.Connection, ask: str) -> list[tuple[str, str | None, bool
            FROM issues i WHERE i.publish_for = ? ORDER BY i.number""", (ask,))]
 
 
-def _unpublished(db: sqlite3.Connection, ask: str, repos: dict[str | None, tuple[str, int | None]]) -> list[str | None]:
+def _unpublished(db: sqlite3.Connection, ask: str, repos: dict[str | None, Landing]) -> list[str | None]:
     """The repos whose latest landing no merged part published: an ask reopened to deliver a newer commit there is not published by the merge of an
     older one."""
     merged = {(origin, head) for _, origin, did_merge, head in _parts(db, ask) if did_merge}
-    return [origin for origin, (head, _) in repos.items() if (origin, head) not in merged]
+    return [origin for origin, landing in repos.items() if (origin, landing.head) not in merged]
 
 
 def _ask_scope(db: sqlite3.Connection, ask: str) -> dict | None:
@@ -135,7 +144,7 @@ def _again(tx: Context, graph: WorkGraph, ask: str, open_parts: list[tuple[str, 
     repos = _landings(tx.db, _branch_issues(tx.db, graph, ask))
     for part, origin in open_parts:
         if origin in repos:
-            tx.db.execute("UPDATE issues SET publish_head = ? WHERE id = ?", (repos[origin][0], part))
+            tx.db.execute("UPDATE issues SET publish_head = ? WHERE id = ?", (repos[origin].head, part))
     return_to_todo(tx, open_parts[0][0], previous="backlog")
     return [graph.label(part) for part, _ in open_parts]
 
@@ -158,8 +167,7 @@ def _press(tx: Context, ref: str) -> list[str]:
         raise conflict("nothing_to_publish", f"{label} left no change on a branch to publish")
     filed: list[dict] = []
     for origin in _unpublished(db, ask["id"], repos):
-        head, assignment = repos[origin]
-        filed.append(_file_part(tx, ask, head, assignment, filed[-1]["id"] if filed else None))
+        filed.append(_file_part(tx, ask, repos[origin].head, repos[origin].assignment, filed[-1]["id"] if filed else None))
     return [part["identifier"] for part in filed]
 
 
@@ -193,3 +201,103 @@ def unpublished_note(db: sqlite3.Connection, project_id: str) -> str:
     listed = ", ".join(f"{issue['identifier']} {named(issue['title'])}" for issue in found[:LISTED])
     more = f" and {len(found) - LISTED} more" if len(found) > LISTED else ""
     return f" Finished but not published from Lattice, so it may not be included: {listed}{more}."
+
+
+def _finished(db: sqlite3.Connection, part: str) -> dict:
+    """What a finished part recorded: the pull request it merged, or the branch it kept because its folder has no GitHub remote."""
+    stored = db.execute(
+        "SELECT result FROM claims WHERE issue_id = ? AND state = 'completed' AND (json_extract(result, '$.pr') IS NOT NULL OR json_extract(result, '$.kept') IS NOT NULL) "
+        "ORDER BY rowid DESC LIMIT 1", (part,)).fetchone()
+    result = json.loads(stored[0]) if stored else {}
+    return result if isinstance(result, dict) else {}
+
+
+def _check_name(text: str) -> str:
+    """A check as the gate wrote it (`check-run ci / gate failure`) in plain words: its name."""
+    return found.group(1) if (found := re.fullmatch(r"check-run (.+) \S+", text)) else text
+
+
+def _pull(result: dict) -> dict | None:
+    """The merged pull request's number and link, only when it names a GitHub repository the way one is written."""
+    github, number = result.get("github"), result.get("pr")
+    if type(number) is not int or not isinstance(github, str) or GITHUB_REPO.fullmatch(github) is None:
+        return None
+    return {"number": number, "url": f"https://github.com/{github}/pull/{number}"}
+
+
+def _open_state(ctx: Context, graph: WorkGraph, part: str, stage: str | None) -> tuple[str, dict]:
+    """How an open part stands in one word and what its park says: for one the owner must settle, its reason and the files to approve; for any park, the
+    pull request it is about. Only a part at the publish step that waits for GitHub's checks reads so: in plan, build or verify the part is being fixed."""
+    if not (parked := current_park(ctx, get_issue(ctx.db, part))):
+        if stage in ("plan", "build", "verify"):  # a fix for a red check, a conflict or a note: the part goes through them and back to publish
+            return "fixing", {}
+        return ("waiting" if graph.readiness(part).blocker_ids else "publishing"), {}
+    code, stored = ctx.db.execute("SELECT code, result FROM claims WHERE id = ?", (parked["parkClaimId"],)).fetchone()
+    record = parse_park_record(stored) or {"questions": [{"q": ""}]}
+    pull = record.get("pull")
+    shown = {"pr": _pull({"github": pull["github"], "pr": pull["number"]}) if pull else None}
+    if park_kind(code).cls == "owner":
+        return "stopped", {**shown, "reason": record["questions"][0]["q"], "gateFiles": record.get("gateFiles"), "gateMore": record.get("gateMore", 0)}
+    if stage in ("plan", "build", "verify"):
+        return "fixing", shown
+    return ("checks" if code == PUBLISH_CHECKS else "publishing"), shown
+
+
+def _repo_card(ctx: Context, graph: WorkGraph, name: str, landing: Landing, published: bool, parts: list[dict], commits: list[str], unpushed: int | None) -> dict:
+    """One repo of a finished ask as the page shows it: where the change is and how its publishing stands. The newest part that was not canceled
+    says: one still open by how far it is, a done one by what it merged or kept. The owner's unpushed commits the change was built on are named only
+    until a part has merged: a merge sent them, and a later delivery on the branch carries none of them."""
+    card = {"name": name, "branch": landing.branch, "head": landing.head[:7], "state": "unpublished", "pr": None, "reason": None, "gateFiles": None, "gateMore": 0, "mainChecks": [],
+            "commits": [], "moreCommits": 0, "commitsUnknown": False, "halted": False}
+    last = next((part for part in reversed(parts) if part["status"] != "canceled"), None)
+    if published:
+        result = next((found for part in reversed(parts) if "pr" in (found := _finished(ctx.db, part["id"]))), {})
+        return {**card, "state": "published", "pr": _pull(result), "mainChecks": [_check_name(text) for text in result.get("mainChecks", []) if isinstance(text, str)]}
+    if not any("pr" in _finished(ctx.db, part["id"]) for part in parts):
+        card |= {"commits": commits, "moreCommits": max((unpushed or 0) - len(commits), 0), "commitsUnknown": unpushed is None}
+    if last is None:
+        return {**card, "halted": bool(parts)}
+    if last["status"] != "done":
+        card["state"], stop = _open_state(ctx, graph, last["id"], last["stage"])
+        return {**card, **stop}
+    return {**card, "state": "kept"} if "kept" in _finished(ctx.db, last["id"]) else card
+
+
+def _started(db: sqlite3.Connection, ask: str) -> dict[str, tuple[list[str], int | None]]:
+    """The commits of the owner's own that each folder's start included, by folder name: the first lines of the newest, and how many there were in all (None
+    where the start could not tell), as the ask's latest plan recorded them."""
+    stored = db.execute("SELECT result FROM claims WHERE issue_id = ? AND stage = 'plan' AND state = 'completed' ORDER BY rowid DESC LIMIT 1", (ask,)).fetchone()
+    result = json.loads(stored[0]) if stored and stored[0] else {}
+    listed = result.get("start") if isinstance(result, dict) else None
+    found = {}
+    for item in listed or []:
+        if isinstance(item, dict) and isinstance(item.get("folder"), str) and isinstance(item.get("commits"), list):
+            subjects = [text for text in item["commits"] if isinstance(text, str)]
+            counted = item.get("unpushed", 0)
+            found[item["folder"]] = (subjects, None if counted is None else max(counted if type(counted) is int else 0, len(subjects)))
+    return found
+
+
+def publish_card(ctx: Context, ask: dict, project_name: str) -> dict | None:
+    """What the ask's page shows of publishing, for a finished ask that delivered to a branch: each repo in the order of its first delivery. None
+    for any other issue (a question, an ask with no delivery, a part, an ask still open)."""
+    db = ctx.db
+    if ask["status"] != "done":
+        return None
+    graph, rows = load_graph(db)
+    if _belongs_to(db, graph, rows, ask["id"]) is not None:
+        return None
+    repos = _landings(db, _branch_issues(db, graph, ask["id"]))
+    if not repos:
+        return None
+    unpublished = _unpublished(db, ask["id"], repos)
+    started = _started(db, ask["id"])
+    parts = [dict(zip(("id", "status", "stage", "origin"), row, strict=True)) for row in db.execute(
+        "SELECT i.id, i.status, i.stage, (SELECT a.github FROM leaf_assignments a WHERE a.leaf = i.id) FROM issues i WHERE i.publish_for = ? ORDER BY i.number", (ask["id"],))]
+    cards = []
+    for origin, landing in repos.items():
+        name = Path(origin).name if origin else project_name
+        commits, unpushed = started.get(name) or (next(iter(started.values())) if origin is None and len(started) == 1 else ([], 0))  # None: the start could not count
+        cards.append(_repo_card(ctx, graph, name, landing, origin not in unpublished, [part for part in parts if part["origin"] == origin], commits, unpushed))
+    running = next((graph.label(part["id"]) for part in parts if part["status"] not in ("done", "canceled")), None)
+    return {"repos": cards, "stop": running}

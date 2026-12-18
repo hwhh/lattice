@@ -208,9 +208,9 @@ def question(ask: str) -> list[dict[str, Any]]:
     return [{"q": ask, "options": [], "recommendation": "", "blocking": True}]
 
 
-def owner_park(code: str, ask: str) -> Park:
-    """Park with the controller's own one question."""
-    return Park(code, f"parked:{code}", question(ask))
+def owner_park(code: str, ask: str, record: Mapping[str, Any] | None = None) -> Park:
+    """Park with the controller's own one question, and the record kept beside it, if any."""
+    return Park(code, f"parked:{code}", question(ask), record=record)
 
 
 def folder_park(reason: str, folder: str) -> Park:

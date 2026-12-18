@@ -3,12 +3,15 @@ fit; with `--break PATCH`, run a local folder's own gate on its base and with th
 
 import argparse
 import asyncio
+from datetime import UTC, datetime
 import os
 from pathlib import Path
 import re
 
 from lattice.cli.host import Refused, check_root, hidden_paths, load_host, load_member, load_project, load_repo
 from lattice.cli.worker import SLOT, _controller
+from lattice.eval.evidence import TIME_FORMAT
+from lattice.eval.safe import write_identity
 from lattice.gate.local import LocalMergeStage, LocalRefused
 from lattice.gate.onboard import check_contract, facts_report
 from lattice.gate.recon import ReconRefused, read_patch, recon
@@ -128,6 +131,9 @@ def _read_ci(args: argparse.Namespace) -> None:
             raise Refused(f"{profile.github}: {error}") from None
         controller_login = ""
         problems = [*problems, f"the controller login could not be read: {error}"]
+    at = datetime.now(UTC).strftime(TIME_FORMAT)
+    if controller_login:  # the Safe verdict needs the identity, a refused onboarding or not
+        write_identity(root, controller_login, at)
     if problems:
         raise Refused(*(f"{profile.github}: {problem}" for problem in problems))
     print(f"{profile.github}: {profile.gate_check} is green on PR #{args.passing_pr} and red on PR #{args.break_pr}; "

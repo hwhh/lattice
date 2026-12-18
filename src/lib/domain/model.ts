@@ -44,6 +44,8 @@ export interface Issue {
   id: string;
   projectId: string;
   parentId: string | null;
+  /** The id of the finished ask this issue publishes, when it is a publish part: no ask of its own. */
+  publishFor?: string | null;
   number: number;
   identifier: string;
   title: string;
