@@ -12,7 +12,7 @@ MAX_ENTRIES = 200
 
 
 def declared_files(description: str) -> frozenset[str] | None:
-    """The normalised repo paths a description's `files` list declares. None, which overlaps everything, for a missing or
+    """The normalised repo paths a description's `files` list declares. None, which overlaps nothing, for a missing or
     non-list `files`, for more than MAX_ENTRIES entries, and for a path that is empty, not printable, absolute, the repo root or
     outside it."""
     try:
@@ -52,8 +52,9 @@ def _caseless(path: str) -> str:
 def overlaps(a: Collection[str] | None, b: Collection[str] | None) -> bool:
     """Whether two declarations share a path, or one names a folder holding the other's file, ignoring case and Unicode
     canonical equivalence (two spellings can be one file on a case-insensitive or normalising filesystem). None overlaps
-    everything."""
+    nothing: an issue that declares no files would otherwise hold off every other change in its repo, and a real clash is
+    still caught when it lands, which sends the later change back to rebuild on the moved base."""
     if a is None or b is None:
-        return True
+        return False
     a, b = {_caseless(path) for path in a}, {_caseless(path) for path in b}
     return any(_within(x, y) or _within(y, x) for x in a for y in b)
