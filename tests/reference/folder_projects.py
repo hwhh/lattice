@@ -328,7 +328,7 @@ def prove_opened_folders(scratch):
     """Each folder is opened and asked through the API and answered by a worker started cold, though five of them are named app."""
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
-    shapes = [shape for shape in readable(world) if shape[0] != "based"]  # that one is answered only by its base branch, which opening does not name
+    shapes = [shape for shape in readable(world) if shape[0] not in ("based", "linked")]  # based is answered only by its base branch, which opening does not name; a linked work tree is not opened alone (project_files)
     for name, inner in (("clone", "app"), ("long", "x" * 255), ("blank", " "), ("nonascii", "\u00fcber \u5199")):
         folder = world.scratch / name / inner
         git(world.home, world.scratch, "clone", "-q", str(world.origin), str(folder))

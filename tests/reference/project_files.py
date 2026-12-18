@@ -310,7 +310,7 @@ def prove_discovery(world):
     require(sorted(result.stdout.splitlines()) == sorted(expected), f"init listed {result.stdout!r}")
     left_out = {"unborn": "no commit yet", "linked": "a linked work tree or submodule", "fifo": ".git/HEAD is missing or cannot be read", "linkhead": ".git/HEAD is missing or cannot be read",
                 "longhead": ".git/HEAD is missing or cannot be read", "reft": "stored as reftable", "away-link": "a link: open the folder it points to", "twin-link": "a link: open the folder it points to"}
-    require(all(any(line.startswith(f"{fixture / name}: ") and why in line for line in result.stderr.splitlines()) for name, why in left_out.items()),
+    require(all(any(line.startswith(f"left out: {fixture / name}: ") and why in line for line in result.stderr.splitlines()) for name, why in left_out.items()),
             f"the children left out were not named with their reason: {result.stderr!r}")
     require(dict((key, name) for key, _, name in rows(root))["BET"] == "Beta", f"names: {rows(root)}")
     members = project_named("beta", root.path / "repos").members
