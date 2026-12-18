@@ -52,8 +52,9 @@ def _caseless(path: str) -> str:
 def overlaps(a: Collection[str] | None, b: Collection[str] | None) -> bool:
     """Whether two declarations share a path, or one names a folder holding the other's file, ignoring case and Unicode
     canonical equivalence (two spellings can be one file on a case-insensitive or normalising filesystem). None overlaps
-    nothing: an issue that declares no files would otherwise hold off every other change in its repo, and a real clash is
-    still caught when it lands, which sends the later change back to rebuild on the moved base."""
+    nothing: an issue that declares no files would otherwise hold off every other change in its repo. A clash is caught before
+    the later change lands, since a change merges only on the base it was checked on: a moved base is merged in and checked again,
+    and a conflict sends the change back to build."""
     if a is None or b is None:
         return False
     a, b = {_caseless(path) for path in a}, {_caseless(path) for path in b}

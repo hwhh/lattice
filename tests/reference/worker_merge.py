@@ -414,19 +414,19 @@ def advance_base(world, root, name, filename, contents):
 
 
 def prove_loose(scratch):
+    # Loose checks: GitHub calls a PR whose base moved clean, yet the combination was never checked, so it is updated and verified again.
     name = "loose-stale"
-    world, root = case(scratch, name, merge={"rules": LOOSE})
-    base = advance_base(world, root, name, "base-change.txt", "unrelated\n")
-    head = completed(root)[-1][2]["head"]
+    world, root = verified(scratch, name, [built(2), HONEST, HONEST], scoped=TWO,
+                           merge={"rules": LOOSE, "checks": GREEN, "base_moves_at_view": 3, "merge_states": ["CLEAN"]})
+    with_live(world)
     result = root.worker()
     require_exit(result, 0, name)
-    require(result.stdout.splitlines() == ended(root, "done").splitlines()[3:],
-            f"{name}: {result.stdout!r}, {root.show()}")
-    merged(world, root, head)
-    require(branch_head(world) == head, f"{name}: the verified branch moved")
-    require(git(world.home, world.origin, "rev-parse", "main^") == base
-            and git(world.home, world.origin, "show", "main:base-change.txt") == "unrelated",
-            f"{name}: the squash did not preserve the new base change")
+    runs, state, final = completed(root), gh(world), branch_head(world)
+    require([run[:2] for run in runs][2:6] == [("verify", "merge"), ("merge", "verify"), ("verify", "merge"), ("merge", "verify")],
+            f"{name}: a clean PR on a moved base was not verified again: {[run[:2] for run in runs]}, {result.stdout!r}")
+    require(len(state["updates"]) == 1 and runs[4][2]["head"] == final != runs[2][2]["head"]
+            and len(state["merges"]) == 1 and state["merges"][0][state["merges"][0].index("--match-head-commit") + 1] == final,
+            f"{name}: updates {state['updates']}, merges {state['merges']}, final {final}")
     root.require_clean(name)
 
     name = "loose-conflict"
@@ -846,12 +846,13 @@ def prove_first_ci(scratch):
     world, root = ci_case(scratch, name, False, ADDS, {**FIRST_CI, "ci_at_ready": 1})
     parked_for_approval(root, name)
     approve(world, root, name, branch_head(world))
-    require_exit(root.worker(), 0, name)
-    require(root.claims()[-1][2:] == ("prerequisites", "parked:prerequisites:ruleset,main-green") and not merge_calls(world),
+    # The base moved (it gained CI), so the PR is updated and verified again, then judged by the gates the base now declares.
+    require(root.ticks(1) == [f"advance {root.identifier} merge"] and completed(root)[-1][:2] == ("merge", "verify")
+            and len(gh(world)["updates"]) == 1 and not merge_calls(world),
             f"{name}: the base gained CI before the merge call and the PR merged without its gates: {root.claims()}")
     root.require_clean(name)
     print("PASS a PR adding the first CI merges only after approve <head> and its own green gate check, an approval of another head and a "
-          "red gate check merge nothing, and a base that gains CI before the merge call is judged by the ruleset and main run")
+          "red gate check merge nothing, and a base that gains CI before the merge call sends the PR back to verify on it, unmerged")
 
 
 def prove_ci_kept(scratch):
@@ -995,11 +996,12 @@ def prove_stale_branch(scratch):
     git(world.home, work, "rm", "-q", "--", WORKFLOW)  # the base no longer declares CI: the stored park's cause is gone though its facts are not
     git(world.home, work, "commit", "-m", "the base loses CI")
     git(world.home, work, "push", "origin", PROFILE["baseBranch"])
-    printed = root.ticks(2)  # the live check that follows has no session in this world: stop at the merge
-    require(printed[0].startswith(f"requeued {root.identifier} merge") and len(merge_calls(world)) == 1
-            and "No gate check was read" in gh(world)["comments"][0]["body"], f"{name}: the park was not requeued and merged on evidence: {printed!r}")
+    printed = root.ticks(2)  # the verify that follows has no session in this world: stop at the merge
+    require(printed[:2] == [f"requeued {root.identifier} merge", f"advance {root.identifier} merge"] and completed(root)[-1][:2] == ("merge", "verify")
+            and len(gh(world)["updates"]) == 1 and not merge_calls(world), f"{name}: the park was not requeued and sent to verify on the moved base: {printed!r}")
     root.require_clean(name)
-    print("PASS a PR cut before the base gained CI, whose tree lacks the workflow but deletes nothing, is judged by CI's gates and not refused as a removal; the park clears and merges on evidence once the base declares none")
+    print("PASS a PR cut before the base gained CI, whose tree lacks the workflow but deletes nothing, is judged by CI's gates and not refused as a removal; "
+          "once the base declares none the park clears and, the base having moved, the PR is updated and verified again before any merge")
 
 
 def drop_reviewer(root):
