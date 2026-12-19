@@ -386,7 +386,7 @@ def prove_redirect(scratch):
     the direction fenced as the owner's own, and the plan binds a fresh assignment. The rebuild leaves the head where it was,
     and still nothing from before the redirect is reused: the verify runs a session, the approval is asked again, and the
     merge publishes evidence bound to the new verification."""
-    world, root = merge_case(scratch, "redirect", merge={"files": [[{"filename": "docs/new.md", "previous_filename": GOAL}]]}, github=True)
+    world, root = merge_case(scratch, "redirect", merge={"files": [[{"filename": "docs/new.md", "previous_filename": GOAL}]]})
     nominate(root, GOAL)
     lat = root.identifier
     require(root.worker().stdout == ended(root, "park") and root.claims()[-1][2] == "approve-merge", f"claims {root.claims()}")
@@ -446,7 +446,7 @@ def prove_redirect_running(scratch):
     the new plan. Empty and over-long text are refused while the session lives. The session's end is released by the proof
     because the worker notices a revoked claim at its next heartbeat, 60 seconds on, or when the session returns: the
     heartbeat before settlement is refused."""
-    world, root = merge_case(scratch, "redirect-running", github=True)
+    world, root = merge_case(scratch, "redirect-running")
     lat = root.identifier
     sidecar = Path(f"{world.claude}.json")
     scope, build, verify, live = json.loads(sidecar.read_text())["sessions"]
@@ -521,7 +521,7 @@ def prove_redirect_text(scratch):
     link = "https://github.test/finding-1"
     stopped = {"number": 1, "state": "OPEN", "head": BRANCH, "base": "main", "login": "controller-bot", "title": "Add midpoint",
                "body": f"Adds midpoint.\n\n{SHIPYARD_EVIDENCE}\n{link}"}
-    world, root = merge_case(scratch, "redirect-text", prs=[stopped], github=True)
+    world, root = merge_case(scratch, "redirect-text", prs=[stopped])
     base = git(world.home, world.origin, "rev-parse", "refs/heads/main")
     stale = git(world.home, world.origin, "commit-tree", f"{base}^{{tree}}", "-p", base, "-m", "the stopped build's push")
     git(world.home, world.origin, "update-ref", f"refs/heads/{BRANCH}", stale)
@@ -549,7 +549,7 @@ def prove_redirect_text(scratch):
             f"the direction is not quoted inside its block: {body!r}")
     require("merges" in state and len(state["merges"]) == 1, "the leaf did not merge once")
     # Created after the redirect, then sent back and rebuilt: neither text holds the heading the direction forged, so the edit keeps nothing from it.
-    world, root = merge_case(scratch, "redirect-text-created", github=True)
+    world, root = merge_case(scratch, "redirect-text-created")
     sidecar = Path(f"{world.claude}.json")
     scope, build, verify, live = json.loads(sidecar.read_text())["sessions"]
     missing = finding("calc has no triple", lines=[("calc.py", 1)], criterion="d1")
@@ -571,7 +571,7 @@ def prove_redirect_approved(scratch):
     """A redirect between a verify that approved and its merge: the trace's proof is gone at once, the old approval never merges
     the leaf, and it merges only after a new plan, build and verify. A done, canceled, backlog (unparked) or split ask is refused
     with nothing written."""
-    world, root = merge_case(scratch, "redirect-approved", github=True)
+    world, root = merge_case(scratch, "redirect-approved")
     lat = root.identifier
     require(root.ticks(3) == [f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify"], f"claims {root.claims()}")
     require(owner(root, get_trace, lat)["proof"]["state"] == "met", "the approving verify left no proof")
@@ -840,7 +840,7 @@ def prove_change_running(scratch):
     """From a message to a merge: while a build session runs, a thank-you changes nothing, and the owner's correction gets a reply whose
     change is made as it is stored: the session stops at the worker's next heartbeat, at most 60 seconds on. The ask is planned again with
     the direction; a build that meets only the old criteria is sent back, and the pull request that merges holds the new work."""
-    world, root = merge_case(scratch, "change-running", live=False, github=True)
+    world, root = merge_case(scratch, "change-running", live=False)
     lat = root.identifier
     sidecar = Path(f"{world.claude}.json")
     scope, build, _ = json.loads(sidecar.read_text())["sessions"]
@@ -898,7 +898,7 @@ def prove_change_running(scratch):
 def prove_change_merging(scratch):
     """A message sent before the merge lands holds the merge at its last step while its reply is owed; the reply's change revokes the
     merge claim, which never calls merge, and the ask is planned again with the direction and merges once after a new build and verify."""
-    world, root = merge_case(scratch, "change-merging", github=True)
+    world, root = merge_case(scratch, "change-merging")
     lat = root.identifier
     sidecar = Path(f"{world.claude}.json")
     scope, build, verify, live = json.loads(sidecar.read_text())["sessions"]
@@ -934,7 +934,7 @@ def prove_change_merging(scratch):
 def prove_redirect_split(scratch):
     """A redirected leaf whose new plan splits it leaves its old PR to the owner: Lattice never closes or comments on it, and the
     parent goes on to its parts."""
-    world, root = merge_case(scratch, "redirect-split", merge={"files": [[{"filename": "docs/new.md", "previous_filename": GOAL}]]}, github=True)
+    world, root = merge_case(scratch, "redirect-split", merge={"files": [[{"filename": "docs/new.md", "previous_filename": GOAL}]]})
     nominate(root, GOAL)
     lat = root.identifier
     require(root.worker().stdout == ended(root, "park") and gh(world)["prs"][0]["state"] == "OPEN", f"claims {root.claims()}")
@@ -1031,7 +1031,7 @@ MERGED = {"pr": 2, "head": "e" * 40, "merge": "f" * 40, "files": ["docs/elsewher
 def live_failed(scratch, name, *sessions, retries=0):
     """The ask merges, then its live checks run `sessions` in turn (None passes). The worker stops once the live check that fails,
     after `retries` ones that are retried, has filed the ask's one repair, LAT-2, which the ask now waits on at verify."""
-    world, root = merge_case(scratch, name, live=False, github=True)
+    world, root = merge_case(scratch, name, live=False)
     for session in sessions:
         with_live(world, session)
     require(root.ticks(5 + retries)[-1] == f"repair {root.identifier} verify", f"{name}: claims {root.claims()}")
@@ -1108,7 +1108,7 @@ def prove_repair_chain(scratch):
     """The worker alone repairs a broken merge: the change that lands makes double(2) 6, the live check sees the same command fail that
     passes once the repair is planned, built, verified and merged, and the repair's live check and then the ask's settle both done."""
     fails = {"commands": [DOUBLES], "output": report("rework", findings=[finding("calc.double(2) is 6, not 4", lines=[("calc.py", 1)])])}
-    world, root = merge_case(scratch, "repair-chain", live=False, build=built(3), verify={"commands": [], "output": HONEST["output"]}, github=True)
+    world, root = merge_case(scratch, "repair-chain", live=False, build=built(3), verify={"commands": [], "output": HONEST["output"]})
     lat, path = root.identifier, Path(f"{world.claude}.json")
     scope, build, verify = json.loads(path.read_text())["sessions"]
     path.write_text(json.dumps({"sessions": [scope, build, verify, {**verify, **fails}, scope, {**build, **built(2)}, {**verify, **HONEST}]}))

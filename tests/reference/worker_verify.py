@@ -217,7 +217,7 @@ def prove_reworked(scratch):
     require(query(root, "SELECT stage, state FROM claims ORDER BY claimed_at, rowid")[-1] == ("merge", "completed"), f"the merge claim was {root.claims()[-1]}")
     root.require_clean("reworked")
     print("PASS a planted defect is reworked: verify sends the issue back to build with its finding (5,000 characters) at the "
-          "build head, the rebuild keeps PR 1 and its prompt carries the finding and the PR, and verify of the fixed head "
+          "build head, the rebuild prompt carries the finding, and verify of the fixed head "
           "reaches stage merge with one evidence command per criterion, each build recording difficulty high and each verify "
           "session launched at the high row (claude-opus-5-5, high) when the scope rated the verify low")
 
