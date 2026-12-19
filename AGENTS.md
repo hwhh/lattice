@@ -10,23 +10,23 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## Lattice
 
-Lattice is a software engineering team in a box for the owner's repos: a standalone Python and React project that runs on the owner's Mac. An ask or a question goes in; merged, verified work or a cited answer comes out.
+Lattice is a software engineering team in a box for the owner's repos: a standalone Python and React project that runs on the owner's Mac. An ask or a question goes in; a verified change on a branch in the owner's folder, or a cited answer, comes out. Lattice reaches GitHub only when the owner presses Publish, and nothing merges by itself.
 
-- A deterministic dispatcher (plain code, no LLM) moves each issue through scope, plan, build, verify and merge. Lattice holds all state.
+- A deterministic dispatcher (plain code, no LLM) moves each issue through scope, plan, build, verify and merge (the merge stage puts the verified head on the ask's branch in the folder). Lattice holds all state.
 - Work is a dependency graph of small blocks, split recursively until each block is one PR. Independent blocks run in parallel, the rest foundations first. Each block is proven alone, and the parent is verified again on main once its blocks are combined.
 - Agents are throwaway, one job each, started through one router that picks Claude or Codex by role, difficulty and remaining quota. Planning and critique use frontier models; the critic comes from the other provider.
 - Agents share findings through a context store and can ask the shepherd (the PM), a fresh agent per call whose memory is Lattice. The dispatcher works like an autopilot: control laws in code move its parameters inside limits the owner sets.
 - Small judgements go through `decide()`: fixed options, a confidence, every decision logged. Code acts only above a threshold.
 - Priorities, in order: correct, self-healing, autonomous, fast. KISS, small isolated modules, no premature optimisation, reuse first; context is a budget.
 - Done means a gate passes on main, with a bad input. Every milestone ends with an audit: black box, engineering quality, course.
-- The owner writes asks, owns the gates and thresholds, answers pushes, and does the owner-only actions (secrets, workflow files, repo rules). Merged, verified work reaches production through the repo's own deploy; agent sessions never hold production credentials or deploy.
+- The owner writes asks, owns the gates and thresholds, answers pushes, and does the owner-only actions (secrets, workflow files, repo rules). Published, verified work reaches production through the repo's own deploy; agent sessions never hold production credentials or deploy.
 
 Every agent follows the [Task Execution Protocol](lattice/ai_skills/skills/execution-protocol/SKILL.md), and every change is judged by the [Code Rules](lattice/ai_skills/skills/code-rules/SKILL.md).
 
 ## Rules for this repo
 
 - Gate: `pnpm check` (eslint, tsc, next build) and `bash tests/reference/run.sh` (ruff, import-linter, then every proof in `tests/reference`).
-- Reviewer check: `main-gate` (the one CI check, `.github/workflows/main.yml`). The review itself is the verifier's `evidence/verified`.
+- CI: `main-gate` is this repo's one required check (`.github/workflows/main.yml`). Lattice's own project is a folder, so its changes wait on a branch until the owner presses Publish.
 - The React UI in `src/` fetches relative `/api/*` paths, which only the Python API (`lattice/api`) serves. `pnpm build` exports it (`output: "export"`, so no server code in `src/app`) and `python -m lattice.api --ui-dir` serves the export on the API's origin. Dynamic routes have one `_` page and read their reference from `usePathname()`.
 - Client components that read `useSearchParams`/`usePathname` must render inside `<Suspense>`, or prerendering fails.
 - Layout-level client components (sidebar) must not eagerly fetch a query that a page renders. A page streams after its layout boundaries, and TanStack Query hydrates from the live cache (`useSyncExternalStore` uses it as the server snapshot). If the layout already fetched the same key, the page hydrates with data the server HTML never had, and React reports a hydration mismatch. Fetch on the page that renders it instead.

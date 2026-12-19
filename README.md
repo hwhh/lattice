@@ -1,7 +1,8 @@
 # Lattice
 
 Lattice is a software engineering team in a box for the owner's repos, a Python and React project that runs on the
-owner's Mac. A question or an ask goes in; a cited answer, or a change built, verified and merged as a PR, comes out.
+owner's Mac. A question or an ask goes in; a cited answer, or a change built and verified on a branch in the owner's folder, comes out.
+Lattice opens a folder on the Mac, as Codex or Claude Code do. It reaches GitHub only when the owner presses Publish. Nothing merges by itself.
 A worker written in plain code moves each issue through its stages, starts a throwaway Claude session for each phase
 that needs a model, checks what the session reports against the real artifact, and keeps the state in SQLite.
 [The vision](docs/vision.md) says where Lattice is going and what is built.
@@ -75,8 +76,8 @@ switcher and lists asks as Needs you, Running and Done, and opens Settings as a 
 
 Every ask has one page (`/issues/<ref>`), read as one conversation in time order: the owner's words, messages with the team's replies, a few
 lines for what the checklist does not show, one checklist card that ticks itself off (the plan's first line, then a row per part or stage), and the
-result: a TL;DR of what the team says it did, then the proof from the records (each Done-when item with the result its check recorded, and the merged
-pull requests), or a line saying that no current item-by-item check result is on record. A question with its answer buttons comes last, below the card, and folds to one line once answered; a done ask folds all of that to one line.
+result: a TL;DR of what the team says it did, then the proof from the records (each Done-when item with the result its check recorded, and the branch
+or pull request), or a line saying that no current item-by-item check result is on record. A question with its answer buttons comes last, below the card, and folds to one line once answered; a done ask folds all of that to one line.
 What the team is doing now, and the message box, stay pinned under it (a member sees the conversation but no message box or action buttons), and the
 work panel beside it, closed at first, holds the Map, Plan and Evidence. A checklist row opens the part or run it is about in a pane. A part opens the same page for itself, and an agent
 (`?run=<claim>`) shows what it said it did, then its transcript with tool calls folded. The transcript shows what the agent said and
