@@ -23,9 +23,7 @@ from .verify import VerifyStage
 
 
 def _for_ask(stage: Any, job: Job) -> Stage:
-    """The member's stage, with the ask's own branch as the base of a folder that has none set."""
-    if not stage.profile.by_branch:
-        return stage
+    """The member's stage, with the ask's own branch as the base of its folder."""
     return replace(stage, profile=replace(stage.profile, base_branch=ask_branch(job)))
 
 

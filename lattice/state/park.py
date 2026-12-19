@@ -3,7 +3,7 @@
 import json
 from datetime import datetime
 import re
-from typing import NamedTuple, NotRequired, TypedDict
+from typing import NamedTuple
 
 from lattice.domain.scrub import scrub
 
@@ -31,30 +31,7 @@ PARK_RECURRING_HINTS = {
 }
 CLOSED = "closed"  # the release that closes an ask as failed: it never waits for an owner
 REDIRECTED = "redirected"  # the owner's redirect of work that was not parked: a record of direction, never a question
-PREVERIFY_CI = "preverify-ci"
-PREVERIFY_HEAD = "preverify-head"
-PREVERIFY_WAITS = frozenset((PREVERIFY_CI, PREVERIFY_HEAD))
-HEAD_CONVERGENCE_SECONDS = 120  # two intervals of the worker's existing 60-second park probe
 ANSWER_CHARS = 2000  # an owner answer's length, and a redirect's
-
-
-class PublishedPush(TypedDict):
-    predecessor: str
-    login: str
-    pushedAt: int
-    deadline: int
-
-
-class PreverifyReceipt(TypedDict):
-    issue: str
-    assignment: int
-    origin: str
-    handoff: str
-    pr: int
-    head: str
-    base: str
-    push: NotRequired[PublishedPush]
-    observedHead: NotRequired[str]
 
 
 class ParkKind(NamedTuple):
@@ -62,29 +39,6 @@ class ParkKind(NamedTuple):
     label: str
     remedy: str
     priority: str  # "P0" needs the owner, "P1" stopped, "P3" waiting: its cause clears by itself
-
-
-# The facts a `prerequisites` park names (`lattice.stages.prerequisites` reads and words them), each whether clearing it needs the owner:
-# a fact that waits on CI by itself does not. A fact the read could not decide is stored with `UNKNOWN` after its name: a refused read does
-# not clear by itself, so it is the owner's whatever the fact is. A fact whose run finished and is not green is stored with `FAILED`: the
-# owner re-runs it or lands the fix, so it is told. The probe re-reads every kind, and clears each only on present.
-PREREQUISITES = "parked:prerequisites:"
-UNKNOWN = "?"
-FAILED = "!"
-NEEDS_OWNER = {"ruleset": True, "main-green": False, "workflow-push": True}
-
-
-def prerequisite_facts(reason: str) -> list[tuple[str, str]] | None:
-    """The (name, mark) pairs a `prerequisites` park's reason lists (the mark is `UNKNOWN`, `FAILED` or empty), or None when it lists none or any that is not a fact."""
-    items = reason.removeprefix(PREREQUISITES).split(",") if reason.startswith(PREREQUISITES) else []
-    facts = [(item.removesuffix(UNKNOWN).removesuffix(FAILED), item[-1] if item.endswith((UNKNOWN, FAILED)) else "") for item in items]
-    return facts if facts and all(name in NEEDS_OWNER for name, _ in facts) else None
-
-
-def prerequisite_names(reason: str) -> list[str] | None:
-    """The fact names a `prerequisites` park's reason lists, or None when it lists none or any that is not a fact."""
-    facts = prerequisite_facts(reason)
-    return None if facts is None else [name for name, _ in facts]
 
 
 PUBLISH_CHECKS = "publish-checks"  # a publish part waiting for the checks of its pull request on GitHub
@@ -95,11 +49,8 @@ PARKS = {
     "over-budget": ParkKind("owner", "ask is over its token budget", ANSWER, "P1"),
     CLOSED: ParkKind("closed", "closed as failed", "Follow up", "P1"),
     "approve-merge": ParkKind("owner", "Approve merge", "Review PR", "P0"),
-    PREVERIFY_CI: ParkKind("cause-clears", "Waiting for CI before verification", "Check CI", "P3"),
-    PREVERIFY_HEAD: ParkKind("cause-clears", "Waiting for GitHub to report the published head", "Review PR", "P3"),
     PUBLISH_CHECKS: ParkKind("cause-clears", "Waiting for the pull request's checks", "Check CI", "P3"),
     "full-ci-not-green": ParkKind("cause-clears", "CI is not green", "Check CI", "P3"),
-    "prerequisites": ParkKind("cause-clears", "Repo prerequisites missing", "Fix the prerequisites listed", "P0"),  # P0 unless `park_priority` reads every fact as waiting on CI
 }
 # A code stored before this table (`stale-base`, `planning-blocked:critic`): no label, so the board shows the stored reason.
 _STORED = ParkKind("owner", "", ANSWER, "P0")
@@ -115,15 +66,11 @@ def park_kind(code: str | None) -> ParkKind:
 
 
 def park_priority(code: str | None, stage: str | None, reason: str | None = None) -> str:
-    """P0, P1 or P3: a park with no row is P0, a blocked merge is a merge-gate park, and `prerequisites` is P3 only when every fact its
-    `reason` names is missing, not unknown or failed, and clears without the owner."""
+    """P0, P1 or P3: a park with no row is P0, and a blocked merge is a merge-gate park."""
     if code == PUBLISH_CHECKS and (reason or "").endswith(OVERDUE):
         return "P0"
     if code == "blocked" and stage == "merge":
         return "P0"
-    if code == "prerequisites":
-        facts = prerequisite_facts(reason or "")
-        return "P3" if facts and not any(mark or NEEDS_OWNER[name] for name, mark in facts) else "P0"
     return park_kind(code).priority
 
 
@@ -139,15 +86,9 @@ def final_checks(code: str | None, reason: str | None) -> bool:
 
 
 def _park_label(code: str | None, reason: str | None) -> str | None:
-    """The cause in words: the code's, or what main's CI did when that is all a `prerequisites` park's reason names."""
+    """The cause in words: the code's."""
     if final_checks(code, reason):
         return "Waiting for main's CI"
-    if code == "prerequisites":
-        facts = prerequisite_facts(reason or "")
-        if facts == [("main-green", "")]:
-            return "Waiting for main's CI"
-        if facts == [("main-green", FAILED)]:
-            return "Main's CI failed"
     return park_kind(code).label or None
 
 

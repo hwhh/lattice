@@ -5,7 +5,6 @@ from collections.abc import Awaitable, Callable, Sequence
 from contextlib import ExitStack, suppress
 from datetime import UTC, datetime
 from functools import partial
-import json
 from pathlib import Path
 import sys
 from time import monotonic
@@ -20,26 +19,23 @@ from lattice.dispatch.worker import Worker, command
 from lattice.eval.evidence import TIME_FORMAT, write_evidence
 from lattice.eval.uptime import Uptime
 from lattice.gate.branch import BranchMergeStage
+from lattice.gate.publish import ProbeFailed
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
-from lattice.runner.app_token import AppTokenError
-from lattice.runner.github import GithubError, open_pull_requests
-from lattice.runner.rundir import ControllerGitError, GitLoginError, RunDirError, is_folder, refreshed_base, require_git, sweep_pm, takes_files
+from lattice.runner.rundir import ControllerGitError, RunDirError, require_git, sweep_pm, takes_files
 from lattice.runner.service import NoConfiguredExecutor
-from lattice.runner.session import Controller, controller_gh_config
+from lattice.runner.session import Controller
 from lattice.state.model_tiers import TierError
-from lattice.state.park import PREVERIFY_HEAD, PREVERIFY_WAITS
 from lattice.stages.answer import AnswerStage, ReadOnlyAnswerActor
 from lattice.stages.build import BuildStage
 from lattice.stages.members import MemberRouter
 from lattice.stages.critic import critic_rules
 from lattice.stages.design import DesignCheckError
 from lattice.stages.fault import FaultStage
-from lattice.stages.moved import ELSEWHERE
-from lattice.stages.outcome import INFRA_STREAK_GITHUB, Audit, Closed, Stage
+from lattice.stages.outcome import Audit, Closed, Stage
 from lattice.stages.plan import PlanStage, ToolMissing, plan_path, plan_schema
 from lattice.stages.readonly import ReadOnlySession, Target, member_targets, solo
 from lattice.stages.scope import ScopeStage
-from lattice.stages.verify import VerifyStage, published_receipt
+from lattice.stages.verify import VerifyStage
 from lattice.team import reply
 from lattice.team.audit import audit_schema
 from lattice.team.autopilot import Autopilot
@@ -78,7 +74,7 @@ REPORT_SECONDS = 15
 REPORTED_STATE = {"idle": "idle", "paused": "paused", "usage": "usage-hold"}
 # Pauses the worker clears by itself without a success in between; the streak is durable, so a restart cannot reset it.
 MAX_AUTO_RESUMES = 3
-_NO_REPO = "Could not resolve to a Repository"  # what `gh` says of one that is gone, or that this login cannot see
+ELSEWHERE = "elsewhere"  # what a park's probe answers when its cause did not clear but its member is no longer one the project delivers to: a fresh claim judges it
 FAILED_EXIT = 1
 # Exit after `deploy` moved the `current` link: any non-zero exit restarts the service, now through the new environment.
 RESTART_EXIT = 5
@@ -186,7 +182,7 @@ def _stages(
     answer = session(role="oracle", difficulty="high", tools=ORACLE_TOOLS,
                      schema=ORACLE_OUTPUT_SCHEMA)
     scope = session(role="scope", difficulty="high", tools=SCOPE_TOOLS, schema=scope_transport_schema(), targets=goals)
-    planner = PlanStage(session(role="plan", difficulty="high", tools=SCOPE_TOOLS, schema=plan_schema(), targets=goals), plan_path(controller), profiles)
+    planner = PlanStage(session(role="plan", difficulty="high", tools=SCOPE_TOOLS, schema=plan_schema(), targets=goals), plan_path(controller))
     # The tick claims by its own stage order (CLAIM_ORDER), not by this list's.
     members = []
     for profile in profiles:
@@ -219,8 +215,6 @@ def _checked(stages: Sequence[Any]) -> None:
                           "(a `..` part or a pattern character)") from None
         except ToolMissing as error:
             raise Refused(str(error)) from None
-        except GitLoginError as error:
-            raise Refused(f"host.json: githubApp: {error}") from None
         except DesignCheckError as error:
             raise Refused(f"host.json: impeccableBin: {error}") from None
         except PinError as error:  # the owner's user settings, which the sessions load, grant more than the sandbox allows
@@ -233,47 +227,20 @@ def resume_command(root: Path) -> str:
     return command(root, "resume")
 
 
-def _github_answers(controller: Controller, github: str) -> None:
-    """Raise unless GitHub answers about the repository; that it is gone is an answer, so one such repository holds no other project back."""
-    try:
-        open_pull_requests(controller, github)
-    except GithubError as error:
-        if _NO_REPO not in str(error):
-            raise
+def _git_probe(root: Path, controller: Controller) -> None:
+    """Ask what failed: that git starts and the places it writes to take files. A folder is never asked: it causes no pause."""
+    require_git(root, controller)
+    for place in (root / "clones", controller.runs):
+        if place.exists() and not takes_files(place):
+            raise RunDirError(f"{place} takes no files")
 
 
-def _git_probe(root: Path, controller: Controller, members: Sequence[tuple[str, str | None]], delivering: Sequence[str], reason: str) -> None:
-    """Ask what failed: GitHub for the pause that names it, of each repo the worker delivers to (a folder has none to ask), else the
-    git origin of every member (origin, base branch), read only ones too, and that the base branch is still there, as a claim needs it.
-    The pause is the worker's, so it clears only when GitHub or all of those origins answer, git starts and has its login and the places it writes to take files; a
-    folder never causes one, so it is not asked."""
-    if reason != INFRA_STREAK_GITHUB:
-        if any(not is_folder(origin) for origin, _ in members):  # a worker of folders alone has no login to check
-            try:
-                controller_gh_config(controller)
-            except AppTokenError as error:
-                raise GitLoginError(str(error)) from error
-        require_git(root, controller)
-        for place in (root / "clones", controller.runs):
-            if place.exists() and not takes_files(place):
-                raise RunDirError(f"{place} takes no files")
-        for origin, branch in members:
-            if branch and not is_folder(origin):
-                refreshed_base(root, controller, origin, branch)
-        return
-    for origin in delivering:
-        if not is_folder(origin):
-            _github_answers(controller, origin)
-
-
-async def _probe(
-    root: Path, controller: Controller, members: Sequence[tuple[str, str | None]], delivering: Sequence[str], provider: ProviderProbe | None, state: Path, reason: str,
-) -> None:
-    """Ask what failed: the provider for the pause that names it (when the host runs a provider probe), else git or GitHub."""
+async def _probe(root: Path, controller: Controller, provider: ProviderProbe | None, state: Path, reason: str) -> None:
+    """Ask what failed: the provider for the pause that names it (when the host runs a provider probe), else git."""
     if reason == PROVIDER_PAUSE and provider is not None:
         await provider.require(state, f"{new_request_id(SLOT)}-p")
         return
-    await asyncio.to_thread(_git_probe, root, controller, members, delivering, reason)
+    await asyncio.to_thread(_git_probe, root, controller)
 
 
 async def _healed(path: Path, probe: Callable[[str], Awaitable[None]], until_idle: bool) -> bool:
@@ -290,7 +257,7 @@ async def _healed(path: Path, probe: Callable[[str], Awaitable[None]], until_idl
             return False
         try:
             await probe(reason)  # ty: ignore[invalid-argument-type]
-        except (RunDirError, GithubError, ProviderDown) as error:
+        except (RunDirError, ProviderDown) as error:
             print(f"probe failed: {printable_line(str(error), ERROR_CHARS)}", flush=True)
             if until_idle:
                 return False
@@ -430,7 +397,7 @@ async def _loop(
 
 async def _cleared(queue: LocalQueue, merge: MemberRouter, issue: dict, runs: list[dict]) -> bool | Literal["elsewhere"]:
     """Whether the cause of the issue's park is gone on every member it is on, or `ELSEWHERE` when a member the project no longer
-    delivers to is named, or a PR has moved on (a fresh claim judges it). A parent is on the members its landed leaves touched, a leaf on its own."""
+    delivers to is named (a fresh claim judges it). A parent is on the members its landed leaves touched, a leaf on its own."""
     leaf = (await asyncio.to_thread(queue.show, issue["identifier"]))["id"]
     landed = await queue.landed(leaf)
     members = merge.touched(landed) if landed else merge.member(await queue.assignment(leaf, issue["stage"], runs))
@@ -445,32 +412,9 @@ async def _cleared(queue: LocalQueue, merge: MemberRouter, issue: dict, runs: li
     return True
 
 
-async def _preverify_cleared(queue: LocalQueue, verify: MemberRouter, issue: dict, runs: list[dict]) -> bool | Literal["elsewhere"]:
-    if issue["stage"] != "verify" or not runs or runs[-1]["id"] != issue["park"]["claimId"]:
-        return False
-    identifier = issue["identifier"]
-    leaf = (await asyncio.to_thread(queue.show, identifier))["id"]
-    assignment = await queue.assignment(leaf, "verify", runs)
-    receipt = published_receipt(leaf, assignment, runs)
-    code = issue["park"]["code"]
-    if receipt is not None and code == PREVERIFY_HEAD:
-        if (push := receipt.get("push")) is None:
-            return False
-        receipt["observedHead"] = push["predecessor"]
-    stored = issue["park"]["result"]
-    # Compare JSON to preserve number and boolean types, including the push timestamps.
-    if receipt is None or json.dumps(stored, sort_keys=True) != json.dumps(receipt, sort_keys=True):
-        return False
-    member = verify.member(assignment)
-    if isinstance(member, Closed):
-        return ELSEWHERE
-    return isinstance(member, VerifyStage) and await member.cleared(identifier, receipt, code)
-
-
 async def _requeue_cleared(root: Path, worker: Worker, queue: LocalQueue, stages: list[Stage]) -> bool:
     """Probe the parked issue's member and return it to the queue for a fresh stage preflight when ready."""
     merge = next((stage for stage in stages if isinstance(stage, MemberRouter) and stage.stage == "merge"), None)
-    verify = next((stage for stage in stages if isinstance(stage, MemberRouter) and stage.stage == "verify"), None)
     if merge is None:
         return False
     requeued = False
@@ -480,14 +424,11 @@ async def _requeue_cleared(root: Path, worker: Worker, queue: LocalQueue, stages
             continue
         try:
             runs = await queue.runs(identifier)
-            if park["code"] in PREVERIFY_WAITS:
-                cleared = await _preverify_cleared(queue, verify, issue, runs) if verify is not None else False
-            else:
-                cleared = await _cleared(queue, merge, issue, runs)
-        except GithubError as error:
+            cleared = await _cleared(queue, merge, issue, runs)
+        except ProbeFailed as error:
             print(f"probe failed: {identifier}: {printable_line(str(error), ERROR_CHARS)}", flush=True)
             continue
-        # A moved or changed PR requeues for a fresh claim to judge, even though the original cause did not clear.
+        # A park on a member the project dropped requeues for a fresh claim to judge, even though the original cause did not clear.
         if cleared is False:
             continue
         observed = datetime.now(UTC).isoformat(timespec="milliseconds")
@@ -502,9 +443,7 @@ async def _requeue_cleared(root: Path, worker: Worker, queue: LocalQueue, stages
         if cleared == ELSEWHERE:
             continue
         time = datetime.now(UTC).strftime(TIME_FORMAT)
-        observation = {"waitClaim": park["claimId"], "observedHead": park["result"]["head"]} if park["code"] == PREVERIFY_HEAD else {}
-        write_evidence(root, "parks", f"probe-{identifier}-{time}",
-                       {"issue": identifier, "code": park["code"], "time": time, "observedAt": observed, **observation})
+        write_evidence(root, "parks", f"probe-{identifier}-{time}", {"issue": identifier, "code": park["code"], "time": time, "observedAt": observed})
     return requeued
 
 
@@ -801,14 +740,14 @@ async def _ticks(
             replies.result()
 
 
-def drive(root: Path, state: Path, controller: Controller, served: list[Served], members: Sequence[tuple[str, str | None]], delivering: list[str], until_idle: bool,
+def drive(root: Path, state: Path, controller: Controller, served: list[Served], until_idle: bool,
           push_url: str | None, service: bool, stranded: Sequence[tuple[int, Path]] = (),
           lanes: Sequence[tuple[int, Path]] = (), provider: ProviderProbe | None = None) -> int:
     """The worker loop for the slot whose lock the caller holds and for each of `lanes` (a higher slot's number and state
     directory, its lock held too), after recovering each `stranded` slot's run, likewise; STOP_EXIT of the tick that
     stopped it, RESTART_EXIT when a deploy replaced its environment. `service` is recorded as the evidence of an unattended run (`lattice.eval.uptime`)."""
     controller.home.mkdir(mode=0o700, exist_ok=True)
-    probe = partial(_probe, root, controller, members, delivering, provider, state)
+    probe = partial(_probe, root, controller, provider, state)
     uptime = Uptime(root, service, bool(read_journal(state / "journal.json").get("paused")), datetime.now(UTC))
     try:
         code = asyncio.run(_loop(root, state, controller, Worker(state / "journal.json", root, controller.runs, controller.agent, provider=provider), stranded, lanes, served, until_idle, probe, push_url, uptime))
@@ -855,11 +794,6 @@ def run_worker(
     controller = _controller(root, host)
     if not agent_can_use_runs(controller.agent, controller.runs):
         raise Refused("host.json: runsDir: the agent's read/write preflight failed")
-    if host.githubApp is not None and any(not is_folder(profile.origin) for project in projects for profile in project.profiles):
-        try:  # the key and GitHub's answer to it are checked now, not at the first merge, when a project delivers to GitHub
-            controller_gh_config(controller)
-        except AppTokenError as error:
-            raise Refused(f"host.json: githubApp: {error}") from None
     health: dict[str, Any] = {}
     served = [
         Served(
@@ -874,9 +808,7 @@ def run_worker(
         with ExitStack() as locks:  # the slots are this worker's from here to its exit, not only during a step
             state = locks.enter_context(locked_state(root, SLOT))
             stranded, lanes = _lock_slots(locks, root, host.slots)
-            members = [(member.origin, member.base_branch) for project in projects for member in project.members.values()]
-            delivering = [profile.origin for project in projects for profile in project.profiles]
-            return drive(root, state, controller, served, members, delivering, until_idle, host.pushUrl, service, stranded, lanes, provider)
+            return drive(root, state, controller, served, until_idle, host.pushUrl, service, stranded, lanes, provider)
     except STOPPED as error:
         return stopped(error)
 

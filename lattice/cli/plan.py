@@ -34,7 +34,7 @@ def _stage(root: Path, host: HostConfig, profile: RepoProfile, controller: Contr
         root=root, controller=controller, runner=runner, targets=solo(profile, goal=True),
         role="plan", difficulty="high", tools=SCOPE_TOOLS, schema=plan_schema(),
     )
-    stage = PlanStage(session, plan_path(controller), [profile])
+    stage = PlanStage(session, plan_path(controller))
     try:
         stage.check()
     except (NoConfiguredExecutor, ToolMissing) as error:

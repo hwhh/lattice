@@ -17,7 +17,7 @@ from .discovery import DiscoveryItem, file_blockers, file_discoveries, file_repa
 from .errors import conflict, invalid_field
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp, sqlite_text
 from .issues import assert_acyclic, insert_issue
-from .park import CLOSED, PREVERIFY_WAITS, PreverifyReceipt, tabled
+from .park import CLOSED, tabled
 from .publish import unpublished_note
 from .queue import (
     DispatchConfig, QueueScope, _assert_scoped_live, _claim_unknown, assert_live, find_claim, find_scoped_claim, landed,
@@ -542,7 +542,6 @@ def _leave_issue(tx: Context, issue_id: str, kind: str, code: str | None, questi
 def release_stage_job(
     ctx: Context, issue_ref: str, request: StageReleaseRequest, *,
     machine: tuple[DispatchConfig, QueueScope] | None = None,
-    preverify: PreverifyReceipt | None = None,
 ) -> dict:
     """Release validated inputs, with machine scope checked under the writer lock."""
     def release(tx: Context) -> dict:
@@ -567,18 +566,6 @@ def release_stage_job(
         end_claim(tx, claim_id, "released", sqlite_text(reason))
         questions = request.get("questions") if request["kind"] == "owner" else None
         oracle = request.get("oracle") if request["kind"] == "owner" else None
-        if preverify is not None:
-            published = tx.db.execute(
-                """SELECT c.id, a.id, a.github FROM claims c
-                   LEFT JOIN leaf_assignments a ON a.id = c.assignment_id AND a.leaf = c.issue_id
-                   WHERE c.issue_id = ? AND c.state = 'completed' AND c.stage IN ('build', 'merge', 'verify') AND c.next_stage = 'verify'
-                   ORDER BY c.claimed_at DESC, c.rowid DESC LIMIT 1""",
-                (issue_id,),
-            ).fetchone()
-            if ((claim["stage"], kind, issue_id) != ("verify", "owner", preverify["issue"]) or code not in PREVERIFY_WAITS
-                or questions is not None or oracle is not None or published is None
-                or tuple(published) != (preverify["handoff"], preverify["assignment"], preverify["origin"])):
-                raise invalid_field("queue request", "code", "does not match the claimed preverification wait")
         tx.db.execute(
             "UPDATE claims SET kind = ?, code = ?, oracle_verdict = ? WHERE id = ?",
             (kind, code, oracle["verdict"] if oracle else None, claim_id),
@@ -589,7 +576,7 @@ def release_stage_job(
             if questions is not None and oracle is not None and oracle["verdict"] == "answered"
             else None
         )
-        stored = preverify if preverify is not None else request.get("record") if request["kind"] == "retry" else None
+        stored = request.get("record") if request["kind"] == "retry" else None
         if stored is not None:
             tx.db.execute("UPDATE claims SET result = ? WHERE id = ?",
                           ("".join(iter_result_json(stored)), claim_id))

@@ -4,14 +4,13 @@ Every member of a project is checked out, whether or not the worker can deliver 
 import asyncio
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from lattice.domain.scrub import cut
-from lattice.runner.github import why_closed
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
 from lattice.runner.rundir import (
-    Run, blob_lines, composite_head, is_capture, is_folder, picture_paths, prepare_members, refreshed_base, regular_file, run_at, shown_origin, write_pictures,
+    Run, blob_lines, composite_head, is_capture, picture_paths, prepare_members, refreshed_base, regular_file, run_at, shown_origin, write_pictures,
 )
 from lattice.runner.service import AgentCall, AgentService
 from lattice.runner.session import Controller
@@ -202,14 +201,6 @@ class ReadOnlySession:
                                                          else (*refreshed_base(self.root, self.controller, target.origin, target.branch), "", (), 0))
             members.append(MemberBase(target, clone, head, target.goal_file is not None and regular_file(clone, self.controller, head, target.goal_file), said, commits, unpushed))
         return ReadOnlyBase(tuple(members), self.read_only)
-
-    def writable(self, base: ReadOnlyBase) -> ReadOnlyBase:
-        """The base with each GitHub member that GitHub would take no change to read only, with the reason."""
-        told = {line.partition(": ")[0] for line in base.read_only}
-        closed = [f"{name}: {why}" for member in base.members if not is_folder(member.target.origin)
-                  if (name := member.target.key or member.target.origin) not in told
-                  if (why := why_closed(self.controller, member.target.origin)) is not None]
-        return replace(base, read_only=(*base.read_only, *closed))
 
     def line_counts(self, base: ReadOnlyBase) -> Callable[[str], int | None]:
         """The line count of a file at the base, read from the controller's clone: a one-member project's path is the

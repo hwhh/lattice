@@ -28,7 +28,7 @@ from support import stand_in_session
 from support.api_server import OWNER
 from support.plan_world import chunk, plan, review
 from support.project_http import install_wheel
-from support.worker_world import GITHUB, Root, World, require_exit
+from support.worker_world import Root, World, require_exit
 from worker_answer import REAL
 from worker_build import blocked, case as build_case
 from worker_plan import building, deciding, local_queue, planning, scope, scripted
@@ -140,7 +140,7 @@ async def _run_pillar2(scratch: Path) -> None:
     (root / "state").mkdir(parents=True)
     db_file = root / "db/lattice.sqlite"
     open_db(db_file).close()
-    queue = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"), github=GITHUB)
+    queue = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"))
     queue.ensure_project("Lattice", "LAT")
     lat1 = queue.file("LAT", stage="plan", title="Fix app router", description="Bug in lattice/api/app.py", status="backlog")
     lat2 = queue.file("LAT", stage="plan", title="Old cleanup", description="Legacy note", status="backlog")
@@ -726,7 +726,7 @@ async def _check_forced_skill(client: httpx.AsyncClient, db_file: Path) -> None:
     under = await client.post("/api/issues", json={**ask, "parentId": wide.json()["issue"]["id"], "executionSettings": {"skill": "debug"}})
     require(sized.status_code == 200 and child.status_code == wide.status_code == under.status_code == 201,
             f"set-up failed: {child.text} {wide.text} {under.text}")
-    queue = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"), github=GITHUB)
+    queue = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"))
     made = [root, child.json()["issue"], wide.json()["issue"], under.json()["issue"]]
     policies = [tuple((await queue.scope_policy(one["id"])).as_dict().values()) for one in made]
     require(policies == [("fixed", 1, 1), ("fixed", 1, 1), ("auto", 5, 3), ("auto", 5, 3)],  # a sizing row is the whole policy, as before
@@ -799,7 +799,7 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     asyncio.run(_check_pillar3_api(root))
 
     # Verify published child `LAT-6` (`subsys`, split=True) inherited root ask's maxBlocks=6 & maxDepth=3 (not project's 3 / 1)!
-    queue = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"), github=GITHUB)
+    queue = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"))
     child_id = query(root, "SELECT id FROM issues WHERE number = 6")[0][0]
     eff_policy = asyncio.run(queue.scope_policy(child_id))
     require((eff_policy.mode, eff_policy.max_blocks, eff_policy.max_depth) == ("auto", 6, 3),

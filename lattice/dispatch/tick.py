@@ -13,7 +13,7 @@ from lattice.runner.rundir import FolderError, RunDirError, rename_paths, sweep
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Audit, Closed, Held, Outcome, Park, Retry, Stage, TurnLimit, Usage
 from lattice.stages.replan import TURN_LIMIT, exhausted, replan
-from lattice.state.assignments import NativeCompletion, origins_of
+from lattice.state.assignments import NativeCompletion
 from lattice.stages.results import folder_park, owner_park, turn_limit
 from lattice.worker.oracle import OracleProtocolError, OracleUsageLimit
 from lattice.worker.control import require_current
@@ -168,8 +168,8 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
             cleanup=lambda: stage.cleanup(state, run["requestId"]),
         )
         outcome = exhausted(attempt, outcome)
-        if isinstance(outcome, Advance) and origins_of(queue.github, queue.members):
-            outcome = replace(outcome, native=NativeCompletion(queue.github, job.issue.projectId, job.issue.title,
+        if isinstance(outcome, Advance) and queue.members:
+            outcome = replace(outcome, native=NativeCompletion(None, job.issue.projectId, job.issue.title,
                                                                job.issue.description, assignment.id if assignment else None, queue.members))
         outcome = admitted(outcome, run["token"])
         await record_sessions(queue, run, attempt, outcome, started)

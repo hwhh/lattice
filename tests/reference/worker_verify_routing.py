@@ -11,19 +11,15 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 
 from http_oracle import require
-from support.agent_host import agent_in
 from support.project_http import install_wheel
 from support.worker_world import require_exit
 from worker_scope import query
 from worker_verify import HONEST, MEDIUM, OPUS, REWORK, SONNET, TOKEN, TWO, built, case, completed, launched, report, require_ticks
 
 from lattice.cli import worker as cli_worker
-from lattice.runner.session import Controller
 from lattice.state.executors import write_quota_cache
-from lattice.team import builder_resume
 from lattice.worker.journal import write_journal
 from lattice.worker.oracle import Continuation, OracleProtocolError
 
@@ -247,39 +243,14 @@ def prove_retry_ceiling(scratch):
 
 
 def prove_continuation(scratch):
-    """The real `builder_resume.launch` starts a conversation cold, resumes it after a rework under the same key, and starts
-    cold when the record names another issue; a continuation needs a key."""
+    """A continuation needs a key."""
     try:
         Continuation("", True)
     except OracleProtocolError:
         pass
     else:
         raise AssertionError("an empty-key continuation was accepted")
-    root = scratch / "continuation"
-    repo = root / "clone"
-    env = {"PATH": os.defpath, "HOME": str(root), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-           "GIT_COMMITTER_EMAIL": "t@t"}
-    repo.mkdir(parents=True)
-    for args in (("init", "-q"), ("commit", "-q", "--allow-empty", "-m", "x")):
-        subprocess.run(["git", *args], cwd=repo, env=env, check=True)
-    controller = Controller(home=root, gh_bin=root / "gh", gh_config=root / "gh-config", runs=root / "runs", agent=agent_in(root))
-    run = SimpleNamespace(repo=repo, path=root / "runs" / "one")
-    first = {"id": "claim-1", "stage": "build", "claimedAt": 1}
-    rework = {"id": "claim-2", "stage": "verify", "state": "completed", "nextStage": "build", "claimedAt": 2}
-
-    def launch(issue, claim, runs):
-        attempt = SimpleNamespace(job=SimpleNamespace(issue=SimpleNamespace(id=issue)), claim_id=claim, request_id="one", runs=tuple(runs))
-        return builder_resume.launch(root, controller, attempt, run, "branch", "base", "", "prompt", None, local=False)[0]
-
-    key = "9c10a37a-3b19-5ba8-bfa3-ce6b85257d96"
-    cold = launch("issue-1", "claim-1", [first])
-    require(cold == Continuation(key, False), f"the first build did not start cold under the old key: {cold}")
-    resumed = launch("issue-1", "claim-3", [first, rework, {"id": "claim-3", "stage": "build", "claimedAt": 3}])
-    require(resumed == Continuation(key, True), f"the rework did not resume the same conversation: {resumed}")
-    other = launch("issue-2", "claim-3", [first, rework, {"id": "claim-3", "stage": "build", "claimedAt": 3}])
-    require(other.resume is False and other.key != key, f"a record naming another issue was resumed: {other}")
-    print("PASS an empty-key continuation is refused at construction; the real builder-resume launch starts cold under the "
-          "session key it always had, resumes it after a rework, and starts cold when the record names another issue")
+    print("PASS an empty-key continuation is refused at construction")
 
 
 def installed(scratch):

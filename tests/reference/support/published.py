@@ -18,7 +18,7 @@ from lattice.dispatch.worker import Worker
 from lattice.localqueue.queue import LOCAL_AGENT
 from lattice.stages import publication
 from lattice.stages.outcome import Advance
-from lattice.state.assignments import NativeCompletion, origins_of
+from lattice.state.assignments import NativeCompletion
 from lattice.worker.control import locked_state
 from lattice.worker.lease import claim_stage
 
@@ -44,9 +44,9 @@ async def publish(root, plan):
         require(claimed is not None, "the root's issue was not claimed at plan")
         run, job = claimed
         outcome = publication.published(plan, "planned")
-        if isinstance(outcome, Advance) and origins_of(queue.github, queue.members):
+        if isinstance(outcome, Advance) and queue.members:
             issue = job.issue
-            native = NativeCompletion(queue.github, issue.projectId, issue.title, issue.description, None, queue.members)
+            native = NativeCompletion(None, issue.projectId, issue.title, issue.description, None, queue.members)
             outcome = replace(outcome, native=native)
         worker = Worker(path, root.path, root.runs, agent_in(root.path))
         return await settle(queue, worker, path, run, admitted(outcome, run["token"]))

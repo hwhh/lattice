@@ -91,7 +91,7 @@ def _release(token: str, outcome: Park | Blocked | Closed | Repair) -> dict[str,
         blocked = {"discovered": list(outcome.discovered), "result": outcome.result}
         return {"token": token, "kind": "blocked", "reason": outcome.reason, "blocked": blocked}
     return {"token": token, "kind": "owner", "code": outcome.code, "reason": outcome.reason,
-            **({"questions": list(outcome.questions)} if outcome.preverify is None else {}),
+            "questions": list(outcome.questions),
             **({"oracle": outcome.oracle} if outcome.oracle else {}), **({"record": outcome.record} if outcome.record else {})}
 
 
@@ -123,9 +123,6 @@ def admitted(outcome: Outcome, token: str) -> Outcome:
 
 async def _send(queue: LocalQueue, issue: str, token: str, outcome: Advance | Done | Park | Blocked | Closed | Repair) -> None:
     """The settlement call, sending the body `admitted` checked."""
-    if isinstance(outcome, Park) and outcome.preverify is not None:
-        await queue.release(issue, token, _release(token, outcome), preverify=outcome.preverify)
-        return
     if isinstance(outcome, Park | Blocked | Closed | Repair):
         await queue.release(issue, token, _release(token, outcome))
         return

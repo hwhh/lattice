@@ -473,7 +473,7 @@ def seed_pull_trace(seed, beacon):
     github = "example-owner/beacon"
     native = NativeCompletion(github, beacon, f23["title"], "Part description", None)
     seed.advance(f23, "plan", "build", {"scope": {"goal": "Ship it", "criteria": []}}, "scoped", native=native)
-    queue = LocalQueue(seed.issue_db, seed.config, QueueScope(LOCAL_AGENT, "beacon"), github=github)
+    queue = LocalQueue(seed.issue_db, seed.config, QueueScope(LOCAL_AGENT, "beacon"))
     assignment = asyncio.run(queue.assignment(f23["id"], "build", asyncio.run(queue.runs(f23["id"]))))
     require(assignment is not None, "the plan settled with the native binding left no assignment for the build")
     seed.advance(f23, "build", "verify", {"pr": 45}, native=NativeCompletion(github, beacon, f23["title"], "Part description", assignment.id))
