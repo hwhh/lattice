@@ -80,7 +80,7 @@ def prove_docs_example(world):
     write(root, "duo", {**example, "members": {**example["members"], "web": short}})
     result = root.run("init", "--repo", "duo")
     require_exit(result, 0, "init of the example without installCmd")
-    require(result.stdout.splitlines()[1] == "web  /Users/owner/web  main  can deliver: no (missing installCmd)", f"init reported {result.stdout!r}")
+    require(result.stdout.splitlines()[1] == "web  /srv/web  main  can deliver: no (missing installCmd)", f"init reported {result.stdout!r}")
     print("PASS the operator page's folder-project example is initialised with each member reported as written, and without a member's installCmd "
           "init reports it as can deliver: no (missing installCmd)")
 

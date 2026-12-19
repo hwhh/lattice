@@ -125,8 +125,8 @@ A folder project is one project file with several members (here `duo`, members `
   "project": "DUO",
   "branchPrefix": "work/",
   "members": {
-    "api": {"local": "/Users/owner/api", "baseBranch": "main", "installCmd": "npm ci", "pathPrepend": ["/opt/homebrew/bin"]},
-    "web": {"local": "/Users/owner/web", "baseBranch": "main", "installCmd": "npm ci", "pathPrepend": ["/opt/homebrew/bin"]}
+    "api": {"local": "/srv/api", "baseBranch": "main", "installCmd": "npm ci", "pathPrepend": ["/opt/homebrew/bin"]},
+    "web": {"local": "/srv/web", "baseBranch": "main", "installCmd": "npm ci", "pathPrepend": ["/opt/homebrew/bin"]}
   }
 }
 ```
