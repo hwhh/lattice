@@ -1,10 +1,10 @@
 """Decision table for the worker failure ladder: each row is a run history and the decision it must produce."""
 
 from lattice.stages.handoff import last_refusal
-from lattice.state.park import PARKS, PREVERIFY_CI, park_kind
+from lattice.state.park import PARKS, park_kind
 from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.worker.ladder import (
-    BACKSTOP_CAP, SAME_CAP, UNDECIDED, FailureOutcome, asked_before,
+    BACKSTOP_CAP, OVER_BUDGET, SAME_CAP, UNDECIDED, FailureOutcome, asked_before,
     BUILD_INFRA_BLOCK, VERIFY_INFRA_BLOCK, criteria_signature, failure_outcome, failure_signature, failure_window, infra_question,
     infra_reporters, infra_said, is_replan, signature, spent, stalled_send_back, turn_limit_hit,
 )
@@ -67,7 +67,7 @@ OWNER = {"stage": "build", "state": "released", "kind": "owner", "code": "needs-
 SECOND_OWNER = {**OWNER, **SECOND_ANSWERED}
 RUN_CAP_ANSWERED = {**OWNER, "code": "run-cap"}
 LEGACY_REWORK_CAP_ANSWERED = {**OWNER, "code": "rework-cap"}
-CI_WAIT = {"stage": "verify", "state": "released", "kind": "owner", "code": PREVERIFY_CI}
+OVER_BUDGET_PARK = {"stage": "verify", "state": "released", "kind": "owner", "code": OVER_BUDGET}
 ORACLE_ANSWERED = {
     "stage": "build", "state": "released", "kind": "owner", "code": "needs-input", "oracleVerdict": "answered",
     "result": {"answeredBy": "oracle", "questions": [{"q": "Proceed?"}], "answers": [{"index": 0, "answer": "yes"}]},
@@ -222,10 +222,10 @@ ROWS = [
     # k5: expired and revoked runs are no failures, so six of them leave the first turn-limit stop a retry.
     ("six expired builds leave no failure", lambda: (spent_by(history(*[EXPIRED] * 6)), turn_limit_hit(history(*[EXPIRED] * 6), CLAIM, "build")), (None, None)),
     ("reset clears reworks", lambda: reworks(history(rework("a"), rework("b"), OWNER, rework("c"))), 1),
-    ("an automated CI wait preserves reworks and does not count as a failure",
-     lambda: [item["stage"] for item in failure_window(history(rework("a"), CI_WAIT, rework("b")), CLAIM)], ["verify", "verify"]),
-    ("an automated CI wait preserves verify turn-limit history",
-     lambda: turn_limit_hit(history(retry("turn-limit:50", "verify"), CI_WAIT), CLAIM, "verify"), 50),
+    ("an over-budget park preserves reworks and does not count as a failure",
+     lambda: [item["stage"] for item in failure_window(history(rework("a"), OVER_BUDGET_PARK, rework("b")), CLAIM)], ["verify", "verify"]),
+    ("an over-budget park preserves verify turn-limit history",
+     lambda: turn_limit_hit(history(retry("turn-limit:50", "verify"), OVER_BUDGET_PARK), CLAIM, "verify"), 50),
     ("a redirect, recorded at stage plan, ends the turn-limit window of a build",
      lambda: turn_limit_hit(history(retry("turn-limit:50"), {**OWNER, "stage": "plan", "code": "redirected", "result": {"redirect": "again"}}), CLAIM, "build"), None),
     ("a failed live check that filed its repair ends the turn-limit window",

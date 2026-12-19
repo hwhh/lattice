@@ -9,7 +9,7 @@ from typing import Any, Protocol
 from lattice.domain.goal import pinned_goal
 from lattice.domain.timeline import ScopePolicy
 from lattice.state.assignments import Landed, LeafAssignment, NativeCompletion
-from lattice.state.park import PreverifyReceipt, tabled
+from lattice.state.park import tabled
 from lattice.worker.oracle import Session
 from lattice.worker.queue_models import IssueStage, Job
 from lattice.worker.queue_models import Stage as StageName
@@ -36,10 +36,8 @@ class Done:
     publication: Mapping[str, Any] | None = None
 
 
-# The slot pauses a failed run can count toward (the journal's pause reasons); the second one names GitHub, so the
-# pause probe asks GitHub.
+# The slot pause a failed run can count toward (the journal's pause reason).
 INFRA_STREAK = "infra-streak"
-INFRA_STREAK_GITHUB = "infra-streak:github"
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +74,6 @@ class Park:
     questions: Sequence[Mapping[str, Any]]
     # The queue's oracle verdict on the questions: `answered` releases the park to todo with the answers, `unknown` keeps it for the owner.
     oracle: Mapping[str, Any] | None = None
-    preverify: PreverifyReceipt | None = None
     # Stored beside the questions: `{"resume": ...}`, the reviewed candidate a plan park keeps.
     record: Mapping[str, Any] | None = None
 

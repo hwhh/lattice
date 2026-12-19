@@ -106,6 +106,7 @@ def prove_built(scratch):
     require(git(world.home, world.folder, "branch", "--list", BRANCH) == "" and git(world.home, world.folder, "rev-parse", "main") == world.head,
             "the build touched the folder before its change was delivered")
     require(gh_called(world) == "", f"a folder build called gh: {gh_called(world)}")
+    require(list((world.host / "controller-gh").iterdir()) == [], "the worker was given a gh login")
     root.require_clean("built")
     print("PASS a scoped change is built on a folder: the session writes a bundle and is told of no push, PR or mutation; the controller keeps "
           "its branch in its own clone, the folder and gh are untouched, the build run holds the head and show prints stage verify")

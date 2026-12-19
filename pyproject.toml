@@ -82,6 +82,17 @@ source_modules = [
 forbidden_modules = ["lattice.runner.claude", "lattice.runner.codex", "lattice.runner.antigravity"]
 allow_indirect_imports = true
 
+[[tool.importlinter.contracts]]
+name = "GitHub is reached only to publish and to cite"
+type = "forbidden"
+source_modules = ["lattice.**"]
+forbidden_modules = ["lattice.runner.github"]
+allow_indirect_imports = true
+ignore_imports = [
+    "lattice.gate.publish -> lattice.runner.github",
+    "lattice.stages.answer -> lattice.runner.github",
+]
+
 [tool.ruff]
 target-version = "py315"
 

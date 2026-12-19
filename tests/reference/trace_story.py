@@ -372,29 +372,6 @@ def prove_moved_head(ctx):
     require(not failures, "\n".join(failures))
 
 
-def prove_prerequisites_push():
-    """Only a `prerequisites` park that names a fact the owner must fix is pushed; the wait on main's CI is not."""
-    failures = []
-
-    def check(condition, label):
-        if not condition:
-            failures.append(label)
-
-    def parked_push(stage, reason):
-        """The push for an owner park of `prerequisites` with this stored reason, as the tick that held its claim would send it."""
-        run = {"id": 1, "kind": "owner", "code": "prerequisites", "endReason": f"parked:prerequisites:{reason}", "stage": stage, "state": "released",
-               "outcome": None, "result": None}
-        return message({"claimId": 1, "identifier": "LAT-1"}, [run])
-
-    waits = [parked_push(stage, "main-green") for stage in ("merge", "verify")]
-    check(waits == [None, None], f"a park waiting only on main's CI sent a push: {waits}")
-    needs = {reason: parked_push(stage, reason) is not None for stage in ("merge", "verify")
-             for reason in ("ruleset", "workflow-push", "main-green,ruleset", "ruleset,main-green,workflow-push", "main-green?", "main-green!", "bogus!", "main-green,bogus!")}
-    check(all(needs.values()), f"a park naming a fact only the owner can fix sent no push: {needs}")
-    require(not failures, "\n".join(failures))
-    print("PASS a prerequisites park naming only main-green sends no push at merge or verify, and one naming ruleset or workflow-push, or main-green it could not read or whose run failed (or an unknown fact), does")
-
-
 def merged_leaf(ctx, title):
     file(ctx, title)
     step(ctx, "plan", "build", {"scope": {"goal": "Do it"}})
@@ -1269,7 +1246,7 @@ def prove_redirect_after_clock_steps_back(ctx):
     step_done = [row for row in ctx.db.execute("SELECT token FROM claims WHERE state = 'active'")]
     complete_stage_job(ctx, queued, completion_input({"token": step_done[0][0], "outcome": "advanced", "nextStage": "build", "reason": "proof",
                                                       "result": {"scope": LEAF_SCOPE}}), machine=MACHINE)
-    require(_already_verified(list_runs(ctx, queued, refresh_leases=False), 9, "h1", False) is None, "the old approval is reused after the replan")
+    require(_already_verified(list_runs(ctx, queued, refresh_leases=False), "h1") is None, "the old approval is reused after the replan")
 
     merging = approved("merging")
     now[0] -= timedelta(seconds=60)
@@ -1378,7 +1355,6 @@ def prove_edges(ctx):
 
 
 if __name__ == "__main__":
-    prove_prerequisites_push()
     with TemporaryDirectory(prefix="lattice-trace-") as directory, closing(open_db(Path(directory) / "issue.sqlite")) as db:
         clock = iter(datetime(2026, 11, 16, 10, tzinfo=UTC) + timedelta(seconds=tick) for tick in range(10_000))
         prove(Context(db, lambda: next(clock), "owner"))

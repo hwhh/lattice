@@ -434,8 +434,19 @@ def _final_wait(controller: Controller, github: str, head: str, base: str, pr: i
     return None
 
 
+class ProbeFailed(RuntimeError):
+    """GitHub could not be read to tell whether a publish wait is over: the worker's probe says so and looks again."""
+
+
 async def cleared(controller: Controller, reason: str) -> bool:
     """Reclaim once to report a delayed queue, then only on settlement. The fresh claim still judges every check."""
+    try:
+        return await _cleared(controller, reason)
+    except GithubError as error:
+        raise ProbeFailed(str(error)) from error
+
+
+async def _cleared(controller: Controller, reason: str) -> bool:
     found = _WAIT.fullmatch(reason)
     if found is None:
         return False

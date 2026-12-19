@@ -9,7 +9,6 @@ from typing import Any
 
 from lattice.domain.merged import is_merge
 from lattice.domain.scrub import one_line
-from lattice.runner.github import SHIPYARD_EVIDENCE
 from lattice.state.worker_history import decided_pairs, owner_pairs, redirect_of
 from lattice.worker.ladder import failure_window
 
@@ -20,7 +19,6 @@ type Run = Mapping[str, Any]
 class SentBack:
     """Why the issue is back at build: `findings` each hold a `claim` (verify's findings, or merge's reasons made findings)."""
 
-    pr: int | None
     findings: list[Mapping[str, Any]]
     main: str | None = None  # a commit of main the build is to merge, which the rework of a publish part fetched where the build can reach it
 
@@ -61,15 +59,8 @@ def sent_back(runs: Sequence[Run]) -> SentBack | None:
         return None
     result = done[-1]["result"]
     if done[-1]["stage"] == "merge":
-        return SentBack(result.get("pr"), [{"claim": reason} for reason in result["reasons"]], result.get("main"))
-    return SentBack(result.get("pr"), result["output"]["findings"])
-
-
-def fix_round_done(runs: Sequence[Run], number: int) -> bool:
-    """Whether the merge stage already sent PR `number` back to build with a bot's review thread, which spends the bots' fix round."""
-    return any(run.get("stage") == "merge" and run.get("state") == "completed" and run.get("nextStage") == "build"
-               and (run.get("result") or {}).get("pr") == number
-               and any(thread.get("bot") for thread in (run.get("result") or {}).get("threads") or []) for run in runs)
+        return SentBack([{"claim": reason} for reason in result["reasons"]], result.get("main"))
+    return SentBack(result["output"]["findings"])
 
 
 def _refused(runs: Sequence[Run], claim_id: str) -> Run | None:
@@ -147,24 +138,6 @@ def _direction(direction: str) -> str:
 def redirected(runs: Sequence[Run]) -> bool:
     """Whether the owner ever redirected this issue: their direction outranks what the issue was planned to deliver."""
     return any(redirect_of(run) is not None for run in runs)
-
-
-def _block(text: str) -> str:
-    fence = _fence(text)
-    return f"{fence}\n{text}\n{fence}"
-
-
-def pull_text(runs: Sequence[Run], goal: str, title: str, summary: str) -> tuple[str, str, bool]:
-    """The PR's title, description and whether the owner redirected the issue. A redirected issue's PR says what the work is now:
-    the plan's goal on one line (GitHub's title limit is 256), then the build's summary and the owner's directions, oldest first,
-    each in a fenced block nothing inside it can close, so neither can forge a heading or leave its section. Else `title`, `summary`."""
-    directions = [direction for run in runs if (direction := redirect_of(run)) is not None]
-    if not directions:
-        return title, summary, False
-    quoted = "\n\n".join(_block(direction) for direction in directions)
-    body = f"{summary}\n\n## Owner directions\n\nThe owner redirected this ask. Their words, oldest first:\n\n{quoted}"
-    # Only `link_evidence` makes the evidence heading, and `retext_pull` keeps what follows the last one: no quoted text may hold one, and the replacement has no space after its hashes, so what surrounds it cannot rejoin it.
-    return one_line(goal, 256), body.replace(SHIPYARD_EVIDENCE, SHIPYARD_EVIDENCE.replace(" ", "", 1)), True
 
 
 def _binds(runs: Sequence[Run], index: int) -> bool:

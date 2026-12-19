@@ -78,17 +78,17 @@ def _database(root: Path) -> Path:
 
 
 def _queue(
-    root: Path, repo: str, repos: Mapping[str, str], ask_token_budget: int | None = None, slots: int = 1, *, github: str | None = None,
+    root: Path, repo: str, repos: Mapping[str, str], ask_token_budget: int | None = None, slots: int = 1, *,
     members: Mapping[str, str] | None = None,
 ) -> LocalQueue:
     """Only the worker claims, so only it is given more than one slot; with more, the queue also holds the file rule."""
     config = DispatchConfig(capacity_for(slots), repos, None, file_rule=slots > 1)
-    return LocalQueue(_database(root), config, QueueScope(LOCAL_AGENT, repo), ask_token_budget, github=github, members=members)
+    return LocalQueue(_database(root), config, QueueScope(LOCAL_AGENT, repo), ask_token_budget, members=members)
 
 
 def _profile_queue(root: Path, profile: RepoProfile, slots: int = 1) -> LocalQueue:
     return _queue(root, profile.name, {profile.project.upper(): profile.name},  # ty: ignore[missing-union-attribute]
-                  profile.ask_token_budget, slots, github=None if profile.local else profile.github)
+                  profile.ask_token_budget, slots)
 
 
 def _project_queue(root: Path, project: Project, slots: int = 1) -> LocalQueue:

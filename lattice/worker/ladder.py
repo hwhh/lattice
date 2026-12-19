@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from lattice.domain.merged import LANDING
 from lattice.domain.scrub import cut, scrub
-from lattice.state.park import ANSWER, PREVERIFY_WAITS, park_kind
+from lattice.state.park import ANSWER, park_kind
 from lattice.state.worker_history import owner_pairs, redirect_of, was_decided
 from lattice.state.ownership import LIVE_CHECK_FAILED
 
@@ -27,7 +27,7 @@ TURN_LIMIT = "turn-limit"
 UNDECIDED = "undecided question"
 # decide() picked the owner-only option: the oracle verdict, and the end of the park's reason, which is how a run history shows it.
 OWNER_ONLY_VERDICT = "owner-only"
-_NON_RESETTING_PARKS = PREVERIFY_WAITS | {OVER_BUDGET}
+_NON_RESETTING_PARKS = {OVER_BUDGET}
 
 # The two reasons of a session that claims its environment broke; `infra_said` follows them with the reporting provider and the
 # session's own words, and neither is part of the failure's identity.

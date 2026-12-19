@@ -5,11 +5,10 @@ from pathlib import Path
 import sys
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from lattice.domain.scrub import one_line, scrub, scrub_all
 from lattice.domain.summary import summary_of
-from lattice.runner.github import MAX_THREADS, GithubError
 from lattice.runner.askbranch import AskBranch
 from lattice.runner.rundir import without_paths
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
@@ -17,7 +16,7 @@ from lattice.worker.ladder import TURN_LIMIT, turn_limit_hit
 from lattice.worker.profile import RepoProfile
 
 from .anchors import Line, first_anchors, refusal, rejected
-from .outcome import INFRA_STREAK_GITHUB, Closed, Outcome, Park, Retry
+from .outcome import Closed, Outcome, Park, Retry
 
 
 class Question(BaseModel):
@@ -36,28 +35,11 @@ class Discovery(BaseModel):
     evidence: list[Any] = []
 
 
-class ThreadAction(BaseModel):
-    """What the controller posts on one open review thread for the build. The reply is posted as the controller, so it holds no
-    control character but newline and tab (a NUL cannot be a `gh` argument) and its token shapes are hidden before it is."""
-
-    model_config = ConfigDict(strict=True)
-
-    id: str = Field(min_length=1)
-    reply: str | None = Field(None, min_length=1, pattern=r"^[^\x00-\x08\x0b-\x1f\x7f-\x9f]+$")
-    resolve: bool
-
-    @field_validator("reply")
-    @classmethod
-    def _scrubbed(cls, reply: str | None) -> str | None:
-        return None if reply is None else scrub(reply)
-
-
 class BuildResult(BaseModel):
     model_config = ConfigDict(strict=True)
 
     status: Literal["pr-opened", "needs-input", "infra-block", "blocked"]
     head: str | None = Field(None, pattern=r"^[0-9a-f]{40}$")
-    threads: list[ThreadAction] = Field([], max_length=MAX_THREADS)
     questions: list[Question]
     discovered: list[Discovery] = []
 
@@ -263,11 +245,6 @@ def park(result: "BuildResult | VerifyResult") -> Park:
         ask = "How should this change proceed?" + (f" It is blocked: {blocker}" if blocker else "")
         questions = [*question(ask), *questions]
     return Park(result.status, f"parked:{result.status}", questions)
-
-
-def github_failed(error: GithubError) -> Retry:
-    """A GitHub call of the controller's failed: the error names which."""
-    return Retry(f"GitHub call failed: {error}", INFRA_STREAK_GITHUB)
 
 
 def turn_limit(runs: Sequence[Mapping[str, Any]], claim_id: str, stage: str, limit: int) -> Outcome:

@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from lattice.runner.askbranch import ask_branch
-from lattice.runner.github import GithubError
 from lattice.state.completion_inputs import MAX_ASSUMPTION, MAX_DESCRIPTION
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.team.decide import Decider
@@ -29,7 +28,7 @@ from .readonly import ReadOnlyBase, ReadOnlySession
 from .prompts import context_lines
 from .replan import pending, told
 from .resume import Kept
-from .results import displayed, github_failed, owner_park, routed, summarized
+from .results import displayed, owner_park, routed, summarized
 
 RESUME_HEADROOM = 16_384  # the owner's answers are stored beside the kept candidate
 
@@ -169,10 +168,6 @@ class ScopeStage:
         if forced in READ_ONLY:
             return _forced_answer(issue, forced)
         base = await asyncio.to_thread(self._session.capture_base, ask_branch(attempt.job))
-        try:
-            base = await asyncio.to_thread(self._session.writable, base)
-        except GithubError as error:
-            return github_failed(error)
         return _started(await self._advanced(attempt, base, forced), base)
 
     async def _advanced(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:

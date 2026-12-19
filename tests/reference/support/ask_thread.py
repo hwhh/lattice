@@ -871,7 +871,7 @@ def grouped(tab, world):
 
 
 def waited(tab, world, shoot):
-    """Waits on CI that cleared by themselves are one row naming each cause once, and main's failed run between them says so. Bad input: a
+    """Waits on CI that cleared by themselves are one row naming the cause once, with how many times it waited. Bad input: a
     question sent back to the queue with no answer is still a question."""
     seed = world.seed
     ask = seed.ask(seed.project("TIDE", "Tide"), "Predict the tides", "build")
@@ -883,14 +883,12 @@ def waited(tab, world, shoot):
 
     cleared("build", "needs-input", "One question", QUESTION)
     seed.advance(ask, "build", "verify", {"pr": 91})
-    cleared("verify", "preverify-ci", "Waiting for main-gate on PR 91", None)
     seed.advance(ask, "verify", "merge", {"pr": 91, "output": PROOF})
-    for mark in ("", "", "!", ""):
-        cleared("merge", "prerequisites", f"parked:prerequisites:main-green{mark}")
-    opened(tab, ask, "Main's CI failed")
+    for attempt in range(3):
+        cleared("merge", "publish-checks", f"parked:publish-checks:example-owner/tide@{'a' * 40}:{attempt}")
+    opened(tab, ask, "Waiting for the pull request's checks")
     rows = lines(tab, f"[...{THREAD}.querySelectorAll('[data-row=event]')].map((row) => row.innerText.split('\\n').filter(Boolean).join(' | '))")
-    require(rows == [f"Asked | {QUESTION}", "Waiting for CI before verification · Waiting for main's CI | 3 times", "Stopped | Main's CI failed", "Waiting for main's CI"],
-            f"an ask that waited on CI reads {rows}")
+    require(rows == [f"Asked | {QUESTION}", "Waiting for the pull request's checks | 3 times"], f"an ask that waited on CI reads {rows}")
     shoot(tab, "waited")
 
 
