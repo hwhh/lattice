@@ -14,11 +14,11 @@ from tempfile import TemporaryDirectory
 from http_oracle import require
 from member_checkout import DOCS, OTHER
 from member_citations import EFFORT, MODEL
-from cross_repo_parent import SEEN, both_green, main_of, prove_closed, session
+from cross_repo_parent import SEEN, ask_branch_of, both_green, main_of, prove_closed, session
 from member_plan import member_plan
-from repo_routing import BOTH, HONEST, Routed
+from repo_routing import HONEST, Routed
 from support.plan_world import review
-from support.worker_world import GITHUB, QUESTION, require_exit
+from support.worker_world import GITHUB, QUESTION, git, require_exit
 from worker_scope import BUILD_MODEL, SCOPE, SCOPE_MODEL
 from parent_verify import AUDIT
 from worker_verify import OPUS
@@ -35,10 +35,10 @@ ONLY_B = "only-b-tool"
 
 
 class Duo(Routed):
-    """The pair's root with its project file replaced by `duo` (members a and b, a tool on each member's own path)."""
+    """The pair's root with its project file replaced by `duo` (members a and b, a tool on each member's own path): folders, or repositories on GitHub."""
 
-    def __init__(self, scratch):
-        super().__init__(scratch)
+    def __init__(self, scratch, github=True):
+        super().__init__(scratch, github)
         self.bins = {key: scratch / f"bin-{key}" for key in "ab"}
         for key, folder in self.bins.items():
             folder.mkdir()
@@ -46,8 +46,8 @@ class Duo(Routed):
         tool.write_text("#!/bin/sh\n")
         tool.chmod(0o700)
         (self.root.path / "repos/lattice.json").unlink()
-        self.write("duo", {"a": {**self.member(GITHUB), "pathPrepend": [str(self.bins["a"])]},
-                           "b": {**self.member(OTHER), "pathPrepend": [str(self.bins["b"]), str(self.bins["a"])]}})
+        self.write("duo", {"a": {**self.member(self.primary), "pathPrepend": [str(self.bins["a"])]},
+                           "b": {**self.member(self.other), "pathPrepend": [str(self.bins["b"]), str(self.bins["a"])]}})
         self.seen = 0
 
     def write(self, name, members, key="DUO", **extra):
@@ -148,11 +148,18 @@ def prove_change(fixture):
             f"the worker did not name the audit skip: {result.stdout!r}")
     (event,) = (json.loads(line) for line in (fixture.root.state / "pm.jsonl").read_text().splitlines())
     require(event["parent"] == root and event["outcome"] == "empty", f"the PM's session did not return its empty proposals: {event}")
-    for origin in (GITHUB, OTHER):
-        require(len(fixture.gh_state(origin).get("merges", [])) == 1, f"the leaf was not merged once on {origin}: {result.stdout!r} {result.stderr!r}")
+    if fixture.github:
+        for origin in (GITHUB, OTHER):
+            require(len(fixture.gh_state(origin).get("merges", [])) == 1, f"the leaf was not merged once on {origin}: {result.stdout!r} {result.stderr!r}")
+    else:
+        require(not fixture.calls(), f"a folder project reached gh: {fixture.calls()}")
     own, fixture.database = fixture.database, fixture.root.path / "db/lattice.sqlite"  # read what the worker wrote, as the proofs of the routers do
-    fixture.queue, theirs = fixture.queue_of(BOTH), fixture.queue
+    fixture.queue, theirs = fixture.queue_of(fixture.members), fixture.queue
     try:
+        if not fixture.github:  # each folder holds the ask's one branch and no other
+            for folder in (fixture.primary, fixture.other):
+                held = git(fixture.world.home, Path(folder), "for-each-ref", "--format=%(refname:short)", "refs/heads/lattice")
+                require(held == ask_branch_of(fixture, root), f"{folder} holds {held!r}, not the ask's one branch {ask_branch_of(fixture, root)}")
         prove_closed(fixture, root, None, seen)
     finally:
         fixture.database, fixture.queue = own, theirs
@@ -305,9 +312,16 @@ def prove_change_parks(fixture):
           "asked a question or the ask was a split chunk (which launches no session), and the next worker run is idle")
 
 
+def pair_of(fixture):
+    """Members a and b with no settings: archived repositories on GitHub, plain folders otherwise."""
+    if fixture.github:
+        return {"a": {"github": GITHUB, "baseBranch": "main"}, "b": {"github": OTHER, "baseBranch": "main"}}
+    return {"a": {"local": fixture.primary}, "b": {"local": fixture.other}}
+
+
 def prove_budget(fixture):
     """The project's own askTokenBudget is the one applied: a question answered badly spends more than 5 tokens, so the next claim parks over-budget."""
-    fixture.write("ro", {"a": {"github": GITHUB, "baseBranch": "main"}, "b": {"github": OTHER, "baseBranch": "main"}}, "RO", askTokenBudget=5)
+    fixture.write("ro", pair_of(fixture), "RO", askTokenBudget=5)
     wrong = {"model": MODEL, "effort": EFFORT, "tools": list(ORACLE_TOOLS), "output": answer([f"b/extra.txt:1@{fixture.a}"])}
     fixture.sessions(wrong, wrong)
     filed = fixture.root.run("question", "--repo", "ro", QUESTION)
@@ -318,6 +332,27 @@ def prove_budget(fixture):
     require(result.stdout == f"retry {identifier} answer\npark {identifier} answer\nidle\n" and launched(fixture) == 1, f"the worker printed {result.stdout!r}")
     require("parked:over-budget" in fixture.root.run("show", identifier).stdout, "the ask did not park over-budget")
     print("PASS a question whose first session spends more than the project's askTokenBudget parks over-budget before a second session")
+
+
+def prove_gone_folder(fixture):
+    """A folder member that is gone parks the question naming that folder, before any session: a folder is read as each ask reaches it, so it never pauses the worker
+    (the GitHub probe cases below are GitHub's)."""
+    fixture.write("ro", pair_of(fixture), "RO")
+    away = Path(f"{fixture.other}.away")
+    Path(fixture.other).rename(away)
+    try:
+        fixture.sessions({"model": MODEL, "effort": EFFORT, "tools": list(ORACLE_TOOLS), "output": answer([f"a/lattice/state/database.py:15@{fixture.a}"])})
+        filed = fixture.root.run("question", "--repo", "ro", QUESTION)
+        require_exit(filed, 0, "file the question")
+        identifier = filed.stdout.strip()
+        result = fixture.worker("--repo", "ro")
+        require_exit(result, 0, "gone folder")
+        require(result.stdout == f"park {identifier} answer\nidle\n" and not launched(fixture), f"the worker printed {result.stdout!r} and ran {launched(fixture)} sessions")
+        shown = fixture.root.run("show", identifier).stdout
+        require("parked:blocked" in shown and f"{Path(fixture.other).name}: it cannot be read" in shown, f"show printed {shown!r}")
+    finally:
+        away.rename(fixture.other)
+    print("PASS a question on a project with a member folder that is gone parks naming that folder with no session")
 
 
 def prove_unreadable_member(fixture):
@@ -338,9 +373,16 @@ def prove_unreadable_member(fixture):
 
 
 def main(scratch):
-    fixture = Duo(scratch)
+    (scratch / "folders").mkdir()
+    fixture = Duo(scratch / "folders", github=False)
     prove_question(fixture)
     prove_refused(fixture)
+    prove_change(fixture)
+    prove_budget(fixture)
+    prove_gone_folder(fixture)
+    # What follows is GitHub's: archived repositories, merges on each origin, a pause healed by listing pull requests (c5e deletes it with the route).
+    (scratch / "github").mkdir()
+    fixture = Duo(scratch / "github")
     prove_change(fixture)
     prove_undeliverable(fixture)
     prove_one_deliverer(fixture)

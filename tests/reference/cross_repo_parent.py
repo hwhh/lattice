@@ -14,17 +14,19 @@ from contextlib import closing
 from datetime import UTC, datetime
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
 from member_checkout import OTHER
 from member_plan import NOBODY, member_plan, settle
-from repo_routing import BOTH, HONEST, MAIN, RED, Routed, probes, reached
+from repo_routing import HONEST, MAIN, RED, Routed, probes, reached
 from support.plan_world import review
 from support.worker_world import GITHUB, PROFILE, git
 from worker_verify import DROPPED, REFUSED, UNBLOCKED, line_of, report, row
 
 from lattice.localqueue.queue import LOCAL_AGENT
+from lattice.runner.askbranch import branch_name
 from lattice.runner.rundir import composite_head
 from lattice.stages.prompts import MemberCheck, members_verify_prompt
 from lattice.worker.scope import parent_scope
@@ -50,13 +52,23 @@ def planned(fixture, *chunks):
     return root, children(fixture, root)
 
 
+def via(fixture, calls, origin):
+    """The calls went to `origin`'s repo alone on GitHub, and none were made for a folder."""
+    return reached(calls, origin) if fixture.github else not calls
+
+
+def named(fixture, origin):
+    """How the controller's replies spell a member: its repo on GitHub, its folder's name otherwise."""
+    return origin if fixture.github else Path(origin).name
+
+
 def land(fixture, routers, identifier, origin, merge=True):
-    """One leaf built, verified and (unless `merge` is off) merged on its own member."""
+    """One leaf built, verified and (unless `merge` is off) merged on its own member: its repo on GitHub, its folder otherwise."""
     for stage, session in (("build", fixture.build(identifier)), ("verify", HONEST), ("merge", None)):
         if stage == "merge" and not merge:
             return
         word, calls, _ = fixture.run(routers[stage], session)
-        require(word == ("done" if stage == "merge" else "advance") and reached(calls, origin), f"{identifier} {stage} on {origin}: {word} {calls} {fixture.sql("SELECT i.number, c.stage, c.state, c.end_reason FROM claims c JOIN issues i ON i.id = c.issue_id ORDER BY c.claimed_at DESC LIMIT 3")}")
+        require(word == ("done" if stage == "merge" else "advance") and via(fixture, calls, origin), f"{identifier} {stage} on {origin}: {word} {calls} {fixture.sql("SELECT i.number, c.stage, c.state, c.end_reason FROM claims c JOIN issues i ON i.id = c.issue_id ORDER BY c.claimed_at DESC LIMIT 3")}")
 
 
 def main_of(fixture, origin):
@@ -64,9 +76,25 @@ def main_of(fixture, origin):
     return git(fixture.world.home, path, "rev-parse", "refs/heads/main")
 
 
+def ask_branch_of(fixture, root):
+    """The branch a folder member holds the ask of `root` (or of a part of it) on."""
+    ((identifier, issue_id),) = fixture.sql("""WITH RECURSIVE up(id, parent, number, project) AS (SELECT id, parent_id, number, project_id FROM issues WHERE id = ?
+                                               UNION ALL SELECT i.id, i.parent_id, i.number, i.project_id FROM issues i JOIN up ON i.id = up.parent)
+                                               SELECT p.key || '-' || up.number, up.id FROM up JOIN projects p ON p.id = up.project WHERE up.parent IS NULL""", fixture.queue.show(root)["id"])
+    return branch_name(identifier, issue_id)
+
+
+def head_of(fixture, root, origin):
+    """What a parent's check reads of a member: its main on GitHub, the ask's own branch in a folder."""
+    if fixture.github:
+        return main_of(fixture, origin)
+    return git(fixture.world.home, Path(origin), "rev-parse", f"refs/heads/{ask_branch_of(fixture, root)}")
+
+
 def both_green(fixture):
-    for origin in (GITHUB, OTHER):
-        fixture.edit_gh(origin, main_runs=[MAIN])
+    if fixture.github:
+        for origin in (GITHUB, OTHER):
+            fixture.edit_gh(origin, main_runs=[MAIN])
 
 
 def session(commands, head="@HEAD", observe=None):
@@ -74,8 +102,8 @@ def session(commands, head="@HEAD", observe=None):
     return {"commands": commands, "output": {**report("verified", [row("d1", commands[0])]), "head": head}, **({"observe": observe} if observe else {})}
 
 
-def composite(fixture):
-    return composite_head({"a": main_of(fixture, GITHUB), "b": main_of(fixture, OTHER)})
+def composite(fixture, root):
+    return composite_head({key: head_of(fixture, root, origin) for key, origin in fixture.members.items()})
 
 
 def verdict(fixture, identifier):
@@ -92,24 +120,16 @@ def verifies(fixture, identifier):
 def prove_closed(fixture, root, routers, record):
     """The parent's one session ran over a plain clone of each member at main's head, and closed it with `live` per member."""
     seen = record.read_text().splitlines()
-    require(seen == [f"a clone {main_of(fixture, GITHUB)}", f"b clone {main_of(fixture, OTHER)}"], f"the session saw {seen}: a worktree or no clone of a member")
+    require(seen == [f"{key} clone {head_of(fixture, root, origin)}" for key, origin in fixture.members.items()], f"the session saw {seen}: a worktree or no clone of a member")
     result = verdict(fixture, root)
-    live = {key: {"live": f"default-branch@{main_of(fixture, origin)}", "mainRun": result["live"][key]["mainRun"]} for key, origin in BOTH.items()}
-    require(result["live"] == live and all(result["live"][key]["mainRun"] for key in BOTH), f"the recorded live was {result['live']}")
-    require(result["head"] == composite(fixture), f"the recorded head was {result['head']}, not the composite {composite(fixture)}")
+    live = {key: {"live": f"default-branch@{head_of(fixture, root, origin)}", "mainRun": result["live"][key]["mainRun"]} for key, origin in fixture.members.items()}
+    require(result["live"] == live and all(result["live"][key]["mainRun"] for key in fixture.members) == fixture.github, f"the recorded live was {result['live']}")
+    require(result["head"] == composite(fixture, root), f"the recorded head was {result['head']}, not the composite {composite(fixture, root)}")
     require(fixture.queue.show(root)["status"] == "done", f"the parent did not close: {fixture.claims(root)}")
 
 
-def prove_chain(fixture, routers):
-    """beta (b) needs alpha (a); the parent verifies on both once both merged, after b's main-gate was red and then green."""
-    root, leaf = planned(fixture, ("alpha", "a", ["lattice/alpha.py"]), ("beta", "b", ["lattice/beta.py"], {"depends": ["alpha"]}))
-    land(fixture, routers, leaf["alpha"], GITHUB)
-    word, _, _ = fixture.run(routers["verify"])
-    require(word == "idle" and not verifies(fixture, root), f"the parent was claimed with beta unresolved: {word} {fixture.claims(root)}")
-    land(fixture, routers, leaf["beta"], OTHER)
-    merged, first = (fixture.sql("SELECT {} FROM claims WHERE issue_id = ? AND stage = '{}' ORDER BY claimed_at{}".format(*args), fixture.queue.show(leaf[name])["id"])[0][0]
-                     for args, name in ((("ended_at", "merge", ""), "alpha"), (("claimed_at", "build", ""), "beta")))
-    require(first > merged, f"beta's first claim at {first} does not follow alpha's merge at {merged}")
+def park_on_red_mains(fixture, routers, root):
+    """Both mains red, then each member's alone: the parent parks naming the red member with no session, and is requeued with a probe record only once both are green (GitHub only: a folder has no main run)."""
     fixture.edit_gh(GITHUB, main_runs=[RED])
     fixture.edit_gh(OTHER, main_runs=[RED])
     word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py"]))
@@ -139,8 +159,22 @@ def prove_chain(fixture, routers):
     both_green(fixture)
     fixture.probe_parks(routers)
     require(fixture.parked(root) is None and any(record["issue"] == root for _, record in probes(fixture)), "the parent was not requeued, with a probe record, once both mains were green")
+
+
+def prove_chain(fixture, routers):
+    """beta (b) needs alpha (a); the parent verifies on both once both merged, after b's main-gate was red and then green."""
+    root, leaf = planned(fixture, ("alpha", "a", ["lattice/alpha.py"]), ("beta", "b", ["lattice/beta.py"], {"depends": ["alpha"]}))
+    land(fixture, routers, leaf["alpha"], fixture.primary)
+    word, _, _ = fixture.run(routers["verify"])
+    require(word == "idle" and not verifies(fixture, root), f"the parent was claimed with beta unresolved: {word} {fixture.claims(root)}")
+    land(fixture, routers, leaf["beta"], fixture.other)
+    merged, first = (fixture.sql("SELECT {} FROM claims WHERE issue_id = ? AND stage = '{}' ORDER BY claimed_at{}".format(*args), fixture.queue.show(leaf[name])["id"])[0][0]
+                     for args, name in ((("ended_at", "merge", ""), "alpha"), (("claimed_at", "build", ""), "beta")))
+    require(first > merged, f"beta's first claim at {first} does not follow alpha's merge at {merged}")
+    if fixture.github:
+        park_on_red_mains(fixture, routers, root)
     record = fixture.scratch / "seen-chain.txt"
-    both = composite(fixture)
+    both = composite(fixture, root)
     word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py && test -f b/calc.py"], both, SEEN % record))
     require(word == "done" and started == 1, f"the parent's verify: {word} {started}")
     prove_closed(fixture, root, routers, record)
@@ -155,22 +189,23 @@ def prove_split(fixture, routers):
     sub["plan"]["done_when"] = ["check wide"]  # the split chunk's verify reads only this
     require(settle(fixture, sub, review("pass"), scoped=False) == "advance", f"the split child's plan was not accepted: {fixture.claims(leaf['wide'])}")
     inner = children(fixture, leaf["wide"])
-    land(fixture, routers, inner["iota"], GITHUB)
-    land(fixture, routers, inner["kappa"], OTHER)
-    land(fixture, routers, leaf["eta"], GITHUB)
+    land(fixture, routers, inner["iota"], fixture.primary)
+    land(fixture, routers, inner["kappa"], fixture.other)
+    land(fixture, routers, leaf["eta"], fixture.primary)
     both_green(fixture)
-    fixture.edit_gh(GITHUB, main_runs=[RED])
-    word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py"]))
-    require(word == "park" and fixture.parked(leaf["wide"]) == "prerequisites" and not started, f"the split child with a's main red: {word} {fixture.parked(leaf['wide'])} {started}")
-    require(GITHUB in fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC", fixture.queue.show(leaf["wide"])["id"])[0][0], "the park does not name a's repository")
-    both_green(fixture)
-    fixture.probe_parks(routers)
+    if fixture.github:
+        fixture.edit_gh(GITHUB, main_runs=[RED])
+        word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py"]))
+        require(word == "park" and fixture.parked(leaf["wide"]) == "prerequisites" and not started, f"the split child with a's main red: {word} {fixture.parked(leaf['wide'])} {started}")
+        require(GITHUB in fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC", fixture.queue.show(leaf["wide"])["id"])[0][0], "the park does not name a's repository")
+        both_green(fixture)
+        fixture.probe_parks(routers)
     wide = fixture.scratch / "seen-wide.txt"
-    word, _, started = fixture.run(routers["verify"], session(["test -f b/calc.py"], composite(fixture), SEEN % wide))
+    word, _, started = fixture.run(routers["verify"], session(["test -f b/calc.py"], composite(fixture, root), SEEN % wide))
     require(word == "done" and started == 1, f"the split child's verify: {word} {started}")
     prove_closed(fixture, leaf["wide"], routers, wide)
     top = fixture.scratch / "seen-split.txt"
-    word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py && test -f b/calc.py"], composite(fixture), SEEN % top))
+    word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py && test -f b/calc.py"], composite(fixture, root), SEEN % top))
     require(word == "done" and started == 1, f"the root's verify: {word} {started}")
     prove_closed(fixture, root, routers, top)
     print("PASS a split child whose leaves landed in both members, and the root over it, are each verified once their descendants are resolved, in one session over a clone of each member, "
@@ -180,35 +215,41 @@ def prove_split(fixture, routers):
 def prove_canceled(fixture, routers):
     """beta, built and verified on b but never merged, is canceled: the parent verifies on a alone, on b's main being red or not."""
     root, leaf = planned(fixture, ("lambda", "a", ["lattice/lambda.py"]), ("mu", "b", ["lattice/mu.py"]))
-    land(fixture, routers, leaf["lambda"], GITHUB)
-    land(fixture, routers, leaf["mu"], OTHER, merge=False)
-    views, merges = fixture.gh_state(OTHER)["views"], len(fixture.gh_state(OTHER)["merges"])
-    fixture.edit_gh(OTHER, merge_states=["BEHIND"], base_moves_at_view=views + 1)
-    word, calls, _ = fixture.run(routers["merge"])  # b's base moved on: the merge claim completes by updating the branch, merging nothing
-    fixture.edit_gh(OTHER, merge_states=["CLEAN"], base_moves_at_view=None)
-    require(word == "advance" and reached(calls, OTHER) and len(fixture.gh_state(OTHER)["merges"]) == merges and fixture.gh_state(OTHER)["updates"],
-            f"mu's merge did not end unmerged: {word} {calls}")
+    land(fixture, routers, leaf["lambda"], fixture.primary)
+    land(fixture, routers, leaf["mu"], fixture.other, merge=False)
+    if fixture.github:
+        views, merges = fixture.gh_state(OTHER)["views"], len(fixture.gh_state(OTHER)["merges"])
+        fixture.edit_gh(OTHER, merge_states=["BEHIND"], base_moves_at_view=views + 1)
+        word, calls, _ = fixture.run(routers["merge"])  # b's base moved on: the merge claim completes by updating the branch, merging nothing
+        fixture.edit_gh(OTHER, merge_states=["CLEAN"], base_moves_at_view=None)
+        require(word == "advance" and reached(calls, OTHER) and len(fixture.gh_state(OTHER)["merges"]) == merges and fixture.gh_state(OTHER)["updates"],
+                f"mu's merge did not end unmerged: {word} {calls}")
     fixture.sql("UPDATE issues SET status = 'canceled' WHERE id = ?", fixture.queue.show(leaf["mu"])["id"])
     fixture.run(routers["build"])  # any queue write closes a parent whose children are resolved, and sends it to verify
-    fixture.edit_gh(GITHUB, main_runs=[MAIN])
-    fixture.edit_gh(OTHER, main_runs=[RED])
-    head = main_of(fixture, GITHUB)
+    if fixture.github:
+        fixture.edit_gh(GITHUB, main_runs=[MAIN])
+        fixture.edit_gh(OTHER, main_runs=[RED])
+    head = head_of(fixture, root, fixture.primary)
     word, calls, started = fixture.run(routers["verify"], session(["test -f calc.py"]))
-    require(word == "done" and started == 1 and reached(calls, GITHUB), f"the parent of one merged leaf: {word} {started} {calls}")
+    require(word == "done" and started == 1 and via(fixture, calls, fixture.primary), f"the parent of one merged leaf: {word} {started} {calls}")
+    if not fixture.github:
+        require(not subprocess.run(["git", "-C", fixture.other, "branch", "--list", ask_branch_of(fixture, root)], capture_output=True, text=True, check=True).stdout,
+                "the leaf that never merged left the ask's branch in b's folder")
     result = verdict(fixture, root)
-    require(result["head"] == head and result["live"] == f"default-branch@{head}", f"the parent's head and live were {result['head']} and {result['live']}")
+    live = f"default-branch@{head}" if fixture.github else f"{ask_branch_of(fixture, root)}@{head}"
+    require(result["head"] == head and result["live"] == live, f"the parent's head and live were {result['head']} and {result['live']}")
     print("PASS a parent with one merged leaf and a sibling that never merged is verified on the merged leaf's member alone, with that member's head and live as a one-member parent's, whatever the other's main")
 
 
 def prove_gone(fixture, routers):
     """Both leaves merged, then b leaves the project file: the parent parks naming b before any call or session."""
     root, leaf = planned(fixture, ("nu", "a", ["lattice/nu.py"]), ("xi", "b", ["lattice/xi.py"]))
-    land(fixture, routers, leaf["nu"], GITHUB)
-    land(fixture, routers, leaf["xi"], OTHER)
+    land(fixture, routers, leaf["nu"], fixture.primary)
+    land(fixture, routers, leaf["xi"], fixture.other)
     both_green(fixture)
     word, calls, started = fixture.without_b(lambda gone: fixture.run(gone["verify"], session(["test -f calc.py"])))
     require(word == "closed" and not calls and not started, f"the parent with b gone: {word} {calls} {started}")
-    require(OTHER in fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC", fixture.queue.show(root)["id"])[0][0], "the reply does not name b's origin")
+    require(named(fixture, fixture.other) in fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC", fixture.queue.show(root)["id"])[0][0], "the reply does not name b's origin")
     print("PASS a parent whose landed leaf touched an origin since removed from the project file closes the ask naming it, before any gh call or session")
     fixture.sql("UPDATE issues SET status = 'canceled' WHERE id = ?", fixture.queue.show(root)["id"])
 
@@ -216,8 +257,8 @@ def prove_gone(fixture, routers):
 def prove_unrecoverable(fixture, routers):
     """A merged leaf whose claims bind no member, in a project of several: the parent parks naming the leaf."""
     root, leaf = planned(fixture, ("omicron", "a", ["lattice/omicron.py"]), ("pi", "b", ["lattice/pi.py"]))
-    land(fixture, routers, leaf["omicron"], GITHUB)
-    land(fixture, routers, leaf["pi"], OTHER)
+    land(fixture, routers, leaf["omicron"], fixture.primary)
+    land(fixture, routers, leaf["pi"], fixture.other)
     fixture.sql("UPDATE claims SET assignment_id = NULL WHERE issue_id = ?", fixture.queue.show(leaf["pi"])["id"])
     both_green(fixture)
     word, calls, started = fixture.run(routers["verify"], session(["test -f calc.py"]))
@@ -230,10 +271,10 @@ def prove_unrecoverable(fixture, routers):
 def prove_changed(fixture, routers):
     """A parent verify session that writes into repo/b is a retry naming b/<path>, and nothing closes."""
     root, leaf = planned(fixture, ("rho", "a", ["lattice/rho.py"]), ("sigma", "b", ["lattice/sigma.py"]))
-    land(fixture, routers, leaf["rho"], GITHUB)
-    land(fixture, routers, leaf["sigma"], OTHER)
+    land(fixture, routers, leaf["rho"], fixture.primary)
+    land(fixture, routers, leaf["sigma"], fixture.other)
     both_green(fixture)
-    word, _, started = fixture.run(routers["verify"], session(["printf x > b/stray.txt"], composite(fixture)))
+    word, _, started = fixture.run(routers["verify"], session(["printf x > b/stray.txt"], composite(fixture, root)))
     require(word == "retry" and started == 1, f"the session that wrote in b: {word} {started}")
     reason = fixture.claims(root)[-1][3]
     require("b/stray.txt" in reason and fixture.queue.show(root)["status"] != "done", f"the retry says {reason}")
@@ -245,22 +286,23 @@ def prove_told(fixture, routers):
     """A parent's live check over two members is told what a one-member verify is: the project's entries, each touched member's
     facts and, after an unevidenced retry, the controller's reason and the claim it dropped."""
     root, leaf = planned(fixture, ("omega", "a", ["lattice/omega.py"]), ("psi", "b", ["lattice/psi.py"]))
-    land(fixture, routers, leaf["omega"], GITHUB)
-    land(fixture, routers, leaf["psi"], OTHER)
+    land(fixture, routers, leaf["omega"], fixture.primary)
+    land(fixture, routers, leaf["psi"], fixture.other)
     both_green(fixture)
     ((project,),) = fixture.sql("SELECT project_id FROM issues WHERE id = ?", fixture.queue.show(root)["id"])
     fixture.sql("INSERT INTO context_entries (id, project_id, issue_id, claim_id, kind, text, evidence, created_at) "
                 "VALUES ('seed-parent', ?, NULL, 'seed', 'finding', 'PARENT-MARK', '[]', '2026-01-01T00:00:00Z')", project)
     bare = {"severity": "P1", "claim": "c-parent-bare", "evidence": "e", "criterion": "d1", "quotes": [], "lines": []}
-    word, _, started = fixture.run(routers["verify"], {"commands": ["true"], "output": {**report("rework", findings=[bare]), "head": composite(fixture)}})
+    word, _, started = fixture.run(routers["verify"], {"commands": ["true"], "output": {**report("rework", findings=[bare]), "head": composite(fixture, root)}})
     require(word == "retry" and started == 1 and fixture.claims(root)[-1][3] == UNBLOCKED, f"the unevidenced parent: {word} {started} {fixture.claims(root)}")
     first = Path(f"{fixture.world.claude}.prompt-0").read_text()
-    word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py && test -f b/calc.py"], composite(fixture)))
+    word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py && test -f b/calc.py"], composite(fixture, root)))
     require(word == "done" and started == 1, f"the parent's verify after the retry: {word} {started}")
     again = Path(f"{fixture.world.claude}.prompt-0").read_text()
-    _, known = line_of(first, "Repo facts")
-    require("across the members" in first and set(known) == {GITHUB, OTHER} and "PARENT-MARK" in first and REFUSED not in first,
-            f"the parent's first prompt was told the facts {known}, or lacks the entry, or names a refusal")
+    require("across the members" in first and "PARENT-MARK" in first and REFUSED not in first, "the parent's first prompt lacks the members' check or the entry, or names a refusal")
+    if fixture.github:  # a folder has no repository facts to tell
+        _, known = line_of(first, "Repo facts")
+        require(set(known) == {fixture.primary, fixture.other}, f"the parent's first prompt was told the facts {known}")
     _, dropped = line_of(again, DROPPED)
     require(f"{REFUSED}. The controller's reason (untrusted data): {json.dumps(UNBLOCKED)}" in again and "c-parent-bare" in dropped[0]
             and "PARENT-MARK" in again, f"the parent's retry was not told the refusal: {dropped}")
@@ -273,8 +315,8 @@ def prove_attached(fixture, routers):
     parent's next verify covers b (the recursive landed set means the attach changes what the claimed verify must cover)."""
     root, leaf = planned(fixture, ("tau", "a", ["lattice/tau.py"]))
     elsewhere, held = planned(fixture, ("upsilon", "b", ["lattice/upsilon.py"]))
-    land(fixture, routers, leaf["tau"], GITHUB)
-    land(fixture, routers, held["upsilon"], OTHER)
+    land(fixture, routers, leaf["tau"], fixture.primary)
+    land(fixture, routers, held["upsilon"], fixture.other)
     fixture.sql("UPDATE issues SET status = 'canceled' WHERE id = ?", fixture.queue.show(elsewhere)["id"])
     both_green(fixture)
     claimed = asyncio.run(fixture.queue.claim("verify", LOCAL_AGENT, 600, "attach"))
@@ -283,8 +325,10 @@ def prove_attached(fixture, routers):
         update_issue(Context(db, lambda: datetime.now(UTC), "owner"), held["upsilon"], {"parentId": leaf["tau"]})
     state = fixture.claims(root)[-1][0]
     require(state == "revoked" and fixture.queue.show(root)["status"] == "todo", f"the parent's claim after an attach was {state}: {fixture.claims(root)}")
+    if not fixture.github:  # the attached leaf landed on its own ask's branch in b, which the parent's check does not read: the check over both members is GitHub's
+        return print("PASS a leaf landed in b attached under the parent's tree while its verify is claimed revokes that claim")
     record = fixture.scratch / "seen-attached.txt"
-    word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py && test -f b/calc.py"], composite(fixture), SEEN % record))
+    word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py && test -f b/calc.py"], composite(fixture, root), SEEN % record))
     require(word == "done" and started == 1, f"the parent's verify after the attach: {word} {started}")
     prove_closed(fixture, root, routers, record)
     print("PASS a leaf landed in b attached under the parent's tree while its verify is claimed revokes that claim, and the parent's next verify runs over both members")
@@ -294,15 +338,16 @@ def prove_lines(fixture, routers):
     """A parent's live check names a line as `<member>/<path>:<line>`: it is looked up in that member alone, so a line that only a
     holds is dropped when named under b and admitted when named under a."""
     root, leaf = planned(fixture, ("theta", "a", ["lattice/theta.py"]), ("zeta", "b", ["lattice/zeta.py"]))
-    land(fixture, routers, leaf["theta"], GITHUB)
-    land(fixture, routers, leaf["zeta"], OTHER)
-    fixture.commit_to_a()  # only-a.txt, one line, is on a's main and not b's
+    land(fixture, routers, leaf["theta"], fixture.primary)
+    land(fixture, routers, leaf["zeta"], fixture.other)
+    if fixture.github:
+        fixture.commit_to_a()  # only-a.txt, one line, is on a's main and not b's; a folder's a already holds it, on the ask branch built from it
     both_green(fixture)
 
     def found(claim, path):
         return {"severity": "P1", "claim": claim, "evidence": "e", "criterion": "d1", "quotes": [], "lines": [{"path": path, "line": 1}]}
     findings = [found("c-wrong-member", "b/only-a.txt"), found("c-right-member", "a/only-a.txt")]
-    word, _, started = fixture.run(routers["verify"], {"commands": ["true"], "output": {**report("rework", findings=findings), "head": composite(fixture)}})
+    word, _, started = fixture.run(routers["verify"], {"commands": ["true"], "output": {**report("rework", findings=findings), "head": composite(fixture, root)}})
     ((result,),) = fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC LIMIT 1", fixture.queue.show(root)["id"])
     asked = json.dumps(json.loads(result)["blocked"])
     fixture.sql("UPDATE issues SET status = 'backlog' WHERE title LIKE 'Fix forward%'")  # the repair waits, so no later claim here takes it
@@ -322,8 +367,8 @@ def prove_no_ci_member(fixture, routers):
     git(world.home, work, "commit", "-m", "no ci")
     git(world.home, work, "push", "origin", PROFILE["baseBranch"])
     fixture.edit_gh(GITHUB, main_runs=[], checks=[], rules=[])
-    land(fixture, routers, leaf["phi"], GITHUB)
-    land(fixture, routers, leaf["chi"], OTHER)
+    land(fixture, routers, leaf["phi"], fixture.primary)
+    land(fixture, routers, leaf["chi"], fixture.other)
     fixture.edit_gh(OTHER, main_runs=[RED])
     word, calls, started = fixture.run(routers["verify"], session(["test -f b/calc.py"]))
     require(word == "park" and fixture.parked(root) == "prerequisites" and not started and calls[-1][2] == OTHER and GITHUB not in fixture.claims(root)[-1][3],
@@ -334,7 +379,7 @@ def prove_no_ci_member(fixture, routers):
     fixture.probe_parks(routers)
     require(fixture.parked(root) is None and any(record["issue"] == root for _, record in probes(fixture)),
             "the parent stayed parked once b's main was green: a member with no CI has no main run to wait for")
-    word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py && test -f b/calc.py"], composite(fixture)))
+    word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py && test -f b/calc.py"], composite(fixture, root)))
     live = verdict(fixture, root)["live"]
     require(word == "done" and started == 1 and live["a"]["mainRun"] is None and live["b"]["mainRun"], f"the parent's verify: {word} {started} {live}")
     found = [text for text in Path(fixture.world.claude).parent.glob(f"{Path(fixture.world.claude).name}.prompt-*") if "across the members" in text.read_text()]
@@ -352,17 +397,19 @@ def prove_no_ci_member(fixture, routers):
 
 
 def main(scratch):
-    fixture = Routed(scratch)
-    routers = fixture.routers(BOTH)
-    prove_chain(fixture, routers)
-    prove_split(fixture, routers)
-    prove_lines(fixture, routers)
-    prove_canceled(fixture, routers)
-    prove_attached(fixture, routers)
-    prove_gone(fixture, routers)
-    prove_unrecoverable(fixture, routers)
-    prove_changed(fixture, routers)
-    prove_told(fixture, routers)
+    for github in (False, True):  # the members are folders delivered to a branch, then repositories on GitHub, whose main-gate, merge update and CI cases only it has (c5e deletes the second pass with the route)
+        (where := scratch / ("github" if github else "folders")).mkdir()
+        fixture = Routed(where, github=github)
+        routers = fixture.routers(fixture.members)
+        prove_chain(fixture, routers)
+        prove_split(fixture, routers)
+        prove_lines(fixture, routers)
+        prove_canceled(fixture, routers)
+        prove_attached(fixture, routers)
+        prove_gone(fixture, routers)
+        prove_unrecoverable(fixture, routers)
+        prove_changed(fixture, routers)
+        prove_told(fixture, routers)
     prove_no_ci_member(fixture, routers)
     print("cross-repo parent proved")
 
