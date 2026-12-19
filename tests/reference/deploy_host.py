@@ -79,8 +79,7 @@ def projects(scratch, root, repository, tools):
     require(os.readlink(root / "env/current") == before and not (root / "env/current.new").exists(), "a deploy refused for a profile must leave env/current unchanged")
     broken.unlink()
 
-    member = {"github": "o/lattice", "baseBranch": "main", "installCmd": "true", "gateCheck": "g", "reviewerCheck": "r",
-              "mainWorkflow": ".github/workflows/main.yml", "mainJob": "main", "pathPrepend": []}
+    member = {"local": "/x/lattice", "baseBranch": "main", "installCmd": "true", "pathPrepend": []}
     old_form = profile("lattice", json.dumps({**member, "branchPrefix": "w/", "project": "LAT"}))
     result = deploy(root, repository, tools)
     require(result.returncode == 2 and "lattice.json" in result.stderr and "members" in result.stderr, f"an old-form file must refuse naming it: {result.returncode} {result.stderr}")
@@ -95,9 +94,9 @@ def projects(scratch, root, repository, tools):
     require(os.readlink(root / "env/current") == before, "a deploy refused for the file beside must leave env/current unchanged")
     other.unlink()
 
-    two = {name: {**member, "github": f"o/{name}"} for name in ("alpha", "beta")}
+    two = {name: {**member, "local": f"/x/{name}"} for name in ("alpha", "beta")}
     profile("duo", json.dumps({"project": "DUO", "branchPrefix": "w/", "members": two}))
-    bare = {name: {"github": f"o/{name}", "baseBranch": "main"} for name in ("gamma", "delta")}
+    bare = {name: {"local": f"/x/{name}", "baseBranch": "main"} for name in ("gamma", "delta")}
     profile("bare", json.dumps({"project": "BARE", "branchPrefix": "w/", "members": bare}))
     plist = scratch / "home/Library/LaunchAgents" / f"{label_for(root)}.plist"
     plist.parent.mkdir(parents=True)

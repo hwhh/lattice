@@ -71,10 +71,7 @@ def write_profiles(folder, projects):
     repos = folder / "repos"
     repos.mkdir(mode=0o700, exist_ok=True)
     for key, repo in projects.items():
-        member = {
-            "github": f"example-owner/{repo}", "baseBranch": "main", "installCmd": "true", "gateCheck": "ci / gate",
-            "reviewerCheck": "ci / review", "mainWorkflow": ".github/workflows/main.yml", "mainJob": "main", "pathPrepend": [],
-        }
+        member = {"local": f"/x/{repo}", "baseBranch": "main", "installCmd": "true", "pathPrepend": []}
         private_file(repos / f"{repo}.json", json.dumps({"project": key, "branchPrefix": "work/", "members": {repo: member}}).encode())
     return repos
 
