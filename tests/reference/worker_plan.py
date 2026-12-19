@@ -129,7 +129,7 @@ def assignment_api(world, root):
 def local_queue(root, project="LAT", github=GITHUB):
     repo = github.split("/")[1]
     return LocalQueue(root.path / "db/lattice.sqlite", DispatchConfig(ONE_SLOT_EACH, {project: repo}, None),
-                      QueueScope(LOCAL_AGENT, repo), github=github)
+                      QueueScope(LOCAL_AGENT, repo))
 
 
 def require_planner_given(planner):

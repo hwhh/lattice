@@ -431,7 +431,7 @@ def prove_migrated(scratch):
                 == [("leaf", "plan", "p", "ask", "alpha")], "the bound leaf's provenance was not backfilled")
         native = NativeCompletion(GITHUB, "p", "Block alpha", "{}", None)
         require(published_origin(db, "leaf", native) == ("ask", "plan", "alpha"), "published_origin does not find the migrated leaf's filing")
-    queue = LocalQueue(file, DispatchConfig(dict.fromkeys(ONE_SLOT_EACH, 9), {"LAT": "lattice"}, "lattice"), QueueScope(LOCAL_AGENT, "lattice"), github=GITHUB)
+    queue = LocalQueue(file, DispatchConfig(dict.fromkeys(ONE_SLOT_EACH, 9), {"LAT": "lattice"}, "lattice"), QueueScope(LOCAL_AGENT, "lattice"))
     for stage, outcome, next_stage in (("verify", "advanced", "merge"), ("merge", "done", None)):
         assignment = asyncio.run(queue.assignment("leaf", stage, asyncio.run(queue.runs("leaf"))))
         require(assignment is not None, f"the migrated leaf has no assignment for its {stage}")

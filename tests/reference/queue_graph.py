@@ -213,7 +213,7 @@ def prove_decision(api, project):
 def settle_pr(api, project, parent, title, number, github=None, result=None):
     """Settle a part's plan and build; `github` binds both through the native completion path, None leaves the part unbound."""
     child = api.owner_call("POST", "/api/issues", 201, {"projectId": project, "parentId": parent, "title": title, "description": "", "status": "todo", "stage": "plan"})["issue"]
-    queue = LocalQueue(api.issue_db, DispatchConfig(ONE_SLOT_EACH, {"TR": "alpha"}, "alpha"), QueueScope(LOCAL_AGENT, "alpha"), github=github)
+    queue = LocalQueue(api.issue_db, DispatchConfig(ONE_SLOT_EACH, {"TR": "alpha"}, "alpha"), QueueScope(LOCAL_AGENT, "alpha"))
     native = NativeCompletion(github, project, title, "Part description", None) if github else None
     claim = api.claim("plan", f"{title}-plan", child["id"], project)
     asyncio.run(queue.complete(child["id"], claim.token, "advanced", "scoped", {"scope": {"goal": "Ship it", "criteria": []}},
@@ -231,7 +231,7 @@ def rework_pr(api, project, parent, title, old, new, github):
     """One part: an unbound build names `old`, verify sends it back, then a natively bound build names `new`."""
     child = api.owner_call("POST", "/api/issues", 201, {"projectId": project, "parentId": parent, "title": title, "description": "", "status": "todo", "stage": "plan"})["issue"]["id"]
     roomy = dict.fromkeys(ONE_SLOT_EACH, 9)
-    queue = LocalQueue(api.issue_db, DispatchConfig(roomy, {"TR": "alpha"}, "alpha"), QueueScope(LOCAL_AGENT, "alpha"), github=github)
+    queue = LocalQueue(api.issue_db, DispatchConfig(roomy, {"TR": "alpha"}, "alpha"), QueueScope(LOCAL_AGENT, "alpha"))
     native = NativeCompletion(github, project, title, "Part description", None)
 
     def claim(stage, name):
@@ -253,7 +253,7 @@ def rework_pr(api, project, parent, title, old, new, github):
 def merge_pr(api, project, child, number, github, verify_names=True):
     """Verify the part through the native binding (github None: unbound), then settle its merge as the worker does: a done outcome naming the PR, with no native."""
     roomy = dict.fromkeys(ONE_SLOT_EACH, 9)  # earlier proofs leave live claims that fill the one-slot stages
-    queue = LocalQueue(api.issue_db, DispatchConfig(roomy, {"TR": "alpha"}, "alpha"), QueueScope(LOCAL_AGENT, "alpha"), github=github)
+    queue = LocalQueue(api.issue_db, DispatchConfig(roomy, {"TR": "alpha"}, "alpha"), QueueScope(LOCAL_AGENT, "alpha"))
 
     def claim(stage):
         job = asyncio.run(queue.claim(stage, LOCAL_AGENT, 60, f"{child}-{stage}", project_id=project, repo="alpha"))
@@ -753,7 +753,7 @@ def installed(scratch):
     env = {"PATH": str(Path(sys.executable).parent), "HOME": str(scratch), "TMPDIR": str(scratch)}
     with serve(launch, scratch, env, port, [session, OAUTH]):
         config = DispatchConfig(ONE_SLOT_EACH, {"AL": "alpha", "WK": "alpha", "SM": "alpha", "TR": "alpha", "TD": "alpha", "WB": "alpha", "RP": "alpha", "BETA": "beta"}, "alpha")
-        queue = LocalQueue(issue_db, config, QueueScope(LOCAL_AGENT, "alpha"), github="fixture/alpha")
+        queue = LocalQueue(issue_db, config, QueueScope(LOCAL_AGENT, "alpha"))
         api = Api(port, session, issue_db, scratch, queue)
         project = api.owner_call("POST", "/api/projects", 201, {"key": "AL", "name": "Alpha fixture"})["project"]["id"]
         work = api.owner_call("POST", "/api/projects", 201, {"key": "WK", "name": "Alpha completion fixture"})["project"]["id"]

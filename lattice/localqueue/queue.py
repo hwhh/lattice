@@ -88,11 +88,11 @@ class LocalQueue:
     """Each call checks its body, then opens, uses and closes the database."""
 
     def __init__(
-        self, database: Path, config: DispatchConfig, scope: QueueScope, ask_token_budget: int | None = None, *, github: str | None = None,
+        self, database: Path, config: DispatchConfig, scope: QueueScope, ask_token_budget: int | None = None, *,
         members: Mapping[str, str] | None = None,
     ):
-        """`github` is a one-member project's origin; `members` maps each deliverable member's key to its origin in a project of several."""
-        self.github, self.members = github, members
+        """`members` maps each deliverable member's key to its origin in a project of several."""
+        self.members = members
         self._database, self._config, self._scope = database, config, scope
         self.ask_token_budget = ask_token_budget
 
