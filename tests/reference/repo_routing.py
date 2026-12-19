@@ -1,4 +1,7 @@
-"""A leaf bound to member b's origin is built, verified and merged on b's origin with b's profile, never a's.
+"""A leaf bound to member b is built, verified and delivered on b with b's profile, never a's: on folders as the ask's branch in b's folder alone with no gh call
+(a leaf rebound to the folder that lacks its commit, or whose branch the owner holds in its folder, parks naming that folder and delivers nothing; a removed or
+repointed member closes the ask naming its folder), and on GitHub, as below (c5e deletes that pass with the route).
+A leaf bound to member b's origin is built, verified and merged on b's origin with b's profile, never a's.
 Through the real LocalQueue, dispatcher step, member router, BuildStage, VerifyStage and MergeStage over a project of members a
 and b whose plans bound the leaves, with the claude stand-in building and verifying and a fake gh serving both origins (the worker
 and the CLI still refuse a project of several, so the routers are built here as the worker will build them). The gh calls the fake
@@ -391,7 +394,7 @@ def main_folders(scratch):
     prove_verify_folders(fixture, leaf, routers)
     prove_merge_folders(fixture, leaf, routers)
     prove_merge_folders_removed(fixture)
-    prove_no_member(fixture)
+    prove_no_member(fixture)  # holds for GitHub too: it never reaches a member
     print("repo routing on folders proved")
 
 
@@ -408,7 +411,6 @@ def main(scratch):
     prove_merge(fixture, leaf, routers)
     prove_merge_removed(fixture, leaf, routers)
     prove_local(fixture)
-    prove_no_member(fixture)
     print("repo routing proved")
 
 
