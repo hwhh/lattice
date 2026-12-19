@@ -22,7 +22,7 @@ from tempfile import TemporaryDirectory
 import lattice
 from lattice.stages.consult import OWNER_ONLY
 from http_oracle import require
-from member_checkout import DOCS, OTHER
+from member_checkout import DOCS
 from member_citations import Pair
 from sqlite_migration import historical
 from support.plan_world import chunk, plan, review
@@ -43,19 +43,20 @@ from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.state.trace_story import plan_summary
 from lattice.worker.scope import SCOPE_TOOLS, scope_transport_schema
 
-MEMBERS = {"a": GITHUB, "b": OTHER}
 LOOK = 'if [ -e docs/.git ]; then echo "docs head $(git -C docs rev-parse HEAD)"; else echo "docs none"; fi > %s'  # a launch's record of read-only docs
 NOBODY = "none"  # what a split chunk names: the schema wants a repo, but a split chunk is planned again and is bound to none
 
 
 class Trio(Pair):
-    """Members a and b, which deliver, and docs, which cannot (it has no CI to meet the gate)."""
+    """Members a and b, which deliver, and docs, which cannot (it names no install, so nothing can be built there)."""
 
-    def __init__(self, scratch):
-        super().__init__(scratch)
-        self.trio = self.project("trio", "TRI", {"a": self.member(GITHUB), "b": self.member(OTHER), "docs": {"github": DOCS, "baseBranch": "main", "gateCheck": "docs / gate"}})
+    def __init__(self, scratch, github=False):
+        super().__init__(scratch, github)
+        self.members = {"a": self.primary, "b": self.other}
+        docs = {"github": DOCS, "baseBranch": "main", "gateCheck": "docs / gate"} if github else {"local": self.docs, "baseBranch": "main"}
+        self.trio = self.project("trio", "TRI", {"a": self.member(self.primary), "b": self.member(self.other), "docs": docs})
         self.config = DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, "lattice")
-        self.queue = self.queue_of(MEMBERS)
+        self.queue = self.queue_of(self.members)
         targets, read_only = member_targets(self.trio, goal=True)
         session = lambda role, schema, tools=SCOPE_TOOLS: ReadOnlySession(  # noqa: E731
             root=self.root.path, controller=self.controller, runner=self.runner, targets=targets, role=role, difficulty="high",
@@ -153,7 +154,7 @@ def prove_bad_inputs(fixture):
     parent = fixture.queue.show(identifier)["id"]
     require(settle(fixture, shared("show records"), fix, shared("configure auth"), fix, shared("refuse unauthorized reads"),
                    review("pass")) == "advance", f"the repair failed: {fixture.claims(identifier)}")
-    require(bound(fixture, parent) == [("Block alpha", GITHUB), ("Block beta", OTHER)]
+    require(bound(fixture, parent) == [("Block alpha", fixture.primary), ("Block beta", fixture.other)]
             and not fixture.sql("SELECT 1 FROM dependencies d JOIN issues i ON d.issue_id = i.id WHERE i.parent_id = ?", parent),
             "an in-place repair lost its member binding or added an edge")
     fixture.sql("UPDATE issues SET status = 'canceled' WHERE id = ?", parent)
@@ -187,7 +188,7 @@ def prove_plan(fixture):
     require(settle(fixture, top_plan(), review("pass"), observe=records) == "advance", f"the plan was not accepted: {fixture.claims(identifier)}")
     for session, record in records.items():
         require(record.read_text().split() == ["docs", "head", fixture.world.head], f"session {session} saw docs as {record.read_text()!r}, not checked out at its head")
-    require(bound(fixture, parent) == [("Block alpha", GITHUB), ("Block beta", OTHER), ("Block wide", None)],
+    require(bound(fixture, parent) == [("Block alpha", fixture.primary), ("Block beta", fixture.other), ("Block wide", None)],
             f"the children are bound {bound(fixture, parent)}: a build child to its member's origin, a split child to none")
     require(provenance(fixture, parent) == [(f"Block {name}", name, parent) for name in ("alpha", "beta", "wide")],
             f"the provenance is {provenance(fixture, parent)}")
@@ -240,14 +241,12 @@ def prove_route(scratch, pinned):
     scratch.mkdir()
     fixture = Trio(scratch)
     home = fixture.world.home
-    docs = scratch / "docs-author"
-    git(home, scratch, "clone", str(scratch / f"github/{DOCS}.git"), str(docs))
+    docs = Path(fixture.docs)
     if pinned:
         (docs / ".codex").mkdir()
         (docs / ".codex/config.toml").write_text("# Synthetic routing test.\n")
         git(home, docs, "add", ".codex/config.toml")
         git(home, docs, "commit", "-m", "Track member config")
-        git(home, docs, "push", "origin", "main")
     head = git(home, docs, "rev-parse", "HEAD")
     count = scratch / "codex-execs"
     passed = review("pass")
@@ -322,8 +321,8 @@ def prove_installed(scratch):
 
 def prove_goals(fixture, parent):
     """Each leaf's goal is its member's at that member's commit, through for_stage and human_receipts, and after b's key is renamed."""
-    wanted = {GITHUB: fixture.a, OTHER: fixture.b}
-    renamed = fixture.queue_of({"a": GITHUB, "bee": OTHER})
+    wanted = {fixture.primary: fixture.a, fixture.other: fixture.b}
+    renamed = fixture.queue_of({"a": fixture.primary, "bee": fixture.other})
     goals = {}
     for _ in range(2):
         job = asyncio.run(fixture.queue.claim("build", LOCAL_AGENT, 60, f"build-{len(goals)}", repo="lattice"))
@@ -332,7 +331,7 @@ def prove_goals(fixture, parent):
         (origin,) = fixture.sql("SELECT github FROM leaf_assignments WHERE leaf = ?", issue.id)[0]
         goal = {"path": "lattice/state/database.py", "commit": wanted[origin], "available": True}
         require(assignment is not None and assignment.goal == goal, f"{issue.title}: for_stage gave {assignment}, not {goal}")
-        native = NativeCompletion(None, issue.projectId, issue.title, issue.description, assignment.id, MEMBERS)
+        native = NativeCompletion(None, issue.projectId, issue.title, issue.description, assignment.id, fixture.members)
         asyncio.run(fixture.queue.complete(issue.id, job.claim.token, "advanced", "built", {"pr": 1}, next_stage="verify", native=native))
         with closing(sqlite3.connect(fixture.database)) as db:
             (receipt,) = human_receipts(db, issue.id).values()
@@ -341,7 +340,7 @@ def prove_goals(fixture, parent):
         require(after is not None and after.goal == goal, f"{issue.title}: after b was renamed for_stage gave {after}")
         goals[origin] = goal
     require(set(goals) == set(wanted), f"the two leaves were bound to {set(goals)}")
-    require(goals[OTHER]["commit"] != goals[GITHUB]["commit"], "the two members' goals are at the same commit")
+    require(goals[fixture.other]["commit"] != goals[fixture.primary]["commit"], "the two members' goals are at the same commit")
     print("PASS for_stage and human_receipts give each leaf its bound member's goal at that member's commit, and the same after member key b is renamed")
 
 
@@ -358,7 +357,7 @@ def prove_split(fixture, parent, wide):
             "the refused plan left a child, an edge, a binding or a provenance row")
     fixture.sql("INSERT INTO leaf_provenance(leaf, plan_claim, project, source_issue, chunk) VALUES (?, ?, ?, ?, ?)", *row)
     require(settle(fixture, sub_plan(), review("pass"), scoped=False) == "advance", "the split child's plan was not settled once its filing was back")
-    require(bound(fixture, wide) == [("Block gamma", GITHUB), ("Block delta", OTHER)], f"the sub-plan's leaves are bound {bound(fixture, wide)}")
+    require(bound(fixture, wide) == [("Block gamma", fixture.primary), ("Block delta", fixture.other)], f"the sub-plan's leaves are bound {bound(fixture, wide)}")
     require(provenance(fixture, wide) == [("Block gamma", "gamma", parent), ("Block delta", "delta", parent)],
             f"the sub-plan's provenance is {provenance(fixture, wide)}: its leaves' filing is the ask's")
     print("PASS a split child's plan with no provenance row is refused naming it, with no child, edge, binding or completed claim left; "
@@ -396,14 +395,14 @@ def prove_depth_cap(fixture):
 
     _, wide = deep_child(fixture, "Deep insights, depth 5", '{"maxDepth": 5}')
     require(settle(fixture, split("deeper", 4), review("pass"), scoped=False) == "advance", f"the depth-4 split was refused: {reason(wide)!r}")
-    require(bound(fixture, wide) == [("Block gamma", GITHUB), ("Block deeper", None)], f"the depth-4 plan published {bound(fixture, wide)}")
+    require(bound(fixture, wide) == [("Block gamma", fixture.primary), ("Block deeper", None)], f"the depth-4 plan published {bound(fixture, wide)}")
     (deeper,) = fixture.sql("SELECT id FROM issues WHERE parent_id = ? AND title = 'Block deeper'", wide)[0]
     require(settle(fixture, split("deepest", 5), split("deepest", 5), scoped=False) == "retry", "the depth-5 split was not refused")
     require("deepest split at max depth 5" in reason(deeper) and fixture.sql("SELECT count(*) FROM issues WHERE parent_id = ?", deeper) == [(0,)],
             f"the depth-5 refusal was {reason(deeper)!r}, or it published")
     leaves = carried(member_plan(("eps", "a", ["lattice/eps.py"]), ("zeta", "b", ["lattice/zeta.py"]), depth=5))
     require(settle(fixture, leaves, review("pass"), scoped=False) == "advance", f"the depth-5 leaf plan was refused: {reason(deeper)!r}")
-    require(bound(fixture, deeper) == [("Block eps", GITHUB), ("Block zeta", OTHER)], f"the depth-5 leaves are {bound(fixture, deeper)}")
+    require(bound(fixture, deeper) == [("Block eps", fixture.primary), ("Block zeta", fixture.other)], f"the depth-5 leaves are {bound(fixture, deeper)}")
     print("PASS through the real plan stage and pinned plan-check, a depth-4 plan that splits a chunk is refused at the default max depth 3 "
           "and, under a stored maxDepth 5 its child inherits, published; the depth-5 child plans leaves and is refused a split at max depth 5")
 

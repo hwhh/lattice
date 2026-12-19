@@ -148,7 +148,7 @@ def prove_pillar1_merge_and_ci(scratch: Path) -> None:
             },
         },
     }
-    world, root = verify_case(scratch, "p1-ci", sessions, scoped=FLOORED, merge=merge_cfg)
+    world, root = verify_case(scratch, "p1-ci", sessions, scoped=FLOORED, merge=merge_cfg, github=True)  # a PR check bounces the merge
     require_exit(root.worker(), 0, "p1-ci-bounce")
     claims = query(root, "SELECT stage, next_stage, end_reason, result FROM claims WHERE state = 'completed' ORDER BY rowid")
     stages = [(s, nxt) for s, nxt, _, _ in claims]

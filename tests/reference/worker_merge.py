@@ -35,7 +35,7 @@ from support.worker_world import PROFILE, Root, World, amend_member, git, projec
 from worker_build import BRANCH, BUNDLE, COMMIT, OPENED, branch_head
 from worker_plan import local_queue
 from worker_scope import query
-from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, SONNET, TWO, built, case as verified, closing_view, completed, finding, report, row, settled_retries
+from worker_verify import DOUBLES, HONEST, IMPORTS, PROOF, PY, REFUSED, REWORK, SONNET, TWO, built, case as folder_verified, closing_view, finding, merged_runs as completed, report, row, settled_retries
 
 from lattice.cli import worker as cli_worker
 from lattice.localqueue.queue import LOCAL_AGENT
@@ -85,6 +85,11 @@ def with_live(world, output=None):
     at_base = shlex.join([sys.executable, "-B", "-c", AT_BASE, str(world.origin)])
     live = {"commands": [at_base, DOUBLES, IMPORTS, BAD_INPUT], "output": output or HONEST["output"] | {"evidence": LIVE_ROWS}}
     path.write_text(json.dumps({"sessions": [*script["sessions"], {**script["sessions"][-1], **live}]}))
+
+
+def verified(*args, **kwargs):
+    """The merge stage is the GitHub route's: this file is deleted with it (c5e)."""
+    return folder_verified(*args, github=True, **kwargs)
 
 
 def case(scratch, name, live=True, **kwargs):

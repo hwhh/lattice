@@ -19,7 +19,7 @@ from support.project_http import install_wheel
 from support.worker_world import git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, case as build_case
 from worker_scope import SCOPE, query
-from worker_verify import case, completed, finding, report, row
+from worker_verify import case, completed, finding, report, require_ticks, row
 
 from lattice.cli import worker as cli_worker
 from lattice.worker.ladder import criteria_signature
@@ -50,15 +50,14 @@ def reworked_both(path):
 
 
 def with_base(world, files):
-    """The origin's main also holds these files (path: text), as the base the change is judged against."""
-    work = world.scratch / "work"
+    """The folder's main also holds these files (path: text), as the base the change is judged against."""
+    work = world.folder
     for name, text in files.items():
         path = work / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     git(world.home, work, "add", ".")
     git(world.home, work, "commit", "-m", "base files")
-    git(world.home, work, "push", "origin", "main")
     world.head = git(world.home, work, "rev-parse", "HEAD")
 
 
@@ -76,15 +75,6 @@ def scans(world):
     return [call for call in calls(world) if call["argv"][1:2] == ["detect"]]
 
 
-def run_to(root, world, name, ticks, expected):
-    result = root.worker() if ticks is None else None
-    lines = root.ticks(ticks) if ticks is not None else result.stdout.splitlines()
-    if result is not None:
-        require_exit(result, 0, name)
-    require(lines == [f"{word} {root.identifier} {stage}" for word, stage in map(str.split, expected)] + ([] if ticks else ["idle"]),
-            f"{name}: the worker printed {lines!r}")
-
-
 def verify_prompt(world, number=2):
     return Path(f"{world.claude}.prompt-{number}").read_text()
 
@@ -96,7 +86,7 @@ def prove_flagged(scratch):
     config = "mkdir -p .impeccable && printf '{\"detector\": {\"ignoreRules\": [\"side-tab\"]}}\\n' > .impeccable/config.json && git add -f .impeccable"
     world, root = case(scratch, "flagged", [built("mkdir -p src", css, config), verified(OK), verified(WAIVED)],
                       scoped={**SCOPE, "goal": "Add the promo style the ask requires: a side tab, which the design checker flags."})
-    run_to(root, world, "flagged", None, ["advance plan", "advance build", "retry verify", "advance verify", "closed merge"])
+    require_ticks(root, "flagged", "advance plan", "advance build", "retry verify", "advance verify", "advance merge")
     retries = [claim for claim in root.claims() if claim[:2] == ("released", "retry")]
     require(len(retries) == 1 and "verify result not proven: evidence criteria" == retries[0][3], f"flagged: claims {root.claims()}")
     prompt = verify_prompt(world)
@@ -124,7 +114,7 @@ def prove_many(scratch):
     """Sixty flagged files: the prompt lists fifty findings and the count of the rest; a rework citing `design` reaches build."""
     many = "mkdir -p src/many && for n in $(seq 1 59); do printf 'a { FLAGME }\\n' > src/many/f$n.css; done"
     world, root = case(scratch, "many", [built(many, "printf 'a { FLAGME }\\n' > src/promo.css"), reworked_both("src/promo.css")], scoped=SCOPE)
-    run_to(root, world, "many", 3, ["advance plan", "advance build", "advance verify"])
+    require_ticks(root, "many", "advance plan", "advance build", "advance verify")
     prompt = verify_prompt(world)
     require(prompt.count('"rule": "side-tab"') == 50 and " and 10 more" in prompt, "many: the prompt does not list fifty and the rest's count")
     *_, last = completed(root)
@@ -138,7 +128,7 @@ def prove_nothing_new(scratch):
     """A non-UI change never starts the engine and records a design check of no files; a verify prompt without findings or skips is
     unchanged."""
     world, root = case(scratch, "non-ui", [built("mkdir -p docs", "printf 'note\\n' > docs/note.md"), verified(OK)], scoped=SCOPE)
-    run_to(root, world, "non-ui", None, ["advance plan", "advance build", "advance verify", "closed merge"])
+    require_ticks(root, "non-ui", "advance plan", "advance build", "advance verify", "advance merge")
     *_, last = completed(root)
     require(last[2]["design"] == {**SETTLED, "scanned": 0, "skipped": 0, "new": 0} and not scans(world), f"non-ui: {last[2]}, scans {scans(world)}")
     require("id `design`" not in verify_prompt(world) and "Design check" not in verify_prompt(world), "non-ui: the prompt mentions the design check")
@@ -151,7 +141,7 @@ def prove_introduced(scratch):
         "printf 'zero\\n' | cat - src/old.tsx > src/new && mv src/new src/old.tsx", "git mv src/flag.css src/moved.css",
         "printf 'FLAGME one\\n' >> src/dup.tsx"), reworked("src/dup.tsx")], scoped=SCOPE)
     with_base(world, {"src/old.tsx": "one\nFLAGME style\n", "src/flag.css": "a { FLAGME }\n", "src/dup.tsx": "FLAGME one\n"})
-    run_to(root, world, "introduced", 3, ["advance plan", "advance build", "advance verify"])
+    require_ticks(root, "introduced", "advance plan", "advance build", "advance verify")
     prompt = verify_prompt(world)
     require('"file": "src/dup.tsx"' in prompt and prompt.count('"rule": "side-tab"') == 1, "introduced: the prompt lacks exactly the second copy")
     *_, last = completed(root)
@@ -169,7 +159,7 @@ def prove_unscannable(scratch):
         "mkdir -p src", "ln -s /etc/passwd src/x.css", "printf '\\377\\376 FLAGME\\n' > src/bin.css", "printf 'a { }\\n' > src/ok.css",
         "printf 'a { FLAGME }\\n' > src/shrunk.css"), verified(OK)], scoped=SCOPE)
     with_base(world, {"src/shrunk.css": "a { FLAGME }\n" + "/* pad */\n" * 30000})
-    run_to(root, world, "unscannable", None, ["advance plan", "advance build", "advance verify", "closed merge"])
+    require_ticks(root, "unscannable", "advance plan", "advance build", "advance verify", "advance merge")
     *_, last = completed(root)
     require(last[2]["design"] == {**SETTLED, "scanned": 1, "skipped": 3, "new": 0}, f"unscannable: the result holds {last[2]}")
     (scan,) = scans(world)
@@ -185,7 +175,7 @@ def prove_broken_engine(scratch):
     for mode in ("exit1", "garbage", "foreign"):
         world, root = case(scratch, f"engine-{mode}", [built("mkdir -p src", "printf 'a { FLAGME }\\n' > src/promo.css")], scoped=SCOPE)
         engine(world, mode=mode)
-        run_to(root, world, mode, 3, ["advance plan", "advance build", "retry verify"])
+        require_ticks(root, mode, "advance plan", "advance build", "retry verify")
         reasons = [claim[3] for claim in root.claims() if claim[:2] == ("released", "retry")]
         require(len(reasons) == 1 and reasons[0].startswith("design check failed: "), f"{mode}: the retry reason was {reasons}")
         require(Path(f"{world.claude}.taken").read_text() == "2", f"{mode}: a verify session was started")

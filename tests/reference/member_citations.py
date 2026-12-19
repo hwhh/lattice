@@ -37,26 +37,28 @@ RUN = 4242  # a workflow run that exists only in b
 
 
 class Pair(Fixture):
-    """Two served repos a (GITHUB) and b (OTHER): a has a file and a commit that b lacks; PR 7 and the default run exist only in
-    a, PR 3 and run 4242 only in b."""
+    """Two served members a and b, plain folders (repositories on GitHub with `github`): a has a file and a commit that b lacks. On
+    GitHub, PR 7 and the default run exist only in a, PR 3 and run 4242 only in b."""
 
-    def __init__(self, scratch):
-        super().__init__(scratch)
+    def __init__(self, scratch, github=False):
+        super().__init__(scratch, github)
         world = self.world
-        world.gh.write_text(f"#!{sys.executable}\n{Path(fake_gh.__file__).read_text()}")
-        self.first = world.head  # the commit both repos start from
-        work = scratch / "work"
+        self.first = world.head  # the commit both members start from
+        work = scratch / "work" if github else world.folder
         (work / "only-a.txt").write_text("only in a\n")
         git(world.home, work, "add", ".")
         git(world.home, work, "commit", "-m", "only a")
-        git(world.home, work, "push", "origin", "main")
+        if github:
+            git(world.home, work, "push", "origin", "main")
         self.a = git(world.home, work, "rev-parse", "HEAD")
         self.b = self.second
-        pull = lambda number: {"number": number, "state": "MERGED", "head": "main", "base": "main", "login": "worker-bot"}  # noqa: E731
-        run = {"id": RUN, "head_sha": self.b, "head_branch": "main", "event": "push", "status": "completed", "conclusion": "success", "jobs": []}
-        other = {"origin": scratch / f"github/{OTHER}.git", "prs": [pull(3)], "main_runs": [run]}
-        fake_gh.seed(world.gh, world.origin, "worker-bot", [pull(7)], others={OTHER: other})
-        self.pair = self.project("pair", "PAI", {"a": self.member(GITHUB), "b": self.member(OTHER)})
+        if github:
+            world.gh.write_text(f"#!{sys.executable}\n{Path(fake_gh.__file__).read_text()}")
+            pull = lambda number: {"number": number, "state": "MERGED", "head": "main", "base": "main", "login": "worker-bot"}  # noqa: E731
+            run = {"id": RUN, "head_sha": self.b, "head_branch": "main", "event": "push", "status": "completed", "conclusion": "success", "jobs": []}
+            other = {"origin": scratch / f"github/{OTHER}.git", "prs": [pull(3)], "main_runs": [run]}
+            fake_gh.seed(world.gh, world.origin, "worker-bot", [pull(7)], others={OTHER: other})
+        self.pair = self.project("pair", "PAI", {"a": self.member(self.primary), "b": self.member(self.other)})
         self.database = self.root.path / "queue.sqlite"
         self.queue = LocalQueue(self.database, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, "lattice"), QueueScope(LOCAL_AGENT, "lattice"))
         with closing(open_db(self.database)) as db:
@@ -98,6 +100,8 @@ class Pair(Fixture):
 
     def calls(self):
         """Each gh call so far as (command, the repo it named, the repo whose origin answered it)."""
+        if not self.github:
+            return self.world.gh_calls.read_text().splitlines() if self.world.gh_calls.exists() else []  # a folder project never calls gh
         state = json.loads(Path(f"{self.world.gh}.json").read_text())
         return [(call[0], *target) for call, target in zip(state.get("calls", []), state.get("targets", []), strict=True)]
 
@@ -133,8 +137,9 @@ def drop(fixture, identifier):
 def prove_members(fixture):
     stage = fixture.stage(member_targets(fixture.pair)[0])
     a, b, first = fixture.a, fixture.b, fixture.first
-    evidence = [f"b/extra.txt:1@{b}", f"commit:b@{b}", f"commit:b@{first}", "pr:b#3", f"ci:b:{RUN} on {b}",
-                f"a/only-a.txt:1@{a}", "pr:a#7"]
+    evidence = [f"b/extra.txt:1@{b}", f"commit:b@{b}", f"commit:b@{first}", f"a/only-a.txt:1@{a}"]
+    if fixture.github:  # pull requests and runs exist on GitHub only
+        evidence += ["pr:b#3", f"ci:b:{RUN} on {b}", "pr:a#7"]
     identifier = accepted(fixture, stage, evidence)
     (result,) = fixture.sql("SELECT result FROM claims WHERE issue_id = ?", fixture.queue.show(identifier)["id"])[0]
     require(json.loads(result)["answers"][0]["evidence"] == evidence, f"the stored answer cites {result}")
@@ -142,36 +147,41 @@ def prove_members(fixture):
     prompt = fixture.prompt(0)
     require(mine in prompt and "commit:<member>@" in prompt, "the prompt does not give each member's head and the qualified forms")
     require(f"a: {a}" in prompt and f"b: {b}" in prompt, "the prompt's history is not labelled by member")
-    calls = fixture.calls()
-    require(all(named == served for _, named, served in calls), f"a call reached another origin than it named: {calls}")
-    require(sorted(calls) == sorted([("pr view", OTHER, OTHER), ("api", OTHER, OTHER), ("pr view", GITHUB, GITHUB)]),
-            f"b's pull request and run, and a's pull request, each went to its own origin: {calls}")
-    print("PASS a project of two members: b/<path>:<line>@<head>, commit:b@<sha>, pr:b#<n> and ci:b:<id> on <sha> are accepted beside a's, "
-          "the prompt names each member's head and the qualified forms, and each lookup reached its own member's origin")
+    if fixture.github:
+        calls = fixture.calls()
+        require(all(named == served for _, named, served in calls), f"a call reached another origin than it named: {calls}")
+        require(sorted(calls) == sorted([("pr view", OTHER, OTHER), ("api", OTHER, OTHER), ("pr view", GITHUB, GITHUB)]),
+                f"b's pull request and run, and a's pull request, each went to its own origin: {calls}")
+    else:
+        require(not fixture.calls(), f"a folder project reached gh: {fixture.calls()}")
+    print("PASS a project of two members: b/<path>:<line>@<head> and commit:b@<sha> (on GitHub also pr:b#<n> and ci:b:<id> on <sha>) are accepted beside a's, "
+          "the prompt names each member's head and the qualified forms, and a lookup reaches its own member's origin or none")
 
 
 def prove_refusals(fixture):
     stage = fixture.stage(member_targets(fixture.pair)[0])
     a, b = fixture.a, fixture.b
-    # A pull request that exists only in a, cited as b's: the lookup goes to b's origin, which has none. The retry is told why.
-    identifier, why = refused(fixture, stage, ["pr:b#7"], "pull request", [("pr view", OTHER, OTHER)])
+    # A pull request that exists only in a, cited as b's (a path only in a, on folders): the lookup goes to b's origin, which has none. The retry is told why.
+    first, reason, calls = ("pr:b#7", "pull request", [("pr view", OTHER, OTHER)]) if fixture.github else (f"b/only-a.txt:1@{b}", "file", [])
+    identifier, why = refused(fixture, stage, [first], reason, calls)
     fixture.script([f"b/extra.txt:1@{b}"])
     require(asyncio.run(fixture.tick(stage)) == "done" and fixture.queue.show(identifier)["status"] == "done", "the retried session was not accepted")
     require(json.dumps(why) in fixture.prompt(0), "the retried session was not told why")
-    unqualified = [f"extra.txt:1@{b}", f"commit:{b}", "pr:3", f"ci:{RUN} on {b}"]
-    many = [f"pr:{key}#{number}" for key, number in (("a", 7), ("b", 3), ("b", 4), ("a", 5), ("b", 5), ("a", 6))]
-    cases = [([f"commit:b@{a}"], "history"), ([f"b/only-a.txt:1@{b}"], "file"), *(([cite], "member") for cite in unqualified),
-             (["pr:zz#3"], "member"), ([f"zz/extra.txt:1@{b}"], "member"), (many, str(MAX_GITHUB_LOOKUPS))]
+    unqualified = [f"extra.txt:1@{b}", f"commit:{b}"]
+    cases = [([f"commit:b@{a}"], "history"), ([f"b/only-a.txt:1@{b}"], "file"), *(([cite], "member") for cite in unqualified), ([f"zz/extra.txt:1@{b}"], "member")]
+    if fixture.github:
+        many = [f"pr:{key}#{number}" for key, number in (("a", 7), ("b", 3), ("b", 4), ("a", 5), ("b", 5), ("a", 6))]
+        cases += [*(([cite], "member") for cite in ("pr:3", f"ci:{RUN} on {b}", "pr:zz#3")), (many, str(MAX_GITHUB_LOOKUPS))]
     for evidence, reason in cases:
         drop(fixture, refused(fixture, stage, evidence, reason, [])[0])
-    print("PASS a pull request only in a cited as b's, a commit of a cited as b's, a path only in a cited as b's, each unqualified form, "
-          "an unknown member and more than the lookup cap are refused with their reason and without echoing the citation; the first "
+    print("PASS a path only in a cited as b's, a commit of a cited as b's, each unqualified form and an unknown member (on GitHub also a pull "
+          "request only in a, the unqualified pr and ci forms and more than the lookup cap) are refused with their reason and without echoing the citation; the first "
           "refusal is retried once and the next session is told why")
 
 
 def prove_one_member(fixture):
     stage = fixture.stage(solo(fixture.solo.served, goal=True))
-    identifier = accepted(fixture, stage, [f"lattice/state/database.py:15@{fixture.a}", f"commit:{fixture.a}", "pr:7"])
+    identifier = accepted(fixture, stage, [f"lattice/state/database.py:15@{fixture.a}", f"commit:{fixture.a}", *(["pr:7"] if fixture.github else [])])
     require(fixture.queue.show(identifier)["status"] == "done", "the one-member answer was not accepted")
     require("folder of several repositories" not in fixture.prompt(0) and f"Head sha: {fixture.a}" in fixture.prompt(0),
             "the one-member prompt changed")
@@ -180,10 +190,12 @@ def prove_one_member(fixture):
 
 
 def main(scratch):
-    fixture = Pair(scratch)
-    prove_members(fixture)
-    prove_refusals(fixture)
-    prove_one_member(fixture)
+    for github in (False, True):  # the members are folders, then repositories on GitHub, whose pull request and run citations only it has (c5e deletes the second pass with the route)
+        (where := scratch / ("github" if github else "folders")).mkdir()
+        fixture = Pair(where, github)
+        prove_members(fixture)
+        prove_refusals(fixture)
+        prove_one_member(fixture)
     print("member citations proved")
 
 

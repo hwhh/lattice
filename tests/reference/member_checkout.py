@@ -40,23 +40,27 @@ LOOK = """{ for g in .git api/.git web/.git docs/.git; do
 
 
 class Fixture:
-    """One root and world with two served repos, the controller and the runner whose claude is the stand-in session."""
+    """One root and world with two served members and a read-only third, the controller and the runner whose claude is the stand-in
+    session. The members are plain folders; with `github` they are repositories on GitHub (c5e deletes that half with the route)."""
 
-    def __init__(self, scratch):
-        self.scratch = scratch
+    def __init__(self, scratch, github=False):
+        self.scratch, self.github = scratch, github
         self.world = World(scratch)
         self.world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
-        self.root = Root(self.world, "root", None, github=True)
-        self.second = self.add_origin()
-        self.add_docs()
-        self.controller = Controller(self.root.state / "controller-home", self.world.gh, self.world.host / "controller-gh", self.root.runs, agent_in(self.world.host))
+        self.root = Root(self.world, "root", None, github=github)
+        self.primary, self.other, self.docs = (GITHUB, OTHER, DOCS) if github else (str(self.world.folder), str(scratch / "other"), str(scratch / "docs"))
+        self.second = self.add_origin() if github else self.add_folders()
+        if github:
+            self.add_docs()
+        self.controller = Controller(self.root.state / "controller-home", self.world.gh, self.world.host / "controller-gh", self.root.runs, agent_in(self.world.host), protected=())
         host = Host(self.world.home, "agent", self.world.host / "claude-config", ())
         require_pinned_skills()
         self.runner = SessionRunner(self.root.path, host, self.controller, self.world.claude,
                                     codex_bin=self.touch("codex"))
-        self.solo = self.project("solo", "SOL", {"lattice": self.member(GITHUB)})
+        self.solo = self.project("solo", "SOL", {"lattice": self.member(self.primary)})
+        read_only = {"github": DOCS, "gateCheck": "docs / gate"} if github else {"local": self.docs}  # a gate it names only in part, or an install it names not at all
         self.duo = self.project("duo", "DUO", {
-            "api": self.member(GITHUB), "web": self.member(OTHER), "docs": {"github": DOCS, "baseBranch": "main", "goalFile": GOAL, "gateCheck": "docs / gate"},
+            "api": self.member(self.primary), "web": self.member(self.other), "docs": {**read_only, "baseBranch": "main", "goalFile": GOAL},
         })
         self.seen = 0
 
@@ -82,9 +86,18 @@ class Fixture:
         world = self.world
         git(world.home, world.scratch, "clone", "--bare", str(world.origin), str(world.scratch / f"github/{DOCS}.git"))
 
-    @staticmethod
-    def member(github):
-        return {**PROFILE, "github": github, "goalFile": GOAL}
+    def add_folders(self):
+        """A second folder with one commit more than the first, so the members' heads differ, and a third at the first's commit."""
+        world = self.world
+        git(world.home, world.scratch, "clone", "-q", str(world.folder), self.docs)
+        git(world.home, world.scratch, "clone", "-q", str(world.folder), self.other)
+        (Path(self.other) / "extra.txt").write_text("extra\n")
+        git(world.home, Path(self.other), "add", ".")
+        git(world.home, Path(self.other), "commit", "-m", "extra")
+        return git(world.home, Path(self.other), "rev-parse", "HEAD")
+
+    def member(self, origin):
+        return {**PROFILE, "github": origin, "goalFile": GOAL} if self.github else {"local": origin, "goalFile": GOAL}
 
     def project(self, name, key, members):
         folder = self.scratch / f"projects-{name}"
@@ -164,12 +177,13 @@ def prove_duo(fixture):
     require(result["head"] == expected and result["heads"] == {"api": world.head, "web": fixture.second, "docs": world.head},
             f"the duo head {result['head']} and heads {result.get('heads')}")
     goal = {"path": GOAL, "available": True}
-    require(result["projectGoal"] == {GITHUB: {**goal, "commit": world.head}, OTHER: {**goal, "commit": fixture.second}, DOCS: {**goal, "commit": world.head}},
+    require(result["projectGoal"] == {fixture.primary: {**goal, "commit": world.head}, fixture.other: {**goal, "commit": fixture.second}, fixture.docs: {**goal, "commit": world.head}},
             f"projectGoal {result['projectGoal']}")
     prompt = Path(f"{world.claude}.prompt-0").read_text()
+    shown = lambda origin: origin if fixture.github else Path(origin).name  # noqa: E731  a folder is named by its own name
     require("Read only (Lattice cannot deliver to these, so no chunk may change them): docs: missing" in prompt
-            and f"api ({GITHUB} at {world.head})" in prompt and f"web ({OTHER} at {fixture.second})" in prompt
-            and f"docs ({DOCS} at {world.head})" in prompt, "the prompt does not list every member checked out and the read-only one")
+            and f"api ({shown(fixture.primary)} at {world.head})" in prompt and f"web ({shown(fixture.other)} at {fixture.second})" in prompt
+            and f"docs ({shown(fixture.docs)} at {world.head})" in prompt, "the prompt does not list every member checked out and the read-only one")
     asyncio.run(stage.cleanup(fixture.root.state, attempt.request_id))
     require(not list(fixture.root.runs.iterdir()), "a run directory remains")
     print("PASS a project of two members and one undeliverable: a clone each at run.repo/<key> at the member's commit, the "
@@ -181,8 +195,8 @@ def prove_codex(fixture):
     """The Codex read launch over a container skips the repository check, and its profile never writes."""
     spec = lambda run: SessionSpec(run, "p", SCHEMA, (), Route("codex", "gpt-5.5", "medium"), 5, 1000, "read")  # noqa: E731
     runs, clone_of = fixture.controller.runs, partial(rundir.clone_path, fixture.root.path)
-    both = rundir.prepare_members(fixture.root.path, fixture.controller, "duo-codex", [("api", GITHUB, clone_of(GITHUB), fixture.world.head), ("web", OTHER, clone_of(OTHER), fixture.second)])
-    one = rundir.prepare_members(fixture.root.path, fixture.controller, "solo-codex", [(None, GITHUB, clone_of(GITHUB), fixture.world.head)])
+    both = rundir.prepare_members(fixture.root.path, fixture.controller, "duo-codex", [("api", fixture.primary, clone_of(fixture.primary), fixture.world.head), ("web", fixture.other, clone_of(fixture.other), fixture.second)])
+    one = rundir.prepare_members(fixture.root.path, fixture.controller, "solo-codex", [(None, fixture.primary, clone_of(fixture.primary), fixture.world.head)])
     try:
         container = fixture.runner.launch(spec(both))[1]
         plain = fixture.runner.launch(spec(one))[1]
@@ -203,9 +217,9 @@ def prove_codex(fixture):
 def prove_refused_member(fixture):
     """A refused origin as a later member makes no path: no run directory and no clone of the member before it."""
     root = fixture.root.path
-    clone = rundir.clone_path(root, GITHUB)
+    clone = rundir.clone_path(root, fixture.primary)
     try:
-        rundir.prepare_members(root, fixture.controller, "refused-1", [("api", GITHUB, clone, fixture.world.head), ("web", "not an origin", clone, fixture.second)])
+        rundir.prepare_members(root, fixture.controller, "refused-1", [("api", fixture.primary, clone, fixture.world.head), ("web", "not an origin", clone, fixture.second)])
     except rundir.RunDirError:
         pass
     else:
@@ -215,11 +229,13 @@ def prove_refused_member(fixture):
 
 
 def main(scratch):
-    fixture = Fixture(scratch)
-    prove_solo(fixture)
-    prove_duo(fixture)
-    prove_codex(fixture)
-    prove_refused_member(fixture)
+    for github in (False, True):  # the project's members are folders, then repositories on GitHub (c5e deletes the second pass with the route)
+        (where := scratch / ("github" if github else "folders")).mkdir()
+        fixture = Fixture(where, github)
+        prove_solo(fixture)
+        prove_duo(fixture)
+        prove_codex(fixture)
+        prove_refused_member(fixture)
     print("member checkouts proved")
 
 

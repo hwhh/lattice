@@ -1,9 +1,8 @@
-"""Prove a parent is verified on main once its last child has merged, from an installed wheel: a plan's two blocks are
-published under the root's issue in-process, then `worker` builds, verifies and merges each in dependency order against a
-fake `gh` and a real bare origin, and verifies the parent at the origin's main, where the fake's squash merges have put
-every block, with no pull request. A verify that reports done-when met closes the parent, whose recorded head is main's
-head and not any block's, and is followed by the milestone audit's session and the PM's; a verify that reports rework parks it for the owner after one session, with neither. Bad input: a block that
-fails keeps the parent open, with no verify claimed."""
+"""Prove a parent is verified on the ask's branch once its last child has landed, from an installed wheel: a plan's two blocks are
+published under the root's issue in-process, then `worker` builds, verifies and lands each in dependency order in a plain folder,
+and verifies the parent at the ask branch's tip, where every block is. A verify that reports done-when met closes the parent, whose
+recorded head is that tip and not any block's, and is followed by the milestone audit's session and the PM's; a verify that reports rework parks it for the owner after one session, with neither. Bad input: a block that
+fails keeps the parent open, with no verify claimed. Main's green run (a project on GitHub) is its own case."""
 
 import asyncio
 from contextlib import closing
@@ -88,11 +87,11 @@ async def built_back_to_plan(root):
                     f"the {stage} run did not advance to {then}")
 
 
-def prepared(scratch, name, last, earlier=False, plan=PLAN, before=None):
+def prepared(scratch, name, last, earlier=False, plan=PLAN, before=None, github=False):
     """The plan's blocks published (`plan`, the blocks `two` keeps), the contract block's build and verify, then the sessions
     `last`; `earlier`: after a build of the root that went back to plan. `before(root)` runs after the publish, before any worker."""
     sessions = [*block(CONTRACT[1]), *last]
-    world, root = case(scratch, name, sessions, merge={"checks": GREEN})
+    world, root = case(scratch, name, sessions, github=github, **({"merge": {"checks": GREEN}} if github else {}))
     sidecar = Path(f"{world.claude}.json")
     sidecar.write_text(json.dumps({"sessions": json.loads(sidecar.read_text())["sessions"][1:]}))  # no scope session
     if earlier:
@@ -140,18 +139,17 @@ def prove_done(scratch):
     ((state, outcome, then, stored, claimed),) = rows(root, PARENT.format("c.state, c.outcome, c.next_stage, c.result, c.claimed_at"))
     (merged,) = rows(root, "SELECT max(ended_at) FROM claims WHERE stage = 'merge'")
     require((state, outcome, then) == ("completed", "done", None) and claimed >= merged[0], f"done: the parent's claim is {state, outcome, then, claimed}")
-    main = git(world.home, world.origin, "rev-parse", "refs/heads/main")
+    ((branch,),) = rows(root, "SELECT 'lattice/' || lower(p.key) || '-' || i.number || '-' || substr(i.id, 1, 4) FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.number = 1")
+    head = git(world.home, world.folder, "rev-parse", branch)
     result = json.loads(stored)
-    require(result["head"] == result["output"]["head"] == main, f"done: the parent was verified at {result['head']}, not main {main}")
+    require(result["head"] == result["output"]["head"] == head, f"done: the parent was verified at {result['head']}, not the ask branch's tip {head}")
     require(result["doneWhen"] == PLAN["done_when"], f"done: the live check did not store the Done when it checked: {result.get('doneWhen')}")
-    heads = [git(world.home, world.origin, "rev-parse", f"refs/heads/{branch}") for branch, _ in (CONTRACT, API)]
-    require(main != world.head and main not in heads, "done: main did not move to a commit of its own")
-    files = git(world.home, world.origin, "ls-tree", "-r", "--name-only", main).split()
-    require({CONTRACT[1], API[1]} <= set(files), f"done: main holds {files}")
+    files = set(git(world.home, world.folder, "ls-tree", "-r", "--name-only", branch).splitlines())
+    require(head != world.head and {CONTRACT[1], API[1]} <= files, f"done: the ask branch holds {files}")
+    require(git(world.home, world.folder, "rev-parse", "main") == world.head, "done: the folder's main moved")
     require(Path(f"{world.claude}.taken").read_text() == "7", "done: not seven sessions (five, then the audit's and the PM's)")
     prompt = Path(f"{world.claude}.prompt-4").read_text()
-    require(json.dumps(PLAN["done_when"][0]) in prompt and main in prompt, "done: the parent's prompt lacks the done-when or main's head")
-    require(f"/actions/runs/1 finished green at {main}" in prompt, "done: the parent's prompt lacks main-gate's green run at main's head")
+    require(json.dumps(PLAN["done_when"][0]) in prompt and head in prompt, "done: the parent's prompt lacks the done-when or the branch's head")
     asked = Path(f"{world.claude}.prompt-6").read_text()  # the PM's: the summary carries the parent's done-when and each block's verified outcome
     require(json.dumps(PLAN["done_when"][0]) in asked and json.dumps({"criterion": "d1", "result": "ok"}) in asked,
             "done: the PM's summary lacks the parent's done-when or a block's verify evidence")
@@ -229,9 +227,8 @@ def prove_rework(scratch):
             "rework: not released as the controller's failed live check, waiting on its repair")
     ((stored,),) = rows(root, PARENT.format("c.result"))
     held = json.loads(stored)["blocked"]
-    parts = [f'"{title}"' for title, in rows(root, "SELECT title FROM issues WHERE number IN (2, 3)")]
-    require(all(any(item["claim"] in text for text in held["listed"]) for item in (FINDING, DOCS)) and all(part in held["reply"] for part in parts) and "LAT-" not in held["reply"],
-            f"rework: the repair does not list every finding and the reply the parts to revert: {held}")
+    require(all(any(item["claim"] in text for text in held["listed"]) for item in (FINDING, DOCS)) and "is not published" in held["reply"] and "LAT-" not in held["reply"],
+            f"rework: the repair does not list every finding, or the reply does not say the branch is unpublished: {held}")
     (repair,) = rows(root, "SELECT i.number, i.stage, i.status, i.description FROM issues i WHERE i.number = 4")
     require(PLAN["out_of_scope"][0] in repair[3], "the live check's repair lost the original exclusion")
     require(repair[:3] == (4, "plan", "todo") and rows(root, "SELECT count(*) FROM dependencies d JOIN issues a ON a.id = d.issue_id WHERE a.number = 1") == [(1,)],
@@ -301,7 +298,7 @@ def prove_audit_admission(scratch):
 def prove_main_not_green(scratch):
     """The parent's live check has no verify-to-merge run of its own to read a head from: with main-gate red at main's head it
     parks prerequisites with no session, stays parked while red, and the requeue probe reads main alone once it is green."""
-    world, root = prepared(scratch, "main-red", [*block(API[1]), parent("verified"), AUDIT, PM])
+    world, root = prepared(scratch, "main-red", [*block(API[1]), parent("verified"), AUDIT, PM], github=True)
     require(root.ticks(len(CHILDREN)) == lines(*CHILDREN).splitlines(), "main-red: the blocks did not merge")
     main = git(world.home, world.origin, "rev-parse", "refs/heads/main")
     set_gh(world, main_runs=[run(main, 1, conclusion="failure")])
