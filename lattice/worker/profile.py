@@ -26,7 +26,7 @@ _REFUSED = ("gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "hostedRevi
 MEMBER_FIELDS = {"baseBranch", "installCmd", "toolchainCheck", "pathPrepend", "ownerPaths", "evalFixture", "goalFile", "local",
                  "github", "gateCmd", *_REFUSED}  # the last three are no settings: they stay here so `member_problems` refuses them by name
 
-# Where a PR changes the checks it is judged by: `pr-ready` merges one only on the owner's approval, so a profile with no `ownerPaths` asks about these.
+# Where a PR changes the checks it is judged by: a change to one is the owner's to approve, so a profile with no `ownerPaths` asks about these.
 GATE_FILES = (".github/workflows", ".github/actions", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 
 
@@ -55,7 +55,7 @@ class RepoProfile:
     owner_paths: tuple[str, ...] = GATE_FILES
 
     def owner_path(self, path: str) -> bool:
-        """Match paths and directory descendants in any letter case, as pr-ready and the host file system do."""
+        """Match paths and directory descendants in any letter case, as the host file system does."""
         path = path.casefold()
         if self.goal_file and path == self.goal_file.casefold():
             return True

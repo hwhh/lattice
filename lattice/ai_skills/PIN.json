@@ -1,6 +1,6 @@
 {
   "sha256": {
-    "schemas/build-result.json": "0ccf5732ec4926c2e454668e3d2af44837674c5ba8aa44085d3aeeaadb3d6f12",
+    "schemas/build-result.json": "d31b64a2814d95fa25d4eb31b8761d056f0fa6e37a6b1d24f3ca71eb54f72a3d",
     "schemas/verify-result.json": "bf01c66ac67730bce628e2a1567fc4815afb33be21608d24d26e8fcd1a98bad0",
     "schemas/plan-result.json": "e76c5180e0778d0d276be55640e5f46ba7663dd608b5baf5bdeb2fd17ee91059",
     "schemas/xreview.json": "7f1c5e4252d50631a4c6333011f4c6759acdc9c10e6e99dbda761e2fa8f14758",

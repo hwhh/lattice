@@ -42,7 +42,6 @@ def seed(gh: Path, origin: Path, login: str, prs: list[dict] | None = None, merg
     or of a `files` item as GitHub gives it), "main_runs" (the base branch's workflow runs, newest first, each {id, head_sha,
     head_branch, event, status, conclusion, jobs: [{name, conclusion}]}, a head_sha of "@main" being main's head when asked; the default is one finished green push run of the job
     `main` at the base head), "base_moves_at_view" (at that `pr view` the base branch gets a commit the PR's branch lacks),
-    "rewrite_at_update" (the PR's branch is force-pushed to a new commit on an older base just before `pr update-branch` lands), "conflict_at_update" (that call is refused for a conflict),
     "rules" (the base branch's active rules; default: a ruleset that requires up-to-date branches, which also makes `pr merge`
     refuse a PR behind its base), "retarget_at_contents" (the same at that file read), "contents_fail" (every read of a file in a tree fails with HTTP 502), "ref_404" (every read of a commit by ref answers HTTP 404), "push_at_ready" (a commit is pushed to the PR's branch once that `pr-ready` run has read its head), "ci_at_ready" (at that `pr-ready` run the base branch gains the main workflow file), "rules_fail" (that read fails; with HTTP 502, or the status it is), "runs_fail" (the reads of a workflow's runs, after the first "runs_fail_after" of the whole proof, fail with HTTP 403), "ready_rules_fail" (only `pr-ready`'s read of them fails), "restricted" (`pr merge` without `--admin` is refused), "unreadable_merge" (the REST merge request lands but prints no answer), "refuse_merge" (the HTTP status the REST merge request is refused with, the PR left open), "refuse_message" (the message of that refusal; default `Required status check "<a failing check>" is failing.`), "scopes" (the `X-OAuth-Scopes` header `api -i rate_limit` answers with, as a classic token has it; none, as a fine-grained or App token has it, when absent), "protection" (the branch read says `protection.enabled` true; default false, as under rulesets only), "branch_fail" (that read fails), "bypass" (the ruleset's `current_user_can_bypass`; default `never`)
     "bad_heads" (the commits the failing checks, "mergeable", and "view_merge_state" hold for; a PR at any other commit reads green and mergeable, as after a fix) or "bad_count" (the first that many commits the PR is read at), "view_merge_state" (what `pr view` reads as `mergeStateStatus`),
@@ -319,21 +318,6 @@ def rate_limit(state: dict, argv: list[str]) -> int:
         return fail(f"unsupported arguments {argv}")
     scopes = state["merge"].get("scopes")
     print("HTTP/2.0 200 OK\r\nContent-Type: application/json" + ("" if scopes is None else f"\r\nX-OAuth-Scopes: {scopes}") + "\r\n\r\n{}")
-    return 0
-
-
-def update_branch(state: dict, argv: list[str]) -> int:
-    """`pr update-branch <n>`: a merge commit of the base branch on the PR's branch, GitHub's default, never a rebase."""
-    pr = find(state, argv[2])
-    if "--rebase" in argv:
-        return fail("a rebase is not what the controller asks for")
-    if state["merge"].get("rewrite_at_update"):
-        git(state, "update-ref", f"refs/heads/{pr['head']}", f"refs/heads/{pr['base']}^")
-        add_commit(state, pr["head"])
-    if state["merge"].get("conflict_at_update"):
-        return fail("Cannot update PR branch due to conflicts")
-    add_commit(state, pr["head"], git(state, "rev-parse", "--verify", f"refs/heads/{pr['base']}").stdout.strip())
-    state.setdefault("updates", []).append(argv)
     return 0
 
 
@@ -857,7 +841,7 @@ def main(argv: list[str]) -> int:
     path = Path(sys.argv[0] + ".json")
     state = json.loads(path.read_text())
     state.setdefault("calls", []).append([" ".join(argv[: 2 if argv[0] == "pr" else 1]), os.environ.get("GH_CONFIG_DIR")])
-    commands = {("pr", "create"): create, ("pr", "view"): view, ("pr", "comment"): comment, ("pr", "merge"): merge, ("pr", "update-branch"): update_branch,
+    commands = {("pr", "create"): create, ("pr", "view"): view, ("pr", "comment"): comment, ("pr", "merge"): merge,
                 ("pr", "list"): listing, ("pr", "close"): close, ("pr", "edit"): edit_body, ("api",): api, ("api", "-i"): rate_limit}
     repo = target_repo(argv) or hosted_target(state, argv)
     active = state.get("others", {}).get(repo, state)

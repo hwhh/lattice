@@ -44,7 +44,6 @@ from lattice.domain.timeline import ScopePolicy, parse_execution_settings
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.runner.antigravity import session_home
 from lattice.runner.confined import confined_argv
-from lattice.runner.conversation import bind_builder
 from lattice.runner.phase import SessionRunner, SessionSpec
 from lattice.runner.rundir import remove, run_at
 from lattice.runner.service import FAILURE_THRESHOLD, AgentCall, AgentService, NoConfiguredExecutor
@@ -1176,7 +1175,6 @@ async def _check_conversations(root: Path, runner: SessionRunner, template: Agen
         if provider == "codex":
             await _refused(service, follow, OracleProtocolError, prompt="wrong identity", launches=1)
     await _check_agy_tool_conversation(root, runner, template)
-    await _check_builder_identity(root, runner, template, run)
     remove(run, runner.controller.agent)
     assert not (root / "state/conversations" / run.path.name).exists()
     print("PASS all three executors keep their native session across turns, reject foreign or changed scope and honor quota")
@@ -1229,22 +1227,6 @@ async def _check_agy_tool_conversation(root: Path, runner: SessionRunner, templa
         await _refused(service, follow, NoConfiguredExecutor)
         remove(run, runner.controller.agent)
     print("PASS Antigravity resumes read and write tools on the original ID and refuses changed grants, roots and HOME policy before launch")
-
-
-async def _check_builder_identity(root, runner, template, run) -> None:
-    # A send-back authorizes a deterministic Claude ID in the new clone. Even a successful result must confirm it.
-    key = "00000000-0000-4000-8000-000000000001"
-    bind_builder(root, root / "runs", run.path, template.issue_id, key, resume=True)
-    _install_claude_standin(runner.claude_bin, {"model": "claude-opus-5-5", "tools": [], "output": {"from": "claude"},
-                                               "session_id": "ffffffff-4455-4677-8899-aabbccddeeff"})
-    builder = replace(template, run=run, role="build", access="write", continuation=Continuation(key, True))
-    sessions = []
-    try:
-        await AgentService(replace(runner, health={})).execute(builder, root / "state", sessions)
-    except OracleProtocolError as error:
-        assert error.provider == "claude" and len(sessions) == 1 and sessions[0].usage and sessions[0].usage.ok
-    else:
-        raise AssertionError("accepted another native session for a builder send-back")
 
 
 async def _check_native_errors(root: Path, db_file: Path, host_cfg: Path, runner: SessionRunner, call: AgentCall) -> None:
