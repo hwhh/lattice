@@ -26,8 +26,7 @@ from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.cli.printable import TITLE_CHARS, printable_line
 from lattice.state.assignments import NativeCompletion
 from lattice.state.database import open_db
-from lattice.stages.prerequisites import OWNERS
-from lattice.state.park import NEEDS_OWNER, PARKS, park_priority, prerequisite_names
+from lattice.state.park import PARKS, park_priority
 from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.team.audit import Finding, filed_description, filed_title
@@ -449,25 +448,14 @@ def prove_summary(api, project):
 
 
 def prove_park_priority():
-    # A per-case code is a deliberate change here; a general mechanism parks under an existing one (`prerequisites` names its facts).
-    require(set(PARKS) == {"needs-input", "blocked", "over-budget", "closed", "approve-merge", "preverify-ci", "preverify-head",
-                           "full-ci-not-green", "prerequisites", "publish-checks"},
+    # A per-case code is a deliberate change here; a general mechanism parks under an existing one.
+    require(set(PARKS) == {"needs-input", "blocked", "over-budget", "closed", "approve-merge", "full-ci-not-green", "publish-checks"},
             f"the park codes changed: {sorted(PARKS)}")
     require(all(park_priority(code, "build") in ("P0", "P1", "P3") for code in PARKS), "a park code has no priority")
     require(park_priority("stale-base", "build") == "P0" and park_priority(None, None) == "P0", "an unknown code is not P0")
     require((park_priority("blocked", "merge"), park_priority("blocked", "build")) == ("P0", "P1"), "blocked ignores its stage")
     require(park_priority("full-ci-not-green", "merge") == "P3", "a CI wait is not P3")
-    prerequisites = {reason: park_priority("prerequisites", "merge", f"parked:prerequisites:{reason}")
-                     for reason in ("main-green", "ruleset", "workflow-push", "main-green,ruleset", "main-green,workflow-push", "bogus", "main-green,bogus", "", "main-green?", "ruleset?", "main-green?,ruleset", "main-green,workflow-push?", "bogus?", "main-green!", "main-green!,ruleset", "bogus!", "main-green,bogus!", "ruleset!")}
-    require(prerequisites == {"main-green": "P3", "ruleset": "P0", "workflow-push": "P0", "main-green,ruleset": "P0", "main-green,workflow-push": "P0",
-                              "bogus": "P0", "main-green,bogus": "P0", "": "P0", "main-green?": "P0", "ruleset?": "P0", "main-green?,ruleset": "P0",
-                              "main-green,workflow-push?": "P0", "bogus?": "P0", "main-green!": "P0", "main-green!,ruleset": "P0", "bogus!": "P0",
-                              "main-green,bogus!": "P0", "ruleset!": "P0"}, f"prerequisites priorities: {prerequisites}")
-    known = {reason: prerequisite_names(f"parked:prerequisites:{reason}") for reason in ("main-green!", "main-green?", "bogus!", "main-green,bogus!", "!")}
-    require(known == {"main-green!": ["main-green"], "main-green?": ["main-green"], "bogus!": None, "main-green,bogus!": None, "!": None},
-            f"the fact names a reason lists: {known}")
-    require(park_priority("prerequisites", "merge") == "P0" and set(OWNERS) == set(NEEDS_OWNER), "a reasonless park, or a fact with no declared owner need, is not P0")
-    print("PASS every park code has a priority, an unknown code is P0, a blocked merge is P0, and a prerequisites park is P3 only when every fact it names is missing and waits on CI (one it could not read is P0)")
+    print("PASS every park code has a priority, an unknown code is P0 and a blocked merge is P0")
 
 
 def prove_discovered_blocker(api, project):

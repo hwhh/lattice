@@ -33,7 +33,7 @@ from lattice.state.landing import begin_landing
 from lattice.state.planner import send_to_planner
 from lattice.state.issues import CreateIssueInput, create_issue
 from lattice.state.decisions import decision_summary
-from lattice.state.park import PreverifyReceipt, answer_current_park, dismiss_current_park, park_kind, requeue_cleared
+from lattice.state.park import answer_current_park, dismiss_current_park, park_kind, requeue_cleared
 from lattice.state.projects import ProjectInput, create_project, get_project, update_project
 from lattice.state.queue import DispatchConfig, QueueScope, claim_next, heartbeat, prerequisite_of
 from lattice.state.queue_inputs import claim_input, heartbeat_input
@@ -164,12 +164,10 @@ class LocalQueue:
             ctx, issue_id, request, machine=(self._config, self._scope), native=native,
         ), refusable=True)))
 
-    async def release(
-        self, issue_id: str, token: str, body: Mapping[str, Any], *, preverify: PreverifyReceipt | None = None,
-    ) -> SettlementResponse:
+    async def release(self, issue_id: str, token: str, body: Mapping[str, Any]) -> SettlementResponse:
         request = _checked(release_input, {**scrub_all(body), "token": token}, refusable=True)
         return SettlementResponse.model_validate(settlement_receipt(await self._call(lambda ctx: release_stage_job(
-            ctx, issue_id, request, machine=(self._config, self._scope), preverify=preverify,
+            ctx, issue_id, request, machine=(self._config, self._scope),
         ), refusable=True)))
 
     async def telemetry(self, issue_id: str, token: str, batch: Mapping[str, Any]) -> None:

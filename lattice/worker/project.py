@@ -21,27 +21,22 @@ _PROJECT_KEY = re.compile(r"[A-Za-z][A-Za-z0-9]{1,9}")
 _TOP = {"project", "name", "branchPrefix", "askTokenBudget", "members", "paths"}
 # What discovery decides for a member under `paths`, so an override may not set it.
 _IDENTITY = {"github", "baseBranch", "local"}
-# A GitHub repo needs no setting to be delivered to: the checks GitHub requires of a pull request hold its merge. One that names its gate
-# (or a reviewer, which is read beside it) names all three of these. A local folder that names a base branch sets all of
-# `_LOCAL_DELIVERY` or is refused; one that names none is delivered to on a branch of each ask (`RepoProfile.by_branch`), also among several
-# plain folders, and may carry `installCmd` and `pathPrepend`. A folder beside a GitHub repository is refused.
-_GATE = ("gateCheck", "mainWorkflow", "mainJob")
+# A folder that names a base branch sets all of `_LOCAL_DELIVERY` or is refused; one that names none is delivered to on a branch of each ask,
+# also among several plain folders, and may carry `installCmd` and `pathPrepend`.
 _LOCAL_DELIVERY = ("baseBranch", "installCmd", "pathPrepend")
 _STATED = ("baseBranch",)
 
 
 @dataclass(frozen=True)
 class Member:
-    """What every member has: its repo (owner/name, or a local folder's path) and what is read of it."""
+    """What every member has: its folder's path and what is read of it."""
 
     origin: str
-    base_branch: str | None  # none for a local folder that states none: the commit it has checked out is read
-    local: bool
+    base_branch: str | None  # none for a folder that states none: the commit it has checked out is read
     undeliverable: str | None  # why the worker cannot deliver to it; none for a member it can
     profile: RepoProfile | None  # what delivering to it uses; none exactly when it is undeliverable
     goal_file: str | None = None  # the member's own goalFile: a read-only member keeps it, though it has no profile
-    folder: str | None = None  # where it is on this Mac; none for a GitHub repo the file names
-    reading: RepoProfile | None = None  # a GitHub member as its file gives it: the settings it lacks are empty text
+    folder: str | None = None  # where it is on this Mac; none for a member the file names
 
 
 @dataclass(frozen=True)
@@ -101,18 +96,13 @@ def _member_problems(key: str, member: object) -> list[str]:
     return [f"{at}.{problem}" for problem in member_problems(member)] + unknown
 
 
-_UNSET = {"installCmd": "", "gateCheck": "", "mainWorkflow": "", "mainJob": "", "pathPrepend": []}
 _BY_BRANCH = {"baseBranch": "", "installCmd": "", "pathPrepend": []}
 
 
-def _member(member: dict, folder: str | None, hosted: bool, profile: Callable[[dict], RepoProfile]) -> Member:
-    local = "local" in member
-    needed = _LOCAL_DELIVERY if local else _GATE
-    bare = member.keys().isdisjoint(_STATED if local else (*_GATE, "reviewerCheck"))
-    missing = [] if bare else [field for field in needed if field not in member]
-    why = f"missing {', '.join(missing)}" if missing else "a local folder beside a GitHub repository" if local and hosted else None
-    made = None if local and why else profile({**(_BY_BRANCH if local else _UNSET), **member})
-    return Member(member.get("local") or member["github"], member.get("baseBranch"), local, why, None if why else made, member.get("goalFile"), folder, None if local else made)
+def _member(member: dict, folder: str | None, profile: Callable[[dict], RepoProfile]) -> Member:
+    missing = [] if member.keys().isdisjoint(_STATED) else [field for field in _LOCAL_DELIVERY if field not in member]
+    why = f"missing {', '.join(missing)}" if missing else None
+    return Member(member["local"], member.get("baseBranch"), why, None if why else profile({**_BY_BRANCH, **member}), member.get("goalFile"), folder)
 
 
 def _override_problems(key: str, override: object) -> list[str]:
@@ -217,8 +207,7 @@ def parse_project(path: Path, data: object) -> Project:
     def profile(member: dict) -> RepoProfile:
         return member_profile(member, name, data["project"], data["branchPrefix"], data.get("askTokenBudget"))
 
-    hosted = any("local" not in member for _, member in raw.values())
-    members = {key: _member(member, folder, hosted, profile) for key, (folder, member) in raw.items()}
+    members = {key: _member(member, folder, profile) for key, (folder, member) in raw.items()}
     again = _again(members, data.get("members", {}))
     if paths:
         skipped += again.values()

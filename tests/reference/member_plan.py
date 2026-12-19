@@ -59,7 +59,7 @@ class Trio(Pair):
         session = lambda role, schema, tools=SCOPE_TOOLS: ReadOnlySession(  # noqa: E731
             root=self.root.path, controller=self.controller, runner=self.runner, targets=targets, role=role, difficulty="high",
             tools=tools, schema=schema, read_only=read_only)
-        planner = PlanStage(session("plan", plan_schema()), plan_path(self.controller), self.trio.profiles)
+        planner = PlanStage(session("plan", plan_schema()), plan_path(self.controller))
         self.scoper = ScopeStage(session("scope", scope_transport_schema()), "protocol", planner, "trio")
 
     def queue_of(self, members):

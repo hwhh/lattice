@@ -7,7 +7,7 @@ from typing import ClassVar
 
 from lattice.runner.guarded import SCHEMAS, TOOLS, transport_schema
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
-from lattice.runner.rundir import FolderError, Run, is_capture, picture_paths, refreshed_base, run_at, write_pictures
+from lattice.runner.rundir import FolderError, Run, is_capture, picture_paths, run_at, write_pictures
 from lattice.runner.service import AgentCall, AgentService
 from lattice.runner.session import Controller
 from lattice.runner.start import start_base
@@ -26,7 +26,7 @@ from .outcome import Attempt, Outcome, Park, TurnLimit
 
 @dataclass(frozen=True)
 class GuardedStage:
-    """A stage whose role is its own name in SCHEMAS: the role's result schema. Its session holds no GitHub credential."""
+    """A stage whose role is its own name in SCHEMAS: the role's result schema."""
 
     root: Path
     controller: Controller
@@ -41,8 +41,6 @@ class GuardedStage:
     def _base(self) -> tuple[Path, str]:
         """The controller's fresh clone and the head the change stands on."""
         profile = self.profile
-        if not profile.by_branch:
-            return refreshed_base(self.root, self.controller, profile.origin, profile.base_branch)
         clone, head, *_ = start_base(self.root, self.controller, profile.origin, profile.base_branch)
         if is_capture(clone):
             raise FolderError(profile.origin, "it has no commit to change: run `git init` there and commit the files")

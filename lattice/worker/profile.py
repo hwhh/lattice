@@ -11,7 +11,6 @@ import stat
 
 NAME_RULE = "[a-z][a-z0-9-]{0,31}"  # a project file's stem and a member key
 NAME = re.compile(NAME_RULE)
-_GITHUB = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _SEGMENT = r"(?![-.])(?![^/]*\.lock(?:/|\Z))[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*"
 _BRANCH = rf"{_SEGMENT}(?:/{_SEGMENT})*"
 BRANCH_PREFIX = re.compile(rf"{_BRANCH}/?")
@@ -21,18 +20,11 @@ FOLDER_PATH = re.compile(r"/(?!/)[^\x00-\x1f\x7f-\x9f\ud800-\udfff]*")
 _OWNER_PATH = re.compile(r"(?!-)[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*")
 # ECMAScript trim includes BOM and excludes U+0085 and U+001C–U+001F.
 _JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-_TEXT_FIELDS = ("installCmd", "gateCheck", "reviewerCheck", "mainJob", "toolchainCheck")
-_PATTERNS = {
-    "github": (_GITHUB, "must be owner/name"),
-    "baseBranch": (rf"(?!HEAD\Z){_BRANCH}", "must be a branch name"),  # git refuses HEAD as a branch name
-    "mainWorkflow": (r"\.github/workflows/[A-Za-z0-9._-]+\.ya?ml", "must be .github/workflows/<file>.yml"),
-}
-MEMBER_FIELDS = {*_PATTERNS, *_TEXT_FIELDS, "pathPrepend", "ownerPaths", "evalFixture",
-                 "goalFile", "hostedReviewRepoId", "local", "gateCmd"}  # gateCmd is no setting: it stays here so `member_problems` refuses it by name
-# What any member may leave out: only a member the worker delivers to needs them. What a member does set is checked all the same.
-_DELIVERY = frozenset({"installCmd", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "pathPrepend"})
-# Folder and hosted fixtures share evalFixture. Only GitHub members carry the hosted gate contract.
-_GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "hostedReviewRepoId")
+_BASE_BRANCH = rf"(?!HEAD\Z){_BRANCH}"  # git refuses HEAD as a branch name
+# Settings of the GitHub merge route, which is gone: a member that sets one is refused by name. `github` and `gateCmd` are refused with their own words.
+_REFUSED = ("gateCheck", "reviewerCheck", "mainWorkflow", "mainJob", "hostedReviewRepoId")
+MEMBER_FIELDS = {"baseBranch", "installCmd", "toolchainCheck", "pathPrepend", "ownerPaths", "evalFixture", "goalFile", "local",
+                 "github", "gateCmd", *_REFUSED}  # the last three are no settings: they stay here so `member_problems` refuses them by name
 
 # Where a PR changes the checks it is judged by: `pr-ready` merges one only on the owner's approval, so a profile with no `ownerPaths` asks about these.
 GATE_FILES = (".github/workflows", ".github/actions", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
@@ -46,32 +38,18 @@ class ProfileError(ValueError):
     """The selected profile cannot be used."""
 
 
-@dataclass(frozen=True)
-class GithubSettings:
-    """The values only a GitHub repo has. `gate_check`, `main_workflow` and `main_job` are all "" for a repo that names no gate: what GitHub
-    requires of its pull requests is then what holds a merge."""
-
-    repo: str
-    gate_check: str
-    reviewer_check: str | None  # none when the repo enrols no CI review: the local verifier and `evidence/verified` stand in
-    main_workflow: str
-    main_job: str
-
-
 @dataclass(frozen=True, repr=False)
 class RepoProfile:
-    origin: str  # what `rundir` clones from: owner/name, or the absolute path of a local folder
-    base_branch: str  # "" for a folder delivered to `by_branch`, until a stage runs for an ask: then the ask's branch
+    origin: str  # what `rundir` clones from: the absolute path of the owner's folder
+    base_branch: str  # "" until a stage runs for an ask: then the ask's branch
     install_cmd: str  # "" when none is set: a session finds the repo's own
     path_prepend: tuple[str, ...]
     branch_prefix: str
     toolchain_check: str | None
     name: str  # the project file's stem, which is the queue's repo name; see lattice/state/queue_inputs.py
     live: bool
-    hub: GithubSettings | None
     project: str | None = None
     ask_token_budget: int | None = None
-    hosted_review_repo_id: int | None = None
     goal_file: str | None = None
     eval_fixture: bool = False  # a folder Lattice owns for the eval, which `eval reset` may put back to its tag
     owner_paths: tuple[str, ...] = GATE_FILES
@@ -82,41 +60,6 @@ class RepoProfile:
         if self.goal_file and path == self.goal_file.casefold():
             return True
         return any(path == entry or path.startswith(f"{entry}/") for entry in (entry.casefold() for entry in self.owner_paths))
-
-    @property
-    def local(self) -> bool:
-        return self.hub is None
-
-    @property
-    def by_branch(self) -> bool:
-        """A folder: each ask's change is delivered to a branch of its own there, and no gate runs."""
-        return self.local
-
-    def _github(self) -> GithubSettings:
-        if self.hub is None:
-            raise ProfileError(f"profile {self.name} names a local folder, which has no GitHub settings")
-        return self.hub
-
-    @property
-    def github(self) -> str:
-        return self._github().repo
-
-    @property
-    def gate_check(self) -> str:
-        return self._github().gate_check
-
-    @property
-    def reviewer_check(self) -> str | None:
-        """The hosted review's check, required only by a repo that enrols one: none, and the gate check alone, otherwise."""
-        return self._github().reviewer_check
-
-    @property
-    def main_workflow(self) -> str:
-        return self._github().main_workflow
-
-    @property
-    def main_job(self) -> str:
-        return self._github().main_job
 
 
 def read_private_file(path: Path, label: str) -> str:
@@ -171,15 +114,8 @@ def _normalized_dir(path: str) -> str:
 
 
 def _flag_problems(data: dict) -> list[str]:
-    """The boolean `evalFixture` and the positive integer `hostedReviewRepoId`."""
-    problems = []
-    if not isinstance(data.get("evalFixture", False), bool):
-        problems.append("evalFixture: must be true or false")
-    if "hostedReviewRepoId" in data and (type(data["hostedReviewRepoId"]) is not int or data["hostedReviewRepoId"] < 1):
-        problems.append("hostedReviewRepoId: must be a positive integer repository ID")
-    if "hostedReviewRepoId" in data and "reviewerCheck" not in data:
-        problems.append("reviewerCheck: required with hostedReviewRepoId, whose review is that check")
-    return problems
+    """The boolean `evalFixture`."""
+    return [] if isinstance(data.get("evalFixture", False), bool) else ["evalFixture: must be true or false"]
 
 
 def _local_problems(data: dict) -> list[str]:
@@ -188,44 +124,32 @@ def _local_problems(data: dict) -> list[str]:
     path = data["local"]
     if not isinstance(path, str) or not FOLDER_PATH.fullmatch(path) or posixpath.normpath(path) != path:
         problems.append("local: must be a normalised absolute folder path with no control character")
-    problems += [f"{key}: not allowed with local" for key in _GITHUB_ONLY[1:] if key in data]
-    return problems
-
-
-def _pattern_problems(data: dict, local: bool, absent: frozenset[str]) -> list[str]:
-    problems = []
-    for key, (pattern, message) in _PATTERNS.items():
-        if (local and key in _GITHUB_ONLY) or key in absent:
-            continue
-        entry = data.get(key)
-        if not isinstance(entry, str) or not re.fullmatch(pattern, entry):
-            problems.append(f"{key}: {message}")
+    problems += [f"{key}: not allowed with local" for key in _REFUSED if key in data]
     return problems
 
 
 def member_problems(data: dict) -> list[str]:
     """What is wrong with one member's fields, each as `field: reason`; the stripped text values are written back into `data`. A
-    member may leave out what only delivering to it needs, which for a local folder includes its base branch."""
-    local = "local" in data
-    absent = (_DELIVERY | {"baseBranch"} if local else _DELIVERY) - data.keys()
-    problems = _local_problems(data) if local else []
+    folder may leave out its base branch, install command and path prepend."""
+    problems = _local_problems(data) if "local" in data else ["local: required"]
     if "github" in data:
         problems.append(f"github: {GITHUB_REFUSED}")
     if "gateCmd" in data:
         problems.append("gateCmd: Lattice no longer runs a gate in a folder. Delete this setting: "
                         "each change now waits on a branch in the folder until you press Publish")
-    problems += _pattern_problems(data, local, absent)
-    for key in ("installCmd", "toolchainCheck") if local else _TEXT_FIELDS:
-        if (key == "toolchainCheck" and key not in data) or key in absent:
+    if "baseBranch" in data and not (isinstance(data["baseBranch"], str) and re.fullmatch(_BASE_BRANCH, data["baseBranch"])):
+        problems.append("baseBranch: must be a branch name")
+    for key in ("installCmd", "toolchainCheck"):
+        if key not in data:
             continue
-        entry = data.get(key)
+        entry = data[key]
         if not isinstance(entry, str) or not (entry := entry.strip(_JS_SPACE)):
             problems.append(f"{key}: must be a non-empty string")
         elif re.search(r"[\x00-\x1f\x7f]", entry):
             problems.append(f"{key}: must be one line")
         else:
             data[key] = entry
-    paths = data.get("pathPrepend", [] if "pathPrepend" in absent else None)
+    paths = data.get("pathPrepend", [])
     if not isinstance(paths, list):
         problems.append("pathPrepend: must be an array")
     else:
@@ -244,18 +168,11 @@ def member_problems(data: dict) -> list[str]:
 def member_profile(data: dict, name: str, project: str, branch_prefix: str, ask_token_budget: int | None) -> RepoProfile:
     """The profile of one member that `member_problems` found nothing wrong with, in the project file `name` of key `project`, whose
     top level gives the ask token budget."""
-    local = "local" in data
-    hub = None if local else GithubSettings(
-        repo=data["github"], gate_check=data["gateCheck"], reviewer_check=data.get("reviewerCheck"), main_workflow=data["mainWorkflow"],
-        main_job=data["mainJob"],
-    )
     return RepoProfile(
-        origin=data["local"] if local else data["github"], base_branch=data["baseBranch"], install_cmd=data["installCmd"],
-        path_prepend=tuple(data["pathPrepend"]), branch_prefix=branch_prefix, toolchain_check=data.get("toolchainCheck"), name=name,
-        owner_paths=GATE_FILES + tuple(data.get("ownerPaths", ())) if local else tuple(data.get("ownerPaths", GATE_FILES)),
-        live=True, hub=hub, project=project,
-        ask_token_budget=ask_token_budget, goal_file=data.get("goalFile"), hosted_review_repo_id=data.get("hostedReviewRepoId"),
-        eval_fixture=data.get("evalFixture", False),
+        origin=data["local"], base_branch=data["baseBranch"], install_cmd=data["installCmd"], path_prepend=tuple(data["pathPrepend"]),
+        branch_prefix=branch_prefix, toolchain_check=data.get("toolchainCheck"), name=name,
+        owner_paths=GATE_FILES + tuple(data.get("ownerPaths", ())), live=True, project=project,
+        ask_token_budget=ask_token_budget, goal_file=data.get("goalFile"), eval_fixture=data.get("evalFixture", False),
     )
 
 

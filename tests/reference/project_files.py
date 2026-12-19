@@ -330,7 +330,7 @@ def prove_discovery(world):
             f"the children left out were not named with their reason: {result.stderr!r}")
     require(dict((key, name) for key, _, name in rows(root))["BET"] == "Beta", f"names: {rows(root)}")
     members = project_named("beta", root.path / "repos").members
-    require({key: (member.local, member.origin) for key, member in members.items()} == {name.lower(): (True, str(fixture / name)) for name in (*remotes, "packed", "detached")},
+    require({key: member.origin for key, member in members.items()} == {name.lower(): str(fixture / name) for name in (*remotes, "packed", "detached")},
             f"a member is not a folder: {members}")
     # A paths entry that is itself a work tree is one member.
     write(root, "beta", {**beta, "paths": [str(fixture / "gamma")]})
@@ -451,7 +451,7 @@ def prove_catalog(world):
     require(sorted(reasons) == ["My_Repo", "line forged", "members.ghost", "plain", "unborn"], f"init left out {result.stderr!r}")
     require("member key" in reasons["My_Repo"] and "no commit yet" in reasons["unborn"] and "not a git work tree" in reasons["plain"], f"the reasons are wrong: {result.stderr!r}")
     app = project_named("duo", root.path / "repos").members["app"].profile
-    require((app.install_cmd, app.path_prepend, app.by_branch) == ("true", ("/opt/tool/bin",), True), f"the folder's settings did not reach its profile: {app}")
+    require((app.install_cmd, app.path_prepend) == ("true", ("/opt/tool/bin",)), f"the folder's settings did not reach its profile: {app}")
     # The worker serves the member with settings and the ones with none.
     served = root.run("worker", "--repo", "duo", "--until-idle")
     require((served.returncode, served.stdout) == (0, "idle\n"), f"the worker did not serve the members: {served.stdout!r} {served.stderr!r}")

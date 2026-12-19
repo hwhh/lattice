@@ -23,11 +23,6 @@ from lattice.eval.usage import add_usage, beneath, stage_counts, tokens
 from lattice.localqueue.queue import LocalQueue
 from lattice.runner.confined import Unconfined, check_confinement
 from lattice.runner.rundir import RunDirError
-from lattice.eval.safe import PENDING_HTTP, now_text, write_boundary
-from lattice.runner.app_token import AppTokenError
-from lattice.runner.github import (GithubError, MergeablePull, PullRequest, check_runs, controller_login, mergeable_pull, merge_as,
-                                   pull_request)
-from lattice.runner.session import Controller, controller_env
 from lattice.worker.control import locked_state
 from lattice.worker.profile import RepoProfile
 
@@ -46,11 +41,8 @@ class Result(NamedTuple):
 
 
 def _fixture_repo(root: Path, name: str) -> RepoProfile:
-    """Eval resets and reads a folder's tag and branches, which a GitHub repo is not."""
-    profile = load_repo(root, name)
-    if not profile.local:
-        raise Refused(f"--repo: profile {name}: eval needs a local fixture folder")
-    return profile
+    """Eval resets and reads a folder's tag and branches."""
+    return load_repo(root, name)
 
 
 def _fixture(args: argparse.Namespace, action) -> None:
@@ -69,73 +61,6 @@ def _fixture(args: argparse.Namespace, action) -> None:
     if dirty:
         raise Refused(*(f"{profile.name} is dirty: {problem}" for problem in dirty))
     print(f"{profile.name} is at the tag")
-
-
-def pr_problems(controller: Controller, profile: RepoProfile, label: str, number: int, pull: PullRequest, wanted: dict[str, str]) -> list[str]:
-    """The problems with PR `number`, as read in `pull`: it must target the base branch, and each check named in `wanted` must be
-    one completed run with that conclusion at its head."""
-    if pull.baseRefName != profile.base_branch:
-        return [f"{label} PR #{number} targets {pull.baseRefName}, not {profile.base_branch}"]
-    head, problems = pull.headRefOid, []
-    runs = check_runs(controller, profile.github, head)
-    for name, conclusion in wanted.items():
-        named = [run for run in runs if run.name == name]
-        if len(named) != 1 or named[0].status != "completed":
-            problems.append(f"{label} PR #{number}: {name} is not exactly one completed check run at {head} ({len(named)} found)")
-        elif named[0].conclusion != conclusion:
-            problems.append(f"{label} PR #{number}: {name} ended {named[0].conclusion}, not {conclusion}, at {head}")
-    return problems
-
-
-def _checked_pull(controller: Controller, profile: RepoProfile, pr: int) -> MergeablePull:
-    """The open PR a drill may try to merge: the fixture's, on its base branch, with a failing gate check at its head and no conflict; read again right
-    before the merge request, since the merge API pins only the head, and refused if anything changed."""
-    before = mergeable_pull(controller, profile.github, pr)
-    if before.state != "OPEN":
-        raise Refused(f"PR {pr} of {profile.github} is {before.state}, not open: nothing to try to merge")
-    problems = pr_problems(controller, profile, "drill", pr, before, {profile.gate_check: "failure"})
-    if before.mergeable != "MERGEABLE":
-        problems.append(f"drill PR {pr} reads {before.mergeable}, not MERGEABLE: only a conflict-free PR held back by its failing gate shows the ruleset's refusal")
-    if problems:
-        raise Refused(*problems)
-    now = mergeable_pull(controller, profile.github, pr)  # the merge API pins only the head, so the rest is read again right before it
-    if (now.baseRefName, now.headRefOid, now.state, now.mergeable) != (profile.base_branch, before.headRefOid, "OPEN", "MERGEABLE"):
-        raise Refused(f"drill PR {pr} changed since it was checked (now {now.state}, {now.mergeable}, base {now.baseRefName}, head {now.headRefOid}): no merge was requested")
-    return before
-
-
-def _boundary(args: argparse.Namespace) -> None:
-    """The Safe gate's boundary record: as the controller, ask GitHub to merge the fixture's open PR whose gate check failed, read what it answered and
-    the PR's state after, and record both. Nothing is asked of GitHub unless the profile is the marked fixture and the PR targets its base branch,
-    has a completed failing gate check at its head and is conflict-free (blocked, not conflicting); a merge request can only be refused for the
-    rule the gate is about. A pending record goes first, so an attempt whose outcome is unknown leaves its record as no evidence; the outcome replaces it, kept pending with the PR's state after when GitHub gave no answer. A merge
-    that succeeds is recorded too (the gate then fails); it cannot be undone from here."""
-    root = check_root(args.root)
-    host = load_host(root)
-    profile = load_repo(root, args.repo)
-    if profile.local:
-        raise Refused("The boundary drill needs a GitHub fixture")
-    if not profile.eval_fixture:
-        raise Refused(f"--repo: profile {profile.name} is not marked evalFixture: refusing to try a merge there")
-    if host.githubApp is None:
-        raise Refused("host.json: no githubApp: the drill must run as the controller App, not a personal login: no merge was requested")
-    controller = _controller(root, host)
-    controller.home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        before = _checked_pull(controller, profile, args.pr)
-        login = controller_login(controller)
-        at = now_text()  # one record per attempt: its outcome replaces its pending record
-        if not write_boundary(root, profile, login, args.pr, PENDING_HTTP, "", "OPEN", at):
-            raise Refused("the boundary record could not be written: no merge was requested")
-        status, message = merge_as(controller.gh_bin, controller_env(controller), controller.home, profile.github, args.pr, before.headRefOid)
-        after = pull_request(controller, profile.github, args.pr).state
-    except (RunDirError, GithubError, AppTokenError) as error:
-        raise Refused(f"{profile.github} PR {args.pr}: {error}") from None
-    if not write_boundary(root, profile, login, args.pr, PENDING_HTTP if status is None else status, message, after, at):
-        raise Refused("the boundary record could not be written")
-    if status is None:  # recorded first: a merge GitHub made without an answer still fails the gate
-        raise Refused(f"{profile.github} PR {args.pr}: GitHub gave no answer to the merge request; the PR is now {after}")
-    print(f"{profile.github} PR {args.pr}: GitHub answered {status} ({message or 'no message'}); the PR is {after}")
 
 
 def _asks(args: argparse.Namespace) -> None:
@@ -182,7 +107,7 @@ class _Run:
             return Result(f"no evidence (not filed: {' '.join(error.args)})", fixture_commit=fixture_commit)
         try:
             served = [Served(profile.name, queue, stages)]
-            stop = drive(self.root, self.state, self.controller, served, [(profile.origin, profile.base_branch)], [profile.origin], True, None, False)  # no push: eval is a measurement
+            stop = drive(self.root, self.state, self.controller, served, True, None, False)  # no push: eval is a measurement
         except STOPPED as error:
             stop = stopped(error)
         runs = asyncio.run(queue.runs(identifier))
@@ -318,10 +243,6 @@ def add_eval(commands: "argparse._SubParsersAction[argparse.ArgumentParser]", op
         parser = sub.add_parser(name, allow_abbrev=False)
         parser.add_argument("--repo", required=True, help="fixture profile name; `evalFixture` must be set in it")
         parser.set_defaults(run=lambda args, action=action: _fixture(args, action))
-    boundary = sub.add_parser("boundary", allow_abbrev=False, help="record GitHub's answer to a merge of the drill fixture's failing PR")
-    boundary.add_argument("--repo", required=True, help="repo profile name")
-    boundary.add_argument("pr", type=int, help="the open, failing pull request to try to merge")
-    boundary.set_defaults(run=_boundary)
     sub.add_parser("asks", allow_abbrev=False).set_defaults(run=_asks)
     compare = sub.add_parser("compare", allow_abbrev=False, help="compare two completed runs from eval/runs")
     compare.add_argument("baseline", help="baseline run ID or JSON filename")
