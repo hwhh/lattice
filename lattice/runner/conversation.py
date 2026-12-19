@@ -29,13 +29,6 @@ def _record(root: Path, runs: Path, run: Path, key: str) -> Path:
     return directory(root, runs, run) / digest
 
 
-def bind_builder(root: Path, runs: Path, run: Path, issue: str, key: str, *, resume: bool) -> None:
-    """The builder alone can authorize a cross-clone Claude session, from this issue's checked build claims."""
-    path = _record(root, runs, run, key)
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _write_durable(path, {"builder": issue, "native": key, "resume": resume})
-
-
 def scope(call: AgentCall) -> dict:
     try:
         run = call.run.path.stat()
@@ -77,11 +70,6 @@ def resolve(root: Path, runs: Path, call: AgentCall, scope: dict | None) -> Nati
         raise OracleProtocolError("Unreadable conversation binding") from None
     if not isinstance(record, dict):
         raise OracleProtocolError("Invalid conversation binding")
-    if "builder" in record:
-        if (record["builder"] != call.issue_id or call.role != "build" or call.access != "write"
-                or request.key != record.get("native") or request.resume is not record.get("resume")):
-            raise OracleProtocolError("Conversation does not match the authorized build")
-        return NativeContinuation(request.key, request.resume, "claude")
     if not request.resume:
         raise OracleProtocolError("Conversation already started")
     if record.get("scope") != scope:

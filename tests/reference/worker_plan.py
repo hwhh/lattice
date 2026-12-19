@@ -126,8 +126,8 @@ def assignment_api(world, root):
         yield port, owner, store
 
 
-def local_queue(root, project="LAT", github=GITHUB):
-    repo = github.split("/")[1]
+def local_queue(root, project="LAT"):
+    repo = GITHUB.split("/")[1]
     return LocalQueue(root.path / "db/lattice.sqlite", DispatchConfig(ONE_SLOT_EACH, {project: repo}, None),
                       QueueScope(LOCAL_AGENT, repo))
 

@@ -8,23 +8,7 @@
   "properties": {
     "summary": {"description": "at most 600 characters, in plain everyday words, written as 'I', with no code, file names, commands, PR numbers or jargon. Line 1 is one bold sentence with the outcome. Then only the lines that apply, each on its own line and one short sentence: **What:** what changed or what you found; **How:** the approach; **Why:** the reason, when it is not obvious; **Proof:** what you checked and what you did not. Example: \"**I added a dark mode switch and it works.**\\n**What:** The settings page has a new switch.\\n**Proof:** I flipped it and reloaded; I did not check phones.\""},
     "status": { "type": "string", "enum": ["pr-opened", "needs-input", "infra-block", "blocked"] },
-    "pr": { "type": "integer", "minimum": 1 },
     "head": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
-    "threads": {
-      "description": "What the controller posts on the PR's open review threads before it pushes your head: per thread, a reply and whether to resolve it.",
-      "type": "array",
-      "maxItems": 10,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id", "resolve"],
-        "properties": {
-          "id": { "type": "string", "minLength": 1 },
-          "reply": { "type": "string", "minLength": 1 },
-          "resolve": { "type": "boolean" }
-        }
-      }
-    },
     "questions": {
       "type": "array",
       "items": {
