@@ -47,15 +47,15 @@ def installed(scratch):
 
     missing = scratch / "missing"
     shutil.copytree(skills.SKILLS, missing)
-    (missing / "scripts/pr-ready").unlink()
-    refused(lambda: skills.require_pinned_skills(missing), "pinned ai-skills file missing: scripts/pr-ready")
+    (missing / "scripts/plan-check").unlink()
+    refused(lambda: skills.require_pinned_skills(missing), "pinned ai-skills file missing: scripts/plan-check")
 
     absolute = scratch / "absolute"
     shutil.copytree(skills.SKILLS, absolute)
     pin = json.loads((absolute / "PIN.json").read_text())
-    pin["sha256"][str(absolute / "scripts/pr-ready")] = hashlib.sha256((absolute / "scripts/pr-ready").read_bytes()).hexdigest()
+    pin["sha256"][str(absolute / "scripts/plan-check")] = hashlib.sha256((absolute / "scripts/plan-check").read_bytes()).hexdigest()
     (absolute / "PIN.json").write_text(json.dumps(pin))
-    refused(lambda: skills.require_pinned_skills(absolute), f"pinned ai-skills file missing: {absolute / 'scripts/pr-ready'}")
+    refused(lambda: skills.require_pinned_skills(absolute), f"pinned ai-skills file missing: {absolute / 'scripts/plan-check'}")
 
     laundered = scratch / "laundered"
     shutil.copytree(skills.SKILLS, laundered)

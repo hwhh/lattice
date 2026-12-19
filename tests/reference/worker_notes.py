@@ -23,8 +23,8 @@ LEARNED = {"text": "calc is checked with python -c", "command": "python -c 'impo
 CORRECTED = "calc needs no checks of its own"
 
 
-def noted(factor, *notes):
-    return {**built(factor), "output": {**OPENED, "notes": list(notes)}}
+def noted(factor, *notes, note=""):
+    return {**built(factor, note), "output": {**OPENED, "notes": list(notes)}}
 
 
 def next_ask(root, text):
@@ -34,11 +34,12 @@ def next_ask(root, text):
 
 
 def prove_notes(scratch):
+    # Each ask's merge to the folder is followed by a check of the merged main: a second HONEST verifier session.
     scope = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": TWO}
     unsafe = {**LEARNED, "text": f"log in with {TOKEN}"}
     correction = {**LEARNED, "text": CORRECTED, "replaces": "@NOTE"}
-    world, root = case(scratch, "notes", [noted(2, LEARNED, {**LEARNED, "text": "wrong id", "replaces": "nobody"}, unsafe), HONEST,
-                                          scope, noted(2, correction), HONEST, scope], scoped=TWO, github=True)
+    world, root = case(scratch, "notes", [noted(2, LEARNED, {**LEARNED, "text": "wrong id", "replaces": "nobody"}, unsafe), HONEST, HONEST,
+                                          scope, noted(2, correction, note="  # again"), HONEST, HONEST, scope], scoped=TWO)
 
     def prompt(index):
         return Path(f"{world.claude}.prompt-{index}").read_text()
@@ -54,10 +55,10 @@ def prove_notes(scratch):
     sidecar.write_text(sidecar.read_text().replace("@NOTE", note))
     next_ask(root, "Double it again.")
     require_exit(root.worker(), 0, "second")
-    require(all(PROJECT in prompt(index) and LEARNED["text"] in prompt(index) for index in (3, 4, 5)), "the next ask did not start from the note")
+    require(all(PROJECT in prompt(index) and LEARNED["text"] in prompt(index) for index in (4, 5, 6)), "the next ask did not start from the note")
     next_ask(root, "And again.")
     root.ticks(1)
-    require(CORRECTED in prompt(6) and LEARNED["text"] not in prompt(6), "the corrected note is still shown")
+    require(CORRECTED in prompt(8) and LEARNED["text"] not in prompt(8), "the corrected note is still shown")
     print("PASS a verified build's project note reaches the next ask's scope, build and verify, never its own checker; one holding a token or "
           "replacing an unknown note is not kept as written; a later build's correction takes its place")
 

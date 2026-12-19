@@ -24,14 +24,10 @@ STAND_IN = Path(__file__).resolve().parent / "stand_in_claude.py"
 IMPECCABLE = Path(__file__).resolve().parent / "fake_impeccable.py"
 GITHUB = "example-owner/lattice"
 QUESTION = "Which function opens the issue database?"
-PROFILE = {  # the one member of the project file
-    "github": GITHUB, "baseBranch": "main", "installCmd": "true", "gateCheck": "ci / gate",
-    "reviewerCheck": "ci / review", "mainWorkflow": ".github/workflows/main.yml", "mainJob": "main",
-    "pathPrepend": [],
-}
+MAIN_WORKFLOW = ".github/workflows/main.yml"  # the repo declares its CI: the seeded base holds the main workflow
 
 
-def project_file(member=PROFILE, *, key="LAT", name="lattice"):
+def project_file(member, *, key="LAT", name="lattice"):
     """The project file of one member: {project, branchPrefix, members: {<name>: member}}."""
     return {"project": key, "branchPrefix": "work/", "members": {name: member}}
 
@@ -42,20 +38,6 @@ def amend_member(root, **fields):
     data = json.loads(path.read_text())
     data["members"]["lattice"].update(fields)
     path.write_text(json.dumps(data))
-# GitHub refuses an App without the `workflows` permission any push that brings a workflow file in, with this message. A token's permissions are
-# fixed when it is minted: git's environment (the hook inherits it on a local push) names the login it used, and only a token the stand-in minted
-# with `workflows: write` (its name ends `_w`) is let through.
-WORKFLOW_REFUSAL = """#!/bin/sh
-grep -q 'oauth_token: "ghs_fake_[0-9]*_w"' "$GH_CONFIG_DIR/hosts.yml" 2>/dev/null && exit 0
-while read old new ref; do
-  [ "$new" = 0000000000000000000000000000000000000000 ] && continue
-  path=$(git log --name-only --format= "$new" --not --all | grep '^\\.github/workflows/' | head -n 1)
-  if [ -n "$path" ]; then
-    echo "refusing to allow a GitHub App to create or update workflow \\`$path\\` without \\`workflows\\` permission" >&2
-    exit 1
-  fi
-done
-"""
 # The files the real recording cites, long enough for every cited line.
 SEEDED = {"src/server/db.ts": 360, "lattice/state/database.py": 30}
 EXIT_USAGE = 4
@@ -85,8 +67,8 @@ class World:
         for name, lines in SEEDED.items():
             (work / name).parent.mkdir(parents=True, exist_ok=True)
             (work / name).write_text("".join(f"line {number}\n" for number in range(1, lines + 1)))
-        (work / PROFILE["mainWorkflow"]).parent.mkdir(parents=True)  # the repo declares its CI: the base holds the main workflow
-        (work / PROFILE["mainWorkflow"]).write_text("name: main\n")
+        (work / MAIN_WORKFLOW).parent.mkdir(parents=True)
+        (work / MAIN_WORKFLOW).write_text("name: main\n")
         git(self.home, work, "add", ".")
         git(self.home, work, "commit", "-m", "seed")
         git(self.home, work, "push", "origin", "main")
@@ -94,9 +76,6 @@ class World:
         self.folder = scratch / "folder"  # the shared project: a plain folder on the seeded commit, with no remote (a project on GitHub reaches `origin`)
         git(self.home, scratch, "clone", "-q", str(work), str(self.folder))
         git(self.home, self.folder, "remote", "remove", "origin")
-        hook = origin / "hooks/pre-receive"
-        hook.write_text(WORKFLOW_REFUSAL)
-        hook.chmod(0o700)
         self.gh_calls = scratch / "gh-calls"
         self.host = scratch / "host"
         self.host.mkdir()
@@ -116,11 +95,6 @@ class World:
         """A folder project never reaches GitHub: every call to `gh` fails, and is recorded."""
         self.gh.write_text(f'#!/bin/sh\necho "$@" >> {self.gh_calls}\nexit 1\n')
 
-    def open_gh(self):
-        """The stand-in `gh` of a project on GitHub: every repository is open to this login. A test's own stand-in is kept."""
-        if self.gh.read_text().endswith("exit 1\n"):
-            self.gh.write_text(f'#!/bin/sh\necho "$@" >> {self.gh_calls}\ncase "$*" in *.archived*) echo "false true true";; esac\n')
-
     def stand_in(self, recording, **config):
         """The next stand-in runs replay this recording, record where they ran (named by return), and may hold."""
         self.seen += 1
@@ -134,7 +108,7 @@ class Root:
     """One private root with its own database, initialised, with one ask filed (a question unless told otherwise; none for
     kind None)."""
 
-    def __init__(self, world, name, kind="question", text=QUESTION, *, github=False):
+    def __init__(self, world, name, kind="question", text=QUESTION):
         self.world, self.path = world, world.scratch / name
         self.state = self.path / "state"
         (self.path / "repos").mkdir(parents=True)
@@ -150,10 +124,7 @@ class Root:
             "runsDir": str(self.runs),
         }
         (self.path / "host.json").write_text(json.dumps(host))
-        member = PROFILE if github else {"local": str(world.folder)}  # a test of the GitHub route names its project
-        if github:
-            world.open_gh()
-        (self.path / "repos/lattice.json").write_text(json.dumps(project_file(member)))
+        (self.path / "repos/lattice.json").write_text(json.dumps(project_file({"local": str(world.folder)})))
         (self.path / "repos/lattice.json").chmod(0o600)
         self.path.chmod(0o700)
         require(self.run("init", "--repo", "lattice").returncode == 0, "init failed")
@@ -248,15 +219,6 @@ class Root:
 def require_exit(result, code, case):
     require(result.returncode == code, f"{case}: exit {result.returncode}, not {code}: {result.stdout} {result.stderr}")
     require("Traceback" not in result.stderr, f"{case}: a traceback: {result.stderr}")
-
-
-def add_repo(world, root):
-    """A second served repo, `other` (project OTH), on its own origin."""
-    bare = world.scratch / "github/example-owner/other.git"
-    git(world.home, world.scratch, "clone", "--bare", str(world.origin), str(bare))
-    (root.path / "repos/other.json").write_text(json.dumps(project_file({**PROFILE, "github": "example-owner/other"}, key="OTH", name="other")))
-    (root.path / "repos/other.json").chmod(0o600)
-    require(root.run("init", "--repo", "other").returncode == 0, "slots: init other failed")
 
 
 def require_no_import(proofs, gone):

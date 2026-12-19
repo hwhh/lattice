@@ -25,7 +25,16 @@ from lattice.cli.worker import RESTART_EXIT
 from lattice.worker.project import project_named
 from lattice.state.workflow import Context
 from support.api_server import OWNER, api_start, available_port, get, request, serve
-from support.worker_world import PROFILE, Root, World, git, project_file, require_exit
+from support.worker_world import Root, World, git, require_exit
+from support.worker_world import project_file as file_of
+
+
+MEMBER = {"local": "/x/lattice", "baseBranch": "main", "installCmd": "true", "pathPrepend": []}  # the one member of a project file
+OLD = {"github": "example-owner/lattice", "baseBranch": "main", "installCmd": "true", "gateCheck": "ci / gate", "pathPrepend": []}  # the removed one-repo form
+
+
+def project_file(member=None, **named):
+    return file_of(MEMBER if member is None else member, **named)
 
 
 def write(root, name, data):
@@ -46,7 +55,7 @@ def rows(root):
 
 
 def duo(members=None):
-    two = {name: {"github": f"example-owner/{name}", "baseBranch": "main"} for name in ("alpha", "beta")}  # what a member the worker never serves needs
+    two = {name: {"local": f"/x/{name}", "baseBranch": "main"} for name in ("alpha", "beta")}  # what a member the worker never serves needs
     return {"project": "DUO", "branchPrefix": "work/", "members": two if members is None else members}
 
 
@@ -64,22 +73,22 @@ def prove_docs_example(world):
     write(root, "duo", example)
     result = root.run("init", "--repo", "duo")
     require_exit(result, 0, "init of the docs example")
-    written = [f"{key}  {member['github']}  {member['baseBranch']}  can deliver: yes" for key, member in example["members"].items()]
+    written = [f"{key}  {member['local']}  {member['baseBranch']}  can deliver: yes" for key, member in example["members"].items()]
     require(result.stdout.splitlines() == written, f"init reported {result.stdout!r}, not each member as written: {written}")
-    # Bad input: a member's override missing mainJob is named by init and not served.
-    short = {key: value for key, value in example["members"]["web"].items() if key != "mainJob"}
+    # Bad input: a member missing installCmd is named by init and not served.
+    short = {key: value for key, value in example["members"]["web"].items() if key != "installCmd"}
     write(root, "duo", {**example, "members": {**example["members"], "web": short}})
     result = root.run("init", "--repo", "duo")
-    require_exit(result, 0, "init of the example without mainJob")
-    require(result.stdout.splitlines()[1] == "web  example-owner/web  main  can deliver: no (missing mainJob)", f"init reported {result.stdout!r}")
-    print("PASS the operator page's folder-project example is initialised with each member reported as written, and without a member's mainJob "
-          "init reports it as can deliver: no (missing mainJob)")
+    require_exit(result, 0, "init of the example without installCmd")
+    require(result.stdout.splitlines()[1] == "web  /Users/owner/web  main  can deliver: no (missing installCmd)", f"init reported {result.stdout!r}")
+    print("PASS the operator page's folder-project example is initialised with each member reported as written, and without a member's installCmd "
+          "init reports it as can deliver: no (missing installCmd)")
 
 
 def prove_old_form(world):
     root = Root(world, "old-form", kind=None)
     lattice = root.path / "repos/lattice.json"
-    old = write(root, "lattice", {**PROFILE, "branchPrefix": "work/", "project": "LAT"})
+    old = write(root, "lattice", {**OLD, "branchPrefix": "work/", "project": "LAT"})
     for argv in (("worker", "--until-idle"), ("worker", "--repo", "lattice", "--until-idle"), ("init", "--repo", "lattice")):
         result = root.run(*argv)
         require_exit(result, 2, f"old form, {argv[0]}")
@@ -93,6 +102,26 @@ def prove_old_form(world):
     write(root, "lattice", project_file())
     require_exit(root.run("worker", "--until-idle"), 0, "the project form")
     print("PASS an old-form file is refused by init and by the worker with and without --repo, naming the file and the move, and claims nothing")
+
+
+def prove_github_refused(world):
+    """Lattice no longer merges on GitHub: a member with `github`, or a top-level one, is refused by init and by the worker, naming the file and the field,
+    with what to do, and claims nothing; the same file with a `local` folder is served."""
+    root = Root(world, "github-refused", kind=None)
+    path = root.path / "repos/lattice.json"
+    member = {"github": "example-owner/lattice", "baseBranch": "main", "installCmd": "true", "pathPrepend": []}
+    for named, data in (("members.x.github", {"project": "LAT", "members": {"x": member}}),
+                        ("members.x.github", {"project": "LAT", "members": {"x": {**MEMBER, "github": "example-owner/lattice"}}}),
+                        ("github", {**project_file(), "github": "example-owner/lattice"})):
+        write(root, "lattice", data)
+        for argv in (("init", "--repo", "lattice"), ("worker", "--until-idle"), ("worker", "--repo", "lattice", "--until-idle")):
+            result = root.run(*argv)
+            require_exit(result, 2, f"{argv[0]} of a project with a github member: {named}")
+            require(str(path) in result.stderr and named in result.stderr and "open its folder" in result.stderr, f"{argv[0]}: {named} was not refused by name: {result.stderr!r}")
+    require(root.claims() == [], "a github project claimed work")
+    write(root, "lattice", project_file())
+    require_exit(root.run("init", "--repo", "lattice"), 0, "the same project with a local folder")
+    print("PASS a member with github, in a project file or at its top, is refused by init and by the worker, naming the file and the field and saying to open its folder, and claims nothing")
 
 
 def prove_two_members(world):
@@ -110,7 +139,7 @@ def prove_two_members(world):
         projects = {project["key"]: project["repo"] for project in get(port, owner, "/api/projects")["projects"]}
     require(projects == {"LAT": "lattice", "DUO": "duo"}, f"the API named the projects {projects}")
     # Bad input: no member, and a member key outside the name rule.
-    for members, named in (({}, "members"), ({"Alpha": PROFILE}, "members.Alpha")):
+    for members, named in (({}, "members"), ({"Alpha": MEMBER}, "members.Alpha")):
         write(root, "duo", duo(members))
         result = root.run("init", "--repo", "duo")
         require_exit(result, 2, f"members {named}")
@@ -127,7 +156,7 @@ def tree(root):
 def prove_one_repo_commands(world):
     """Two members that can both deliver: each command that works on one repo refuses, naming the project, before it makes a clone, a row or a run dir."""
     root = Root(world, "one-repo", kind=None)
-    both = {name: {**PROFILE, "github": f"example-owner/{name}"} for name in ("alpha", "beta")}
+    both = {name: {**MEMBER, "local": f"/x/{name}"} for name in ("alpha", "beta")}
     write(root, "duo", duo(both))
     require_exit(root.run("init", "--repo", "duo"), 0, "init of two members that can deliver")
     before = (tree(root), rows(root))
@@ -143,15 +172,15 @@ def prove_one_repo_commands(world):
 
 
 def prove_undeliverable(world):
-    """A repo that names part of its gate cannot be delivered to: `init` lists it as unable to deliver and the worker serves it for
+    """A repo that leaves out a setting delivery needs cannot be delivered to: `init` lists it as unable to deliver and the worker serves it for
     read-only work; its top-level askTokenBudget is the project's own."""
     root = Root(world, "undeliverable", kind=None)
-    bare = {key: value for key, value in PROFILE.items() if key not in ("installCmd", "gateCheck")}
-    write(root, "bare", {**project_file({**bare, "github": "example-owner/bare"}, key="BARE", name="bare"), "askTokenBudget": 5000})
+    bare = {"local": "/x/bare", "baseBranch": "main", "pathPrepend": []}
+    write(root, "bare", {**project_file(bare, key="BARE", name="bare"), "askTokenBudget": 5000})
     require(project_named("bare", root.path / "repos").ask_token_budget == 5000, "the file's askTokenBudget did not reach the project")
     result = root.run("init", "--repo", "bare")
     require_exit(result, 0, "init of a member that cannot deliver")
-    require(result.stdout == f"bare  example-owner/bare  {PROFILE['baseBranch']}  can deliver: no (missing gateCheck)\n", f"init listed {result.stdout!r}")
+    require(result.stdout == "bare  /x/bare  main  can deliver: no (missing installCmd)\n", f"init listed {result.stdout!r}")
     require(keys(root) == ["BARE", "LAT"], f"init filed {keys(root)}")
     for argv in (("worker", "--repo", "bare", "--until-idle"), ("worker", "--until-idle")):
         result = root.run(*argv)
@@ -159,14 +188,14 @@ def prove_undeliverable(world):
         require("not served" not in result.stderr, f"the project was refused as not served: {result.stderr!r}")
     require_exit(root.run("init", "--repo", "lattice"), 0, "init of the complete project beside it")
     # Bad input: a delivery setting that is set but wrong is still refused, naming the field.
-    for field, value in (("gateCheck", ""), ("pathPrepend", "/usr/bin")):
-        write(root, "bare", project_file({**bare, "github": "example-owner/bare", field: value}, key="BARE", name="bare"))
+    for field, value in (("installCmd", ""), ("pathPrepend", "/usr/bin")):
+        write(root, "bare", project_file({**bare, field: value}, key="BARE", name="bare"))
         for argv in (("init", "--repo", "bare"), ("worker", "--until-idle")):
             result = root.run(*argv)
             require_exit(result, 2, f"{argv[0]} with {field} {value!r}")
             require(f"members.bare.{field}" in result.stderr, f"{field} was not named: {result.stderr!r}")
     # A Homebrew keg path holds '@'; a relative path or one with ':' is still refused.
-    full = {**PROFILE, "github": "example-owner/bare"}
+    full = {**MEMBER, "local": "/x/bare"}
     write(root, "bare", project_file({**full, "pathPrepend": ["/opt/homebrew/opt/node@24/bin", "/opt/homebrew/opt/python@3.13/libexec/bin"]}, key="BARE", name="bare"))
     require_exit(root.run("init", "--repo", "bare"), 0, "init with Homebrew keg paths in pathPrepend")
     for bad in ("bin/node@24", "/opt/a:/opt/b@1"):
@@ -187,12 +216,6 @@ def prove_bad_files(world):
         write(root, "duo", "{")
         return ["duo.json", "not valid JSON"], lambda: write(root, "duo", duo())
 
-    def repeated(root):
-        """One repo twice in a file, spelled in two letter cases."""
-        member = {"github": "example-owner/twice", "baseBranch": "main"}
-        twice = write(root, "twice", {**duo(), "project": "TWI", "members": {"a": member, "b": {**member, "github": "Example-owner/Twice"}}})
-        return ["twice.json", "members.b", "already members.a"], twice.unlink
-
     def same_folder(root):
         """One local folder twice in a file; a folder that is in two files, two folders of one name, and one with nothing but its path, are no clash."""
         write(root, "one", project_file({"local": "/x/one/app"}, key="ONE", name="app"))
@@ -202,15 +225,11 @@ def prove_bad_files(world):
         return ["four.json", "members.b", "/X/one/APP"], four.unlink
 
     def no_base(root):
-        """Only a local folder may leave out its base branch, and one it states is checked."""
+        """A base branch a member states is checked: null is no branch."""
         write(root, "one", project_file({"local": "/x/one/app", "baseBranch": None}, key="ONE", name="app"))
-        write(root, "two", project_file({"github": "example-owner/two"}, key="TWO", name="two"))
-        named = ["members.two.baseBranch"]
-        require("members.app.baseBranch" in root.run("init", "--repo", "duo").stderr, "a null baseBranch was not named")
-        (root.path / "repos/one.json").unlink()
-        return named, (root.path / "repos/two.json").unlink
+        return ["members.app.baseBranch"], (root.path / "repos/one.json").unlink
 
-    for case in (one_team, not_json, repeated, same_folder, no_base):
+    for case in (one_team, not_json, same_folder, no_base):
         root = Root(world, case.__name__, kind=None)
         write(root, "duo", duo())
         named, repair = case(root)
@@ -220,24 +239,24 @@ def prove_bad_files(world):
         require(keys(root) == ["LAT"], f"{case.__name__}: a row was written: {keys(root)}")
         repair()
         require_exit(root.run("init", "--repo", "duo"), 0, f"{case.__name__} without the file")
-    print("PASS a bad name, a file that is not JSON, a repo or a local folder repeated in a file and a missing or null baseBranch each refuse "
+    print("PASS a bad name, a file that is not JSON, a local folder repeated in a file and a null baseBranch each refuse "
           "init naming the cause, with no row written; two local folders of one name, and one folder in two files, load")
 
 
 def prove_naming(world):
     """`init` names the project from the file's `name`, lists each member with whether the worker can deliver to it, and renames the
     row in place: the id and the issues under it stay."""
-    root = Root(world, "naming", github=True)  # files LAT-1
+    root = Root(world, "naming")  # files LAT-1
     database = root.path / "db/lattice.sqlite"
     write(root, "duo", {**duo(), "name": "Duo Team"})
     result = root.run("init", "--repo", "duo")
     require_exit(result, 0, "init of a named project")
-    expected = [f"{key}  example-owner/{key}  main  can deliver: yes" for key in ("alpha", "beta")]
+    expected = [f"{key}  /x/{key}  main  can deliver: no (missing installCmd, pathPrepend)" for key in ("alpha", "beta")]
     require(result.stdout.splitlines() == expected, f"init listed {result.stdout!r}")
     require(dict((key, name) for key, _, name in rows(root)) == {"DUO": "Duo Team", "LAT": "lattice"}, f"names: {rows(root)}")
 
     result = root.run("init", "--repo", "lattice")
-    require(result.stdout == f"lattice  {PROFILE['github']}  {PROFILE['baseBranch']}  can deliver: yes\n", f"init listed {result.stdout!r}")
+    require(result.stdout == f"lattice  {world.folder}  HEAD  can deliver: yes\n", f"init listed {result.stdout!r}")
     before, database_before = rows(root), database.read_bytes()
     require_exit(root.run("init", "--repo", "duo"), 0, "init with the name unchanged")
     require(database.read_bytes() == database_before, "init with the name unchanged changed the database")
@@ -347,7 +366,7 @@ def prove_ask_token_budget(world):
     path = write(root, "lattice", {**project_file(), "askTokenBudget": 5000})
     require_exit(root.run("init", "--repo", "lattice"), 0, "init with a top-level askTokenBudget")
     require(project_named("lattice", root.path / "repos").profile.ask_token_budget == 5000, "the budget did not reach the profile")
-    write(root, "lattice", project_file({**PROFILE, "askTokenBudget": 5000}))
+    write(root, "lattice", project_file({**MEMBER, "askTokenBudget": 5000}))
     result = root.run("init", "--repo", "lattice")
     require_exit(result, 2, "a member's askTokenBudget")
     require("members.lattice.askTokenBudget: unknown key" in result.stderr, f"the member's key was not refused as unknown: {result.stderr!r}")
@@ -404,26 +423,6 @@ def prove_shared_member(world):
           "a folder left with no member is refused by init naming its file and said by the worker, which serves the rest")
 
 
-def prove_reviewer_optional(world):
-    """A member with no `reviewerCheck` delivers; one that sets
-    a bad `reviewerCheck`, or `hostedReviewRepoId` without it, is refused naming the field."""
-    root = Root(world, "no-reviewer", kind=None)
-    (root.path / "repos/lattice.json").unlink()  # its member would own the origin `app` has
-    bare = {field: value for field, value in PROFILE.items() if field != "reviewerCheck"}
-    write(root, "app", project_file(bare, key="APP", name="app"))
-    result = root.run("init", "--repo", "app")
-    require_exit(result, 0, "init of a member with no reviewerCheck")
-    require(result.stdout == f"app  {PROFILE['github']}  main  can deliver: yes\n", f"init listed {result.stdout!r}")
-    for name, extra in (("hosted", {"hostedReviewRepoId": 414}), ("empty", {"reviewerCheck": ""}), ("lines", {"reviewerCheck": "a\nb"})):
-        write(root, "app", project_file({**bare, **extra}, key="APP", name="app"))
-        result = root.run("init", "--repo", "app")
-        require_exit(result, 2, f"init with a bad reviewer setting: {name}")
-        require("members.app.reviewerCheck" in result.stderr, f"{name}: reviewerCheck was not named: {result.stderr!r}")
-    write(root, "app", project_file({**bare, "reviewerCheck": "ci / review", "hostedReviewRepoId": 414}, key="APP", name="app"))
-    require_exit(root.run("init", "--repo", "app"), 0, "init of a member with a reviewer and a hosted review")
-    print("PASS a member with no reviewerCheck is initialised as can deliver; hostedReviewRepoId without it, an empty one and a two-line one are refused naming reviewerCheck")
-
-
 def prove_catalog(world):
     """`paths` beside a `members` override block: init lists every folder member found, with the settings a folder may carry, and says on stderr
     which child it left out and why; a setting that is about GitHub is refused naming it."""
@@ -472,17 +471,15 @@ def prove_catalog(world):
     prove_local_members(root)
     print("PASS paths with members lists each folder member with can-deliver and the settings a folder may carry, and names each child and override key it left out; "
           "an override of github, baseBranch, local or any GitHub-only setting is refused naming the field; a gateCmd is refused by name, "
-          "a folder beside a GitHub repository cannot deliver, and plain folders together can")
+          "and plain folders together can")
 
 
 def prove_local_members(root):
     """Bad input: a member with a `gateCmd`, which Lattice no longer runs, is refused by name with what to do; a plain folder beside a GitHub repository
     cannot deliver; plain folders together can, and a folder that names its base branch with its install settings can."""
     based = {"local": "/x/one@2/app", "baseBranch": "main", "installCmd": "true", "pathPrepend": []}
-    hosted = {**PROFILE, "github": "example-owner/web"}
     plain = {"local": "/x/one@2/app"}
     for members, listed in (
-        ({"app": plain, "web": hosted}, ["app  /x/one@2/app  HEAD  can deliver: no (a local folder beside a GitHub repository)", "web  example-owner/web  main  can deliver: yes"]),
         ({"app": plain, "web": {"local": "/x/one@2/web"}}, ["app  /x/one@2/app  HEAD  can deliver: yes", "web  /x/one@2/web  HEAD  can deliver: yes"]),
         ({"app": based}, ["app  /x/one@2/app  main  can deliver: yes"]),
     ):
@@ -821,6 +818,7 @@ def main():
     with TemporaryDirectory() as raw:
         world = World(Path(raw).resolve())
         prove_old_form(world)
+        prove_github_refused(world)
         prove_two_members(world)
         prove_one_repo_commands(world)
         prove_docs_example(world)
@@ -832,7 +830,6 @@ def main():
         prove_paths_unserved(world)
         prove_shared_member(world)
         prove_catalog(world)
-        prove_reviewer_optional(world)
         prove_open_refusals(world)
         prove_open_names(world)
         prove_open_again(world)

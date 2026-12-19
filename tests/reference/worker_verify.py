@@ -383,9 +383,7 @@ def prove_evidence_given(scratch):
     dropped. The builder is given the entries too. A refusal that a completed rework and rebuild ended is not told to the next verify."""
     world, root = case(scratch, "given", [built(3), reworked_by(*FIFTY), HONEST], scoped=TWO)
     seed_entries(root)
-    result = root.worker()
-    require_exit(result, 0, "given")
-    require(result.stdout.endswith(f"advance {root.identifier} verify\nadvance {root.identifier} merge\nidle\n"), f"given: the worker printed {result.stdout!r}")
+    require_ticks(root, "given", "advance plan", "advance build", "retry verify", "advance verify", "advance merge")
     build, first, second = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (1, 2, 3))
     require("DECISION-MARK" in build and "FINDING-MARK" in build, "given: the builder was not given the project's entries")
     require("FINDING-MARK" in first and "DECISION-MARK" not in first + second, "given: the verifier lacks the finding or was given the decision")
@@ -397,7 +395,7 @@ def prove_evidence_given(scratch):
     root.require_clean("given")
     # A refusal before a send-back to build by a verified rework and a completed rebuild ended its story: the next verify hears none.
     world, root = case(scratch, "given-rebuilt", [built(3), reworked_by(*BAD), REWORK, built(2), HONEST], scoped=TWO)
-    require_exit(root.worker(), 0, "given-rebuilt")
+    require_ticks(root, "given-rebuilt", "advance plan", "advance build", "retry verify", "advance verify", "advance build", "advance verify", "advance merge")
     ended = query(root, "SELECT state, kind, next_stage FROM claims WHERE stage = 'verify' ORDER BY claimed_at, rowid")
     require(ended == [("released", "retry", None), ("completed", None, "build"), ("completed", None, "merge")], f"given-rebuilt: the verify claims ended {ended}")
     last = Path(f"{world.claude}.prompt-5").read_text()

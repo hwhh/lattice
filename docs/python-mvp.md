@@ -125,21 +125,13 @@ A folder project is one project file with several members (here `duo`, members `
   "project": "DUO",
   "branchPrefix": "work/",
   "members": {
-    "api": {
-      "github": "example-owner/api", "baseBranch": "main", "installCmd": "npm ci", "gateCheck": "ci / gate",
-      "reviewerCheck": "ci / review", "mainWorkflow": ".github/workflows/main.yml", "mainJob": "main",
-      "pathPrepend": ["/opt/homebrew/bin"]
-    },
-    "web": {
-      "github": "example-owner/web", "baseBranch": "main", "installCmd": "npm ci", "gateCheck": "ci / gate",
-      "reviewerCheck": "ci / review", "mainWorkflow": ".github/workflows/main.yml", "mainJob": "main",
-      "pathPrepend": ["/opt/homebrew/bin"]
-    }
+    "api": {"local": "/Users/owner/api", "baseBranch": "main", "installCmd": "npm ci", "pathPrepend": ["/opt/homebrew/bin"]},
+    "web": {"local": "/Users/owner/web", "baseBranch": "main", "installCmd": "npm ci", "pathPrepend": ["/opt/homebrew/bin"]}
   }
 }
 ```
 
-With `paths` in place of `members`, the discovered members take the same fields from an override block; a member whose override sets part of its gate and leaves out the rest (for example `mainJob`) is reported by `init` as `can deliver: no (missing mainJob)` and is read only.
+With `paths` in place of `members`, the discovered members take the same fields from an override block; a member that leaves out a setting delivery needs (for example `installCmd`) is reported by `init` as `can deliver: no (missing installCmd)` and is read only. A member with a `github` field is refused: Lattice no longer merges on GitHub, so open its folder and give it as `local`.
 
 #### Cutover
 
