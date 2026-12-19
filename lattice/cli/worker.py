@@ -20,8 +20,6 @@ from lattice.dispatch.worker import Worker, command
 from lattice.eval.evidence import TIME_FORMAT, write_evidence
 from lattice.eval.uptime import Uptime
 from lattice.gate.branch import BranchMergeStage
-from lattice.gate.merge import MergeStage
-from lattice.gate.ready import ToolMissing, merge_path
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
 from lattice.runner.app_token import AppTokenError
 from lattice.runner.github import GithubError, open_pull_requests
@@ -38,7 +36,7 @@ from lattice.stages.design import DesignCheckError
 from lattice.stages.fault import FaultStage
 from lattice.stages.moved import ELSEWHERE
 from lattice.stages.outcome import INFRA_STREAK_GITHUB, Audit, Closed, Stage
-from lattice.stages.plan import PlanStage, plan_schema
+from lattice.stages.plan import PlanStage, ToolMissing, plan_path, plan_schema
 from lattice.stages.readonly import ReadOnlySession, Target, member_targets, solo
 from lattice.stages.scope import ScopeStage
 from lattice.stages.verify import VerifyStage, published_receipt
@@ -109,12 +107,6 @@ def _controller(root: Path, host: HostConfig) -> Controller:
     return Controller(home=root / "state" / "controller-home", gh_bin=Path(host.ghBin), gh_config=Path(host.controllerGithubConfigDir),
                       runs=Path(host.runsDir), agent=agent_user(host), app=host.githubApp,
                       protected=(*hidden.dirs, *hidden.files))
-
-
-def _merge(root: Path, host: HostConfig, profile: RepoProfile, controller: Controller) -> MergeStage | BranchMergeStage:
-    if profile.by_branch:
-        return BranchMergeStage(root, controller, profile)
-    return MergeStage(controller, profile)
 
 
 def _pm(
@@ -194,12 +186,12 @@ def _stages(
     answer = session(role="oracle", difficulty="high", tools=ORACLE_TOOLS,
                      schema=ORACLE_OUTPUT_SCHEMA)
     scope = session(role="scope", difficulty="high", tools=SCOPE_TOOLS, schema=scope_transport_schema(), targets=goals)
-    planner = PlanStage(session(role="plan", difficulty="high", tools=SCOPE_TOOLS, schema=plan_schema(), targets=goals), merge_path(controller), profiles)
+    planner = PlanStage(session(role="plan", difficulty="high", tools=SCOPE_TOOLS, schema=plan_schema(), targets=goals), plan_path(controller), profiles)
     # The tick claims by its own stage order (CLAIM_ORDER), not by this list's.
     members = []
     for profile in profiles:
         guarded = (root, controller, runner, profile, protocol)
-        members.append((profile.origin, (BuildStage(*guarded, autopilot=autopilot), VerifyStage(*guarded, autopilot=autopilot, impeccable=host.impeccableBin), _merge(root, host, profile, controller))))
+        members.append((profile.origin, (BuildStage(*guarded, autopilot=autopilot), VerifyStage(*guarded, autopilot=autopilot, impeccable=host.impeccableBin), BranchMergeStage(root, controller, profile))))
     keys = {member.origin: key for key, member in project.members.items()}
     # Each of build, verify and merge runs on the member its leaf is bound to.
     delivery = [MemberRouter(name, {origin: stages[index] for origin, stages in members}, keys,  # ty: ignore[invalid-argument-type]
@@ -226,7 +218,7 @@ def _checked(stages: Sequence[Any]) -> None:
             raise Refused("--root and the host.json paths: one is a path the session settings cannot name "
                           "(a `..` part or a pattern character)") from None
         except ToolMissing as error:
-            raise Refused(f"ghBin: {error}") from None
+            raise Refused(str(error)) from None
         except GitLoginError as error:
             raise Refused(f"host.json: githubApp: {error}") from None
         except DesignCheckError as error:
@@ -445,7 +437,7 @@ async def _cleared(queue: LocalQueue, merge: MemberRouter, issue: dict, runs: li
     if isinstance(members, Closed):
         return ELSEWHERE
     for stage in members.values() if isinstance(members, dict) else [members]:
-        if not isinstance(stage, MergeStage | BranchMergeStage):
+        if not isinstance(stage, BranchMergeStage):
             return False
         asked = " ".join(item["q"] for item in (issue["park"]["result"] or {}).get("questions", ()))
         if (cleared := await stage.cleared(issue["park"]["code"], runs, issue["park"]["endReason"] or "", issue["stage"], asked)) is not True:

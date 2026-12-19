@@ -34,7 +34,6 @@ _COMMIT = re.compile(r"[0-9a-f]{40}")
 _BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
 _REPOSITORY = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)")
 _GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
-_RECEIVE = "git -c receive.denyCurrentBranch=refuse receive-pack"
 _GIT_DEADLINE_MS = 120_000
 _GIT_OUTPUT_BYTES = 1024 * 1024
 _POINTER_BYTES = 4096  # four times the longest path macOS opens

@@ -10,12 +10,11 @@ from tempfile import TemporaryDirectory
 from http_oracle import require
 from support.project_http import install_wheel
 from support.worker_world import require_exit
-from worker_build import deciding, stage
+from worker_build import stage
 from worker_verify import BLOCKER, DOUBLES, FOUND, HONEST, IMPORTS, PROOF, REWORK, SONNET, TWO, built, case, completed, finding, launched, printed, report, require_ticks, retried, row
 
 from lattice.cli import worker as cli_worker
 from lattice.cli.host import load_host
-from lattice.stages.consult import OWNER_ONLY
 from lattice.team.autopilot import Envelope
 from lattice.worker.ladder import criteria_signature
 
@@ -44,29 +43,6 @@ def prove_unproven(scratch):
         unproven[name] = ([DOUBLES, IMPORTS], {**honest, **change}, ending)
     for name, (commands, output, ending) in unproven.items():
         retried(scratch, name, {"commands": commands, "output": output}, ending)
-    # The PR is merged between the controller's read before the session and its read after: the ask closes.
-    world, root = case(scratch, "merged-after", [built(2), HONEST], scoped=TWO, merged_at_view=2, github=True)
-    result = root.worker()
-    require_exit(result, 0, "merged-after")
-    ticks = ("advance plan", "advance build", "closed verify")
-    require(result.stdout == printed(root, *ticks), f"merged-after: the worker printed {result.stdout!r}")
-    claims = root.claims()
-    require(claims[-1][:3] == ("released", "owner", "closed") and "merged" in root.show() and "without Lattice's check" in root.show()
-            and Path(f"{world.claude}.taken").read_text() == "3", f"merged-after: claims {claims}")
-    root.require_clean("merged-after")
-    # A push while the session ran: its rework or its question is about the old head, so the new head is verified, nothing is rebuilt and nothing asked.
-    asks = {"commands": [DOUBLES], "output": {**report("needs-input"), "questions": [
-        {"q": "is this right?", "options": ["yes", "no"], "recommendation": "no", "blocking": True}]}}
-    for name, stale, view in (("moved-rework", [REWORK], 2), ("moved-question", [asks], 2), ("moved-deciding", [asks, deciding(OWNER_ONLY)], 3)):
-        world, root = case(scratch, name, [built(2), *stale, HONEST], scoped=TWO, moved_at_view=view, github=True)
-        result = root.worker()
-        require_exit(result, 0, name)
-        ticks = ("advance plan", "advance build", "advance verify", "advance verify", "closed merge")
-        require(result.stdout == printed(root, *ticks), f"{name}: the worker printed {result.stdout!r}")
-        (_, _, moved), (_, _, verified) = completed(root)[2:]
-        require([run[:2] for run in completed(root)[2:]] == [("verify", "verify"), ("verify", "merge")] and moved["head"] == verified["head"] != completed(root)[1][2]["head"],
-                f"{name}: the runs were {completed(root)[1:]}")
-        root.require_clean(name)
     # A rework that reports a blocker is retried too: the blocker is not dropped on the way back to build.
     again = built(2)
     world, root = case(scratch, "rework-blocker", [built(3), {**REWORK, "output": {**REWORK["output"], "discovered": [BLOCKER]}}, REWORK, again, HONEST],
@@ -77,18 +53,10 @@ def prove_unproven(scratch):
     root.require_clean("rework-blocker")
     print("PASS a verified result that leaves a criterion without a row, whose head is not the build head, whose gate, cross-review, findings, "
           "tests or questions do not bear it out, or that reports a blocker, is retried and never reaches merge; a rework that reports a "
-          "blocker is retried too; a PR merged while the session ran closes the ask, and one pushed to meanwhile has its new head verified, the old head's rework never reaching build nor its question the owner")
+          "blocker is retried too")
 
 
 def prove_parks(scratch):
-    world, root = case(scratch, "merged", [built(2)], scoped=TWO, merged_at_view=1, github=True)
-    result = root.worker()
-    require_exit(result, 0, "merged")
-    require(result.stdout == printed(root, "advance plan", "advance build", "closed verify"), f"merged: the worker printed {result.stdout!r}")
-    require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"merged: claims {root.claims()}")
-    require(stage(root) == "stage: verify" and "was merged" in root.show() and "PR 1" in root.show() and "follow up" in root.show(), f"merged: show printed {root.show()!r}")
-    require(Path(f"{world.claude}.taken").read_text() == "2", "a verify session started for a merged PR")
-    root.require_clean("merged")
     again = built(2)
     # The scope rated low; with no `autopilot` in host.json its default envelope (high, 400) raises each rebuild one difficulty tier, to medium.
     world, root = case(scratch, "capped", [built(3), REWORK, again, REWORK, again, HONEST], scoped=TWO)

@@ -192,12 +192,6 @@
     "reason": "synthetic scrub input: a token prefix followed by filler characters, not a token"
   },
   {
-    "path": "tests/reference/worker_merge_app.py",
-    "rule": "token",
-    "sha256": "de4e6aad0816511ad6dbf7ba2f7f0541779d05a97b61ee63a730e76dd66d68be",
-    "reason": "fixture of a malformed PEM (header and a non-key body) that the key check must refuse"
-  },
-  {
     "path": "tests/reference/worker_plan.py",
     "rule": "token",
     "sha256": "4f68b995db81f1ee34a16436a11142f765eb19f859b6d6ccc457dca1928fe8aa",

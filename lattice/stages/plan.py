@@ -9,6 +9,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import shutil
 import tempfile
 from typing import Any
 
@@ -17,6 +18,7 @@ from pydantic import BaseModel
 from lattice.domain.scrub import cut, scrub
 from lattice.domain.summary import DISPLAY_FORMAT_RULE, summary_of
 from lattice.domain.timeline import DEFAULT_MAX_BLOCKS, ScopePolicy
+from lattice.runner.session import Controller
 from lattice.state.file_rule import overlaps
 from lattice.worker.ladder import PLAN_CHECK_RULES
 from lattice.worker.oracle import InvalidOracleOutput, OracleArtifact, OracleSessionFailed, OracleTurnLimit
@@ -398,6 +400,15 @@ def _parsed(output: bytes, plan: dict, allowed: set[str] | None) -> tuple[Review
     return review, review if allowed is None else scoped(review, plan, allowed)
 
 
+class ToolMissing(RuntimeError):
+    """A tool plan-check runs is not on its PATH."""
+
+
+def plan_path(controller: Controller) -> str:
+    """The PATH plan-check runs with: the controller's tools beside its `gh`, then the system's."""
+    return f"{controller.gh_bin.parent}:/usr/bin:/bin"
+
+
 class PlanStage:
     def __init__(self, session: ReadOnlySession, tool_path: str, profiles: Sequence[RepoProfile]):
         """`tool_path` is the PATH plan-check runs with (bash, awk and jq by name), `profiles` the repos whose facts the planner is
@@ -406,6 +417,8 @@ class PlanStage:
         self._critic = replace(session, schema=critic_schema(), role="critic")
 
     def check(self) -> None:
+        if shutil.which("jq", path=self._tool_path) is None:
+            raise ToolMissing(f"jq is not on the PATH plan-check runs with ({self._tool_path})")
         self._session.check()
 
     async def _artifact(

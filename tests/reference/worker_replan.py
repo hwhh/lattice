@@ -21,7 +21,6 @@ from support.project_http import claim_cases, install_wheel, run_installed
 from support.published import rows
 from support.worker_world import Root
 from worker_build import BUNDLE, COMMIT, OPENED, asking_about, case as build_case, decided_state, deciding
-from worker_merge import GREEN
 from worker_plan import TEXT, building, planning, prompt, scope, scripted, taken
 from worker_verify import DOUBLES, IMPORTS, TWO, built, case, finding, report, row
 
@@ -38,8 +37,8 @@ REPLANNED = {"stage": "build", "state": "completed", "nextStage": "plan", "resul
 
 
 def world(scratch, name):
-    """A world whose fake origin merges green PRs, with one ask filed."""
-    made, _ = build_case(scratch, name, [], merge={"checks": GREEN})
+    """A world with one ask filed."""
+    made, _ = build_case(scratch, name, [])
     return made, Root(made, "replan", "change", TEXT)
 
 
@@ -161,7 +160,7 @@ def prove_ask(scratch):
     sent_back = {"commands": [DOUBLES], "output": report("rework", findings=[finding(trap + "x" * 100, lines=[("calc.py", 1)])])}
     again = built(2)
     scoped = {**TWO, "skill": "refactor", "assumption": "The helper is meant to double."}
-    made, root = case(scratch, "ask", [built(3), sent_back, again, sent_back], scoped=scoped, merge={"checks": GREEN})
+    made, root = case(scratch, "ask", [built(3), sent_back, again, sent_back], scoped=scoped)
     ticks = root.ticks(6)
     require(ticks == ["advance LAT-1 plan", "advance LAT-1 build", "advance LAT-1 verify", "advance LAT-1 build", "advance LAT-1 verify", "advance LAT-1 build"],
             f"ask: the ticks are {ticks}: {root.claims()}")
