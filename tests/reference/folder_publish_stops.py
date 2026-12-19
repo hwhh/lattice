@@ -214,6 +214,8 @@ def prove_stops(scratch):
     hook.write_text("#!/bin/sh\necho 'declined by a rule of the repo' >&2\nexit 1\n")
     hook.chmod(0o755)
     fixed(world, root, api, part, "the worker with the push refused", "refused the push")
+    hook.write_text("#!/bin/sh\necho \"refusing to allow a GitHub App to create or update workflow \\`.github/workflows/ci.yml\\` without \\`workflows\\` permission\" >&2\nexit 1\n")
+    fixed(world, root, api, part, "the worker with a workflow file refused", ".github/workflows/ci.yml", "workflow files")
     hook.unlink()
     set_state(world, merge={"review_decision": "REVIEW_REQUIRED"})
     fixed(world, root, api, part, "the worker with a review required", "needs a person's review", pull=1)
@@ -234,7 +236,7 @@ def prove_stops(scratch):
     fixed(world, root, api, part, "the worker with no check ever registered", "No check registered")
     require(evidence_at(world, GITHUB, approved) == (1, 1), f"the rows were not posted once at the verified commit: {evidence_at(world, GITHUB, approved)}")
     unverified(world, root, api, part, folder, branch, approved)
-    print("PASS GitHub not answering three times, no login, an archived repo, no right to push, a refused push, a review a person must give, a closed pull request, a branch rewritten, a branch deleted "
+    print("PASS GitHub not answering three times, no login, an archived repo, no right to push, a refused push, a push that edits a workflow file, a review a person must give, a closed pull request, a branch rewritten, a branch deleted "
           "and checks that never register each stop only that part with the cause in words and merge nothing, never pausing the worker, and a press carries on with the approved commit; "
           "checks that have not registered yet are waited for; a commit no verify checked is merged with no rows posted, and the verified one has one comment and one status")
 

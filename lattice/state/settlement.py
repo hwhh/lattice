@@ -292,18 +292,18 @@ def _child_origins(
     tx: Context, claim: sqlite3.Row, request: StageCompleteRequest, native: NativeCompletion | None,
 ) -> dict[str, str]:
     """The origin each build child of a settling plan is bound to, found before anything is published so a refusal leaves
-    nothing behind. A one-member project binds them to its repo; a project of several to the member each chunk names, and
-    refuses a plan for a published child that has no recorded filing, which could not bind its leaves."""
+    nothing behind. Each is bound to the member its chunk names; a plan for a published child that has no recorded
+    filing is refused, since it could not bind its leaves."""
     issue = get_issue(tx.db, claim["issue_id"])
     if native is None or claim["stage"] != "plan" or issue["projectId"] != native.project:
         return {}
-    if native.members is not None and issue["origin"] == "publication" and published_origin(tx.db, issue["id"], native) is None:
+    if issue["origin"] == "publication" and published_origin(tx.db, issue["id"], native) is None:
         raise conflict("invalid_transition", f"{issue['identifier']} has no recorded filing, so its plan cannot bind its leaves")
     origins = {}
     for child in request.get("children", []):
         if child["stage"] != "build":
             continue
-        repo = json.loads(child["description"]).get("repo") if native.members is not None else None
+        repo = json.loads(child["description"]).get("repo")
         if (origin := native.origin_of(repo)) is None:
             raise conflict("invalid_transition", f"chunk {child['key']} names {repo!r}, which is not a deliverable member")
         origins[child["key"]] = origin
@@ -331,12 +331,6 @@ def _bind_native(
     if origin is None and issue["origin"] != "ordinary":
         return
     source_issue, chunk_plan, chunk = origin or (issue_id, None, None)
-    result = request["result"]
-    if request.get("nextStage") == "build" and native.github is not None and isinstance(result, dict) and isinstance(scope := result.get("scope"), dict):
-        # A re-scoped published issue can still have the original plan envelope as its description.
-        # Its newly accepted scoped goal and criteria are the leaf brief for this revision.
-        description = str(scope["goal"]) if origin else native.description
-        record_assignment(tx.db, native.project, native.github, claim_id, issue_id, source_issue, chunk_plan, chunk, native.title, description, scope)
     for child in request.get("children", []):
         key = child["key"]
         record_provenance(tx.db, native.project, claim_id, children[key], source_issue, key)

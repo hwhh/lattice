@@ -46,7 +46,7 @@ async def publish(root, plan):
         outcome = publication.published(plan, "planned")
         if isinstance(outcome, Advance) and queue.members:
             issue = job.issue
-            native = NativeCompletion(None, issue.projectId, issue.title, issue.description, None, queue.members)
+            native = NativeCompletion(issue.projectId, None, queue.members)
             outcome = replace(outcome, native=native)
         worker = Worker(path, root.path, root.runs, agent_in(root.path))
         return await settle(queue, worker, path, run, admitted(outcome, run["token"]))

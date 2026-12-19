@@ -169,8 +169,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         )
         outcome = exhausted(attempt, outcome)
         if isinstance(outcome, Advance) and queue.members:
-            outcome = replace(outcome, native=NativeCompletion(None, job.issue.projectId, job.issue.title,
-                                                               job.issue.description, assignment.id if assignment else None, queue.members))
+            outcome = replace(outcome, native=NativeCompletion(job.issue.projectId, assignment.id if assignment else None, queue.members))
         outcome = admitted(outcome, run["token"])
         await record_sessions(queue, run, attempt, outcome, started)
         return Tick(await settle(queue, worker, path, run, outcome), run, any(s.role == "audit" for s in attempt.sessions))

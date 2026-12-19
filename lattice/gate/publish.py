@@ -39,6 +39,7 @@ _WAIT = re.compile(rf"parked:{CHECKS}:(?P<github>[^@]+)@(?P<head>[0-9a-f]{{40}})
 _GREEN = ("success", "neutral", "skipped")
 _PUSH_SIGNED_OUT = re.compile(r"could not read Username|Authentication failed|error: 401")  # git's words when GitHub asks for a login Lattice has not got
 _PUSH_REFUSED = re.compile(r"remote rejected|error: 403|Permission to .* denied")  # a push GitHub's rules, hooks or permissions turn away
+_PUSH_WORKFLOW = re.compile(r"refusing to allow .* to create or update workflow `(?P<file>[^`]+)`")  # GitHub's words for a push that edits a workflow its login may not
 REGISTER_SECONDS = 600  # how long a repo with workflow files may show no check at all before that is taken for a workflow that will not run
 TRIES = 3
 GATE_SHOWN = 5  # the changed files a stop names; it says how many more there are
@@ -316,6 +317,9 @@ class Publish:
             text = str(error)
             if isinstance(error, GitLoginError) or _PUSH_SIGNED_OUT.search(text):
                 raise SignedOut("git has no login GitHub accepts") from error
+            if workflow := _PUSH_WORKFLOW.search(text):
+                return _stopped(f"GitHub refused the push of {branch} to {github}: it changes the workflow file {self._clean(one_line(workflow['file'], 200))}, and Lattice's GitHub "
+                                "login may not change workflow files. Grant it that permission, or push that branch yourself.")
             if _PUSH_REFUSED.search(text):
                 return _stopped(f"GitHub refused the push of {branch} to {github}: Lattice may not push there, or a rule of the repo turns it away.")
             if "rejected" in text:

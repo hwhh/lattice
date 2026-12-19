@@ -329,7 +329,7 @@ def prove_goals(fixture, parent):
         (origin,) = fixture.sql("SELECT github FROM leaf_assignments WHERE leaf = ?", issue.id)[0]
         goal = {"path": "lattice/state/database.py", "commit": wanted[origin], "available": True}
         require(assignment is not None and assignment.goal == goal, f"{issue.title}: for_stage gave {assignment}, not {goal}")
-        native = NativeCompletion(None, issue.projectId, issue.title, issue.description, assignment.id, fixture.members)
+        native = NativeCompletion(issue.projectId, assignment.id, fixture.members)
         asyncio.run(fixture.queue.complete(issue.id, job.claim.token, "advanced", "built", {"pr": 1}, next_stage="verify", native=native))
         with closing(sqlite3.connect(fixture.database)) as db:
             (receipt,) = human_receipts(db, issue.id).values()
@@ -429,7 +429,7 @@ def prove_migrated(scratch):
     with closing(sqlite3.connect(file)) as db:
         require(db.execute("SELECT leaf, plan_claim, project, source_issue, chunk FROM leaf_provenance").fetchall()
                 == [("leaf", "plan", "p", "ask", "alpha")], "the bound leaf's provenance was not backfilled")
-        native = NativeCompletion(GITHUB, "p", "Block alpha", "{}", None)
+        native = NativeCompletion("p", None, {"a": GITHUB})
         require(published_origin(db, "leaf", native) == ("ask", "plan", "alpha"), "published_origin does not find the migrated leaf's filing")
     queue = LocalQueue(file, DispatchConfig(dict.fromkeys(ONE_SLOT_EACH, 9), {"LAT": "lattice"}, "lattice"), QueueScope(LOCAL_AGENT, "lattice"))
     for stage, outcome, next_stage in (("verify", "advanced", "merge"), ("merge", "done", None)):
@@ -437,7 +437,7 @@ def prove_migrated(scratch):
         require(assignment is not None, f"the migrated leaf has no assignment for its {stage}")
         job = asyncio.run(queue.claim(stage, LOCAL_AGENT, 60, f"migrated-{stage}", repo="lattice"))
         require(job.claim is not None and job.job.issue.id == "leaf", f"the {stage} claim did not take the migrated leaf")
-        native = NativeCompletion(GITHUB, "p", "Block alpha", "{}", assignment.id)
+        native = NativeCompletion("p", assignment.id, {"a": GITHUB})
         result = {"pr": 4} if stage == "verify" else {"pr": 4, "head": "abc", "merge": "def"}
         asyncio.run(queue.complete("leaf", job.claim.token, outcome, stage, result, next_stage=next_stage, native=native if stage == "verify" else None))
     with closing(sqlite3.connect(file)) as db:
