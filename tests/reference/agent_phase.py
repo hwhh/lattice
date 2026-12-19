@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
@@ -250,6 +251,35 @@ async def prove_sweep(world, head):
     print("PASS a leftover with a malformed process record is refused, named and kept; a stray plain file is ignored")
 
 
+async def prove_late_writer(world, head):
+    """A process still writing into the run directory while it is removed leaves the directory not empty at the last step:
+    its note must stay, so the sweep removes it once the writer is gone, and never a directory with nothing pointing at it."""
+    run = rundir.prepare(world.root, world.controller, GITHUB, "late-1", head)
+    (run.path / "bulk").mkdir()
+    for at in range(200):
+        (run.path / "bulk" / f"f{at}").write_text("x")
+    stop = threading.Event()
+
+    def write():
+        at = 0
+        while not stop.is_set():
+            (run.path / f"late{at}").write_text("x")
+            at += 1
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        rundir.remove(run, world.controller.agent)
+        require(not run.path.exists() or (world.root / "state" / "runs" / run.path.name).exists(),
+                "a run directory the removal could not empty was left with no note")
+    finally:
+        stop.set()
+        writer.join()
+    await rundir.sweep(world.root, world.controller.runs, world.controller.agent, world.state, None, 0)
+    require(not run.path.exists(), "the sweep left the run directory a late writer had filled")
+    print("PASS a writer still filling the run directory at its removal leaves its note, and the sweep then removes it")
+
+
 async def refused_sweep(world, runs, expect):
     try:
         await rundir.sweep(world.root, runs, world.controller.agent, world.state, None, 0)
@@ -377,6 +407,7 @@ async def installed_proof(scratch):
     await prove_phase(world, head)
     await prove_planted_link(world, head)
     await prove_cleanup_waits_for_the_group(world, head)
+    await prove_late_writer(world, head)
     await prove_sweep(world, head)
     await prove_untrusted_runs(world, head)
 

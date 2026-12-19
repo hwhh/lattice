@@ -948,7 +948,10 @@ def remove(run: Run, agent: AgentUser) -> None:
         print(f"run {run.path.name} kept: it cannot be removed ({error.strerror}); remove it by hand", file=sys.stderr)
         return
     except OSError as error:
-        if error.errno not in (*_SWAPPED, errno.ENOTEMPTY):
+        if error.errno == errno.ENOTEMPTY:  # something still writing into it: the note stays, so the next sweep removes it
+            print(f"run {run.path.name} kept: it was not empty at the last step; the next sweep removes it", file=sys.stderr)
+            return
+        if error.errno not in _SWAPPED:
             raise
     note.unlink(missing_ok=True)
 

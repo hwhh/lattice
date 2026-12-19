@@ -12,7 +12,7 @@ executes like a SWE team would, instead of me prompting a single chat thread."
 
 As three tests:
 
-1. **Executes, you don't steer.** An ask goes in; merged, verified work comes out. The owner hears
+1. **Executes, you don't steer.** An ask goes in; verified work comes out as a branch, published when the owner presses Publish. The owner hears
    from it only for a real decision.
 2. **Answers as well as builds.** A question is a valid ask.
 3. **Goes anywhere.** A repo is a parameter, not a project.
@@ -26,10 +26,10 @@ Measured on the default branch and the running system, never on a PR. A gate wit
 
 | Gate | Done when | Bad input |
 | --- | --- | --- |
-| G1 Any repo | A new repo is onboarded by writing one profile file and meeting a one-page CI contract, with no change to this repo. Proof: example-dashboard, one ticket merged hands-off. | A bad profile is refused at start with the field named. |
+| G1 Any repo | A new repo is onboarded by opening its folder, with no change to this repo; one press of Publish then meets the one-page CI contract. Proof: example-dashboard, one change built and verified on a branch in its folder, then published hands-off. | A bad profile is refused at start with the field named; a project file with a `github` member is refused ("open its folder"). |
 | G2 Ask a question | A question issue closes done with a cited answer on the issue page and no PR. | An uncited answer closes with the reason. |
-| G3 Risky work runs | A migration leaf is built and verified, parks once at merge, and merges on one Approve action at the same head. | A moved head parks again. |
-| G4 Parks clear themselves | A main-red or infra park requeues within one tick of the cause clearing, with no owner action. | An owner-only park does not. |
+| G3 Risky work runs | A migration leaf is built and verified on a branch in its folder, and reaches GitHub only when the owner presses Publish, at the head it approved. | A branch rewritten after the press stops Publish. |
+| G4 Parks clear themselves | A publish wait for checks, or an infra park, requeues within one tick of the cause clearing, with no owner action. | An owner-only park does not. |
 | G5 No shell | Resume and deploy from the UI or one command; "Investigate" is gone as an owner action. | — |
 | G6 Host | The worker-host decision is recorded and implemented. | — |
 | G7 Proportion | Obsolete code removed, remaining tests protect behaviour someone relies on or a real bug, the simplification programme closed, and every chunk's e2e proof tied to one of G1–G6 or a priority below. | A chunk with no proof record, or one whose "Serves" names no gate. |
@@ -45,9 +45,9 @@ When two goals conflict, the higher one wins.
    a human hears only when that runs out. Measured by time from fault to clean state and drills
    passed with no human.
 3. **Autonomous.** No human between agents; questions by push, everything else by policy. Measured
-   by human touches and blocking questions per merged issue.
+   by human touches and blocking questions per finished issue.
 4. **Fast and efficient.** Ceremony in proportion to risk; one full test run per head; quota spent on
-   work. Measured by lead time ask → merged, quota per merged PR, review rounds per PR.
+   work. Measured by lead time ask → finished branch, quota per finished change, rework rounds per change.
 
 Constraints on every change: KISS, one general mechanism per concern (no per-case handlers), reuse
 before building, small PRs (500–1,000 changed lines as a guide), few tests and e2e first through the
@@ -76,7 +76,7 @@ Read these; do not ask.
 - **Git**: `git log origin/main`, with line counts between two named commits split into production
   and test files.
 - **CI history**: GitHub Actions on `hwhh/lattice` (`main-gate` in `main.yml` is the check over a web job and four
-  hosted Python shards; the review is the verifier's `evidence/verified`).
+  hosted Python shards).
 - **Proofs**: `bash tests/reference/run.sh`, the Python system's end-to-end proofs, which CI runs on
   every PR and on main. There are no drills for the Python system yet.
 

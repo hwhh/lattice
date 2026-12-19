@@ -19,15 +19,15 @@ The PM follows one ask across its plan, builders, verification and publication. 
 
 ## What Lattice is
 
-Lattice is a software engineering team you can deploy into any repo. You type an ask in plain English. It works out what you mean, researches, splits the work into small pieces, builds them in parallel, checks its own output adversarially, merges, and tells you when it is done. It interrupts you only for a real decision.
+Lattice is a software engineering team you can deploy into any repo. You type an ask in plain English. It works out what you mean, researches, splits the work into small pieces, builds them in parallel, checks its own output adversarially, leaves the change on a branch in your folder, and tells you when it is done. It writes to GitHub only when you press Publish. It interrupts you only for a real decision.
 
 The owner, 2026-11-05: "a Codex/Claude replacement I can deploy in any repo, ask it questions, and it executes like a SWE team would, instead of me prompting a single chat thread."
 
 Three tests define it:
 
-1. **It executes; you don't steer.** An ask goes in and merged, verified work comes out. No long chat nudging each step.
+1. **It executes; you don't steer.** An ask goes in and verified work comes out as a branch in your folder. No long chat nudging each step.
 2. **It answers as well as builds.** "How does X work?" and "Is Y safe?" are valid asks. They close with a cited answer and no PR.
-3. **It goes anywhere.** A repo is a parameter: one profile file and a one-page CI contract, with no change to Lattice.
+3. **It goes anywhere.** A repo is a parameter: open its folder, with no change to Lattice. Publish needs only the one-page CI contract.
 
 The point of all of it: the owner stops being the message bus between chat sessions.
 
@@ -35,7 +35,7 @@ The point of all of it: the owner stops being the message bus between chat sessi
 
 Plain code runs the system; agents only do the work. Lattice is the queue and holds all state. The dispatcher is a deterministic loop with no LLM: each tick it reads state, decides, acts and records.
 
-**How an ask moves.** Every ask ends merged with proof, or answered with citations. The dispatcher (plain code) moves every step. Fresh agents do Scope, Answer, Plan, Build, Verify and the audit.
+**How an ask moves.** Every ask ends as a verified branch in the folder with proof, or answered with citations. Publish, pressed by the owner, merges it. The dispatcher (plain code) moves every step. Fresh agents do Scope, Answer, Plan, Build, Verify and the audit.
 
 | Step | What it does | Next |
 | --- | --- | --- |
@@ -45,7 +45,7 @@ Plain code runs the system; agents only do the work. Lattice is the queue and ho
 | Plan | Planner + critic | Build |
 | Build | Leaves in parallel | Verify; back to Plan with a blocker |
 | Verify | Real entry point | Merge; back to Build for rework |
-| Merge | Fail-closed gate | Combine |
+| Merge | Puts the verified head on the ask's branch in the folder | Combine |
 | Combine | Parent on main | Done |
 | Done | Proof recorded | The milestone audit, once the milestone's gates pass |
 | Milestone audit | Black box, quality, course | The orchestrator, with its findings |
@@ -54,10 +54,10 @@ Plain code runs the system; agents only do the work. Lattice is the queue and ho
 Scope routes each ask: a question to Answer, a one-leaf change straight to Build, anything bigger to Plan. There are two back-edges: a verifier rejection goes back to its builder, and a blocker becomes a new leaf that the original waits on.
 
 - **Agents are disposable.** Each gets one job, the brief and the repo, then ends. Every agent starts through one executor-agnostic service (`AgentService`), which routes across Claude, Codex and Google Antigravity by role, difficulty, cross-family diversity and live remaining quota. Planning and critique use frontier models, and the critic and verifier prefer a different model family from the planner or builder. A builder is resumed for rework until its issue is done, because it already holds the context.
-- **Outputs are claims.** The dispatcher checks every claim against the artifact: the PR exists at that head, CI (`gateCheck`) is green before spending an LLM verify session, the verifier's verdict and AI reviewer check (`reviewerCheck`) are bound to that head, and `MergeStage` merges autonomously once those gates pass (while `gh pr merge` stays blocked inside `build` sessions and `ownerPaths` such as `.github/workflows/**` still park for one owner approval).
-- **Risk is approved, not refused.** Risky work (a migration, a gate change) runs normally and parks once at merge for one owner Approve at the verified head. The exception is an ask that would break a rule written in the repository's AGENTS.md: it waits at scope with one question for the owner, and proceeds only on the owner's answer.
+- **Outputs are claims.** The dispatcher checks every claim against the artifact: the branch holds the verified head, the verifier's verdict is bound to that head, and the folder moves only on the ask's own branch. Nothing merges by itself: Publish pushes, opens the pull request, waits for its checks and merges at the head it checked, only after the owner's press.
+- **Risk is approved, not refused.** Risky work (a migration, a gate change) runs normally. The owner's Publish press approves the verified head; a fix Publish makes to CI files stops until the next press. The exception is an ask that would break a rule written in the repository's AGENTS.md: it waits at scope with one question for the owner, and proceeds only on the owner's answer.
 - **Self-healing is crash-only.** A part that dies, hangs or fails is killed, its worktree deleted, its claim released, and the work retried, then parked with the raw error. A park clears itself when its cause clears. There are no per-failure handlers.
-- **Leases and fencing.** One claim per issue; a stale worker's write is refused. A merge is pinned to the verified head and tested against main's current tip.
+- **Leases and fencing.** One claim per issue; a stale worker's write is refused. Publish merges only at the head it checked; it merges main in first when there is a conflict or the repo requires the branch to be up to date.
 
 ## Building blocks: the work graph
 
@@ -121,8 +121,8 @@ When two goals conflict, the higher one wins.
 | --- | --- | --- | --- |
 | 1 | Correct and robust | Every stage output is a claim checked against the real artifact. Bugs found by audits come before new features. | Escaped defects; audit findings open; duplicate claims (0) |
 | 2 | Self-healing | A failed part is discarded and retried, then parked. Parks clear when their cause clears. The owner hears only when that runs out. | Time from fault to clean state; parks cleared with no human |
-| 3 | Autonomous | No human between agents. Questions by push; everything else by policy. | Human touches and blocking questions per merged ask |
-| 4 | Fast and efficient | Ceremony in proportion to risk; quota spent on work, not on repeat checks. | Lead time ask to merged; quota per merged ask |
+| 3 | Autonomous | No human between agents. Questions by push; everything else by policy. | Human touches and blocking questions per finished ask |
+| 4 | Fast and efficient | Ceremony in proportion to risk; quota spent on work, not on repeat checks. | Lead time ask to finished branch; quota per finished ask |
 
 Principles that apply to every change, in Lattice and in any repo Lattice works on:
 
@@ -144,7 +144,7 @@ There are seven fixed roles. One is code; six are agents. Each agent gets a brie
 | Orchestrator | Agent, fresh per event (the PM) | Turns asks and milestones into issues; picks the next milestone; answers audit findings (accept, rebut with evidence, or replan) | Summaries only: issue status, verdicts, gate results, proof records, audit reports | Diffs, code, logs, transcripts |
 | Planner | Agent, fresh | Researches the repo and the web; splits the ask, recursively, into a dependency graph of PR-sized blocks, each with a Done-when, a bad input and the blocks it needs; or routes it to answer | The ask, the repo, the web | Other issues' work |
 | Critic | Agent, fresh, other model family | Tries to break the plan and its graph (blocks too big, edges wrong); defaults to reject | The plan, the repo | — |
-| Builder | Agent, resumable until its issue is done | Builds one leaf in its own worktree and opens a PR | Its leaf, the repo | Other leaves |
+| Builder | Agent, resumable until its issue is done | Builds one leaf in its own worktree and hands back its commits as a branch | Its leaf, the repo | Other leaves |
 | Verifier | Agent, fresh, never wrote the code | Runs the change through the real entry point, with one bad input; judges scope and the Code Rules | The leaf, the PR head | The builder's reasoning |
 | Auditor | Agent, fresh per audit | Audits a milestone: black-box tests the product, judges engineering quality, takes stock against the goal (see Milestones) | The running system, the repo at main, the gate results | Agent transcripts |
 
@@ -224,10 +224,10 @@ Before each action: is it necessary, is it the simplest path, and is it in scope
 The owner's whole job:
 
 - write asks, and approve the gates and thresholds that define done;
-- approve risky work at merge, with one action at the verified head;
+- press Publish, which approves the verified head;
 - judge the few goals no gate can measure;
 - answer the occasional push;
-- do the owner-only actions: secrets, workflow-file merges and repo rules (merged, verified work reaches production through the repo's own deploy on push, and a failed deploy run is pushed to you);
+- do the owner-only actions: secrets, workflow-file merges and repo rules (published, verified work reaches production through the repo's own deploy on push, and a failed deploy run is pushed to you);
 - read the daily digest, which leads with the gates and the latest audit.
 
 Agent sessions never hold production credentials, handle secrets, sign-ins or trades, or deploy. Every repo has rulesets with no bypass. Workflow, CODEOWNERS and gate changes go to the owner. A blocking question parks only its own issue; everything else keeps moving.
@@ -251,7 +251,7 @@ The skills library reuses what already exists. Skills are written and kept in th
 | `AGENTS.md` in lattice | Rewrite | Agents working on Lattice | A short version of this doc, plus the repo's commands and conventions |
 | `docs/course.md` in lattice | Trim | Orchestrator, auditor | Lattice's own goal, gates G1 to G7 and evidence sources; the protocol and rules move to skills |
 | `AGENTS.md` in a target repo | The repo's own | Agents working there | That repo's commands and conventions. Lattice never writes it. |
-| Repo profile | Planned | Dispatcher | Gate command, reviewer check, and the path to that repo's goal file, if any |
+| Repo profile | Planned | Dispatcher | Install command, path prepend, owner paths, and the path to that repo's goal file, if any |
 
 The split means:
 
@@ -268,7 +268,7 @@ Decided:
 - **Where skills are written.** Decided 2026-11-15: the source moves into lattice, and the second repo is dropped.
 - **Build order.** Decided 2026-11-15: break the work up in Linear, fundamentals first. Each module is built and assessed alone before anything integrates it.
 - **Out of quota and multi-executor routing.** Decided 2026-11-15, expanded 2026-11-25: callers invoke one executor-agnostic `AgentService` across Claude, Codex and Google Antigravity; cross-family critique/verification and automatic quota failover happen inside the service without stage callers knowing the executor.
-- **Autonomous PR merge.** Decided 2026-11-25: agents merge their own PRs through `MergeStage` once `VerifyStage`, required CI (`gateCheck`) and AI reviewer (`reviewerCheck`) pass at the verified head; `ownerPaths` (`.github/workflows/**`, `CODEOWNERS`, gates) still require owner approval, and `gh pr merge` remains blocked inside `build` sessions.
+- **Publish, not autonomous merge.** Decided 2026-12-16 (replaces the 2026-11-25 autonomous merge): Lattice opens the owner's folder and delivers a branch there, from the default branch freshly fetched. It writes to GitHub only when the owner presses Publish, which opens the PR, fixes red checks and conflicts itself, stops for a fix that changes CI files until the next press, and merges at the head it checked. Nothing merges by itself.
 - **SWE-team backlog grooming.** Decided 2026-11-25: audit findings, PR file overlaps and periodic staleness post automated comments on `backlog` issues (`notify_pm`), and the PM agent triages them (`promote` to `todo`, `comment`, `defer` with `review_after`, or `close` as `stale`/`superseded`/`duplicate`).
 - **Model-sized scope and timelines.** Decided 2026-11-25: lifted the hard 3-block / depth-1 ceiling so the planner sizes asks up to `maxBlocks` (default 7) with recursive `split: true` sub-planning (`maxDepth` up to 3) and projects wave-based timelines onto issues, configurable in the UI.
 - **The PM.** Decided 2026-11-15: the broader role. The shepherd answers agents' questions, runs as PM on code-chosen events, and proposes; the dispatcher applies its proposals inside the envelope. When a block needs splitting, the shepherd sends it back to the planner rather than splitting it itself.
