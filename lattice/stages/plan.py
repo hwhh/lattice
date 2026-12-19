@@ -412,7 +412,7 @@ class PlanStage:
 
     def check(self) -> None:
         if shutil.which("jq", path=self._tool_path) is None:
-            raise ToolMissing(f"jq is not on the PATH plan-check runs with ({self._tool_path})")
+            raise ToolMissing(f"host.json: ghBin: jq is not on the PATH plan-check runs with ({self._tool_path}); put jq beside the gh it names")
         self._session.check()
 
     async def _artifact(

@@ -223,6 +223,9 @@ def prove_worker_groom_and_wake(scratch: Path) -> None:
     with closing(sqlite3.connect(db_file)) as db, db:
         db.execute("UPDATE issues SET review_after = '2099-01-01T00:00:00.000Z' WHERE number IN (2, 3)")
         db.execute("UPDATE issues SET status = 'done', stage = NULL WHERE number = 1")
+    with closing(open_db(db_file)) as db:  # a notice makes both due for the groom
+        noticed = notify_backlog_overlap(Context(db, lambda: datetime.now(UTC)), "LAT", ["calc.py"], "PR #1", merge_key="merge:race1")
+    require(len(noticed) == 2, f"the notice should make LAT-2 and LAT-3 due: {noticed}")
 
     race_cmd = shlex.join([
         sys.executable, "-c",
@@ -240,6 +243,9 @@ def prove_worker_groom_and_wake(scratch: Path) -> None:
     scripted(world, pm_session, _park_scope(), _park_scope())
     res = root.worker()
     require_exit(res, 0, "p2-worker-e2e")
+    (groom,) = [json.loads(line) for line in (root.state / "pm.jsonl").read_text().splitlines()]
+    applied = {a["identifier"]: a["action"] for a in groom["proposals"]}
+    require(applied == {lat2: "promote", lat3: "stale"}, f"the groom did not promote LAT-2 and refuse the stale LAT-3 close: {groom}")
     require(q.show(lat3)["status"] != "canceled", f"stale PM close overwrote owner's concurrent todo update: {q.show(lat3)}")
 
     # Empty-queue `--until-idle` wake proof: queue has NO runnable todo work, only notified backlog LAT-4;

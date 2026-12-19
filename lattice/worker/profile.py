@@ -131,7 +131,7 @@ def _local_problems(data: dict) -> list[str]:
 def member_problems(data: dict) -> list[str]:
     """What is wrong with one member's fields, each as `field: reason`; the stripped text values are written back into `data`. A
     folder may leave out its base branch, install command and path prepend."""
-    problems = _local_problems(data) if "local" in data else ["local: required"]
+    problems = _local_problems(data) if "local" in data else ["local: must be the absolute path of a folder on this Mac"]
     if "github" in data:
         problems.append(f"github: {GITHUB_REFUSED}")
     if "gateCmd" in data:

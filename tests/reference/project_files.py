@@ -110,8 +110,8 @@ def prove_github_refused(world):
     root = Root(world, "github-refused", kind=None)
     path = root.path / "repos/lattice.json"
     member = {"github": "example-owner/lattice", "baseBranch": "main", "installCmd": "true", "pathPrepend": []}
-    for named, data in (("members.x.github", {"project": "LAT", "members": {"x": member}}),
-                        ("members.x.github", {"project": "LAT", "members": {"x": {**MEMBER, "github": "example-owner/lattice"}}}),
+    for named, data in (("members.x.github", {"project": "LAT", "branchPrefix": "lattice", "members": {"x": member}}),
+                        ("members.x.github", {"project": "LAT", "branchPrefix": "lattice", "members": {"x": {**MEMBER, "github": "example-owner/lattice"}}}),
                         ("github", {**project_file(), "github": "example-owner/lattice"})):
         write(root, "lattice", data)
         for argv in (("init", "--repo", "lattice"), ("worker", "--until-idle"), ("worker", "--repo", "lattice", "--until-idle")):
@@ -119,6 +119,12 @@ def prove_github_refused(world):
             require_exit(result, 2, f"{argv[0]} of a project with a github member: {named}")
             require(str(path) in result.stderr and named in result.stderr and "open its folder" in result.stderr, f"{argv[0]}: {named} was not refused by name: {result.stderr!r}")
     require(root.claims() == [], "a github project claimed work")
+    # A member with neither field is told to give a folder, not a repository.
+    write(root, "lattice", {"project": "LAT", "branchPrefix": "lattice", "members": {"x": {"baseBranch": "main"}}})
+    for argv in (("init", "--repo", "lattice"), ("worker", "--until-idle")):
+        result = root.run(*argv)
+        require_exit(result, 2, f"{argv[0]} of a member with no folder")
+        require("members.x.local" in result.stderr and "owner/name" not in result.stderr, f"{argv[0]}: the member with no folder was not told to give one: {result.stderr!r}")
     write(root, "lattice", project_file())
     require_exit(root.run("init", "--repo", "lattice"), 0, "the same project with a local folder")
     print("PASS a member with github, in a project file or at its top, is refused by init and by the worker, naming the file and the field and saying to open its folder, and claims nothing")
