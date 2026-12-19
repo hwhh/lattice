@@ -1,4 +1,7 @@
-"""A leaf bound to member b's origin is built, verified and merged on b's origin with b's profile, never a's.
+"""A leaf bound to member b is built, verified and delivered on b with b's profile, never a's: on folders as the ask's branch in b's folder alone with no gh call
+(a leaf rebound to the folder that lacks its commit, or whose branch the owner holds in its folder, parks naming that folder and delivers nothing; a removed or
+repointed member closes the ask naming its folder), and on GitHub, as below (c5e deletes that pass with the route).
+A leaf bound to member b's origin is built, verified and merged on b's origin with b's profile, never a's.
 Through the real LocalQueue, dispatcher step, member router, BuildStage, VerifyStage and MergeStage over a project of members a
 and b whose plans bound the leaves, with the claude stand-in building and verifying and a fake gh serving both origins (the worker
 and the CLI still refuse a project of several, so the routers are built here as the worker will build them). The gh calls the fake
@@ -29,6 +32,7 @@ from worker_verify import DOUBLES, IMPORTS, PROOF, report
 from lattice.cli.worker import _requeue_cleared
 from lattice.dispatch.worker import Worker
 from lattice.eval.evidence import read_evidence
+from lattice.gate.branch import BranchMergeStage
 from lattice.gate.merge import MergeStage
 from lattice.runner.guarded import TOOLS
 from lattice.runner.rundir import clone_path
@@ -73,14 +77,15 @@ class Routed(Trio):
         guarded = lambda profile: (self.root.path, self.controller, self.runner, profile, "protocol")  # noqa: E731
         stages = {"build": {profile.origin: BuildStage(*guarded(profile), autopilot=autopilot) for profile in profiles},
                   "verify": {profile.origin: VerifyStage(*guarded(profile), autopilot=autopilot, impeccable=str(self.world.impeccable)) for profile in profiles},
-                  "merge": {profile.origin: MergeStage(self.controller, profile) for profile in profiles}}
+                  "merge": {profile.origin: BranchMergeStage(self.root.path, self.controller, profile) if profile.by_branch else MergeStage(self.controller, profile)
+                            for profile in profiles}}
         return {name: MemberRouter(name, found, keys, len(members) > 1, "LAT", self.root.path, self.root.runs, agent_in(self.root.path)) for name, found in stages.items()}  # ty: ignore[invalid-argument-type]
 
     def without_b(self, act):
         """`act` on the routers and queue of the project once member b is removed from its file; the queue is restored after."""
-        queue, self.queue = self.queue, self.queue_of({"a": GITHUB})
+        queue, self.queue = self.queue, self.queue_of({"a": self.primary})
         try:
-            return act(self.routers({"a": GITHUB}))
+            return act(self.routers({"a": self.primary}))
         finally:
             self.queue = queue
 
@@ -195,17 +200,19 @@ def prove_build_folders(fixture, leaf, routers):
 
 
 def prove_build_refused(fixture, leaf, routers):
-    """A leaf bound to an origin the project no longer has, or bound to none in a project of several, closes the ask before any call."""
+    """A leaf bound to an origin the project no longer has, or bound to none in a project of several, closes the ask before any call.
+    On folders the others are built in b's folder and no gh call is made."""
+    named = OTHER if fixture.github else Path(fixture.other).name
     word, calls, started = fixture.without_b(lambda gone: fixture.run(gone["build"]))
     require(word == "closed" and not calls and not started, f"delta, bound to a removed member: {word} {calls} {started}")
-    refused(fixture, leaf["delta"], OTHER)
+    refused(fixture, leaf["delta"], named)
     for name in ("epsilon", "zeta"):
         word, calls, started = fixture.run(routers["build"], fixture.build(leaf[name]))
-        require(word == "advance" and reached(calls, OTHER), f"{name} was not built on b: {word} {calls}")
+        require(word == "advance" and (reached(calls, OTHER) if fixture.github else not calls), f"{name} was not built on b: {word} {calls}")
     word, calls, started = fixture.run(routers["build"])
     require(word == "closed" and not calls and not started, f"loose, with no member bound: {word} {calls} {started}")
     refused(fixture, leaf["loose"], "no member repo bound")
-    print("PASS a leaf bound to a removed member closes the ask naming its origin, and a leaf bound to none in a project of several closes it saying so, each before any gh call or session")
+    print("PASS a leaf bound to a removed member closes the ask naming it, and a leaf bound to none in a project of several closes it saying so, each before any gh call or session")
 
 
 def reviews(fixture, number):
@@ -238,6 +245,78 @@ def prove_verify(fixture, leaf, routers):
     word, calls, started = fixture.run(hosted["verify"], HONEST)
     require(word == "retry" and not started and not reviews(fixture, 4), f"zeta, whose goal is pinned at a's commit: {word} {started} {reviews(fixture, 4)}")
     print("PASS verify runs on the leaf's own member, the hosted-review handoff of a b-bound leaf signs b's goal at b's commit and one pinned at a's is refused, and a member whose key now names another repo closes the ask before any call")
+
+
+def asked_in(fixture, folder):
+    """The branches Lattice delivered to a folder: every branch but main, each with the names of its files."""
+    heads = subprocess.run(["git", "-C", folder, "for-each-ref", "--format=%(refname:short)", "refs/heads/"], capture_output=True, text=True, check=True).stdout.split()
+    return {head: set(git(fixture.world.home, Path(folder), "ls-tree", "-r", "--name-only", head).splitlines()) for head in heads if head != "main"}
+
+
+def prove_verify_folders(fixture, leaf, routers):
+    """Verify runs on the leaf's own folder (alpha a's, beta and gamma b's) with no gh call, and a member whose key now names another
+    folder closes the ask naming the folder it was bound to, before any session."""
+    for name in ("alpha", "beta", "gamma"):
+        word, calls, started = fixture.run(routers["verify"], HONEST)
+        require(word == "advance" and started == 1 and not calls, f"{name} was not verified: {word} {started} {calls}")
+    moved = fixture.scratch / "moved"
+    git(fixture.world.home, fixture.scratch, "clone", "-q", fixture.other, str(moved))
+    word, calls, started = fixture.run(fixture.routers({"a": fixture.primary, "b": str(moved)})["verify"], HONEST)
+    require(word == "closed" and not calls and not started, f"epsilon, bound to a member whose key now names another folder: {word} {calls} {started}")
+    refused(fixture, leaf["epsilon"], Path(fixture.other).name)
+    print("PASS verify runs on the leaf's own folder with no gh call, and a member whose key now names another folder closes the ask naming the folder it was bound to before any session")
+
+
+def said(fixture, identifier):
+    """What the leaf's last claim told the owner."""
+    return fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at DESC, rowid DESC LIMIT 1", fixture.queue.show(identifier)["id"])[0][0]
+
+
+def landed(fixture, folder):
+    """The files of the one ask branch the folder holds, empty when it holds none."""
+    return next(iter(asked_in(fixture, folder).values()), set())
+
+
+def prove_merge_folders(fixture, leaf, routers):
+    """alpha lands as the ask's branch in a's folder alone, and beta in b's; gamma, rebound to a, whose clone lacks its commit, parks naming
+    that folder and a's branch stays at alpha's commit. zeta, whose ask branch the owner has made in b, parks naming b with b's branch
+    untouched. A leaf whose member is removed after it was verified closes naming the folder, before any delivery."""
+    word, calls, _ = fixture.run(routers["merge"])
+    require(word == "done" and not calls and "only-a.txt" in landed(fixture, fixture.primary) and not landed(fixture, fixture.other), f"alpha was not delivered to a alone: {word} {calls}")
+    word, calls, _ = fixture.run(routers["merge"])
+    require(word == "done" and not calls and "extra.txt" in landed(fixture, fixture.other) and "only-a.txt" not in landed(fixture, fixture.other), f"beta was not delivered to b: {word} {calls}")
+    fixture.sql("UPDATE leaf_assignments SET github = ? WHERE leaf = ?", fixture.primary, fixture.queue.show(leaf["gamma"])["id"])  # gamma's commit is in b's clone, not a's
+    before = asked_in(fixture, fixture.primary)
+    word, calls, _ = fixture.run(routers["merge"])
+    require(word == "park" and fixture.parked(leaf["gamma"]) == "blocked" and Path(fixture.primary).name in said(fixture, leaf["gamma"]) and asked_in(fixture, fixture.primary) == before,
+            f"gamma was delivered to the folder that lacks its commit, or not parked naming it: {word} {said(fixture, leaf['gamma'])}")
+    word, _, _ = fixture.run(routers["verify"], HONEST)
+    require(word == "advance", f"zeta was not verified: {word}")
+    ((branch,),) = fixture.sql("SELECT 'lattice/' || lower(p.key) || '-' || a.number || '-' || substr(a.id, 1, 4) FROM issues i JOIN issues a ON a.id = i.parent_id JOIN projects p ON p.id = a.project_id WHERE i.id = ?",
+                               fixture.queue.show(leaf["zeta"])["id"])
+    git(fixture.world.home, Path(fixture.other), "checkout", "-q", "-b", branch)
+    others = asked_in(fixture, fixture.other)
+    word, calls, _ = fixture.run(routers["merge"])
+    require(word == "park" and not calls and fixture.parked(leaf["zeta"]) == "blocked" and f"{Path(fixture.other).name} already has a branch {branch}" in said(fixture, leaf["zeta"])
+            and asked_in(fixture, fixture.other) == {**others, branch: asked_in(fixture, fixture.other)[branch]} and "calc.py" not in asked_in(fixture, fixture.other)[branch], f"zeta: {word} {said(fixture, leaf['zeta'])}")
+    git(fixture.world.home, Path(fixture.other), "checkout", "-q", "main")
+    print("PASS each leaf lands as the ask's branch in its own folder alone with no gh call; a leaf rebound to the folder that lacks its commit, and one whose branch the owner holds in its folder, park naming the folder and deliver nothing")
+
+
+def prove_merge_folders_removed(fixture):
+    """A leaf verified on b whose member is then removed closes the ask naming b's folder before any delivery."""
+    identifier = fixture.ask("Gone page")
+    require(settle(fixture, member_plan(("theta", "b", ["lattice/theta.py"]), repos=("a", "b")), review("pass")) == "advance", f"the plan of theta was not accepted: {fixture.claims(identifier)}")
+    (theta,) = [issue["identifier"] for issue in fixture.queue.open_issues() if issue["title"] == "Block theta"]
+    routers = fixture.routers(fixture.members)
+    for stage, session in (("build", fixture.build(theta)), ("verify", HONEST)):
+        word, _, _ = fixture.run(routers[stage], session)
+        require(word == "advance", f"theta {stage}: {word}")
+    before = asked_in(fixture, fixture.other)
+    word, calls, started = fixture.without_b(lambda gone: fixture.run(gone["merge"]))
+    require(word == "closed" and not calls and not started and asked_in(fixture, fixture.other) == before, f"theta, bound to a removed member: {word} {calls} {started}")
+    refused(fixture, theta, Path(fixture.other).name)
+    print("PASS a verified leaf whose member is then removed closes the ask naming its folder, before any delivery")
 
 
 def probes(fixture):
@@ -309,7 +388,13 @@ def main_folders(scratch):
     scratch.mkdir()
     fixture = Routed(scratch, github=False)
     leaf = setup(fixture)
-    prove_build_folders(fixture, leaf, fixture.routers(fixture.members))
+    routers = fixture.routers(fixture.members)
+    prove_build_folders(fixture, leaf, routers)
+    prove_build_refused(fixture, leaf, routers)
+    prove_verify_folders(fixture, leaf, routers)
+    prove_merge_folders(fixture, leaf, routers)
+    prove_merge_folders_removed(fixture)
+    prove_no_member(fixture)  # holds for GitHub too: it never reaches a member
     print("repo routing on folders proved")
 
 
@@ -326,7 +411,6 @@ def main(scratch):
     prove_merge(fixture, leaf, routers)
     prove_merge_removed(fixture, leaf, routers)
     prove_local(fixture)
-    prove_no_member(fixture)
     print("repo routing proved")
 
 
