@@ -1,6 +1,6 @@
 # GitHub identity
 
-Lattice reaches GitHub in two places only: the fetch that starts an ask from the folder's default branch, and Publish (push the branch, open the pull request, read its checks, post the verifier's evidence, merge). Both run as the controller identity. This page is how that identity is set up, and how a GitHub App logs in. Each answer below was observed on a throwaway private repo, not taken from the docs.
+Lattice reaches GitHub in three places only: the fetch that starts an ask from the folder's default branch, Publish (push the branch, open the pull request, read its checks, post the verifier's evidence, merge), and the lookup of a `pr:` or `ci:` citation in an answer. Both run as the controller identity. This page is how that identity is set up, and how a GitHub App logs in. Each answer below was observed on a throwaway private repo, not taken from the docs.
 
 No session holds a GitHub credential. A build session hands back a bundle, and the controller does every push.
 

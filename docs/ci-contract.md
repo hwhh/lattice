@@ -33,7 +33,7 @@ Lattice does not deploy, trigger or re-run a workflow. A repo that deploys on pu
 
 ## 4. Changes that need the owner
 
-A fix Publish makes after the press may not turn a check green by editing the check. If it changes a file under an `ownerPaths` entry (by default `.github/workflows`, `.github/actions` and CODEOWNERS files, plus the goal file) that the approved commit did not, compared with the default branch, Publish pushes and merges nothing and stops. The branch in the folder holds the fix. The owner looks at it and presses Publish again to approve it.
+A fix Publish makes after the press may not turn a check green by editing the check. If it changes a file under an `ownerPaths` entry (always `.github/workflows`, `.github/actions`, CODEOWNERS files and the goal file, plus any entries the member lists) that the approved commit did not, compared with the default branch, Publish pushes and merges nothing and stops. The branch in the folder holds the fix. The owner looks at it and presses Publish again to approve it.
 
 ## 5. Branch rules and identities
 

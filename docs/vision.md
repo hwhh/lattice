@@ -57,7 +57,7 @@ Scope routes each ask: a question to Answer, a one-leaf change straight to Build
 - **Outputs are claims.** The dispatcher checks every claim against the artifact: the branch holds the verified head, the verifier's verdict is bound to that head, and the folder moves only on the ask's own branch. Nothing merges by itself: Publish pushes, opens the pull request, waits for its checks and merges at the head it checked, only after the owner's press.
 - **Risk is approved, not refused.** Risky work (a migration, a gate change) runs normally. The owner's Publish press approves the verified head; a fix Publish makes to CI files stops until the next press. The exception is an ask that would break a rule written in the repository's AGENTS.md: it waits at scope with one question for the owner, and proceeds only on the owner's answer.
 - **Self-healing is crash-only.** A part that dies, hangs or fails is killed, its worktree deleted, its claim released, and the work retried, then parked with the raw error. A park clears itself when its cause clears. There are no per-failure handlers.
-- **Leases and fencing.** One claim per issue; a stale worker's write is refused. Publish merges only at the head it checked, built on main's current tip.
+- **Leases and fencing.** One claim per issue; a stale worker's write is refused. Publish merges only at the head it checked; it merges main in first when there is a conflict or the repo requires the branch to be up to date.
 
 ## Building blocks: the work graph
 
