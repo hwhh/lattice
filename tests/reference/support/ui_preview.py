@@ -227,14 +227,15 @@ class Seeder:
 
     def publish(self, parent, parts, edges=(), plan=None, said=None, talk=(), planned=None, shown=None, model=None, names=("worker",)):
         """The plan stage publishes parts {key: (title, stage)} with edges (part, blocker); returns {key: issue}. `planned`
-        is the plan's own {key: title} when it lists more parts than are published; `shown` adds the planner's prose and rounds."""
-        chunks = [{"id": key, "title": title} for key, title in (planned or {key: title for key, (title, _) in parts.items()}).items()]
+        is the plan's own {key: title} when it lists more parts than are published; `shown` adds the planner's prose and rounds. `plan` is
+        the plan itself, the result a plan stage completes with, or a str: a legacy plan's markdown around its fence."""
         if plan is None:
-            plan = "```json plan\n" + json.dumps({"goal": parent["title"], "done_when": ["Each part merged"],
-                                                  "out_of_scope": ["Anything the ask did not name"], "chunks": chunks}) + "\n```"
+            chunks = [{"id": key, "title": title, "files": []} for key, title in (planned or {key: title for key, (title, _) in parts.items()}).items()]
+            plan = plan_doc(parent["title"], ["Each part merged"], chunks, ["Anything the ask did not name"])
+        result = plan if isinstance(plan, dict) else {"plan": plan}
         children = [{"key": key, "title": title, "description": f"{title}.", "stage": stage}
                     for key, (title, stage) in parts.items()]
-        self.advance(parent, "plan", "close", {"plan": plan, **({"summary": said} if said else {}), **(shown or {})}, "plan ready", {
+        self.advance(parent, "plan", "close", {**result, **({"summary": said} if said else {}), **(shown or {})}, "plan ready", {
             "children": children, "edges": [{"issue": issue, "dependsOn": blocker} for issue, blocker in edges]}, talk=talk, model=model, names=names)
         published = {item["title"]: item for item in self.call("GET", f"/api/issues/{parent['id']}")["children"]}
         return {key: published[title] for key, (title, _) in parts.items()}
@@ -346,8 +347,14 @@ def seed_retried_part(seed, project):
 UNSAFE = "<script>alert('x')</script>\n\n<img src=x onerror=\"alert('img')\">\n\n[a bad link](javascript:alert(1)) and [the spec](https://example.com/spec)"
 
 
+def plan_doc(goal, done_when, chunks, out_of_scope=("The export button", "Old logs")):
+    """A plan as the plan stage completes with it."""
+    return {"goal": goal, "done_when": done_when, "out_of_scope": list(out_of_scope), "chunks": chunks}
+
+
 def plan_fence(goal, done_when, chunks):
-    return "```json plan\n" + json.dumps({"goal": goal, "done_when": done_when, "out_of_scope": ["The export button", "Old logs"], "chunks": chunks}) + "\n```"
+    """A plan as an older planner wrote it: one ```json plan fence in markdown."""
+    return "```json plan\n" + json.dumps(plan_doc(goal, done_when, chunks)) + "\n```"
 
 
 def seed_plan_pages(seed, project):
@@ -360,7 +367,7 @@ def seed_plan_pages(seed, project):
     rounds = [{"round": 1, "verdict": "replan", "model": "gpt-6.2-astra", "family": "codex", "repaired": []},
               {"round": 2, "verdict": "pass", "model": "gpt-6.2-astra", "family": "codex", "repaired": ["B"]}]
     parts = seed.publish(f33, builds("Read the import log", "Write the summary"), [("p2", "p1")],
-                         plan=plan_fence(f33["title"], done_when, chunks), shown={"prose": prose, "rounds": rounds}, model="claude-opus-5-5",
+                         plan=plan_doc(f33["title"], done_when, chunks), shown={"prose": prose, "rounds": rounds}, model="claude-opus-5-5",
                          names=("scope", "planner", "critic"))
     first = parts["p1"]
     queue, claim = seed.claim(first, "build")
@@ -710,9 +717,8 @@ def seed_priced(seed, ledger):
     """F45 F46: an ask with priced plan and build sessions and one unpriced build session (its cost reads "—"), and a comment that is markup."""
     f45 = seed.ask(ledger, "Total the ledger by month", "plan")
     chunks = {"p1": "Sum the March rows", "p2": "Sum the April rows"}
-    plan = "```json plan\n" + json.dumps({"goal": f45["title"], "done_when": ["Each part merged"], "out_of_scope": ["Anything the ask did not name"],
-                                          "chunks": [{"id": key, "title": title} for key, title in chunks.items()]}) + "\n```"
-    priced_run(seed, f45, "plan", "close", {"plan": plan}, [("planner", "claude-opus-5-5", (90_000, 6_000)), ("critic", "claude-sonnet-5-5", (40_000, 2_000))], {
+    plan = plan_doc(f45["title"], ["Each part merged"], [{"id": key, "title": title, "files": []} for key, title in chunks.items()], ["Anything the ask did not name"])
+    priced_run(seed, f45, "plan", "close", plan, [("planner", "claude-opus-5-5", (90_000, 6_000)), ("critic", "claude-sonnet-5-5", (40_000, 2_000))], {
         "children": [{"key": key, "title": title, "description": f"{title}.", "stage": "build"} for key, title in chunks.items()], "edges": []})
     parts = {item["title"]: item for item in seed.call("GET", f"/api/issues/{f45['id']}")["children"]}
     priced_run(seed, parts[chunks["p1"]], "build", "verify", {"pr": 120, "linesChanged": {"additions": 40, "deletions": 3}}, [("worker", "claude-opus-5-5", (120_000, 8_000))])
@@ -765,7 +771,7 @@ def seed_behind(seed, backstage):
     """F50 F51 F52, in a project of their own, in the order their plan claims need: F52 is given back first, then F50 (put first in
     line) is claimed and held, so its plan claim is the one at a time and F52 stays waiting."""
     f51 = seed.ask(backstage, "Count the stage hands", "plan")
-    priced_run(seed, f51, "plan", "close", {"plan": plan_fence(f51["title"], ["The count prints"], [{"id": "p1", "title": "Count them"}])},
+    priced_run(seed, f51, "plan", "close", plan_doc(f51["title"], ["The count prints"], [{"id": "p1", "title": "Count them", "files": []}]),
                [("scope", "claude-opus-5-5", None), ("planner", "gpt-6.2-astra", None), ("critic", "claude-opus-5-5", None)],
                {"children": [{"key": "p1", "title": "Count them", "description": "Count them.", "stage": "build"}], "edges": []})
     seed.record("F51", f51, "planned by a Codex planner that kept no transcript: the plan is published and the Map shows its part")
