@@ -210,21 +210,31 @@ def prove_decision(api, project):
     print("PASS a decision is recorded and read back; an answer to an unasked question writes nothing")
 
 
+def part_plan(api, queue, project, title, github, plan_claim):
+    """Settle a plan the way production does: it publishes one build leaf, bound to the member `github` it names. Returns the leaf's id."""
+    chunk = {"repo": "alpha", "demo": "demo", "files": [], "criteria": [], "gate_cmd": "true", "scope": {"goal": "Ship it", "criteria": []}}
+    child = api.owner_call("GET", f"/api/issues/{plan_claim['issue']}")["issue"]
+    asyncio.run(queue.complete(child["id"], plan_claim["claim"].token, "advanced", "planned", {"chunks": 1}, next_stage="close", native=NativeCompletion(project, None, {"alpha": github}),
+                               publication={"children": [{"key": "leaf", "title": title, "description": json.dumps(chunk), "stage": "build"}], "edges": []}))
+    return api.owner_call("GET", f"/api/issues/{child['id']}")["children"][0]["id"]
+
+
 def settle_pr(api, project, parent, title, number, github=None, result=None):
-    """Settle a part's plan and build; `github` binds both through the native completion path, None leaves the part unbound."""
+    """Settle a part's plan and build; `github` binds the build through a plan's bound leaf, None leaves the part unbound."""
     child = api.owner_call("POST", "/api/issues", 201, {"projectId": project, "parentId": parent, "title": title, "description": "", "status": "todo", "stage": "plan"})["issue"]
     queue = LocalQueue(api.issue_db, DispatchConfig(ONE_SLOT_EACH, {"TR": "alpha"}, "alpha"), QueueScope(LOCAL_AGENT, "alpha"))
-    native = NativeCompletion(github, project, title, "Part description", None) if github else None
     claim = api.claim("plan", f"{title}-plan", child["id"], project)
-    asyncio.run(queue.complete(child["id"], claim.token, "advanced", "scoped", {"scope": {"goal": "Ship it", "criteria": []}},
-                               next_stage="build", native=native))
-    if native:
-        assignment = asyncio.run(queue.assignment(child["id"], "build", asyncio.run(queue.runs(child["id"]))))
+    if github is None:
+        asyncio.run(queue.complete(child["id"], claim.token, "advanced", "scoped", {"scope": {"goal": "Ship it", "criteria": []}}, next_stage="build"))
+        leaf, native = child["id"], None
+    else:
+        leaf = part_plan(api, queue, project, title, github, {"issue": child["id"], "claim": claim})
+        assignment = asyncio.run(queue.assignment(leaf, "build", asyncio.run(queue.runs(leaf))))
         require(assignment is not None, "the plan settled with the native binding left no assignment for the build")
-        native = NativeCompletion(github, project, title, "Part description", assignment.id)
-    claim = api.claim("build", f"{title}-build", child["id"], project)
-    asyncio.run(queue.complete(child["id"], claim.token, "advanced", "built", result or {"pr": number}, next_stage="verify", native=native))
-    return child["id"]
+        native = NativeCompletion(project, assignment.id, {"alpha": github})
+    claim = api.claim("build", f"{title}-build", leaf, project)
+    asyncio.run(queue.complete(leaf, claim.token, "advanced", "built", result or {"pr": number}, next_stage="verify", native=native))
+    return leaf
 
 
 def rework_pr(api, project, parent, title, old, new, github):
@@ -232,22 +242,20 @@ def rework_pr(api, project, parent, title, old, new, github):
     child = api.owner_call("POST", "/api/issues", 201, {"projectId": project, "parentId": parent, "title": title, "description": "", "status": "todo", "stage": "plan"})["issue"]["id"]
     roomy = dict.fromkeys(ONE_SLOT_EACH, 9)
     queue = LocalQueue(api.issue_db, DispatchConfig(roomy, {"TR": "alpha"}, "alpha"), QueueScope(LOCAL_AGENT, "alpha"))
-    native = NativeCompletion(github, project, title, "Part description", None)
 
-    def claim(stage, name):
+    def claim(stage, name, issue):
         job = asyncio.run(queue.claim(stage, LOCAL_AGENT, 60, f"{title}-{name}", project_id=project, repo="alpha"))
-        require(job.claim is not None and job.job.issue.id == child, f"{stage} claim did not take the prepared issue")
+        require(job.claim is not None and job.job.issue.id == issue, f"{stage} claim did not take the prepared issue")
         return job.claim
 
-    scope = {"scope": {"goal": "Ship it", "criteria": []}}
-    asyncio.run(queue.complete(child, claim("plan", "plan").token, "advanced", "scoped", scope, next_stage="build", native=native))
-    asyncio.run(queue.complete(child, claim("build", "old").token, "advanced", "built", {"pr": old}, next_stage="verify"))
-    asyncio.run(queue.complete(child, claim("verify", "back").token, "advanced", "sent back", {}, next_stage="build"))
-    assignment = asyncio.run(queue.assignment(child, "build", asyncio.run(queue.runs(child))))
+    leaf = part_plan(api, queue, project, title, github, {"issue": child, "claim": claim("plan", "plan", child)})
+    asyncio.run(queue.complete(leaf, claim("build", "old", leaf).token, "advanced", "built", {"pr": old}, next_stage="verify"))
+    asyncio.run(queue.complete(leaf, claim("verify", "back", leaf).token, "advanced", "sent back", {}, next_stage="build"))
+    assignment = asyncio.run(queue.assignment(leaf, "build", asyncio.run(queue.runs(leaf))))
     require(assignment is not None, "the reworked build has no assignment")
-    native = NativeCompletion(github, project, title, "Part description", assignment.id)
-    asyncio.run(queue.complete(child, claim("build", "new").token, "advanced", "built", {"pr": new}, next_stage="verify", native=native))
-    return child
+    native = NativeCompletion(project, assignment.id, {"alpha": github})
+    asyncio.run(queue.complete(leaf, claim("build", "new", leaf).token, "advanced", "built", {"pr": new}, next_stage="verify", native=native))
+    return leaf
 
 
 def merge_pr(api, project, child, number, github, verify_names=True):
@@ -264,9 +272,14 @@ def merge_pr(api, project, child, number, github, verify_names=True):
     if github:
         assignment = asyncio.run(queue.assignment(child, "verify", asyncio.run(queue.runs(child))))
         require(assignment is not None, "the build settled with the native binding left no assignment for the verify")
-        native = NativeCompletion(github, project, "Bound part", "Part description", assignment.id)
+        native = NativeCompletion(project, assignment.id, {"alpha": github})
     asyncio.run(queue.complete(child, claim("verify").token, "advanced", "verified", {"pr": number} if verify_names else {}, next_stage="merge", native=native))
     asyncio.run(queue.complete(child, claim("merge").token, "done", "merged", {"pr": number, "head": "abc", "merge": "def"}))
+    if github:  # the merged leaf was the plan's only one, so the plan's own issue is now live checked
+        parent = api.owner_call("GET", f"/api/issues/{child}")["issue"]["parentId"]
+        job = asyncio.run(queue.claim("verify", LOCAL_AGENT, 60, f"{child}-live", project_id=project, repo="alpha"))
+        require(job.claim is not None and job.job.issue.id == parent, "the merged leaf's plan did not come up for its live check")
+        asyncio.run(queue.complete(parent, job.claim.token, "done", "live", {}))
 
 
 def trace_prs(api, issue):

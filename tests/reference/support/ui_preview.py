@@ -469,14 +469,18 @@ def seed_f1(seed, beacon):
 
 def seed_pull_trace(seed, beacon):
     """Asks whose pull request or lack of one the trace shows. Seeded before the other beacon asks, so each build claim finds only its own."""
-    f23 = seed.ask(beacon, "Add a trip summary card", "plan")
+    ask = seed.ask(beacon, "Add a trip summary card", "plan")
     github = "example-owner/beacon"
-    native = NativeCompletion(github, beacon, f23["title"], "Part description", None)
-    seed.advance(f23, "plan", "build", {"scope": {"goal": "Ship it", "criteria": []}}, "scoped", native=native)
+    members = {"beacon": github}
+    chunk = {"repo": "beacon", "demo": "demo", "files": [], "criteria": [], "gate_cmd": "true", "scope": {"goal": "Ship it", "criteria": []}}
+    seed.advance(ask, "plan", "close", {"chunks": 1}, "planned", {"children": [{"key": "card", "title": ask["title"], "description": json.dumps(chunk), "stage": "build"}], "edges": []},
+                 native=NativeCompletion(beacon, None, members))
+    (child,) = seed.call("GET", f"/api/issues/{ask['id']}")["children"]
+    f23 = {**child, "projectId": beacon}
     queue = LocalQueue(seed.issue_db, seed.config, QueueScope(LOCAL_AGENT, "beacon"))
     assignment = asyncio.run(queue.assignment(f23["id"], "build", asyncio.run(queue.runs(f23["id"]))))
     require(assignment is not None, "the plan settled with the native binding left no assignment for the build")
-    seed.advance(f23, "build", "verify", {"pr": 45}, native=NativeCompletion(github, beacon, f23["title"], "Part description", assignment.id))
+    seed.advance(f23, "build", "verify", {"pr": 45}, native=NativeCompletion(beacon, assignment.id, members))
     seed.record("F26", f23, f"built with the native binding: its PR #45 links to {github}")
     f24 = seed.ask(beacon, "Tune the station labels", "build")
     seed.advance(f24, "build", "verify", {"output": {"summary": "I tidied the station labels."}})

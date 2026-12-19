@@ -13,32 +13,21 @@ from .events import ISSUES_TOPIC
 from .workflow import ask_tree
 
 
-def origins_of(github: str | None, members: Mapping[str, str] | None) -> tuple[str, ...]:
-    """The origins a queue serves: its member's, or every deliverable member's of a project of several."""
-    if members is not None:
-        return tuple(members.values())
-    return () if github is None else (github,)
-
-
 @dataclass(frozen=True)
 class NativeCompletion:
-    """`github` is the origin of a one-member project; `members` (key to origin) is set for a project of several, whose
-    plan chunks name the member they are bound to."""
+    """`members` (key to origin) is the project's deliverable members; its plan chunks name the member they are bound to."""
 
-    github: str | None
     project: str
-    title: str
-    description: str
     assignment_id: int | None
-    members: Mapping[str, str] | None = None
+    members: Mapping[str, str]
 
     @property
     def origins(self) -> tuple[str, ...]:
-        return origins_of(self.github, self.members)
+        return tuple(self.members.values())
 
     def origin_of(self, repo: str | None) -> str | None:
-        """The origin a chunk naming `repo` is bound to: a one-member project's own, else that member's."""
-        return self.github if self.members is None else self.members.get(repo or "")
+        """The origin a chunk naming `repo` is bound to: that member's."""
+        return self.members.get(repo or "")
 
 
 @dataclass(frozen=True)
