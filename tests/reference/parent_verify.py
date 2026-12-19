@@ -2,7 +2,7 @@
 published under the root's issue in-process, then `worker` builds, verifies and lands each in dependency order in a plain folder,
 and verifies the parent at the ask branch's tip, where every block is. A verify that reports done-when met closes the parent, whose
 recorded head is that tip and not any block's, and is followed by the milestone audit's session and the PM's; a verify that reports rework parks it for the owner after one session, with neither. Bad input: a block that
-fails keeps the parent open, with no verify claimed. Main's green run (a project on GitHub) is its own case."""
+fails keeps the parent open, with no verify claimed."""
 
 import asyncio
 from contextlib import closing
@@ -17,13 +17,10 @@ from tempfile import TemporaryDirectory
 
 from http_oracle import require
 from support.agent_host import agent_in
-from support.park import set_gh
 from support.published import PLAN, publish, rows, two
 from support.project_http import install_wheel
 from support.worker_world import git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, blocked, case
-from worker_main_green import run
-from worker_merge import GREEN
 from worker_scope import SCOPE
 from worker_verify import BLOCKER, OPUS, near_limit, report, row
 
@@ -87,11 +84,11 @@ async def built_back_to_plan(root):
                     f"the {stage} run did not advance to {then}")
 
 
-def prepared(scratch, name, last, earlier=False, plan=PLAN, before=None, github=False):
+def prepared(scratch, name, last, earlier=False, plan=PLAN, before=None):
     """The plan's blocks published (`plan`, the blocks `two` keeps), the contract block's build and verify, then the sessions
     `last`; `earlier`: after a build of the root that went back to plan. `before(root)` runs after the publish, before any worker."""
     sessions = [*block(CONTRACT[1]), *last]
-    world, root = case(scratch, name, sessions, github=github, **({"merge": {"checks": GREEN}} if github else {}))
+    world, root = case(scratch, name, sessions)
     sidecar = Path(f"{world.claude}.json")
     sidecar.write_text(json.dumps({"sessions": json.loads(sidecar.read_text())["sessions"][1:]}))  # no scope session
     if earlier:
@@ -295,31 +292,6 @@ def prove_audit_admission(scratch):
     print("PASS two pauses before audit spend no retries, then a verify that exhausted the ask's budget parks before launching the audit")
 
 
-def prove_main_not_green(scratch):
-    """The parent's live check has no verify-to-merge run of its own to read a head from: with main-gate red at main's head it
-    parks prerequisites with no session, stays parked while red, and the requeue probe reads main alone once it is green."""
-    world, root = prepared(scratch, "main-red", [*block(API[1]), parent("verified"), AUDIT, PM], github=True)
-    require(root.ticks(len(CHILDREN)) == lines(*CHILDREN).splitlines(), "main-red: the blocks did not merge")
-    main = git(world.home, world.origin, "rev-parse", "refs/heads/main")
-    set_gh(world, main_runs=[run(main, 1, conclusion="failure")])
-    for attempt in ("parked", "stays"):
-        result = root.worker()
-        require_exit(result, 0, "main-red")
-        expected = "park LAT-1 verify\nidle\n" if attempt == "parked" else "idle\n"
-        require(result.stdout == expected, f"main-red: {attempt}: the worker printed {result.stdout!r}")
-        require(rows(root, PARENT.format("c.state, c.kind, c.code")) == [("released", "owner", "prerequisites")], f"main-red: {attempt}: not parked")
-        require(Path(f"{world.claude}.taken").read_text() == "4", f"main-red: {attempt}: the parent's live check started a session")
-    set_gh(world, main_runs=[run(main, 2)])
-    result = root.worker()
-    require_exit(result, 0, "main-red")
-    require(result.stdout == "requeued LAT-1 verify\ndone LAT-1 verify\naudit LAT-1 no findings\npm LAT-1 filed 1 of 1\nidle\n",
-            f"main-red: green: the worker printed {result.stdout!r}")
-    require(f"/actions/runs/2 finished green at {main}" in Path(f"{world.claude}.prompt-4").read_text(), "main-red: the prompt lacks the green run")
-    root.require_clean("main-red")
-    print("PASS a parent whose live check finds main-gate red at main's head parks prerequisites with no session and stays parked; "
-          "once that run is green it is requeued, given the run, and closes")
-
-
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     prove_done(scratch)
@@ -329,7 +301,6 @@ def installed(scratch):
     prove_rework(scratch)
     prove_audit_repair(scratch)
     prove_audit_admission(scratch)
-    prove_main_not_green(scratch)
 
 
 if __name__ == "__main__":

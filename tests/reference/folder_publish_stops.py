@@ -17,9 +17,8 @@ from folder_start import LIVE
 from http_oracle import require
 from lattice.team.reply import reply_prompt
 from project_files import FolderApi
-from support.folder_publishing import GITHUB, SECOND, approve, gh_state, merged, one_repo, part_claims, parts, say, set_state, settle_state, two_repos
+from support.folder_publishing import GITHUB, SECOND, approve, gh_state, merged, one_repo, part_claims, parts, run, say, set_state, settle_state, two_repos
 from support.worker_world import git, require_exit
-from worker_main_green import run
 from worker_scope import query
 
 FAILING = {"ci / gate": {"status": "completed", "conclusion": "failure"}}

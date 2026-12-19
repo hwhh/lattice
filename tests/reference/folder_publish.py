@@ -18,10 +18,9 @@ from http_oracle import require
 from lattice.gate.triggers import on_push
 from parent_verify import AUDIT, block
 from project_files import FolderApi
-from support.folder_publishing import PENDING, SECOND, approve, bare_files, gh_state, merged, one_repo, part_claims, parts, say, served, settle_state, two_repos
+from support.folder_publishing import PENDING, SECOND, approve, bare_files, gh_state, merged, one_repo, part_claims, parts, run, say, served, settle_state, two_repos
 from support.published import PLAN, publish, two
 from support.worker_world import GITHUB, git, project_file, require_exit
-from worker_main_green import run
 from worker_scope import SCOPE_MODEL, query
 from worker_verify import finding, report, row
 

@@ -14,7 +14,7 @@ import re
 from lattice.state.input_text import TRIM
 from lattice.worker.discovery import discover
 from lattice.worker.profile import (
-    BRANCH_PREFIX, MEMBER_FIELDS, NAME, NAME_RULE, ProfileError, RepoProfile, member_problems, member_profile, read_private_file)
+    BRANCH_PREFIX, GITHUB_REFUSED, MEMBER_FIELDS, NAME, NAME_RULE, ProfileError, RepoProfile, member_problems, member_profile, read_private_file)
 
 # A file's stem is the queue's repo name, so NAME follows REPO_NAME in lattice/state/queue_inputs.py; a member key follows it too.
 _PROJECT_KEY = re.compile(r"[A-Za-z][A-Za-z0-9]{1,9}")
@@ -202,6 +202,8 @@ def parse_project(path: Path, data: object) -> Project:
     label = f"project {name} at {path}"
     if not isinstance(data, dict):
         raise ProfileError(f"{label}: <root> must be an object")
+    if "github" in data:
+        raise ProfileError(f"{path.name}: github: {GITHUB_REFUSED}, under members.<key>, at {path}")
     if old := sorted(data.keys() & MEMBER_FIELDS):
         raise ProfileError(f"{path.name}: old form: move the repo fields under members.<key>, at {path}: {', '.join(old)}")
     if data.keys() - _TOP:

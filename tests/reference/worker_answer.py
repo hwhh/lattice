@@ -24,7 +24,6 @@ import time
 
 from http_oracle import require
 from process_adapter import group_alive
-from support import fake_gh
 from support.project_http import install_wheel
 from support.worker_world import EXIT_USAGE, QUESTION, Root, World, git, require_exit
 
@@ -346,21 +345,6 @@ def prove_line_missing(world):
     print("PASS an answer citing a line the file does not have is retried once, then the question closes without naming the citation")
 
 
-def citations_world(scratch, served=None):
-    """A world with the fake `gh` as its `gh`, holding PRs 1 to 4 (MERGED, head `side`).
-    `served` names another repository of the owner, which the fake then stands in for through a symlink to the real origin."""
-    scratch.mkdir()
-    world = World(scratch)
-    world.gh.write_text(f"#!{sys.executable}\n{Path(fake_gh.__file__).read_text()}")
-    prs = [{"number": number, "state": "MERGED", "head": "side", "base": "main", "login": "worker-bot"} for number in range(1, 5)]
-    origin = world.origin
-    if served:
-        origin = world.origin.with_name(f"{served}.git")
-        origin.symlink_to(world.origin)
-    fake_gh.seed(world.gh, origin, "worker-bot", prs)
-    return world
-
-
 def gh_count(world):
     """How many calls the fake `gh` has recorded so far."""
     state = Path(f"{world.gh}.json")
@@ -397,13 +381,10 @@ def require_unanswered(world, name, evidence, calls, why="", root=None, issue=No
     require(taken == 2 * calls, f"{name}: the fake gh took {taken} calls, not {calls} for each of the two sessions")
 
 
-def prove_pr_cited(world, other):
-    """The one case that reaches GitHub, so its projects are named as GitHub's."""
-    require_accepted(world, "pr-cited", ["pr:1", "pr:1", "pr:2", "pr:3", "pr:4"], 4, root=Root(world, "pr-cited", github=True))
-    require_unanswered(world, "pr-missing", ["pr:99"], 1, root=Root(world, "pr-missing", github=True))
-    require_unanswered(other, "pr-other-repo", ["pr:1"], 1, root=Root(other, "pr-other-repo", github=True))
-    print("PASS an answer citing pull requests the served repository has is accepted with one pr view per distinct number; "
-          "one that is missing or in another repository closes the question without naming the citation")
+def prove_pr_unreachable(world):
+    """A folder has no pull requests: a `pr:` citation closes the question without naming it, and `gh` is never called."""
+    require_unanswered(world, "pr-folder", ["pr:1"], 0, root=Root(world, "pr-folder"))
+    print("PASS an answer citing a pull request of a folder closes the question without naming the citation and without calling gh")
 
 
 def claim_ids(root, state):
@@ -665,9 +646,7 @@ def installed(scratch):
     prove_commit_not_in_history(side_root, side)
     prove_run_cited(world)
     prove_line_missing(world)
-    cited = citations_world(scratch / "citations")
-    other = citations_world(scratch / "other-repo", "other")
-    prove_pr_cited(cited, other)
+    prove_pr_unreachable(world)
 
 
 if __name__ == "__main__":

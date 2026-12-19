@@ -1,5 +1,5 @@
 """End-to-end proofs for North Star v2 across all four pillars:
-1. Autonomous merge safety (`safe.verdict`), CI-before-verify bounce (`gateCheck`), verified-SHA reuse, and fixture branch pruning.
+1. (retired with the worker's GitHub merge route)
 2. SWE backlog grooming: `/api/issues/:ref/comments`, PR file-overlap notifications, and `ProjectManager.groom` triage (`promote`, `close`) + bad-input refusal.
 3. Model-sized scope & timelines: 5-block multi-wave plans (`> 3`), recursive `split: true` (`depth=1 -> depth=2`) sub-planning, wave timeline projection, and `executionSettings` validation.
 4. Executor-agnostic `AgentService`: 3-family routing (`claude`, `codex`, `antigravity`), cross-family critique, live quota-aware routing, automatic usage-limit failover, and `/api/executors`."""
@@ -7,7 +7,7 @@
 import asyncio
 from contextlib import closing
 from dataclasses import asdict, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -31,9 +31,7 @@ from support.project_http import install_wheel
 from support.worker_world import GITHUB, Root, World, require_exit
 from worker_answer import REAL
 from worker_build import blocked, case as build_case
-from worker_merge import case as merge_case, gh as read_gh
 from worker_plan import building, deciding, local_queue, planning, scope, scripted
-from worker_verify import FLOORED, HONEST, OPUS, built, case as verify_case
 from worker_scope import SCOPE, SCOPE_MODEL, query
 
 from lattice.api.app import create_app
@@ -43,7 +41,6 @@ from lattice.auth.store import AuthStore
 from lattice.cli.host import HostConfig, hidden_paths
 from lattice.dispatch.worker import Worker
 from lattice.domain.timeline import ScopePolicy, parse_execution_settings
-from lattice.eval import safe
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.runner.antigravity import session_home
 from lattice.runner.confined import confined_argv
@@ -66,7 +63,6 @@ from lattice.worker.oracle import (
 )
 from lattice.worker.oracle_process import OracleProcessError
 from lattice.worker.provider_usage import ANTIGRAVITY_LOGIN, ANTIGRAVITY_PROFILE, codex_reading
-from lattice.cli.host import load_repo
 from lattice.worker.routing import Route
 from lattice.worker.scope import SCOPE_TOOLS
 from lattice.worker.skills import require_pinned_skills
@@ -129,67 +125,6 @@ def _asgi_client(root_path: Path, db_file: Path, host_config: Path | None = None
     }
     transport = httpx.ASGITransport(app=fastapi_app)
     return httpx.AsyncClient(transport=transport, base_url="https://lattice.test", headers=headers), headers
-
-
-def required(profile) -> str:
-    return f'Required status check "{profile.gate_check}" is failing.'
-
-
-def prove_pillar1_merge_and_ci(scratch: Path) -> None:
-    sessions = [{**built(2), "model": OPUS}, {**built(2), "model": OPUS}, {**HONEST, "model": OPUS}]
-    merge_cfg = {
-        "merge_states": ["HAS_HOOKS"],
-        "checks": ["ci / gate"],
-        "check_overrides_once": {
-            "ci / gate": {
-                "conclusion": "failure",
-                "details_url": "https://ci.example/runs/42",
-                "output": {"title": "Unit suite failed", "summary": "AssertionError in test_calc"},
-            },
-        },
-    }
-    world, root = verify_case(scratch, "p1-ci", sessions, scoped=FLOORED, merge=merge_cfg, github=True)  # a PR check bounces the merge
-    require_exit(root.worker(), 0, "p1-ci-bounce")
-    claims = query(root, "SELECT stage, next_stage, end_reason, result FROM claims WHERE state = 'completed' ORDER BY rowid")
-    stages = [(s, nxt) for s, nxt, _, _ in claims]
-    require(stages == [("plan", "build"), ("build", "verify"), ("verify", "build"), ("build", "verify"), ("verify", "merge")],
-            f"unexpected stage progression: {stages}")
-    finding = json.loads(claims[2][3])["output"]["findings"][0]
-    require("check-run ci / gate failure" in claims[2][2] and "Unit suite failed" in finding["claim"]
-            and finding["evidence"] == "https://ci.example/runs/42", f"missing CI detail: {claims[2][2]} / {finding}")
-    require(int(Path(f"{world.claude}.taken").read_text()) == 4, "red CI wasted a verify LLM session (expected 4 sessions, not 5)")
-
-    # Re-queueing verify at the same (pr, head) reuses the verified SHA with 0 LLM sessions!
-    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
-        db.execute("UPDATE issues SET stage = 'verify', status = 'todo' WHERE number = 1")
-    scripted(world)
-    require_exit(root.worker(), 0, "p1-sha-reuse")
-    reused = query(root, "SELECT end_reason FROM claims WHERE stage = 'verify' AND state = 'completed' ORDER BY rowid")
-    require(len(reused) == 3 and reused[-1][0].startswith("verified@") and not Path(f"{world.claude}.taken").exists(),
-            f"expected verified SHA reuse without LLM call, got {reused}")
-
-    # Safe gate (`safe.verdict`): the App identity and the ruleset's boundary record are each needed (k11).
-    profile = load_repo(root.path, "lattice")
-    t0 = (datetime.now(UTC) - timedelta(seconds=5)).strftime(safe.TIME_FORMAT)
-    safe.write_identity(root.path, "hwhh-lattice[bot]", t0)
-    require(safe.verdict(root.path)[0] == "no evidence", "identity alone must not pass safe gate")
-    safe.write_boundary(root.path, profile, "hwhh-lattice[bot]", 1, 405, required(profile), "OPEN", safe.now_text())
-    require(safe.verdict(root.path)[0] == "pass", "identity and a 405 OPEN boundary naming the gate check should pass")
-    # Bad input: a boundary that is not a refusal never passes, and GitHub allowing the merge of a red PR fails the gate.
-    safe.write_boundary(root.path, profile, "hwhh-lattice[bot]", 1, 409, required(profile), "OPEN", safe.now_text())
-    require(safe.verdict(root.path)[0] == "no evidence", "a 409 boundary shows no refusal and must not pass safe gate")
-    safe.write_boundary(root.path, profile, "hwhh-lattice[bot]", 1, 200, "merged", "MERGED", safe.now_text())
-    require(safe.verdict(root.path)[0] == "fail", "MERGED red-PR drill must fail safe gate")
-    # Records of the removed two-login shape stay where they were written, in `safe`, which nothing reads: they neither block nor count (the pass below sits beside one).
-    old = {"agent": "worker-bot", "controller": "hwhh-lattice[bot]", "at": t0}
-    old_dir = root.path / "eval/evidence/safe"
-    old_dir.mkdir(parents=True)
-    (old_dir / f"identity-{t0}.json").write_text(json.dumps(old))
-    safe.write_identity(root.path, "hwhh-lattice[bot]", safe.now_text())  # a MERGED record fails the gate until a newer onboard
-    safe.write_boundary(root.path, profile, "hwhh-lattice[bot]", 1, 405, required(profile), "OPEN", safe.now_text())
-    require(safe.verdict(root.path)[0] == "pass", "fresh evidence beside an old-shape identity record in the old directory must pass safe gate")
-
-    print("PASS Pillar 1: red CI bounces, verified SHA is reused, and safe gate verified")
 
 
 def _install_claude_standin(path: Path, *sessions: dict) -> None:
@@ -277,18 +212,21 @@ def _park_scope() -> dict:
     }
 
 
-def prove_worker_merge_groom_and_wake(scratch: Path) -> None:
-    # End-to-end worker proof: (1) MergeStage merge of `calc.py` notifies deferred backlog issues idempotently,
-    # (2) PM groom skips stale revisions mutated concurrently by owner, and (3) `--until-idle` wakes on empty queue after groom promotion!
-    world, root = merge_case(scratch, "p2-worker-e2e")
+def prove_worker_groom_and_wake(scratch: Path) -> None:
+    # End-to-end worker proof on a folder: (1) PM groom skips stale revisions mutated concurrently by owner,
+    # and (2) `--until-idle` wakes on empty queue after groom promotion.
+    world, root, _ = quiet_root(scratch, "p2-worker-e2e")
     db_file = root.path / "db/lattice.sqlite"
-    q = LocalQueue(db_file, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"), github=GITHUB)
+    q = local_queue(root)
     lat2 = q.file("LAT", stage="plan", title="Calc follow-up", description="Check calc.py rounding", status="backlog")
     lat3 = q.file("LAT", stage="plan", title="Owner-raced item", description="Check calc.py bounds", status="backlog")
     with closing(sqlite3.connect(db_file)) as db, db:
         db.execute("UPDATE issues SET review_after = '2099-01-01T00:00:00.000Z' WHERE number IN (2, 3)")
+        db.execute("UPDATE issues SET status = 'done', stage = NULL WHERE number = 1")
+    with closing(open_db(db_file)) as db:  # a notice makes both due for the groom
+        noticed = notify_backlog_overlap(Context(db, lambda: datetime.now(UTC)), "LAT", ["calc.py"], "PR #1", merge_key="merge:race1")
+    require(len(noticed) == 2, f"the notice should make LAT-2 and LAT-3 due: {noticed}")
 
-    # Concurrently promote LAT-3 during PM session (`observe`) so PM's stale `close` on LAT-3 must be skipped!
     race_cmd = shlex.join([
         sys.executable, "-c",
         f"import sqlite3; db=sqlite3.connect({str(db_file)!r}); "
@@ -297,19 +235,18 @@ def prove_worker_merge_groom_and_wake(scratch: Path) -> None:
     pm_session = {
         "model": "claude-sonnet-5-5", "tools": [], "observe": race_cmd,
         "output": {"decisions": [
-            {"identifier": lat2, "action": "promote", "priority": 1, "why": "Merged calc.py; schedule follow-up."},
+            {"identifier": lat2, "action": "promote", "priority": 1, "why": "Schedule the follow-up."},
             {"identifier": lat3, "action": "close", "resolution": "stale", "why": "Stale close attempt."},
         ]},
     }
-    base_sessions = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
-    # Order: scope(LAT-1), build(LAT-1), verify(LAT-1), pm_session(right after merge!), live_verify(LAT-1), scope(LAT-2), scope(LAT-3)
-    scripted(world, *base_sessions[:3], pm_session, base_sessions[3], _park_scope(), _park_scope())
+    # Order: the groom's session (the owner's write lands during it), then the scope of each promoted ask.
+    scripted(world, pm_session, _park_scope(), _park_scope())
     res = root.worker()
     require_exit(res, 0, "p2-worker-e2e")
-    require(q.show("LAT-1")["status"] == "done", "LAT-1 did not finish done")
+    (groom,) = [json.loads(line) for line in (root.state / "pm.jsonl").read_text().splitlines()]
+    applied = {a["identifier"]: a["action"] for a in groom["proposals"]}
+    require(applied == {lat2: "promote", lat3: "stale"}, f"the groom did not promote LAT-2 and refuse the stale LAT-3 close: {groom}")
     require(q.show(lat3)["status"] != "canceled", f"stale PM close overwrote owner's concurrent todo update: {q.show(lat3)}")
-    overlap_comments = query(root, "SELECT author, notify_pm FROM issue_comments WHERE author LIKE 'merge:%'")
-    require(len(overlap_comments) == 2, f"expected 1 merge overlap comment per backlog issue, got {overlap_comments}")
 
     # Empty-queue `--until-idle` wake proof: queue has NO runnable todo work, only notified backlog LAT-4;
     # tick 1 goes idle -> PM groom promotes LAT-4 -> `slots.wake()` runs another pass and scopes LAT-4 before exiting!
@@ -329,42 +266,7 @@ def prove_worker_merge_groom_and_wake(scratch: Path) -> None:
     require_exit(wake_res, 0, "p2-idle-wake")
     lat4_claims = query(root, "SELECT c.stage, c.code FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 4")
     require(lat4_claims == [("plan", "needs-input")], f"--until-idle exited without running newly promoted {lat4}: {lat4_claims}")
-    prove_recovered_merge_overlap(scratch)
-
-
-def prove_recovered_merge_overlap(scratch: Path) -> None:
-    # Crash-recovered merge notification proof: kill worker during held merge, restart, and verify backlog overlap comment is posted!
-    r_world, r_root = merge_case(scratch, "p2-recovered-merge", merge={"hold": True})
-    r_db = r_root.path / "db/lattice.sqlite"
-    rq = LocalQueue(r_db, DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"), github=GITHUB)
-    rq.file("LAT", stage="plan", title="Deferred calc", description="Watches calc.py", status="backlog")
-    with closing(sqlite3.connect(r_db)) as db, db:
-        db.execute("UPDATE issues SET review_after = '2099-01-01T00:00:00.000Z' WHERE number = 2")
-    proc = subprocess.Popen(r_root.command("worker", "--repo", "lattice", "--until-idle"), cwd=scratch, env=r_root.env(),
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-    deadline = monotonic() + 90
-    while not read_gh(r_world).get("merges"):
-        require(monotonic() < deadline, "held merge never called gh pr merge")
-        sleep(0.1)
-    proc.kill()
-    proc.wait()
-    Path(f"{r_world.gh}.release").touch()
-    # The PM is always on: the restart's recovered merge notifies the backlog item, then the groom tick claims it and runs one PM session.
-    taken = int(Path(f"{r_world.claude}.taken").read_text())
-    sessions = json.loads(Path(f"{r_world.claude}.json").read_text())["sessions"]
-    groom = {"model": "claude-sonnet-5-5", "tools": [],
-             "output": {"decisions": [{"identifier": "LAT-2", "action": "comment", "why": "The merge touched calc.py; check it."}]}}
-    Path(f"{r_world.claude}.json").write_text(json.dumps({"sessions": [*sessions[:taken], groom, *sessions[taken:]]}))
-    require_exit(r_root.worker(), 0, "p2-recovered-restart")
-    rec_comments = query(r_root, "SELECT author, body FROM issue_comments WHERE author LIKE 'merge:%'")
-    rec_review_after = query(r_root, "SELECT review_after FROM issues WHERE number = 2")[0][0]
-    ((merged,),) = query(r_root, "SELECT title FROM issues WHERE number = 1")
-    require(len(rec_comments) == 1 and f'PR #1 ("{merged}")' in rec_comments[0][1] and "LAT-" not in rec_comments[0][1] and "calc.py" in rec_comments[0][1],
-            f"recovered merge did not notify the backlog item naming the PR, the ask's title and the file: {rec_comments}")
-    pm_log = [json.loads(line) for line in (r_root.state / "pm.jsonl").read_text().splitlines()]
-    require(rec_review_after is not None and [(r["event"], r["project"]) for r in pm_log] == [("groom", "LAT")] and pm_log[0]["outcome"] != "failed",
-            f"the always-on PM did not groom the notified item: review_after={rec_review_after}, pm.jsonl={pm_log}")
-    print("PASS Pillar 2 Worker E2E: MergeStage + recovered merge overlap notifications, optimistic concurrency, and --until-idle wake verified")
+    print("PASS Pillar 2 Worker E2E: PM groom optimistic concurrency, idempotent overlap notification and --until-idle wake verified")
 
 
 # The installed worker with its waits shortened: what it does after each wait is the code under proof.
@@ -438,14 +340,14 @@ def tries(root: Root) -> list[tuple]:
 
 def quiet_root(scratch: Path, name: str) -> tuple[World, Root, str]:
     """A root whose one ask waits in backlog, so no stage runs."""
-    world, root = build_case(scratch, name, [], filed=False, github=False)
+    world, root = build_case(scratch, name, [], filed=False)
     return world, root, local_queue(root).file("LAT", stage="plan", title="Quiet ask", description="Nothing to run.", status="backlog")
 
 
 def prove_replies_beside_a_build(scratch: Path) -> None:
     """Two messages during a held build, the worker killed while it answers the second: one reply for the first, and while the second reply
     is held open the build parks and a new build claim starts and settles, canceling the ask, so the held reply is refused."""
-    world, root = build_case(scratch, "reply-build", [], github=False)
+    world, root = build_case(scratch, "reply-build", [])
     (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
     build = {"match": "git bundle create", **building({"output": blocked(1)})}
     reply_script(
@@ -636,7 +538,7 @@ def prove_ask_during_the_last_reply(scratch: Path) -> None:
 
 def prove_fatal_reply_beside_a_build(scratch: Path) -> None:
     """A reply whose session cannot be proven gone stops the worker: the free slot claims nothing more, and the build in flight settles first."""
-    world, root = build_case(scratch, "reply-fatal", [], github=False)
+    world, root = build_case(scratch, "reply-fatal", [])
     (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
     reply_script(world, {"match": "You scope one ticket", **scoped}, {"match": "git bundle create", "hold": True, **building({"output": blocked(1)})},
                  replying("lost", hold=True), {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)})
@@ -873,7 +775,7 @@ def _check_requeued_leaf(world: World, root: Root) -> None:
 
 
 def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
-    world, _ = build_case(scratch, "p3-plan", [], github=False)
+    world, _ = build_case(scratch, "p3-plan", [])
     root = Root(world, "epic", "change", "Platform overhaul\nMulti-wave architecture with recursive subsystem")
     top_plan = _five_chunk_plan()
     child_plan = _sub_plan(top_plan["plan"]["slug"])
@@ -1842,9 +1744,8 @@ SCRIPT = Path(__file__).resolve()
 def _installed(scratch: Path) -> None:
     os.umask(0o077)
     require_pinned_skills()
-    prove_pillar1_merge_and_ci(scratch)
     asyncio.run(_run_pillar2(scratch))
-    prove_worker_merge_groom_and_wake(scratch)
+    prove_worker_groom_and_wake(scratch)
     for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_cooldown, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
                   prove_reply_about_an_answer, prove_reply_offers_a_change):
         prove(scratch)

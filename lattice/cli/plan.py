@@ -7,12 +7,11 @@ from pathlib import Path
 from lattice.cli.host import HostConfig, Refused, check_root, load_host, load_repo, session_runner
 from lattice.cli.printable import printable_line
 from lattice.cli.worker import SLOT, _controller
-from lattice.gate.ready import ToolMissing, merge_path, require_tools
 from lattice.runner.rundir import RunDirError
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.runner.session import Controller
 from lattice.stages.critic import PlanQuestion, critic_rules
-from lattice.stages.plan import PlanRefused, PlanStage, plan_schema
+from lattice.stages.plan import PlanRefused, PlanStage, ToolMissing, plan_path, plan_schema
 from lattice.stages.readonly import ReadOnlySession, placeholder_attempt, solo
 from lattice.worker.oracle import OracleProtocolError
 from lattice.worker.control import locked_state
@@ -25,10 +24,6 @@ ASK_BYTES = 32 * 1024
 
 
 def _stage(root: Path, host: HostConfig, profile: RepoProfile, controller: Controller) -> PlanStage:
-    try:  # plan-check runs on the merge PATH, so the worker's own start check of its tools applies
-        require_tools(controller)
-    except ToolMissing as error:
-        raise Refused(f"ghBin: {error}") from None
     try:
         require_pinned_skills()
         critic_rules()
@@ -39,10 +34,10 @@ def _stage(root: Path, host: HostConfig, profile: RepoProfile, controller: Contr
         root=root, controller=controller, runner=runner, targets=solo(profile, goal=True),
         role="plan", difficulty="high", tools=SCOPE_TOOLS, schema=plan_schema(),
     )
-    stage = PlanStage(session, merge_path(controller), [profile])
+    stage = PlanStage(session, plan_path(controller), [profile])
     try:
         stage.check()
-    except NoConfiguredExecutor as error:
+    except (NoConfiguredExecutor, ToolMissing) as error:
         raise Refused(str(error)) from None
     except OracleProtocolError:
         raise Refused("--root and the host.json paths: one is a path the session settings cannot name "

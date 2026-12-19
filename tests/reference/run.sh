@@ -27,19 +27,13 @@ fi
 ordered=()
 for priority in \
   tests/reference/worker_plan.py \
-  tests/reference/worker_merge.py \
-  tests/reference/worker_merge_app.py \
   tests/reference/worker_owner_answer.py \
-  tests/reference/worker_verify_ci_wait.py \
-  tests/reference/worker_merge_threads.py \
   tests/reference/worker_verify.py \
   tests/reference/worker_verify_unproven.py \
   tests/reference/worker_duo.py \
-  tests/reference/worker_main_green.py \
   tests/reference/worker_verify_routing.py \
   tests/reference/worker_build.py \
   tests/reference/cross_repo_parent.py \
-  tests/reference/worker_merge_boundary.py \
   tests/reference/project_files.py \
   tests/reference/folder_projects.py \
   tests/reference/folder_finder.py \
@@ -52,7 +46,6 @@ for priority in \
   tests/reference/provider_check.py \
   tests/reference/worker_scope.py \
   tests/reference/member_plan.py \
-  tests/reference/worker_hosted_review.py \
   tests/reference/deploy_host.py \
   tests/reference/live_ui.py \
   tests/reference/worker_design.py \

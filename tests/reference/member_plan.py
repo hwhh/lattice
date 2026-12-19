@@ -22,7 +22,6 @@ from tempfile import TemporaryDirectory
 import lattice
 from lattice.stages.consult import OWNER_ONLY
 from http_oracle import require
-from member_checkout import DOCS
 from member_citations import Pair
 from sqlite_migration import historical
 from support.plan_world import chunk, plan, review
@@ -30,9 +29,8 @@ from support.project_http import install_wheel
 from support.worker_world import GITHUB, git
 from worker_scope import SCOPE, SCOPE_MODEL
 
-from lattice.gate.ready import merge_path
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
-from lattice.stages.plan import PlanStage, plan_schema
+from lattice.stages.plan import PlanStage, plan_path, plan_schema
 from lattice.stages.readonly import ReadOnlySession, member_targets
 from lattice.stages.scope import ScopeStage
 from lattice.state.assignments import NativeCompletion, human_receipts, published_origin
@@ -50,10 +48,10 @@ NOBODY = "none"  # what a split chunk names: the schema wants a repo, but a spli
 class Trio(Pair):
     """Members a and b, which deliver, and docs, which cannot (it names no install, so nothing can be built there)."""
 
-    def __init__(self, scratch, github=False):
-        super().__init__(scratch, github)
+    def __init__(self, scratch):
+        super().__init__(scratch)
         self.members = {"a": self.primary, "b": self.other}
-        docs = {"github": DOCS, "baseBranch": "main", "gateCheck": "docs / gate"} if github else {"local": self.docs, "baseBranch": "main"}
+        docs = {"local": self.docs, "baseBranch": "main"}
         self.trio = self.project("trio", "TRI", {"a": self.member(self.primary), "b": self.member(self.other), "docs": docs})
         self.config = DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, "lattice")
         self.queue = self.queue_of(self.members)
@@ -61,7 +59,7 @@ class Trio(Pair):
         session = lambda role, schema, tools=SCOPE_TOOLS: ReadOnlySession(  # noqa: E731
             root=self.root.path, controller=self.controller, runner=self.runner, targets=targets, role=role, difficulty="high",
             tools=tools, schema=schema, read_only=read_only)
-        planner = PlanStage(session("plan", plan_schema()), merge_path(self.controller), self.trio.profiles)
+        planner = PlanStage(session("plan", plan_schema()), plan_path(self.controller), self.trio.profiles)
         self.scoper = ScopeStage(session("scope", scope_transport_schema()), "protocol", planner, "trio")
 
     def queue_of(self, members):

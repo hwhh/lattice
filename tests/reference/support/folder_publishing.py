@@ -19,8 +19,15 @@ from worker_scope import query
 from worker_verify import report, row
 
 SECOND = "example-owner/web"
+JOB = "main"  # the one job of the repo's main workflow
 BUILDS = (block("alpha.txt"), block("beta.txt"))
 PARENT = {"commands": ["test -f a/alpha.txt", "test -f b/beta.txt"], "output": {**report("verified", [row("d1", "test -f a/alpha.txt")]), "head": "@COMPOSITE"}}
+
+
+def run(head, number, jobs=((JOB, "success"),), sha=None, branch="main", event="push", status="completed", conclusion="success"):
+    """A workflow run of `head` as the fake `gh` lists it, with its jobs."""
+    return {"id": number, "head_sha": sha or head, "head_branch": branch, "event": event, "status": status, "conclusion": conclusion,
+            "jobs": [{"name": name, "conclusion": result} for name, result in jobs]}
 
 
 def served(world, root, *, repos=1, state=None, moved=None):

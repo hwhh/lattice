@@ -38,6 +38,10 @@ _GITHUB_ONLY = ("github", "gateCheck", "reviewerCheck", "mainWorkflow", "mainJob
 GATE_FILES = (".github/workflows", ".github/actions", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 
 
+# Lattice delivers to a folder and GitHub is reached only when the owner presses Publish: a repository named by `github` is no member.
+GITHUB_REFUSED = "Lattice no longer merges on GitHub: open its folder on this Mac and give that folder as `local`"
+
+
 class ProfileError(ValueError):
     """The selected profile cannot be used."""
 
@@ -180,7 +184,7 @@ def _flag_problems(data: dict) -> list[str]:
 
 def _local_problems(data: dict) -> list[str]:
     """`local` is a normalised absolute path, and nothing about GitHub goes with it."""
-    problems = ["local: must not be set with github"] if "github" in data else []
+    problems = []
     path = data["local"]
     if not isinstance(path, str) or not FOLDER_PATH.fullmatch(path) or posixpath.normpath(path) != path:
         problems.append("local: must be a normalised absolute folder path with no control character")
@@ -191,7 +195,7 @@ def _local_problems(data: dict) -> list[str]:
 def _pattern_problems(data: dict, local: bool, absent: frozenset[str]) -> list[str]:
     problems = []
     for key, (pattern, message) in _PATTERNS.items():
-        if (local and key in _GITHUB_ONLY) or key in absent:
+        if (local and key in _GITHUB_ONLY) or key in absent or key == "github":  # `github` is refused by name, never matched
             continue
         entry = data.get(key)
         if not isinstance(entry, str) or not re.fullmatch(pattern, entry):
@@ -205,6 +209,10 @@ def member_problems(data: dict) -> list[str]:
     local = "local" in data
     absent = (_DELIVERY | {"baseBranch"} if local else _DELIVERY) - data.keys()
     problems = _local_problems(data) if local else []
+    if "github" in data:
+        problems.append(f"github: {GITHUB_REFUSED}")
+    elif not local:
+        problems.append("local: must be the absolute path of a folder on this Mac")
     if "gateCmd" in data:
         problems.append("gateCmd: Lattice no longer runs a gate in a folder. Delete this setting: "
                         "each change now waits on a branch in the folder until you press Publish")

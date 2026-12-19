@@ -16,7 +16,7 @@ import tomllib
 from http_oracle import require
 from support.agent_host import agent_in
 from support import stand_in_session
-from support.worker_world import GITHUB, PROFILE, Root, World, git
+from support.worker_world import Root, World, git
 from worker_scope import SCOPE, SCOPE_MODEL
 
 from lattice.runner import rundir
@@ -31,8 +31,6 @@ from lattice.worker.scope import SCOPE_TOOLS, scope_transport_schema
 from lattice.worker.skills import require_pinned_skills
 
 GOAL = "lattice/state/database.py"  # a regular file at every head the world makes
-OTHER = "example-owner/other"
-DOCS = "example-owner/docs"
 SCHEMA = {"type": "object", "properties": {"status": {"type": "string"}}, "required": ["status"], "additionalProperties": False}
 LOOK = """{ for g in .git api/.git web/.git docs/.git; do
   if [ -f $g ]; then echo "$g file $(cat $g)"; elif [ -d $g ]; then echo "$g dir"; else echo "$g none"; fi; done
@@ -41,24 +39,22 @@ LOOK = """{ for g in .git api/.git web/.git docs/.git; do
 
 class Fixture:
     """One root and world with two served members and a read-only third, the controller and the runner whose claude is the stand-in
-    session. The members are plain folders; with `github` they are repositories on GitHub (c5e deletes that half with the route)."""
+    session. The members are plain folders."""
 
-    def __init__(self, scratch, github=False):
-        self.scratch, self.github = scratch, github
+    def __init__(self, scratch):
+        self.scratch = scratch
         self.world = World(scratch)
         self.world.claude.write_text(f"#!{sys.executable}\n{Path(stand_in_session.__file__).read_text()}")
-        self.root = Root(self.world, "root", None, github=github)
-        self.primary, self.other, self.docs = (GITHUB, OTHER, DOCS) if github else (str(self.world.folder), str(scratch / "other"), str(scratch / "docs"))
-        self.second = self.add_origin() if github else self.add_folders()
-        if github:
-            self.add_docs()
+        self.root = Root(self.world, "root", None)
+        self.primary, self.other, self.docs = str(self.world.folder), str(scratch / "other"), str(scratch / "docs")
+        self.second = self.add_folders()
         self.controller = Controller(self.root.state / "controller-home", self.world.gh, self.world.host / "controller-gh", self.root.runs, agent_in(self.world.host), protected=())
         host = Host(self.world.home, "agent", self.world.host / "claude-config", ())
         require_pinned_skills()
         self.runner = SessionRunner(self.root.path, host, self.controller, self.world.claude,
                                     codex_bin=self.touch("codex"))
         self.solo = self.project("solo", "SOL", {"lattice": self.member(self.primary)})
-        read_only = {"github": DOCS, "gateCheck": "docs / gate"} if github else {"local": self.docs}  # a gate it names only in part, or an install it names not at all
+        read_only = {"local": self.docs}  # an install it names not at all
         self.duo = self.project("duo", "DUO", {
             "api": self.member(self.primary), "web": self.member(self.other), "docs": {**read_only, "baseBranch": "main", "goalFile": GOAL},
         })
@@ -68,23 +64,6 @@ class Fixture:
         path = self.world.host / name
         path.touch()
         return path
-
-    def add_origin(self):
-        """A second repo that has one commit more than the first, so the members' heads differ."""
-        world = self.world
-        bare, work = world.scratch / f"github/{OTHER}.git", world.scratch / "work-other"
-        git(world.home, world.scratch, "clone", "--bare", str(world.origin), str(bare))
-        git(world.home, world.scratch, "clone", str(bare), str(work))
-        (work / "extra.txt").write_text("extra\n")
-        git(world.home, work, "add", ".")
-        git(world.home, work, "commit", "-m", "extra")
-        git(world.home, work, "push", "origin", "main")
-        return git(world.home, work, "rev-parse", "HEAD")
-
-    def add_docs(self):
-        """A third repo at the world's head, which the duo project names only part of the gate of."""
-        world = self.world
-        git(world.home, world.scratch, "clone", "--bare", str(world.origin), str(world.scratch / f"github/{DOCS}.git"))
 
     def add_folders(self):
         """A second folder with one commit more than the first, so the members' heads differ, and a third at the first's commit."""
@@ -97,7 +76,7 @@ class Fixture:
         return git(world.home, Path(self.other), "rev-parse", "HEAD")
 
     def member(self, origin):
-        return {**PROFILE, "github": origin, "goalFile": GOAL} if self.github else {"local": origin, "goalFile": GOAL}
+        return {"local": origin, "goalFile": GOAL}
 
     def project(self, name, key, members):
         folder = self.scratch / f"projects-{name}"
@@ -180,7 +159,7 @@ def prove_duo(fixture):
     require(result["projectGoal"] == {fixture.primary: {**goal, "commit": world.head}, fixture.other: {**goal, "commit": fixture.second}, fixture.docs: {**goal, "commit": world.head}},
             f"projectGoal {result['projectGoal']}")
     prompt = Path(f"{world.claude}.prompt-0").read_text()
-    shown = lambda origin: origin if fixture.github else Path(origin).name  # noqa: E731  a folder is named by its own name
+    shown = lambda origin: Path(origin).name  # noqa: E731  a folder is named by its own name
     require("Read only (Lattice cannot deliver to these, so no chunk may change them): docs: missing" in prompt
             and f"api ({shown(fixture.primary)} at {world.head})" in prompt and f"web ({shown(fixture.other)} at {fixture.second})" in prompt
             and f"docs ({shown(fixture.docs)} at {world.head})" in prompt, "the prompt does not list every member checked out and the read-only one")
@@ -229,13 +208,11 @@ def prove_refused_member(fixture):
 
 
 def main(scratch):
-    for github in (False, True):  # the project's members are folders, then repositories on GitHub (c5e deletes the second pass with the route)
-        (where := scratch / ("github" if github else "folders")).mkdir()
-        fixture = Fixture(where, github)
-        prove_solo(fixture)
-        prove_duo(fixture)
-        prove_codex(fixture)
-        prove_refused_member(fixture)
+    fixture = Fixture(scratch)
+    prove_solo(fixture)
+    prove_duo(fixture)
+    prove_codex(fixture)
+    prove_refused_member(fixture)
     print("member checkouts proved")
 
 

@@ -29,8 +29,7 @@ from lattice.worker.wire import Fenced, HttpStatusError
 SCRIPT = Path(__file__).resolve()
 ERROR_PREFIX = "python -m lattice: error: "
 PROFILE = {"project": "LAT", "branchPrefix": "work/", "members": {"lattice": {
-    "github": "example-owner/lattice", "baseBranch": "main", "installCmd": "true", "gateCheck": "ci / gate",
-    "reviewerCheck": "ci / review", "mainWorkflow": ".github/workflows/main.yml", "mainJob": "main", "pathPrepend": [],
+    "local": "/x/lattice", "baseBranch": "main", "installCmd": "true", "pathPrepend": [],
 }}}
 
 
