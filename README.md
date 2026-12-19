@@ -2,7 +2,7 @@
 
 Lattice is a software engineering team in a box for the owner's repos, a Python and React project that runs on the
 owner's Mac. A question or an ask goes in; a cited answer, or a change built and verified on a branch in the owner's folder, comes out.
-Lattice opens a folder on the Mac, as Codex or Claude Code do. It reaches GitHub only when the owner presses Publish. Nothing merges by itself.
+Lattice opens a folder on the Mac, as Codex or Claude Code do. It writes to GitHub only when the owner presses Publish. Nothing merges by itself.
 A worker written in plain code moves each issue through its stages, starts a throwaway Claude session for each phase
 that needs a model, checks what the session reports against the real artifact, and keeps the state in SQLite.
 [The vision](docs/vision.md) says where Lattice is going and what is built.

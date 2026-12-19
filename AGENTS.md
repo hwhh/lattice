@@ -10,7 +10,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## Lattice
 
-Lattice is a software engineering team in a box for the owner's repos: a standalone Python and React project that runs on the owner's Mac. An ask or a question goes in; a verified change on a branch in the owner's folder, or a cited answer, comes out. Lattice reaches GitHub only when the owner presses Publish, and nothing merges by itself.
+Lattice is a software engineering team in a box for the owner's repos: a standalone Python and React project that runs on the owner's Mac. An ask or a question goes in; a verified change on a branch in the owner's folder, or a cited answer, comes out. Lattice writes to GitHub only when the owner presses Publish, and nothing merges by itself.
 
 - A deterministic dispatcher (plain code, no LLM) moves each issue through scope, plan, build, verify and merge (the merge stage puts the verified head on the ask's branch in the folder). Lattice holds all state.
 - Work is a dependency graph of small blocks, split recursively until each block is one PR. Independent blocks run in parallel, the rest foundations first. Each block is proven alone, and the parent is verified again on main once its blocks are combined.

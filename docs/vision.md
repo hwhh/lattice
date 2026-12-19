@@ -19,7 +19,7 @@ The PM follows one ask across its plan, builders, verification and publication. 
 
 ## What Lattice is
 
-Lattice is a software engineering team you can deploy into any repo. You type an ask in plain English. It works out what you mean, researches, splits the work into small pieces, builds them in parallel, checks its own output adversarially, leaves the change on a branch in your folder, and tells you when it is done. It reaches GitHub only when you press Publish. It interrupts you only for a real decision.
+Lattice is a software engineering team you can deploy into any repo. You type an ask in plain English. It works out what you mean, researches, splits the work into small pieces, builds them in parallel, checks its own output adversarially, leaves the change on a branch in your folder, and tells you when it is done. It writes to GitHub only when you press Publish. It interrupts you only for a real decision.
 
 The owner, 2026-11-05: "a Codex/Claude replacement I can deploy in any repo, ask it questions, and it executes like a SWE team would, instead of me prompting a single chat thread."
 
@@ -268,7 +268,7 @@ Decided:
 - **Where skills are written.** Decided 2026-11-15: the source moves into lattice, and the second repo is dropped.
 - **Build order.** Decided 2026-11-15: break the work up in Linear, fundamentals first. Each module is built and assessed alone before anything integrates it.
 - **Out of quota and multi-executor routing.** Decided 2026-11-15, expanded 2026-11-25: callers invoke one executor-agnostic `AgentService` across Claude, Codex and Google Antigravity; cross-family critique/verification and automatic quota failover happen inside the service without stage callers knowing the executor.
-- **Publish, not autonomous merge.** Decided 2026-12-16 (replaces the 2026-11-25 autonomous merge): Lattice opens the owner's folder and delivers a branch there, from the default branch freshly fetched. It reaches GitHub only when the owner presses Publish, which opens the PR, fixes red checks and conflicts itself, stops for a fix that changes CI files until the next press, and merges at the head it checked. Nothing merges by itself.
+- **Publish, not autonomous merge.** Decided 2026-12-16 (replaces the 2026-11-25 autonomous merge): Lattice opens the owner's folder and delivers a branch there, from the default branch freshly fetched. It writes to GitHub only when the owner presses Publish, which opens the PR, fixes red checks and conflicts itself, stops for a fix that changes CI files until the next press, and merges at the head it checked. Nothing merges by itself.
 - **SWE-team backlog grooming.** Decided 2026-11-25: audit findings, PR file overlaps and periodic staleness post automated comments on `backlog` issues (`notify_pm`), and the PM agent triages them (`promote` to `todo`, `comment`, `defer` with `review_after`, or `close` as `stale`/`superseded`/`duplicate`).
 - **Model-sized scope and timelines.** Decided 2026-11-25: lifted the hard 3-block / depth-1 ceiling so the planner sizes asks up to `maxBlocks` (default 7) with recursive `split: true` sub-planning (`maxDepth` up to 3) and projects wave-based timelines onto issues, configurable in the UI.
 - **The PM.** Decided 2026-11-15: the broader role. The shepherd answers agents' questions, runs as PM on code-chosen events, and proposes; the dispatcher applies its proposals inside the envelope. When a block needs splitting, the shepherd sends it back to the planner rather than splitting it itself.

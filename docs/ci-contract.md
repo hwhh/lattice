@@ -1,6 +1,6 @@
 # The CI contract
 
-What a GitHub repo must have before Publish can merge its pull request. It lists only what Lattice's code relies on today (`lattice/gate/publish.py`). Lattice reaches GitHub only when the owner presses Publish, and the profile of a folder names no gate, workflow or reviewer: Publish reads the repo's own checks. Where Lattice does not check something yet, the page says "not yet checked". The profile fields are in `docs/python-mvp.md`, the identity in `docs/github-identity.md`.
+What a GitHub repo must have before Publish can merge its pull request. It lists only what Lattice's code relies on today (`lattice/gate/publish.py`). Lattice writes to GitHub only when the owner presses Publish, and the profile of a folder names no gate, workflow or reviewer: Publish reads the repo's own checks. Where Lattice does not check something yet, the page says "not yet checked". The profile fields are in `docs/python-mvp.md`, the identity in `docs/github-identity.md`.
 
 ## 0. CI is optional
 

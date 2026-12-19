@@ -123,7 +123,7 @@ per slot moves an issue through scope → plan → build → verify → merge, o
 
 ## 6. Gate (`lattice/gate`, `lattice/ai_skills/scripts/plan-check`; CI `main-gate`)
 
-**Job.** Decide what leaves the folder, fail closed. The merge stage only moves the ask's branch; only Publish, after the owner's press, reaches GitHub, and only it merges.
+**Job.** Decide what leaves the folder, fail closed. The merge stage only moves the ask's branch; only Publish, after the owner's press, writes to GitHub, and only it merges.
 
 - **Exists.** `plan-check` and the CI check `main-gate` (the aggregate of a web job and four hosted Python shards). The
   merge stage (`lattice/gate/branch.py`) puts the verified head on the ask's own branch in the folder and moves nothing else
