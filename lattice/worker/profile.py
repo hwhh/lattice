@@ -195,7 +195,7 @@ def _local_problems(data: dict) -> list[str]:
 def _pattern_problems(data: dict, local: bool, absent: frozenset[str]) -> list[str]:
     problems = []
     for key, (pattern, message) in _PATTERNS.items():
-        if (local and key in _GITHUB_ONLY) or key in absent:
+        if (local and key in _GITHUB_ONLY) or key in absent or key == "github":  # `github` is refused by name, never matched
             continue
         entry = data.get(key)
         if not isinstance(entry, str) or not re.fullmatch(pattern, entry):
@@ -211,6 +211,8 @@ def member_problems(data: dict) -> list[str]:
     problems = _local_problems(data) if local else []
     if "github" in data:
         problems.append(f"github: {GITHUB_REFUSED}")
+    elif not local:
+        problems.append("local: must be the absolute path of a folder on this Mac")
     if "gateCmd" in data:
         problems.append("gateCmd: Lattice no longer runs a gate in a folder. Delete this setting: "
                         "each change now waits on a branch in the folder until you press Publish")
