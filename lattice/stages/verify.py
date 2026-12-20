@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from lattice.domain.scrub import cut, named, scrub
 from lattice.runner.askbranch import accept, holding
 from lattice.runner.rundir import (
-    Run, blob_lines, clone_path, composite_head, diff_text, prepare, prepare_members, refresh_clone, tree_changes,
+    Run, blob_lines, clone_path, composite_head, diff_text, in_history, prepare, prepare_members, refresh_clone, tree_changes,
 )
 from lattice.state.deliveries import audit_obligations
 from lattice.state.model_tiers import is_top_model
@@ -229,10 +229,11 @@ def _repair_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: st
 
 
 def _already_verified(runs: Sequence[Mapping[str, Any]], head: str) -> dict[str, Any] | None:
-    """Prior verified result at `head`, when the head never moved since verify sent it to merge. Reuse stops at a completed plan:
-    the owner's redirect and a send-back re-scope both re-plan before the rebuild."""
+    """Prior verified result at `head`. A new plan or an integration build requires fresh proof."""
     for run in reversed(runs):
         if run.get("stage") == "plan" and run.get("state") == "completed":
+            return None
+        if run.get("stage") == "verify" and run.get("nextStage") == "build" and (run.get("result") or {}).get("integrate"):
             return None
         if run.get("stage") != "verify" or run.get("state") != "completed" or run.get("nextStage") != "merge":
             continue
@@ -285,7 +286,21 @@ class VerifyStage(GuardedStage):
             return Retry("the issue has no scope or build run")
         if build.get("pr") is not None:
             return Retry("build handoff does not match the repository profile")
+        if refresh := await self._refresh(attempt, build["head"]):
+            return refresh
         return await self._verify(attempt, scope, build["head"], build["base"])
+
+    async def _refresh(self, attempt: Attempt, head: str) -> Advance | None:
+        """Only a sibling's recorded delivery can invalidate a child's isolated build. Delivery still owns branch conflicts."""
+        if not attempt.job.ancestors or attempt.job.issue.publishFor or attempt.repair_of:
+            return None
+        profile = self.profile
+        found = await asyncio.to_thread(holding, self.root, self.controller, profile.origin, profile.base_branch, ())
+        if not found.tip or found.tip != found.ours:
+            return None
+        if await asyncio.to_thread(in_history, clone_path(self.root, profile.origin), self.controller, head, found.tip):
+            return None
+        return Advance("build", f"rework@{head}:integrate {found.tip}", {"head": head, "integrate": found.tip})
 
     async def _session(
         self, attempt: Attempt, scope: Scope, base: str, head: str, launched: tuple[Sequence[str], str | None],
@@ -310,6 +325,8 @@ class VerifyStage(GuardedStage):
         if claim.verdict == "infra-block":
             return Retry(VERIFY_INFRA_BLOCK, INFRA_STREAK, claim.reason or "", provider_of(artifact.model) or UNKNOWN)
         if claim.verdict not in ("verified", "rework"):
+            if design is not None and (refresh := await self._refresh(attempt, head)):
+                return refresh
             return await self._consulted(attempt, park(claim), scope)
         changed = await asyncio.to_thread(self._changes, run, head, checks)
         if changed:

@@ -88,19 +88,25 @@ def _asked(question: str) -> str:
     return cut(scrub(question), ASKED_CHARS)
 
 
-def _closed(stage: str, question: str) -> Closed:
-    asked = _asked(question)
+def _for_owner(park: Park, reason: str) -> Park:
+    return replace(park, reason=f"{park.reason}:{OWNER_ONLY_VERDICT}", oracle={"verdict": OWNER_ONLY_VERDICT, "reason": reason})
+
+
+def _limit(attempt: Attempt, park: Park) -> Park | Closed:
+    stage = attempt.job.issue.stage
+    # Closing a child cancels the whole ask. A parked child still blocks exactly the work that needs it.
+    if attempt.job.ancestors:
+        return _for_owner(park, f"{stage} reached its question limit")
+    asked = _asked(park.questions[0]["q"])
     return Closed(f"{stage} reached its question limit", f"Closed as failed: the {stage} session asked a question again after a previous stop or reached the PM decision limit. The question: {asked} Follow up to try again.")
 
 
 def owner_asked(attempt: Attempt, ask: str, reason: str) -> Outcome:
-    """A question only the owner can settle, parked for the owner with no decide session, once: after one was decided, parked as
-    owner-only or left undecided at the stage (the owner's answer included), a second closes the ask."""
-    stage = attempt.job.issue.stage
-    if asked_before(attempt.runs, attempt.claim_id, stage):
-        return _closed(stage, ask)
+    """A question only the owner can settle, without a decide session."""
     park = owner_park("needs-input", ask)
-    return replace(park, reason=f"{park.reason}:{OWNER_ONLY_VERDICT}", oracle={"verdict": OWNER_ONLY_VERDICT, "reason": reason})
+    if asked_before(attempt.runs, attempt.claim_id, attempt.job.issue.stage):
+        return _limit(attempt, park)
+    return _for_owner(park, reason)
 
 
 async def consulted(decider: Decider, attempt: Attempt, park: Park, scope: Scope | None = None) -> Outcome:
@@ -120,7 +126,7 @@ async def consulted(decider: Decider, attempt: Attempt, park: Park, scope: Scope
         return park
     stage = attempt.job.issue.stage
     if asked_before(attempt.runs, attempt.claim_id, stage, [item["q"] for item in questions]):
-        return _closed(stage, questions[0]["q"])
+        return _limit(attempt, replace(park, questions=questions))
     answers = []
     for index, question in enumerate(questions):
         name = f"{attempt.request_id}-d{index}"
@@ -130,7 +136,6 @@ async def consulted(decider: Decider, attempt: Attempt, park: Park, scope: Scope
         if decided.refused is not None:
             return Retry(f"{UNDECIDED}: {_asked(question['q'])} ({decided.refused})")
         if decided.option == OWNER_ONLY:
-            return replace(park, reason=f"{park.reason}:{OWNER_ONLY_VERDICT}", questions=questions,
-                           oracle={"verdict": OWNER_ONLY_VERDICT, "reason": f"decide:{logged}: {decided.reason}"})
+            return _for_owner(replace(park, questions=questions), f"decide:{logged}: {decided.reason}")
         answers.append({"index": index, "answer": decided.option, "evidence": [f"decide:{logged}", decided.reason]})
     return replace(park, questions=questions, oracle={"verdict": "answered", "answers": answers})

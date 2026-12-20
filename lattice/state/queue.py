@@ -266,7 +266,7 @@ def _claim_row(db: sqlite3.Connection) -> sqlite3.Cursor:
 def _select(
     tx: Context, config: DispatchConfig, scope: QueueScope, project_repos: Mapping[str, str],
     stage: str, project: str | None,
-) -> tuple[WorkGraph, list[sqlite3.Row], sqlite3.Row | None, bool]:
+) -> tuple[WorkGraph, list[sqlite3.Row], sqlite3.Row | None, frozenset[str]]:
     db = tx.db
     graph, issues = load_graph(db)
     paused, = db.execute("SELECT paused FROM stages WHERE name = ?", (stage,)).fetchone()
@@ -279,6 +279,7 @@ def _select(
                 and (project is None or issue["project_id"] == project)]
     available = not paused and in_use < config.capacity[stage]
     selected = None
+    changed = frozenset[str]()
     if available:
         held = _held_files(tx, graph, project_repos, scope) if config.file_rule and stage in RULED_STAGES else {}
         selected = min(
@@ -286,11 +287,14 @@ def _select(
              and graph.readiness(issue["id"]).state == "ready" and not _clashes(db, issue["id"], held)),
             key=lambda issue: _rank(graph, issue), default=None,
         )
-    return graph, matching, selected, available
+        if selected is not None and selected["id"] in held:
+            changed = held[selected["id"]].changed
+    return graph, matching, selected, changed
 
 
 class _Hold(NamedTuple):
-    files: frozenset[str] | None  # None is undeclared
+    declared: frozenset[str]
+    changed: frozenset[str]
     active: bool
 
 
@@ -298,14 +302,14 @@ def _held_files(tx: Context, graph: WorkGraph, project_repos: Mapping[str, str],
     """What each in-flight issue of this scope holds, by issue: the files of its latest build, verify or merge claim (the
     snapshot, not the description, which the owner may have edited since). An issue holds them while it has an active claim at
     one of those stages, whatever its history, or when it has no active claim, a build claim on record, a stage among them and
-    is ready for its next claim. A waiting issue holds nothing."""
+    is ready for its next claim. A waiting issue holds nothing. A new plan resets the edits from the previous build."""
     held = {}
     for issue_id, project, claim_stage, files in tx.db.execute(
         """SELECT i.id, i.project_id, c.stage, c.files FROM claims c JOIN issues i ON i.id = c.issue_id
            WHERE c.state = 'active'"""
     ):
         if claim_stage in RULED_STAGES and project_repos.get(project) == scope.repo and not landed(tx.db, issue_id):
-            held[issue_id] = _Hold(stored_files(files), True)
+            held[issue_id] = _Hold(*stored_files(files), True)
     ruled = json.dumps(RULED_STAGES)
     for issue_id, project, files in tx.db.execute(
         """SELECT i.id, i.project_id,
@@ -316,10 +320,10 @@ def _held_files(tx: Context, graph: WorkGraph, project_repos: Mapping[str, str],
            WHERE i.stage IN (SELECT value FROM json_each(?))
              AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.issue_id = i.id AND c.state = 'active')
              AND EXISTS (SELECT 1 FROM claims c WHERE c.issue_id = i.id AND c.stage = 'build')""",
-        (ruled, ruled),
+        (json.dumps((*RULED_STAGES, "plan")), ruled),
     ):
         if project_repos.get(project) == scope.repo and graph.readiness(issue_id).state == "ready" and not landed(tx.db, issue_id):
-            held[issue_id] = _Hold(stored_files(files), False)
+            held[issue_id] = _Hold(*stored_files(files), False)
     return held
 
 
@@ -343,7 +347,7 @@ def _started(db: sqlite3.Connection, issue_id: str) -> int:
 
 
 def _clashes(db: sqlite3.Connection, issue_id: str, held: Mapping[str, _Hold]) -> bool:
-    """Whether another issue's hold keeps this one off: an active hold whenever its files overlap what this one declares now
+    """Whether another issue's hold keeps this one off: an active hold whenever its files overlap this one's edits and declaration
     (that read becomes its claim's snapshot), an idle hold only when its issue started building before this one. That order
     is total, so of two idle holders that overlap the earlier is never held off by the later, and none wait on each other for
     ever."""
@@ -352,9 +356,11 @@ def _clashes(db: sqlite3.Connection, issue_id: str, held: Mapping[str, _Hold]) -
         return False
     description, = db.execute("SELECT description FROM issues WHERE id = ?", (issue_id,)).fetchone()
     mine = declared_files(description)
+    if issue_id in held:
+        mine = held[issue_id].changed.union(mine or ())
     started = _started(db, issue_id)
     for other, hold in others.items():
-        if not overlaps(mine, hold.files):
+        if not overlaps(mine, hold.declared | hold.changed):
             continue
         if hold.active or _started(db, other) < started:
             return True
@@ -388,7 +394,7 @@ def claim_next(
                 return _claim_response(tx, previous, project_repos)  # ty: ignore[invalid-argument-type]
 
         sweep_expired_claims(tx)
-        graph, matching, selected, _ = _select(tx, config, scope, project_repos, stage, project)  # ty: ignore[invalid-argument-type]
+        graph, matching, selected, changed = _select(tx, config, scope, project_repos, stage, project)  # ty: ignore[invalid-argument-type]
 
         # The current selection and summary use the graph from before own waits are consumed.
         _requeue_waits(tx, graph, scope, project_repos)  # ty: ignore[invalid-argument-type]
@@ -406,7 +412,7 @@ def claim_next(
                                    lease_seconds, lease_expires_at, stage, files)
                VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?) RETURNING *""",
             (claim_id, issue_id, scope.agent, token, request_id, claim_stamp(tx, issue_id), duration, expiry, stage,
-             snapshot(declared_files(description))),
+             snapshot(declared_files(description), changed)),
         ).fetchone()
         tx.db.execute("UPDATE issues SET status = 'in_progress', updated_at = ? WHERE id = ?", (now, issue_id))
         emit_issue_updated(tx, issue_id, ["status"])

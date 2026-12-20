@@ -380,8 +380,10 @@ def prove_killed(scratch):
         checks.append({**check, "match": f'"title": "{title}", "description":'})
     # A launch takes the first entry left whose match its prompt holds, and a build's prompt holds its check's match too, so builds come first. A rebuild and its
     # check run a tier higher.
+    # The interrupted second check can restart before the first delivery recovers its marker. Only that check uses the original base.
+    original = git(world.home, folder, "rev-parse", "HEAD")
     sessions(world, *({**build, "hold": True} for build in builds), *({**build, "model": SCOPE_MODEL, "commands": [*AUTHOR, *BUNDLE]} for build in builds), *({**check, "hold": True} for check in checks),
-             *checks, *({**check, "model": SCOPE_MODEL} for check in checks), {**verified("contract.txt", "api.txt"), "match": "live check of work that is merged"},
+             {**checks[1], "match": f"git diff {original} "}, *({**check, "model": SCOPE_MODEL} for check in checks), {**verified("contract.txt", "api.txt"), "match": "live check of work that is merged"},
              {**AUDIT, "match": ""}, {**PM, "match": ""})
     left = as_left(folder, branch)
     killed_after_push(root, folder, world, branch)
@@ -393,8 +395,9 @@ def prove_killed(scratch):
     require_exit(result, 0, "the worker after the kill")
     said = result.stdout.splitlines()
     require(sum(line == "done LAT-1 verify" for line in said) == 1 and not any(line.startswith(("park", "retry", "closed")) for line in said), f"{result.stdout!r} {result.stderr!r} {root.claims()}")
-    merges = {leaf: [following for stage, following, _ in results(root, leaf) if stage == "merge"] for leaf in ("LAT-2", "LAT-3")}
-    require(sorted(merges.values(), key=len) == [[None], ["build", None]], f"the leaves merged {merges}")
+    deliveries = [[following for stage, following, _ in results(root, leaf) if stage == "merge" or (stage, following) == ("verify", "build")]
+                  for leaf in ("LAT-2", "LAT-3")]
+    require(deliveries == [[None], ["build", None]], f"the leaves delivered {deliveries}")
     require({"contract.txt", "api.txt"} <= names_at(world, folder, branch) and rundir.in_history(clone, controller_of(world, root), tip(world, folder, branch), pushed),
             "a leaf's change was lost")
     require(tip(world, folder, branch) == results(root, "LAT-1")[-1][2]["head"] and as_left(folder, branch) == left, "the parent did not check the branch as it is")

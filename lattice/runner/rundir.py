@@ -765,10 +765,10 @@ def _bundle_bytes(path: Path) -> bytes | None:
     return data if len(data) <= _BUNDLE_BYTES else None
 
 
-def take_bundle(controller: Controller, clone: Path, path: Path, branch: str, claimed_head: str, base: str) -> str | None:
+def take_bundle(controller: Controller, clone: Path, path: Path, branch: str, claimed_head: str, base: str, previous: str | None = None) -> str | None:
     """Publish the bundle a session wrote as `refs/lattice/<branch>` in the controller's clone, or name why not: `bundle`
-    (not a readable bundle that passes fsck), `head` (its tip is not the claimed head) or `baseCommit` (the base is not in
-    its history). The session's bytes are copied first and fetched without tags into a temporary ref, which is deleted on
+    (not a readable bundle that passes fsck), `head` (its tip is not the claimed head), `baseCommit` or `previousHead`
+    (missing history). The session's bytes are copied first and fetched without tags into a temporary ref, which is deleted on
     every path, so a refused bundle leaves every other ref as it was."""
     data = _bundle_bytes(path)
     if data is None:
@@ -779,12 +779,12 @@ def take_bundle(controller: Controller, clone: Path, path: Path, branch: str, cl
         copy.flush()
         with _clones_locked(clone.parent):
             try:
-                return _publish(controller, clone, copy.name, incoming, branch, claimed_head, base)
+                return _publish(controller, clone, copy.name, incoming, branch, claimed_head, base, previous)
             finally:
                 _git(controller, clone, "update-ref", "-d", incoming, git_dir=clone)
 
 
-def _publish(controller: Controller, clone: Path, bundle: str, incoming: str, branch: str, claimed_head: str, base: str) -> str | None:
+def _publish(controller: Controller, clone: Path, bundle: str, incoming: str, branch: str, claimed_head: str, base: str, previous: str | None) -> str | None:
     try:
         _git(controller, clone, "fetch", "--no-tags", bundle, f"+HEAD:{incoming}", git_dir=clone, config=("fetch.fsckObjects=true",))
     except RunDirError:
@@ -797,6 +797,8 @@ def _publish(controller: Controller, clone: Path, bundle: str, incoming: str, br
         return "head"
     if not in_history(clone, controller, tip, base):
         return "baseCommit"
+    if previous and not in_history(clone, controller, tip, previous):
+        return "previousHead"
     _git(controller, clone, "update-ref", f"refs/lattice/{branch}", tip, git_dir=clone)
     return None
 

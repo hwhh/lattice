@@ -16,6 +16,7 @@ from .dependencies import insert_dependency
 from .discovery import DiscoveryItem, file_blockers, file_discoveries, file_repair
 from .errors import conflict, invalid_field
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp, sqlite_text
+from .file_rule import built_snapshot
 from .issues import assert_acyclic, insert_issue
 from .park import CLOSED, tabled
 from .publish import unpublished_note
@@ -438,10 +439,11 @@ def complete_stage_job(
         now = iso_timestamp(tx.now())
         result = _with_tree(tx, stage, issue_id, request["result"])
         stored = "".join(iter_result_json(result))
+        files = built_snapshot(claim["files"], result) if (stage, next_stage) == ("build", "verify") else claim["files"]
         tx.db.execute(
             """UPDATE claims SET state = 'completed', end_reason = ?, ended_at = ?,
-                      outcome = ?, next_stage = ?, result = ?, code = NULL WHERE id = ?""",  # a merge's landing mark goes: its result says what landed
-            (sqlite_text(request["reason"]), now, outcome, next_stage, stored, claim_id),
+                      outcome = ?, next_stage = ?, result = ?, files = ?, code = NULL WHERE id = ?""",  # a merge's landing mark goes: its result says what landed
+            (sqlite_text(request["reason"]), now, outcome, next_stage, stored, files, claim_id),
         )
         close_open_spans(tx, claim_id)
         if done:
