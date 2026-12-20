@@ -391,6 +391,25 @@ def prove_leaf_revision(scratch):
           "An unchanged, reverted or still rejected repair stops without another review, PM decision or publication")
 
 
+def prove_child_question_limit(scratch):
+    """A second question stops just the affected verifier. Its dependent waits and its independent sibling still runs."""
+    world, root = world_and_root(scratch, "child-questions")
+    question = {"q": "How should we restore lint?", "options": [], "recommendation": "", "blocking": True}
+    check = building({"commands": [], "output": {**VERIFY["output"], "verdict": "needs-input", "questions": [question]}})
+    scripted(world, scope(), planning(independent_api()), planning(review("pass")), building(BUILD),
+             check, deciding(PROCEED, 0.5), check, building({"commands": [], "output": blocked(1)}))
+    result = root.worker()
+    require_exit(result, 0, "child-questions")
+    require(result.stdout.splitlines() == ["advance LAT-1 plan", "advance LAT-3 build", "retry LAT-3 verify",
+                                          "park LAT-3 verify", "park LAT-2 build", "idle"], f"unexpected dispatch: {result.stdout} {root.claims()}")
+    ((verdict, stored),) = rows(root, "SELECT oracle_verdict, result FROM claims WHERE stage='verify' AND kind='owner'")
+    require(verdict == "owner-only" and json.loads(stored)["questions"] == [question], "the verifier's question was lost or answered")
+    require(rows(root, "SELECT number, status FROM issues ORDER BY number") == [(1, "todo"), (2, "backlog"), (3, "backlog"), (4, "todo")],
+            "a child block closed the ask or its siblings")
+    root.require_clean("child-questions")
+    print("PASS a low-confidence verification followed by a second question parks the child. Independent work starts and its dependent waits")
+
+
 def prove_mixed_revision(scratch):
     """Two P1s span a ready leaf and two dependent milestones. Only their own checks may change."""
     def candidate():
@@ -1686,7 +1705,7 @@ def prove_redirect_fresh(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    claim_cases((prove_planned_folder, prove_open_must_fix, prove_leaf_revision, prove_mixed_revision, prove_split, prove_split_deep, prove_parallel,
+    claim_cases((prove_planned_folder, prove_open_must_fix, prove_leaf_revision, prove_child_question_limit, prove_mixed_revision, prove_split, prove_split_deep, prove_parallel,
                  prove_split_cap, prove_split_capped, prove_refused, prove_repair_fixed, prove_anchors,
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,

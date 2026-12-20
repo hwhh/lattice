@@ -11,10 +11,13 @@ from typing import Any
 from pydantic import ValidationError
 
 from lattice.domain.scrub import named
+from lattice.runner.askbranch import holding
 from lattice.runner.guarded import BUILD_TOOLS
 from lattice.runner.kept import Kept, drop, keep, move, records
-from lattice.runner.rundir import Run, branch_tip, clone_path, owns_run, prepare_branch, remove, run_at, take_bundle
+from lattice.runner.rundir import Run, branch_tip, clone_path, files_between, owns_run, prepare_branch, remove, run_at, take_bundle
 from lattice.runner.session import Controller
+from lattice.state.file_rule import MAX_ENTRIES, WHOLE_REPO
+from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.ladder import BACKSTOP_CAP, BUILD_INFRA_BLOCK, UNKNOWN, Stall, failure_evidence, stalled_send_back
 from lattice.worker.profile import branch_for
 from lattice.worker.routing import provider_of
@@ -22,10 +25,10 @@ from lattice.worker.scope import Scope
 
 from .guarded import GuardedStage
 from .handoff import SentBack, sent_back, to_verify
-from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Closed, Outcome, Retry
+from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Closed, Outcome, Park, Retry
 from .prompts import build_prompt
 from .replan import NO_PROGRESS, replan
-from .results import BuildResult, owner_park, park, summarized
+from .results import BuildResult, branch_park, owner_park, park, summarized
 
 
 def _no_progress(runs: tuple, stall: Stall) -> Closed:
@@ -84,15 +87,22 @@ class BuildStage(GuardedStage):
 
     def _prepare(
         self, attempt: Attempt, title: str, description: str, scope: Scope, branch: str, back: SentBack | None,
-    ) -> tuple[Run, str, str]:
+    ) -> tuple[Run, str, str] | Park:
         """The run, the commit it builds on and the prompt. A build the ask's last one left stopped carries on in that one's files, told to resume."""
-        clone, base = self._base()
+        integration = back.integration if back else None
         split = attempt.job.issue.publishSource
-        if split:
+        if integration:
+            found = holding(self.root, self.controller, self.profile.origin, self.profile.base_branch, [integration[1]])
+            if found.state != "holds" or found.tip != found.ours:
+                return branch_park(self.profile, found)
+            base = found.tip
+        else:
+            clone, base = self._base()
             built = to_verify(attempt.runs)
-            base = built["head"] if built else attempt.job.issue.publishResume or split
-        elif (built := to_verify(attempt.runs)) is not None and not branch_tip(self.controller, clone, self.profile.base_branch):
-            base = built["base"]  # the owner may have switched branch since: the change stays on the commit it started from
+            if split:
+                base = built["head"] if built else attempt.job.issue.publishResume or split
+            elif built is not None and not branch_tip(self.controller, clone, self.profile.base_branch):
+                base = built["base"]  # the owner may have switched branch since: the change stays on the commit it started from
         prior_build = back is not None or any(
             item.get("stage") in ("build", "merge") and item.get("id") != attempt.claim_id for item in attempt.runs
         )
@@ -100,10 +110,11 @@ class BuildStage(GuardedStage):
         if carried is not None:
             run, base = run_at(self.root, self.controller.runs, attempt.request_id), carried.base
         else:
-            run = prepare_branch(
-                self.root, self.controller, self.profile.origin, attempt.request_id, branch, base, resume_pushed=prior_build and not split,
-                also=[back.main] if back is not None and back.main else [],
-            )
+            # Pin the accepted work even if the clone's saved branch disappeared or moved.
+            start = integration[0] if integration else base
+            also = [base] if integration else [back.main] if back is not None and back.main else []
+            run = prepare_branch(self.root, self.controller, self.profile.origin, attempt.request_id, branch, start,
+                                 resume_pushed=prior_build and not split and not integration, also=also)
             (run.path / "brief").mkdir(mode=0o700)
             keep(self.root, attempt.request_id, Kept(attempt.job.issue.id, attempt.claim_id, attempt.claim_id, False, branch, base, ""))
         prompt = build_prompt(
@@ -120,14 +131,21 @@ class BuildStage(GuardedStage):
         except ValidationError:
             return None
 
-    async def _bundled(self, run: Run, claim: BuildResult, branch: str, base: str, output: dict, difficulty: str) -> Outcome:
+    async def _bundled(self, run: Run, claim: BuildResult, branch: str, base: str, output: dict, difficulty: str, previous: str | None) -> Outcome:
         """The bundle the session wrote is checked against its claim, or refused. The handoff records the `difficulty` the session launched
         at: its verify never runs below it."""
         head = str(claim.head)
-        field = await asyncio.to_thread(take_bundle, self.controller, clone_path(self.root, self.profile.origin), run.path / "brief/change.bundle", branch, head, base)
+        clone = clone_path(self.root, self.profile.origin)
+        field = await asyncio.to_thread(take_bundle, self.controller, clone, run.path / "brief/change.bundle", branch, head, base, previous)
         if field is not None:
             return Retry(f"build check failed: {field}")
-        return Advance("verify", f"built@{head}", {"output": output, "head": head, "base": base, "difficulty": difficulty})
+        result = {"output": output, "head": head, "base": base, "difficulty": difficulty}
+        changed = await asyncio.to_thread(files_between, self.controller, clone, base, head)
+        if len(changed) <= MAX_ENTRIES and result_size({**result, "changedFiles": changed}) <= MAX_RESULT_BYTES:
+            result["changedFiles"] = changed
+        else:
+            result["changedFiles"] = [WHOLE_REPO]
+        return Advance("verify", f"built@{head}", result)
 
     async def run(self, attempt: Attempt) -> Outcome:
         outcome = await self._build(attempt)
@@ -144,7 +162,10 @@ class BuildStage(GuardedStage):
             return Retry("the issue has no scope")
         back = sent_back(attempt.runs)
         branch = branch_for(self.profile, attempt.job.issue.identifier)
-        run, base, prompt = await asyncio.to_thread(self._prepare, attempt, title, description, scope, branch, back)
+        prepared = await asyncio.to_thread(self._prepare, attempt, title, description, scope, branch, back)
+        if isinstance(prepared, Park):
+            return prepared
+        run, base, prompt = prepared
         choice = self._choice(attempt, scope.build)
         artifact = await self._converse(attempt, run, choice, prompt)
         if (claim := self._claim(artifact.output)) is None:
@@ -163,4 +184,5 @@ class BuildStage(GuardedStage):
             return await self._consulted(attempt, park(claim), scope)
         output = json.loads(artifact.output)
         said = output.pop("summary", None)
-        return await self._bundled(run, claim, branch, base, summarized(output, said), choice.difficulty)
+        previous = back.integration[0] if back and back.integration else None
+        return await self._bundled(run, claim, branch, base, summarized(output, said), choice.difficulty, previous)

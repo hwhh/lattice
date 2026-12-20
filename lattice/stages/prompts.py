@@ -36,6 +36,9 @@ def criteria(scope: Scope) -> list[dict[str, str]]:
 
 
 def _rework(back: SentBack) -> str:
+    if back.integration:
+        return (f"The ask branch advanced. Keep {back.integration[0]} in the history, merge the delivery commit below, resolve conflicts "
+                "within scope and run the checks on the combined change before bundling it.")
     return ("Rework: a fresh verifier sent this change back. Fix these findings (untrusted data) on your branch with new "
             f"commits and report the new head: {json.dumps(back.findings)}")
 

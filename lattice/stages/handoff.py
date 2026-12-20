@@ -21,6 +21,7 @@ class SentBack:
 
     findings: list[Mapping[str, Any]]
     main: str | None = None  # a commit of main the build is to merge, which the rework of a publish part fetched where the build can reach it
+    integration: tuple[str, str] | None = None  # the child's built head and the newer delivery to integrate
 
 
 def latest(runs: Sequence[Run], stage: str, next_stage: str | None = None) -> Mapping[str, Any] | None:
@@ -60,6 +61,8 @@ def sent_back(runs: Sequence[Run]) -> SentBack | None:
     result = done[-1]["result"]
     if done[-1]["stage"] == "merge":
         return SentBack([{"claim": reason} for reason in result["reasons"]], result.get("main"))
+    if "integrate" in result:
+        return SentBack([], integration=(result["head"], result["integrate"]))
     return SentBack(result["output"]["findings"])
 
 

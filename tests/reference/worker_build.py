@@ -21,11 +21,15 @@ from support.worker_world import Root, World, amend_member, git, require_exit
 from worker_scope import BUILD_MODEL as SONNET, CHANGE, SCOPE, SCOPE_MODEL, query
 
 from lattice.cli import worker as cli_worker
+from lattice.localqueue.queue import LOCAL_AGENT, capacity_for
 from lattice.runner.guarded import TOOLS
 from lattice.stages.consult import OWNER_ONLY, PROCEED
 from lattice.state.database import open_db
 from lattice.state.executors import write_quota_cache
+from lattice.state.issues import create_issue, update_issue
 from lattice.state.park import answer_park
+from lattice.state.queue import DispatchConfig, QueueScope, claim_next
+from lattice.state.settlement import complete_stage_job
 from lattice.state.workflow import Context
 from lattice.worker.journal import write_journal
 from lattice.worker.scope import SCOPE_TOOLS
@@ -110,6 +114,51 @@ def prove_built(scratch):
     root.require_clean("built")
     print("PASS a scoped change is built on a folder: the session writes a bundle and is told of no push, PR or mutation; the controller keeps "
           "its branch in its own clone, the folder and gh are untouched, the build run holds the head and show prints stage verify")
+
+
+def prove_changed_files(scratch):
+    """A build with no declared overlap uncovers one while a sibling is still verifying."""
+    _, root = case(scratch, "changed-files", [{"commands": FIRST, "output": {**OPENED, "changedFiles": ["other.txt"]}}])
+    machine = (DispatchConfig(capacity_for(3), {}, file_rule=True), QueueScope(LOCAL_AGENT, "lattice"))
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        ctx = Context(db, lambda: datetime.now(UTC), "owner")
+        parent = create_issue(ctx, {"projectId": "LAT", "title": "Two changes"})["identifier"]
+        update_issue(ctx, root.identifier, {"parentId": parent, "description": json.dumps({"files": ["planned.txt"]})})
+
+        def sibling(path):
+            return create_issue(ctx, {"parentId": parent, "stage": "build", "title": path, "description": json.dumps({"files": [path]})})["identifier"]
+
+        def claim(stage):
+            return claim_next(ctx, *machine, stage=stage)
+
+        def advance(job, stage, result):
+            complete_stage_job(ctx, job["job"]["issue"]["identifier"], {
+                "token": job["claim"]["token"], "reason": "proof", "result": result,
+                **({"outcome": "advanced", "nextStage": stage} if stage else {"outcome": "done"}),
+            }, machine=machine)
+
+        first = sibling("CHANGE.txt")
+        advance(claim("build"), "verify", {})
+        active = claim("verify")
+        require(root.ticks(2) == [f"advance {root.identifier} plan", f"advance {root.identifier} build"], "the second build did not finish")
+        require(claim("verify")["job"] is None, "verification ignored a concurrent edit to its undeclared file")
+        advance(active, "merge", {})
+        require(claim("verify")["job"] is None, "the later build took precedence while the earlier waited for merge")
+        prior = claim("merge")
+        require(prior["job"]["issue"]["identifier"] == first, "the later build held off the earlier one")
+        advance(prior, None, {"merge": "abc"})
+        verify = claim("verify")
+        require(verify["job"]["issue"]["identifier"] == root.identifier, "the later build did not become claimable")
+        advance(verify, "merge", {})
+        rival = sibling("change.txt")
+        sibling("planned.txt")
+        independent = sibling("other.txt")
+        require(claim("build")["job"]["issue"]["identifier"] == independent, "idle merge did not hold exactly the planned and edited files")
+        merging = claim("merge")
+        require(claim("build")["job"] is None, "an active merge dropped its hold")
+        advance(merging, None, {"merge": "def"})
+        require(claim("build")["job"]["issue"]["identifier"] == rival, "a landed build still held its files")
+    print("PASS an undeclared edit waits for an active or earlier build, holds through merge alongside unrelated work and releases on landing")
 
 
 def first_attempt_on_claude(root):
@@ -506,6 +555,7 @@ def prove_build_infra_close(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
+    prove_changed_files(scratch)
     for prove in (prove_built, prove_local_quota_fallback, prove_local_contradictory_answer, prove_stripped_cache_fails_the_session, prove_init_refusals, prove_blocked, prove_pm_carries_decisions, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_unusable_bundles, prove_build_infra_close):
         prove(scratch)
 
