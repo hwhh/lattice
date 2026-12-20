@@ -1,4 +1,4 @@
-"""The plan stage: a read-only planner session cuts an ask into one level of at most 3 blocks, which the pinned
+"""The plan stage: a read-only planner session cuts an ask into one level of blocks, which the pinned
 `plan-check` must accept before the controller does."""
 
 import asyncio
@@ -177,8 +177,12 @@ def _policy(
     carried = (f" `done_when` carries each of these checks verbatim, as an entry of its own: {json.dumps(list(policy.carry))}."
                if policy.carry else "")
     split_rule = (
-        f"Any `XL` subsystem that needs its own multi-PR breakdown may set `split: true` (recursive sub-planning up to depth {policy.max_depth})."
-        if can_split else "No chunk may set `split: true` at this depth; every block must fit one PR."
+        "For large asks, plan progressively. Start with independent, buildable leaves, including spikes that settle "
+        "unknowns. Keep unrelated work parallel. Use `split: true` for multi-PR milestones "
+        f"(up to depth {policy.max_depth}). Plan and review each milestone here for its outcome, interface, files, real "
+        "dependencies, gate and testable acceptance criteria with bad inputs. Leave detailed design and PR breakdown "
+        "to its child plan once dependencies settle. Do not require those details in the parent review."
+        if can_split else "No chunk may set `split: true` at this depth."
     )
     sizing = (
         f"Assess the ask's size and scope first and choose the natural block count up to {policy.max_blocks} chunks"
@@ -193,8 +197,9 @@ def _policy(
         "mostly changes."
     )
     return (
-        f"{where} {lineage}{carried} {sizing}{f', at least {policy.min_blocks}' if policy.min_blocks > 1 else ''}, each an independently mergeable PR with accurate `est_loc` and `size` "
-        f"(`S`/`M`/`L`/`XL`) for timeline projection, and fewer when the ask is smaller; {split_rule} "
+        f"{where} {lineage}{carried} {sizing}{f', at least {policy.min_blocks}' if policy.min_blocks > 1 else ''}, "
+        "and fewer when the ask is smaller. Give each chunk accurate `est_loc` and `size` (`S`/`M`/`L`/`XL`) for timeline "
+        f"projection. Each leaf must fit one independently mergeable PR. {split_rule} "
         "An interface that siblings share is its own first chunk the others depend on. Chunks that edit one file "
         "depend on each other. If the ask cannot be cut within these bounds, return needs-input with the question. "
         "Keep every criterion and `bad_input` to the inputs the ask, or the owner's answer or direction, names or plainly "
@@ -385,8 +390,8 @@ def _locked(before: tuple, after: tuple, scope: set[str], exempt: set[str] | fro
     return touched
 
 
-def _one_leaf(plan: _Plan, scope: set[str]) -> bool:
-    return len(scope) == 1 and any(not chunk.split and chunk.id in scope for chunk in plan.chunks)
+def _chunks_only(plan: _Plan, scope: set[str]) -> bool:
+    return bool(scope) and scope <= {chunk.id for chunk in plan.chunks}
 
 
 def _parsed(output: bytes, plan: dict, allowed: set[str] | None) -> tuple[Review, Review]:
@@ -584,7 +589,7 @@ class PlanStage:
         self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, told: str, policy: ScopePolicy,
         parent: Parent | None, current: tuple, revise: Callable[..., Awaitable[tuple]], keep: Callable[..., dict], found: Kept | str | None,
     ) -> Planned:
-        """Review once, repair and recheck. One unresolved leaf may get a final locked revision in this claim.
+        """Review once, repair and recheck. Findings confined to chunks may get a final locked revision in this claim.
         A resumed plan already has a locked revision to make. Never review an unchanged or reverted repair."""
         park = found if isinstance(found, Kept) else None
         allowed = park.scope if park else None
@@ -615,7 +620,7 @@ class PlanStage:
             if not findings:
                 break
             scope = set().union(*(named(current[1], one.where, allowed) for one in findings))
-            if number == 3 or number == 2 and (park or not _one_leaf(current[2], scope)):
+            if number == 3 or number == 2 and (park or not _chunks_only(current[2], scope)):
                 raise unresolved(current, findings, history)
             seen.append(parts(*current[:2]))
             try:
