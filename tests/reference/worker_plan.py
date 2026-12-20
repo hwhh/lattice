@@ -391,6 +391,63 @@ def prove_leaf_revision(scratch):
           "An unchanged, reverted or still rejected repair stops without another review, PM decision or publication")
 
 
+def prove_mixed_revision(scratch):
+    """Two P1s span a ready leaf and two dependent milestones. Only their own checks may change."""
+    def candidate():
+        made = plan(*independent_api()["plan"]["chunks"], chunk("export", ["lattice/export.py"], ["api"]))
+        chunks = made["plan"]["chunks"]
+        for part in chunks[2:]:
+            part.update(split=True, size="XL", est_loc=1500)
+        for part, check, name in zip(chunks, made["plan"]["criteria"], ("format", "access", "hidden", "masked"), strict=True):
+            part["criteria"] = [name]
+            check["id"] = name
+        chunks[1]["criteria"].append("format")  # shared with the untouched contract
+        return made
+
+    first, partial, final, outside = (candidate() for _ in range(4))
+    fix = review("fix", ("P1", "access,hidden", "private runs are visible", "deny access and hide them", [API, PAGE]),
+                 ("P1", "masked", "exports leak private runs", "exclude them", ["demo of export"]))
+    partial["plan"]["criteria"][1]["check"] = "configure authentication"
+    final["plan"]["criteria"][1]["check"] = "deny access to private runs"
+    final["plan"]["criteria"][2]["check"] = "hide private runs on the page"
+    final["plan"]["criteria"][3]["check"] = "omit private runs from exports"
+    prefix = (scope(), *(planning(item) for item in (first, fix, partial, fix)))
+
+    world, root = world_and_root(scratch, "mixed-revision")
+    park = building({"commands": [], "output": blocked(1)})
+    scripted(world, *prefix, planning(final), planning(review("pass")), park, deciding(OWNER_ONLY, 0.9), park)
+    result = root.worker()
+    require_exit(result, 0, "mixed-revision")
+    ticks = result.stdout.splitlines()
+    require(ticks[:1] == ["advance LAT-1 plan"] and sorted(ticks[1:-1]) == ["park LAT-2 build", "park LAT-3 build"] and ticks[-1] == "idle",
+            f"the free leaves did not both start after review or a blocked milestone ran: {result.stdout} {root.claims()}")
+    rounds = stored_plan(root)["rounds"]
+    changed = ["api", "export", "page"]
+    require([(row["verdict"], row["repaired"]) for row in rounds] == [("fix", []), ("fix", ["api"]), ("pass", changed)]
+            and rounds[-1]["candidateDigest"] == candidate_digest(final), f"the reviews were {rounds}")
+    require('["access", "hidden", "masked"]' in prompt(world, 5), "the final revision did not identify just the editable criteria")
+    recheck = prompt(world, 6)
+    require(json.dumps(changed) in recheck and json.dumps(_rendered(final["prose"], final["plan"])) in recheck,
+            "the final critic did not receive the actual changes and revised candidate")
+    require(numbered_edges(root) == [(4, 3), (5, 3)], "the milestones lost their dependencies")
+    for number, check in enumerate(final["plan"]["criteria"][2:], 4):
+        stage, description = child(root, number)
+        require(stage == "plan" and description["criteria"] == [check], f"milestone {number} lost its revised check")
+    root.require_clean("mixed-revision")
+
+    world, root = world_and_root(scratch, "shared-revision")
+    outside["plan"]["criteria"][1]["check"] = partial["plan"]["criteria"][1]["check"]
+    outside["plan"]["criteria"][0]["check"] = "replace the shared format"
+    scripted(world, *prefix, planning(outside), deciding(PROCEED, 0.9))
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 6, f"shared check escaped its lock: {root.claims()}")
+    ((stored,),) = rows(root, "SELECT result FROM claims")
+    require(json.loads(stored)["resume"]["plan"] == partial["plan"] and rows(root, "SELECT count(*) FROM issues") == [(1,)],
+            "a revision of a shared check replaced the last reviewed plan or published children")
+    root.require_clean("shared-revision")
+    print("PASS mixed leaf and milestone findings get one locked revision and recheck. Both ready leaves start, "
+          "blocked milestones retain their checks and a change shared with a locked sibling parks")
+
+
 def prove_split(scratch):
     """An explicit split still plans its children, carries its criteria and inherits its skill."""
     world, root = world_and_root(scratch, "split")
@@ -1629,7 +1686,7 @@ def prove_redirect_fresh(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    claim_cases((prove_planned_folder, prove_open_must_fix, prove_leaf_revision, prove_split, prove_split_deep, prove_parallel,
+    claim_cases((prove_planned_folder, prove_open_must_fix, prove_leaf_revision, prove_mixed_revision, prove_split, prove_split_deep, prove_parallel,
                  prove_split_cap, prove_split_capped, prove_refused, prove_repair_fixed, prove_anchors,
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,
