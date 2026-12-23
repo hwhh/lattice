@@ -315,6 +315,7 @@ class CodexStream(LineStream):
             self._turn_failed(event)
         elif kind == "turn.completed":
             self._completed(event)
+            self.terminal = True
         else:
             raise UnsupportedOracleEvent("Unsupported Codex stream event")
 

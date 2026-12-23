@@ -153,6 +153,7 @@ class Attempt:
     begin_landing: Callable[[], Awaitable[bool]] = _no_landing
 
     audit: Audit | None = None
+    budget_warning: str | None = None
 
     async def land(self) -> None:
         """Wait until the claim may land and is marked landing, for a stage that reads its target again after this."""

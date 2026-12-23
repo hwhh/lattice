@@ -15,6 +15,7 @@ from lattice.domain.timeline import ScopePolicy, parse_execution_settings, resol
 from lattice.state.assignments import Landed, LeafAssignment, NativeCompletion, for_stage, landed_members
 from lattice.state.attachments import pictures_for
 from lattice.state.board import history_by_issue, parked_at, result_object
+from lattice.state.budget import AskSpend, ask_spend
 from lattice.state.comments import (
     add_comment, apply_triage, backlog_due_for_pm, changeable, claim_backlog_for_pm, count_reply_try, list_comments, notify_backlog_overlap,
     owed_message, reply_to_message,
@@ -41,7 +42,6 @@ from lattice.state.release_inputs import release_input
 from lattice.state.rows import closing_reply, get_issue, get_issues_by_id, load_graph
 from lattice.state.settlement import complete_stage_job, release_stage_job, settlement_receipt
 from lattice.state.telemetry import record_telemetry, telemetry_input
-from lattice.state.token_counts import session_counts
 from lattice.state.trace import get_trace
 from lattice.state.try_again import try_again
 from lattice.state.ownership import OWNED
@@ -135,7 +135,7 @@ class LocalQueue:
         scope = self._authorize(fields["agent"], fields.get("repo"))
         return ClaimResponse.model_validate(await self._call(lambda ctx: claim_next(
             ctx, self._config, scope, stage=fields["stage"], project_id=fields.get("projectId"),
-            lease_seconds=fields.get("leaseSeconds"), request_id=fields.get("requestId"),
+            lease_seconds=fields.get("leaseSeconds"), request_id=fields.get("requestId"), budget=self.ask_token_budget,
         )))
 
     async def heartbeat(self, issue_id: str, token: str, lease_seconds: int) -> HeartbeatResponse:
@@ -197,36 +197,13 @@ class LocalQueue:
         """The title of the issue whose failed live check filed this issue, or an ancestor of it, as its repair; else None."""
         return await self._call(lambda ctx: repair_of(ctx.db, issue))
 
+    async def ask_usage(self, issue: str) -> AskSpend:
+        return await self._call(lambda ctx: ask_spend(ctx.db, get_issue(ctx.db, issue)["id"]))
+
     async def ask_spend(self, issue: str) -> tuple[int, int]:
-        """The tokens every session of the issue's ask has spent (cache reads not counted), and how many of the ask's
-        `over-budget` parks the owner has answered. The ask is the issue's root ancestor and everything under it, a failed live
-        check's repair included. UNION ends the walk, each issue counted once, if the owner put an ask beneath its own repair."""
-        def read(ctx: Context) -> tuple[int, int]:
-            rows = ctx.db.execute(
-                f"""WITH RECURSIVE {OWNED}, up(id, parent_id) AS (
-                       SELECT id, parent_id FROM owned WHERE id = ?
-                       UNION SELECT i.id, i.parent_id FROM owned i JOIN up ON i.id = up.parent_id),
-                     ask(id) AS (
-                       SELECT id FROM up
-                       UNION SELECT i.id FROM owned i JOIN ask ON i.parent_id = ask.id),
-                     answered(n) AS (
-                       SELECT COUNT(*) FROM claims WHERE issue_id IN ask AND code = 'over-budget'
-                       AND json_extract(result, '$.answers') IS NOT NULL)
-                   SELECT answered.n,
-                          CASE WHEN json_valid(s.attrs) AND json_type(s.attrs, '$.model') = 'text'
-                               THEN CAST(json_extract(s.attrs, '$.model') AS BLOB) END,
-                          s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_creation_tokens
-                     FROM answered LEFT JOIN (SELECT s.* FROM claims c JOIN run_spans s
-                                               ON s.claim_id = c.id AND s.kind = 'session'
-                                              WHERE c.issue_id IN ask) s ON 1""",
-                (get_issue(ctx.db, issue)["id"],),
-            ).fetchall()
-            spend = 0
-            for _, model, *counts in rows:
-                input_tokens, output, _, written = session_counts(model, counts)
-                spend += sum(n for n in (input_tokens, output, written) if type(n) is int)
-            return spend, rows[0][0]
-        return await self._call(read)
+        """Tokens spent (excluding cache reads) and the number of answered over-budget parks."""
+        usage = await self.ask_usage(issue)
+        return usage.tokens, usage.answered
 
     async def pictures(self, issue_ids: Sequence[str]) -> tuple[tuple[str, bytes], ...]:
         """The stored type and bytes of the issues' pictures, in the order the issues are given."""

@@ -123,6 +123,8 @@ class BuildStage(GuardedStage):
         )
         if carried is not None:
             prompt = f"Resume the interrupted work in {run.repo}. Check git status and git log for prior work.\n\n{prompt}"
+        if attempt.budget_warning:
+            prompt = f"{attempt.budget_warning}\n\n{prompt}"
         return run, base, prompt
 
     def _claim(self, output: str | bytes) -> BuildResult | None:

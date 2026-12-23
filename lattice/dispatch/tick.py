@@ -14,6 +14,7 @@ from lattice.runner.service import NoConfiguredExecutor
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Audit, Closed, Held, Outcome, Park, Retry, Stage, TurnLimit, Usage
 from lattice.stages.replan import TURN_LIMIT, exhausted, replan
 from lattice.state.assignments import NativeCompletion
+from lattice.state.budget import allowance
 from lattice.stages.results import folder_park, owner_park, turn_limit
 from lattice.worker.oracle import OracleProtocolError, OracleUsageLimit, UnsupportedOracleEvent
 from lattice.worker.control import require_current
@@ -133,8 +134,9 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
     del run["unlaunched"]
     update(path, run=run)
     try:
-        if (parked := await _over_budget(queue, stage, run)) is not None:
-            return Tick(await settle(queue, worker, path, run, admitted(parked, run["token"])), run)
+        budget = await _over_budget(queue, stage, run)
+        if isinstance(budget, Park):
+            return Tick(await settle(queue, worker, path, run, admitted(budget, run["token"])), run)
         role = READERS.get(stage.stage)
         context = tuple(await queue.brief(run["issueId"], role)) if role else ()
         # Merge launches no session, so it is handed no pictures.
@@ -149,7 +151,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
             if queue.ask_token_budget is not None:
                 if spans := _spans(run, attempt, started, None):
                     await queue.telemetry(run["issueId"], run["token"], {"spans": spans})
-                if (parked := await _over_budget(queue, stage, run)) is not None:
+                if isinstance(parked := await _over_budget(queue, stage, run), Park):
                     return parked
             if not may_claim(worker):
                 return Held("milestone audit interrupted")
@@ -159,7 +161,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         attempt = Attempt(
             job, run["requestId"], state, run["claimId"], runs, context, pictures,
             assignment=assignment, landed=landed, repair_of=repair_of, scope_policy=policy,
-            audit=admitted_audit if audit else None,
+            budget_warning=budget, audit=admitted_audit if audit else None,
             begin_landing=lambda: queue.begin_landing(run["issueId"], run["token"]),
         )
         started = monotonic()
@@ -178,15 +180,19 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         return Tick("fenced", run)
 
 
-async def _over_budget(queue: LocalQueue, stage: Stage, run: RunRecord) -> Park | None:
-    """The park for a claim whose ask has spent more than it is allowed, before any session starts. Merge starts none, so it is never held."""
+async def _over_budget(queue: LocalQueue, stage: Stage, run: RunRecord) -> Park | str | None:
+    """Park only for actual overspend. Low headroom is advice to the builder alone."""
     budget = queue.ask_token_budget
     if budget is None or stage.stage == "merge":
         return None
-    spend, answered = await queue.ask_spend(run["issueId"])
-    if not over(spend, budget, answered):
-        return None
-    return owner_park(OVER_BUDGET, f"This ask has spent {spend} tokens and is allowed {budget * (1 + answered)}. How should it proceed?")
+    usage = await queue.ask_usage(run["issueId"])
+    allowed = allowance(budget, usage.answered)
+    if over(usage.tokens, budget, usage.answered):
+        return owner_park(OVER_BUDGET, f"This ask has spent {usage.tokens} tokens and is allowed {allowed}. How should it proceed?")
+    if stage.stage == "build" and usage.tight(budget):
+        return (f"Only {allowed - usage.tokens} tokens remain for this ask. Its last verification used {usage.verification}. "
+                "Keep the change focused and run every required check.")
+    return None
 
 
 async def _work(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:

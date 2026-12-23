@@ -33,12 +33,13 @@ from worker_verify import seed_entries
 
 from lattice.cli import worker as cli_worker
 from lattice.domain.timeline import ScopePolicy
-from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
+from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue, capacity_for
 from lattice.runner.guarded import TOOLS
 from lattice.stages.anchors import normal, refusal, rejected, with_drops
 from lattice.stages.consult import OWNER_ONLY, PROCEED
 from lattice.stages.critic import _Finding, _passages, critic_prompt, open_question
 from lattice.stages.plan import _rendered
+from lattice.stages.publication import published
 from lattice.worker.scope import parent_scope
 from lattice.stages.results import displayed
 from lattice.state.executors import write_quota_cache
@@ -566,6 +567,64 @@ def prove_parallel(scratch):
     require(parents == [(2, "Block alpha-leaf"), (3, "Block beta-leaf")], f"the parallel plans published {parents}")
     root.require_clean("parallel")
     print("PASS two independent parts of one ask are planned at once and each publishes its own block; the part waiting on one of them is not planned")
+
+
+def prove_build_admission(scratch):
+    asyncio.run(build_admission(scratch / "admission.sqlite"))
+
+
+async def build_admission(database):
+    config = DispatchConfig(capacity_for(3), {"LAT": "lattice"}, file_rule=True)
+    queue = LocalQueue(database, config, QueueScope(LOCAL_AGENT, "lattice"), 99)
+    queue.ensure_project("Admissions", "LAT")
+    root = queue.file("LAT", stage="plan", title="Budget", description="Independent leaves")
+
+    async def claim(stage, key):
+        return await queue.claim(stage, LOCAL_AGENT, 300, key)
+
+    async def release(build):
+        await queue.release(build.job.issue.id, build.claim.token, {"kind": "retry", "reason": "interrupted"})
+
+    async def verify(build, sessions):
+        await queue.complete(build.job.issue.id, build.claim.token, "advanced", "built", {}, next_stage="verify")
+        run = await claim("verify", build.claim.id)
+        spans = [{"spanId": "run", "kind": "run", "name": "verify", "startMs": 0, "status": "open"},
+                 {"spanId": "agent", "parentId": "run", "kind": "phase", "name": "agent", "startMs": 0, "status": "open"},
+                 *({"spanId": f"s{i}", "parentId": "agent", "kind": "session", "name": "worker", "startMs": i, "endMs": i+1,
+                    "status": "ok", "attrs": {"model": "gpt-6.1-sol"}, **counts} for i, counts in enumerate(sessions))]
+        await queue.telemetry(run.job.issue.id, run.claim.token, {"spans": spans})
+        await queue.complete(run.job.issue.id, run.claim.token, "advanced", "verified", {}, next_stage="merge")
+
+    candidate = plan(*(chunk(name, [f"{name}.py"]) for name in ("one", "two", "three", "four")))["plan"]
+    start = await claim("plan", "start")
+    await queue.complete(start.job.issue.id, start.claim.token, "advanced", "planned", candidate, next_stage="close",
+                         publication=published(candidate, "planned").publication)
+    first, other = await asyncio.gather(claim("build", "first"), claim("build", "other"))
+    require(first.job and other.job, "no history suppressed a build")
+    await release(other)
+    counts = {"inputTokens": 30, "outputTokens": 5, "cacheReadTokens": 10, "cacheCreationTokens": 0}
+    await verify(first, [counts, counts])
+    require(await queue.ask_spend(root) == (50, 0), "the two Codex sessions did not cost 50 tokens")
+    for budget, expected in ((None, 2), (101, 2), (100, 2), (99, 1)):
+        queue.ask_token_budget = budget
+        claims = await asyncio.gather(*(claim("build", f"{budget}-{n}") for n in range(2)))
+        builds = [c for c in claims if c.job]
+        require(len(builds) == expected, f"budget {budget} admitted {len(builds)} sibling builds")
+        for build in builds:
+            await release(build)
+    active = await claim("build", "again")
+    independent = queue.file("LAT", stage="build", title="Unrelated", description="Independent ask")
+    require((await claim("build", "free")).job.issue.identifier == independent, "a tight ask held another ask off")
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE claims SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?", (active.claim.id,))
+    replacement = await claim("build", "replacement")
+    require(replacement.job, "expiry left the tight ask without a runnable build")
+    await verify(replacement, [counts, {"outputTokens": 10}])
+    require(await queue.ask_spend(root) == (85, 0), "incomplete reporting hid actual spend")
+    a, b = await asyncio.gather(claim("build", "a"), claim("build", "b"))
+    require(a.job and b.job, "an incomplete latest verify forecast a cost or fell back to an older verify")
+    print("PASS actual sibling admissions under three slots at budget limits off, 101, 100 and 99 were 2, 2, 2 and 1. "
+          "Other asks run, leases expire and partial reports count without forecasting.")
 
 
 def prove_split_cap(scratch):
@@ -1706,7 +1765,7 @@ def prove_redirect_fresh(scratch):
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_planned_folder, prove_open_must_fix, prove_leaf_revision, prove_child_question_limit, prove_mixed_revision, prove_split, prove_split_deep, prove_parallel,
-                 prove_split_cap, prove_split_capped, prove_refused, prove_repair_fixed, prove_anchors,
+                 prove_build_admission, prove_split_cap, prove_split_capped, prove_refused, prove_repair_fixed, prove_anchors,
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,
                  prove_cuts, prove_asked, prove_asked_decided, prove_decide_sees_active_scope,

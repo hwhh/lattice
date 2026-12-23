@@ -1,8 +1,9 @@
 """Prove the Claude runner on the real CLI recordings, and that a recovered run settles as a failed run."""
 
 import asyncio
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 from datetime import UTC, datetime
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,7 @@ from lattice.worker.control import locked_state
 from lattice.worker.journal import read_journal, write_journal
 from lattice.worker.lease import WorkerCleanupError
 from lattice.worker.oracle import Checkout, Records
+from lattice.worker import oracle_process
 from lattice.worker.oracle_process import cleanup_oracle_process, run_readonly_process
 from lattice.worker.wire import QueueTransportError
 
@@ -163,6 +165,7 @@ async def prove_background_work():
         return json.loads(stream.finish(code).output)["said"], stream.usage
 
     turns = (init, result("waiting"), init, result("done"))
+    await quiet_helper(turns, tools)
     said, usage = read(turns)
     require((said, usage.output_tokens, usage.cache_creation_tokens, usage.turns) == ("done", 900, 7, 8), f"two turns read as {said}, {usage}")
     require(read(turns, resumed=True)[1].output_tokens == 40, "a resumed conversation counted what its earlier processes spent")
@@ -180,6 +183,36 @@ async def prove_background_work():
             continue
         raise AssertionError(f"a second turn with {name} yielded a result")
     print("PASS a session woken by its background work ends on its last result with its helpers' tokens; a turn on other terms or an unclean end is refused")
+
+
+async def quiet_helper(turns, tools):
+    """The process stays alive while its helper works. Blank output must neither hide silence nor delay the next turn."""
+    script = """
+import sys, time
+for line in sys.stdin:
+    print(line, end="", flush=True)
+    if "waiting" in line:
+        for _ in range(30):
+            print(" ", flush=True)
+            time.sleep(0.05)
+"""
+    quiet, grace = oracle_process._QUIET_SECONDS, oracle_process._EXIT_SECONDS
+    oracle_process._QUIET_SECONDS = oracle_process._EXIT_SECONDS = 0.5
+    try:
+        with TemporaryDirectory() as directory, redirect_stderr(StringIO()) as diagnostic:
+            root = Path(directory).resolve()
+            artifact = await run_readonly_process(
+                root, "helper", argv=(sys.executable, "-I", "-B", "-c", script), cwd=root, env={"PATH": os.defpath},
+                prompt="".join(json.dumps(event) + "\n" for event in turns), deadline_ms=10_000,
+                stream=OracleStream(turns[0]["model"], tools),
+            )
+    finally:
+        oracle_process._QUIET_SECONDS, oracle_process._EXIT_SECONDS = quiet, grace
+    require(json.loads(artifact.output)["said"] == "done", "Claude did not reach its second result")
+    lines = diagnostic.getvalue().splitlines()
+    require(len(lines) == 1 and "waiting" not in lines[0] and turns[0]["session_id"] not in lines[0],
+            "blank output hid silence, or the warning repeated or leaked session content")
+    print("PASS blank output during a quiet helper produces one safe warning and the next Claude turn completes")
 
 
 async def prove_recordings(scratch):
