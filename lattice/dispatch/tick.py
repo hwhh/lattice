@@ -229,10 +229,8 @@ async def _outcome(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
     except TurnLimit as hit:
         stopped = turn_limit(attempt.runs, attempt.claim_id, stage.stage, hit.limit)
         return replan(attempt, stopped, TURN_LIMIT) if isinstance(stopped, Closed) else stopped
-    except NoConfiguredExecutor as error:
-        return owner_park("needs-input", f"{error}. Configure an eligible executor, then resume this issue.")
-    except UnsupportedOracleEvent as error:
-        return owner_park("needs-input", f"{error}. Run `lattice --root <root> provider check codex`, restore a compatible version and resume this issue.")
+    except (NoConfiguredExecutor, UnsupportedOracleEvent) as error:
+        return owner_park("needs-input", f"{error}. {error.repair}, then resume this issue.")
     except InvalidOracleOutput:
         return Retry("invalid oracle output")
     except OracleProtocolError as error:

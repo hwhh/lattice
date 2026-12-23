@@ -216,6 +216,8 @@ class InvalidOracleOutput(OracleProtocolError):
 class UnsupportedOracleEvent(OracleProtocolError):
     """The installed CLI speaks a protocol the adapter cannot read. Repeating the job won't repair it."""
 
+    repair = "Run `lattice --root <root> provider check codex` and restore a compatible CLI version"
+
 
 class OracleSessionFailed(OracleProtocolError):
     """An initialized session failed to deliver a usable result after satisfying stream policy."""
