@@ -15,6 +15,7 @@ from time import monotonic
 from http_oracle import require
 
 from lattice.runner.claude import OracleStream
+from lattice.runner.codex import CodexStream
 from lattice.worker import oracle_process
 from lattice.worker.oracle_process import (
     OracleCleanupError, OracleProcessError, cleanup_oracle_process, run_readonly_process, supervised_process,
@@ -26,7 +27,7 @@ ENV = {"PATH": os.defpath}
 CAP = 4 * 1024 * 1024
 # Every fake leaves a grandchild in its group that ignores TERM, so only a group SIGKILL ends it.
 FAKE = """
-import os, signal, subprocess, sys, time
+import json, os, signal, subprocess, sys, time
 mode, root, name = sys.argv[1:]
 if mode == "done":
     sys.exit(0)
@@ -41,6 +42,13 @@ with open(os.path.join(root, name + ".started"), "w") as marker:
 if mode == "flood":
     while True:
         os.write(1, b"x" * 65536)
+if mode == "terminal":
+    for event in ({"type": "thread.started"}, {"type": "item.completed", "item": {"type": "agent_message", "text": "{}"}},
+                  {"type": "turn.completed", "usage": {}}):
+        print(json.dumps(event), flush=True)
+    while True:
+        print(" ", flush=True)
+        time.sleep(0.05)
 if mode == "hold":
     time.sleep(60)
 """
@@ -104,6 +112,18 @@ async def prove_deadline(root):
     else:
         raise AssertionError("deadline: a held run returned")
     await assert_clean(root, "deadline", "deadline kill")
+
+
+async def prove_held_terminal(root):
+    began = monotonic()
+    try:
+        await run_readonly_process(root, "terminal", argv=fake("terminal", root, "terminal"), cwd=root, env=ENV,
+                                   prompt="prompt", deadline_ms=20_000, stream=CodexStream("m", {"type": "object"}))
+    except OracleProcessError:
+        require(monotonic() - began < 15, "a completed turn held its full deadline")
+    else:
+        raise AssertionError("a turn without clean exit returned a result")
+    await assert_clean(root, "terminal", "a completed Codex turn that emits blanks and hangs")
 
 
 async def prove_cancel(root):
@@ -269,7 +289,7 @@ async def main():
         root.chmod(0o700)
         await prove_flood(root)
         await prove_killed_guardian(root)
-        await prove_deadline(root)
+        await asyncio.gather(prove_deadline(root), prove_held_terminal(root))
         await prove_cancel(root)
         await prove_term_ignoring_grandchild(root)
         await prove_agent_kill_after_owner_refused(root)

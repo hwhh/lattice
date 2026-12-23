@@ -16,6 +16,7 @@ import stat
 import struct
 import subprocess
 import sys
+from time import monotonic
 from typing import Protocol
 
 from lattice.worker.oracle import OracleArtifact
@@ -27,6 +28,8 @@ from .processes import ProcessError, _kill_owned_group, _reap, run_bounded
 _MAX_INPUT_BYTES = 1024 * 1024
 _CHUNK = 65536
 _CLEANUP_SECONDS = 4
+_QUIET_SECONDS = 300
+_EXIT_SECONDS = 5
 _PS_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC"}
 _PS_OUTPUT_BYTES = 1024 * 1024
 _STATUS = struct.Struct("!ci")
@@ -401,6 +404,9 @@ async def supervised_process(
 
 
 class ProcessStream(Protocol):
+    last_event: float | None
+    terminal: bool
+
     def feed(self, chunk: bytes, *, observed_at: datetime) -> None: ...
 
     def finish(self, exit_code: int | None) -> OracleArtifact: ...
@@ -412,11 +418,33 @@ async def run_readonly_process(
 ) -> OracleArtifact:
     """Feed the same owned transport to a phase's strict parser."""
     async with supervised_process(state_dir, request_id, argv=argv, cwd=cwd, env=env, deadline_ms=deadline_ms, agent=agent) as child:
-        await child.write(prompt.encode("utf-8"))
-        child.close_stdin()
-        while chunk := await child.read_chunk():
-            stream.feed(chunk, observed_at=datetime.now(UTC))
-        return stream.finish(await child.exit_code())
+        started = monotonic()
+        loop = asyncio.get_running_loop()
+
+        def check_quiet() -> None:
+            nonlocal warning
+            quiet = monotonic() - (stream.last_event or started)
+            if quiet < _QUIET_SECONDS:
+                warning = loop.call_later(_QUIET_SECONDS - quiet, check_quiet)
+                return
+            print(f"warning: no provider event for {int(quiet)} seconds. Session still running.", file=sys.stderr, flush=True)
+
+        warning = loop.call_later(_QUIET_SECONDS, check_quiet)
+        try:
+            await child.write(prompt.encode("utf-8"))
+            child.close_stdin()
+            # Bound both draining stdout and waiting for a natural exit. A Claude result may precede another turn.
+            async with asyncio.timeout(None) as exit_guard:
+                while chunk := await child.read_chunk():
+                    stream.feed(chunk, observed_at=datetime.now(UTC))
+                    if stream.terminal and exit_guard.when() is None:
+                        exit_guard.reschedule(loop.time() + _EXIT_SECONDS)
+                code = await child.exit_code()
+            return stream.finish(code)
+        except TimeoutError:
+            raise OracleProcessError("Native process did not exit after its terminal event") from None
+        finally:
+            warning.cancel()
 
 
 def _guardian(control: int, status: int, argv: Sequence[str]) -> None:

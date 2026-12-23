@@ -41,7 +41,7 @@ class Duo(Routed):
         tool.chmod(0o700)
         (self.root.path / "repos/lattice.json").unlink()
         self.write("duo", {"a": {**self.member(self.primary), "pathPrepend": [str(self.bins["a"])]},
-                           "b": {**self.member(self.other), "pathPrepend": [str(self.bins["b"]), str(self.bins["a"])]}})
+                           "b": {**self.member(self.other), "pathPrepend": [str(self.bins["b"]), str(self.bins["a"])]}}, askTokenBudget=2525)
         self.seen = 0
 
     def write(self, name, members, key="DUO", **extra):
@@ -125,10 +125,16 @@ def prove_change(fixture):
     key, number = root.rsplit("-", 1)
     alpha, beta = f"{key}-{int(number) + 1}", f"{key}-{int(number) + 2}"  # the plan's leaves, numbered after the root in chunk order
     fixture.sessions({**high, "output": {**SCOPE, "plan": True}}, {**high, "output": plan}, {**high, "output": review("pass")},
-                     {**low, **fixture.build(alpha)}, {**low, **HONEST}, {**low, **fixture.build(beta)}, {**low, **HONEST},
+                     {**low, **fixture.build(alpha)}, {**low, **HONEST, "usage": {"input_tokens": 1201, "cache_read_input_tokens": 9000}},
+                     {**low, **fixture.build(beta)}, {**low, **HONEST},
                      {**low, **parent}, {"model": OPUS, "effort": "high", "tools": [], "match": "", "output": {"proposals": []}})  # the PM's own launch
     result = fixture.worker()
     require_exit(result, 0, "change")
+    # Four 46-token sessions, then a 1235-token verify. The second builder sees both numbers and still works.
+    prompts = [Path(f"{fixture.world.claude}.prompt-{n}").read_text() for n in range(8)]
+    require([i for i, text in enumerate(prompts) if "1106" in text and "1235" in text] == [5],
+            "the remaining budget and last verification cost did not reach just the second builder")
+    print("PASS only the tight build sees its remaining budget and the previous verify cost, excluding cache reads")
     require(f"audit {root} skipped: project DUO has several members, which the audit cannot read\n" in result.stdout,
             f"the worker did not name the audit skip: {result.stdout!r}")
     (event,) = (json.loads(line) for line in (fixture.root.state / "pm.jsonl").read_text().splitlines())
@@ -242,8 +248,8 @@ def pair_of(fixture):
 
 
 def prove_budget(fixture):
-    """The project's own askTokenBudget is the one applied: a question answered badly spends more than 5 tokens, so the next claim parks over-budget."""
-    fixture.write("ro", pair_of(fixture), "RO", askTokenBudget=5)
+    """The project's own askTokenBudget is the one applied: a question answered badly spends more than 40 tokens, so the next claim parks over-budget."""
+    fixture.write("ro", pair_of(fixture), "RO", askTokenBudget=40)
     wrong = {"model": MODEL, "effort": EFFORT, "tools": list(ORACLE_TOOLS), "output": answer([f"b/extra.txt:1@{fixture.a}"])}
     fixture.sessions(wrong, wrong)
     filed = fixture.root.run("question", "--repo", "ro", QUESTION)
@@ -253,7 +259,12 @@ def prove_budget(fixture):
     require_exit(result, 0, "over budget")
     require(result.stdout == f"retry {identifier} answer\npark {identifier} answer\nidle\n" and launched(fixture) == 1, f"the worker printed {result.stdout!r}")
     require("parked:over-budget" in fixture.root.run("show", identifier).stdout, "the ask did not park over-budget")
-    print("PASS a question whose first session spends more than the project's askTokenBudget parks over-budget before a second session")
+    require_exit(fixture.root.run("answer", identifier, "Continue"), 0, "extend budget")
+    fixture.sessions({**wrong, "output": answer([f"b/extra.txt:1@{fixture.b}"])})
+    again = fixture.worker()
+    require_exit(again, 0, "extended budget")
+    require(again.stdout == f"done {identifier} answer\nidle\n", f"the answered park did not allow another session: {again.stdout!r}")
+    print("PASS a question exceeding its project budget parks before the next session and resumes on the owner's answer")
 
 
 def prove_gone_folder(fixture):

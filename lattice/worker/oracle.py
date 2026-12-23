@@ -216,7 +216,7 @@ class InvalidOracleOutput(OracleProtocolError):
 class UnsupportedOracleEvent(OracleProtocolError):
     """The installed CLI speaks a protocol the adapter cannot read. Repeating the job won't repair it."""
 
-    repair = "Run `lattice --root <root> provider check codex` and restore a compatible CLI version"
+    repair = "Restore a compatible CLI version. With the worker stopped, run `lattice --root <root> provider check codex` (uses model sessions)"
 
 
 class OracleSessionFailed(OracleProtocolError):
@@ -299,6 +299,8 @@ class LineStream:
     """Frame a process's stdout into JSON lines within the byte limits; a subclass reads each event in `_line`."""
 
     def __init__(self) -> None:
+        self.last_event: float | None = None
+        self.terminal = False
         self._pending = bytearray()
         self._size = 0
         self._closed = False
@@ -340,7 +342,9 @@ class LineStream:
             self._pending.clear()
             return BLANK
         try:
-            return json.loads(self._pending.decode("utf-8"), object_pairs_hook=_distinct_keys, parse_constant=_reject_constant)
+            event = json.loads(self._pending.decode("utf-8"), object_pairs_hook=_distinct_keys, parse_constant=_reject_constant)
+            self.last_event = monotonic()
+            return event
         except (ValueError, RecursionError):
             raise OracleProtocolError("Malformed oracle stream event") from None
         finally:

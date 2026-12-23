@@ -16,6 +16,7 @@ from lattice.domain.merged import is_merge
 
 from lattice.worker.skills import SKILL_NAMES
 
+from .budget import ask_spend
 from .deliveries import publications
 from .errors import DomainError, conflict, invalid_request
 from .discovery import repair_source
@@ -263,27 +264,39 @@ def _claim_row(db: sqlite3.Connection) -> sqlite3.Cursor:
     return cursor
 
 
+def _tight_siblings(db: sqlite3.Connection, active: set[str], budget: int) -> set[str]:
+    """One accounting read per ask with an active build, inside the claim transaction."""
+    blocked = set()
+    while active:
+        spend = ask_spend(db, active.pop())
+        active.difference_update(spend.members)
+        if spend.tight(budget):
+            blocked.update(spend.members)
+    return blocked
+
+
 def _select(
     tx: Context, config: DispatchConfig, scope: QueueScope, project_repos: Mapping[str, str],
-    stage: str, project: str | None,
+    stage: str, project: str | None, budget: int | None,
 ) -> tuple[WorkGraph, list[sqlite3.Row], sqlite3.Row | None, frozenset[str]]:
     db = tx.db
     graph, issues = load_graph(db)
     paused, = db.execute("SELECT paused FROM stages WHERE name = ?", (stage,)).fetchone()
-    in_use = sum(project_repos.get(claim_project) == scope.repo for claim_project, in db.execute(
-        """SELECT i.project_id FROM claims c JOIN issues i ON i.id = c.issue_id
+    active = {issue_id for issue_id, claim_project in db.execute(
+        """SELECT i.id, i.project_id FROM claims c JOIN issues i ON i.id = c.issue_id
            WHERE c.state = 'active' AND c.stage = ? AND c.lease_expires_at > ?""", (stage, iso_timestamp(tx.now())),
-    ))
+    ) if project_repos.get(claim_project) == scope.repo}
     matching = [issue for issue in issues.values() if issue["stage"] == stage
                 and project_repos[issue["project_id"]] == scope.repo
                 and (project is None or issue["project_id"] == project)]
-    available = not paused and in_use < config.capacity[stage]
+    available = not paused and len(active) < config.capacity[stage]
     selected = None
     changed = frozenset[str]()
     if available:
         held = _held_files(tx, graph, project_repos, scope) if config.file_rule and stage in RULED_STAGES else {}
+        blocked = _tight_siblings(db, active, budget) if stage == "build" and budget is not None else set()
         selected = min(
-            (issue for issue in matching if _claimable_by(issue, scope.agent)
+            (issue for issue in matching if issue["id"] not in blocked and _claimable_by(issue, scope.agent)
              and graph.readiness(issue["id"]).state == "ready" and not _clashes(db, issue["id"], held)),
             key=lambda issue: _rank(graph, issue), default=None,
         )
@@ -369,7 +382,7 @@ def _clashes(db: sqlite3.Connection, issue_id: str, held: Mapping[str, _Hold]) -
 
 def claim_next(
     ctx: Context, config: DispatchConfig, scope: QueueScope, *, stage: str, project_id: str | None = None,
-    lease_seconds: int | None = None, request_id: str | None = None,
+    lease_seconds: int | None = None, request_id: str | None = None, budget: int | None = None,
 ) -> dict:
     """Claim using trusted scope and contract-validated dispatch inputs."""
     if scope.repo != config.default_repo and scope.repo not in config.repos.values():
@@ -394,7 +407,7 @@ def claim_next(
                 return _claim_response(tx, previous, project_repos)  # ty: ignore[invalid-argument-type]
 
         sweep_expired_claims(tx)
-        graph, matching, selected, changed = _select(tx, config, scope, project_repos, stage, project)  # ty: ignore[invalid-argument-type]
+        graph, matching, selected, changed = _select(tx, config, scope, project_repos, stage, project, budget)  # ty: ignore[invalid-argument-type]
 
         # The current selection and summary use the graph from before own waits are consumed.
         _requeue_waits(tx, graph, scope, project_repos)  # ty: ignore[invalid-argument-type]

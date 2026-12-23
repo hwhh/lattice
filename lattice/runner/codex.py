@@ -326,6 +326,7 @@ class CodexStream(LineStream):
             self._turn_failed(event)
         elif kind == "turn.completed":
             self._completed(event)
+            self.terminal = True
 
     def _item(self, event: dict, kind: str) -> None:
         item = as_object(event.get("item"))
