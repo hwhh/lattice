@@ -213,6 +213,10 @@ class InvalidOracleOutput(OracleProtocolError):
     """Structured output that breaks its schema and should be retried by the stage."""
 
 
+class UnsupportedOracleEvent(OracleProtocolError):
+    """The installed CLI speaks a protocol the adapter cannot read. Repeating the job won't repair it."""
+
+
 class OracleSessionFailed(OracleProtocolError):
     """An initialized session failed to deliver a usable result after satisfying stream policy."""
 

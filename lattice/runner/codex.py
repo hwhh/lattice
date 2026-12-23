@@ -12,7 +12,7 @@ from lattice.domain.scrub import scrub
 from lattice.domain.summary import tidied
 from lattice.worker.oracle import (
     BLANK, InvalidOracleOutput, LineStream, NativeContinuation, OracleArtifact, OracleProtocolError, OracleSessionFailed,
-    OracleUsageLimit, SessionUsage,
+    OracleUsageLimit, SessionUsage, UnsupportedOracleEvent,
 )
 from lattice.runner.claude import absolute_path, as_object, compact_json
 from lattice.worker.routing import Route
@@ -36,7 +36,7 @@ SHELL_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PYTH
 USAGE_LIMIT = "hit your usage limit"
 _ERROR_CHARS = 300
 _ITEMS = frozenset((
-    "agent_message", "reasoning", "command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list", "error",
+    "agent_message", "reasoning", "command_execution", "file_change", "mcp_tool_call", "collab_tool_call", "web_search", "todo_list", "error",
 ))
 
 
@@ -316,16 +316,17 @@ class CodexStream(LineStream):
         elif kind == "turn.completed":
             self._completed(event)
         else:
-            raise OracleProtocolError("Unexpected Codex stream event")
+            raise UnsupportedOracleEvent("Unsupported Codex stream event")
 
     def _item(self, event: dict, kind: str) -> None:
         item = as_object(event.get("item"))
-        if self._empty and item.get("type") not in ("agent_message", "reasoning", "error"):
+        name = item.get("type")
+        if not isinstance(name, str) or name not in _ITEMS:
+            raise UnsupportedOracleEvent("Unsupported Codex item type")
+        if self._empty and name not in ("agent_message", "reasoning", "error"):
             raise OracleProtocolError("A Codex decision reported a tool call")
-        if item.get("type") not in _ITEMS:
-            raise OracleProtocolError("Unexpected Codex item type")
-        if kind == "item.completed" and item["type"] == "agent_message" and isinstance(item.get("text"), str):
-            self._message = item["text"]
+        if kind == "item.completed" and name == "agent_message":
+            self._message = item.get("text") if isinstance(item.get("text"), str) else None
 
     def _completed(self, event: dict) -> None:
         self._ended = True
@@ -344,8 +345,9 @@ class CodexStream(LineStream):
             raise OracleSessionFailed("Codex's last message is not a JSON object")
         broken = best_match(self._validator.iter_errors(answer))
         if broken is not None:
-            where = "/".join(str(step) for step in broken.absolute_path)
-            raise InvalidOracleOutput(f"Codex's answer breaks its schema at /{where}: {' '.join(broken.message.split())[:200]}")
+            # The validator's message and instance path can include arbitrary model output.
+            where = "/".join(map(str, broken.absolute_schema_path))
+            raise InvalidOracleOutput(f"Codex's answer breaks its schema at /{where[:200]}")
         try:
             self._output = compact_json(answer)
         except (ValueError, RecursionError):  # a lone surrogate escape cannot be written as UTF-8

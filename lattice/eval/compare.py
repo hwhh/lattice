@@ -1,5 +1,6 @@
 """Compare two explicitly selected eval records against the same measured inputs."""
 
+from collections.abc import Iterable
 from pathlib import Path
 import re
 from typing import NamedTuple
@@ -22,6 +23,7 @@ class _Case(NamedTuple):
     context: tuple[str, bool, str]
     commit: str
     outcome: str
+    row: dict
 
 
 def _case(row: dict, where: str) -> _Case:
@@ -35,7 +37,7 @@ def _case(row: dict, where: str) -> _Case:
     commit = row.get("fixtureCommit")
     if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
         raise CompareError(f"{where}: missing or invalid fixture commit, run the eval again")
-    return _Case((kind, planted, repo), commit, word(verdict))
+    return _Case((kind, planted, repo), commit, word(verdict), row)
 
 
 def _cases(rows: list, label: str) -> dict[str, _Case]:
@@ -64,6 +66,56 @@ def _run(directory: Path, selection: str, side: str) -> tuple[str, str, dict[str
     return started, digest, _cases(rows, label)
 
 
+def _total(values: Iterable[object]) -> int | None:
+    total = None
+    for value in values:
+        if type(value) is not int or not 0 <= value < 2**53:
+            return None
+        total = (total or 0) + value
+    return total
+
+
+def _tokens_per_pass(rows: list[dict], passes: int) -> str:
+    """Usage already excludes cache reads from input. Charge every attempt, even for asks that failed."""
+    if not passes:
+        return "n/a (no passes)"
+    spent = missing = 0
+    for row in rows:
+        usage = row.get("usage")
+        if not isinstance(usage, dict) or not usage:
+            return "unknown"
+        for counts in usage.values():
+            if not isinstance(counts, dict):
+                return "unknown"
+            gap = _total([counts.get("missing", 0)])
+            if gap is None:
+                return "unknown"
+            missing += gap
+            if gap and counts.keys() == {"missing"}:
+                continue
+            tokens = _total(counts.get(key) for key in ("input", "output", "cacheCreation"))
+            if tokens is None:
+                return "unknown"
+            spent += tokens
+    if missing and not spent:
+        return f"unknown ({missing} runs without usage)"
+    return f"{spent / passes:.2f}" + (f" (partial, {missing} runs without usage)" if missing else "")
+
+
+def _metrics(cases: dict[str, _Case], passes: int) -> dict[str, str]:
+    rows = [case.row for case in cases.values()]
+    seconds = _total(row.get("seconds") for row in rows)
+    stages = [row.get("stages") for row in rows]
+    backs = None
+    if all(isinstance(stage, dict) and stage for stage in stages):
+        backs = _total(counts.get("sendBacks") if isinstance(counts, dict) else None for stage in stages for counts in stage.values())
+    return {
+        "total ask seconds": str(seconds) if seconds is not None else "unknown",
+        "recorded tokens per pass (excluding cache reads)": _tokens_per_pass(rows, passes),
+        "send-backs": str(backs) if backs is not None else "unknown",
+    }
+
+
 def compare_runs(root: Path, baseline: str, candidate: str) -> list[str]:
     directory = root / RUNS_DIR
     if directory.parent.is_symlink() or directory.is_symlink():
@@ -86,4 +138,6 @@ def compare_runs(root: Path, baseline: str, candidate: str) -> list[str]:
             raise CompareError(f"ask {ask_id}: fixture commits differ")
         transition = (old.outcome, new.outcome)
         lines.append(f"{ask_id}: {old.outcome} -> {new.outcome}{_CHANGES.get(transition, '')}")
+    previous, current = _metrics(before, before_passes), _metrics(after, after_passes)
+    lines.extend(f"{name}: {value} -> {current[name]}" for name, value in previous.items())
     return lines

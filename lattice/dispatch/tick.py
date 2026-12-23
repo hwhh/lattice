@@ -15,7 +15,7 @@ from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Audit, Closed
 from lattice.stages.replan import TURN_LIMIT, exhausted, replan
 from lattice.state.assignments import NativeCompletion
 from lattice.stages.results import folder_park, owner_park, turn_limit
-from lattice.worker.oracle import OracleProtocolError, OracleUsageLimit
+from lattice.worker.oracle import OracleProtocolError, OracleUsageLimit, UnsupportedOracleEvent
 from lattice.worker.control import require_current
 from lattice.worker.journal import Journal, RunRecord, read_journal, take_pause_request, update
 from lattice.worker.ladder import INTERRUPTED, KEPT, OVER_BUDGET, carries_on
@@ -231,6 +231,8 @@ async def _outcome(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
         return replan(attempt, stopped, TURN_LIMIT) if isinstance(stopped, Closed) else stopped
     except NoConfiguredExecutor as error:
         return owner_park("needs-input", f"{error}. Configure an eligible executor, then resume this issue.")
+    except UnsupportedOracleEvent as error:
+        return owner_park("needs-input", f"{error}. Run `lattice --root <root> provider check codex`, restore a compatible version and resume this issue.")
     except InvalidOracleOutput:
         return Retry("invalid oracle output")
     except OracleProtocolError as error:

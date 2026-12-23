@@ -33,6 +33,7 @@ from lattice.worker.oracle import InvalidOracleOutput, OracleProtocolError, Orac
 from lattice.worker.oracle_process import OracleProcessError
 from lattice.worker.agent_user import GUARDIAN_ENV, agent_argv
 from lattice.worker.processes import ProcessError, run_bounded
+from lattice.worker.profile import read_private_file
 from lattice.worker.provider_usage import ANTIGRAVITY_AUTH_ENV, ANTIGRAVITY_LOGIN, ANTIGRAVITY_PROFILE
 from lattice.worker.routing import Route
 
@@ -557,13 +558,32 @@ def plant(root: Path, state: Path) -> tuple[str, str]:
     return str(origin), head
 
 
-async def check_provider(case: Case, provider: str, executable: Path) -> dict:
-    agent = case.runner.controller.agent
+def _version(root: Path, controller: Controller, provider: str, executable: Path) -> str:
+    agent = controller.agent
     env = {**_ENV, "HOME": str(agent.home)}
     if provider == ANTIGRAVITY:
         env.update(ANTIGRAVITY_AUTH_ENV, HOME=str(agent.home / ANTIGRAVITY_PROFILE))
-    version = bounded(agent_argv(agent, (str(executable), "--version"), env), case.root, GUARDIAN_ENV)[1].strip().splitlines()
-    record: dict[str, Any] = {"provider": provider, "executable": str(executable.resolve()), "version": version[0] if version else "",
+    code, out, _ = bounded(agent_argv(agent, (str(executable), "--version"), env), root, GUARDIAN_ENV)
+    return out.strip().splitlines()[0] if code == 0 and out.strip() else ""
+
+
+def codex_changed(root: Path, controller: Controller, executable: Path) -> bool:
+    """An advisory only. Never execute the path from a check record, nor launch an unchecked install."""
+    try:
+        record = json.loads(read_private_file(root / "check/codex.json", "Codex check"))
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(record, dict) or record.get("provider") != CODEX:
+        return False
+    version = record.get("version")
+    if not isinstance(version, str) or not version:
+        return False
+    return record.get("executable") != str(executable.resolve()) or version != _version(root, controller, CODEX, executable)
+
+
+async def check_provider(case: Case, provider: str, executable: Path) -> dict:
+    version = _version(case.root, case.runner.controller, provider, executable)
+    record: dict[str, Any] = {"provider": provider, "executable": str(executable.resolve()), "version": version,
                               "checked_at": datetime.now(UTC).isoformat(timespec="seconds"), "levels": {}}
     for level in LEVELS[provider]:
         controls, model = await level_controls(case, provider, level)
