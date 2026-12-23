@@ -1,6 +1,7 @@
 """Prove project notes through the installed worker: what a build learned is stored once its result is verified, and not before; the
 next ask's scope and build start from it; a later build corrects it."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -10,6 +11,9 @@ from tempfile import TemporaryDirectory
 
 from http_oracle import require
 import lattice.cli.worker as cli_worker
+from lattice.stages.prompts import BODY_CHARS, build_prompt
+from lattice.worker.difficulty import DEFAULT_BUILD
+from lattice.worker.scope import Scope
 from lattice.worker.scope import SCOPE_TOOLS
 from support.project_http import install_wheel
 from support.worker_world import require_exit
@@ -63,8 +67,39 @@ def prove_notes(scratch):
           "replacing an unknown note is not kept as written; a later build's correction takes its place")
 
 
+def prove_selection():
+    def note(number, *, issue=None, result="ok"):
+        return {"id": str(number), "claimId": f"claim-{number}", "issueId": issue, "kind": "gotcha", "text": "same fact",
+                "evidence": [{"kind": "command", "command": "check calc.py", "result": result}]}
+
+    def prompt(entries):
+        scope = Scope("fix", ("checked",), "Fix calc.py.", (), False, DEFAULT_BUILD, DEFAULT_BUILD)
+        return build_prompt(title="fix", description="", scope=scope, branch="b", base_head="a" * 40, install_cmd="", back=None, context=entries)
+
+    duplicates = [note(i) for i in range(50)]
+    rows = [note(50, issue="parent"), note(51, issue="dependency"), note(52, result="failed"), *duplicates]
+    rendered = prompt(rows)
+    require('"id":"49"' in rendered and '"id":"0"' not in rendered and rendered.count("same fact") == 4 and "failed" in rendered,
+            "lost a scope, contradiction or newest correction ID, or repeated an identical note")
+    # Neither older note should fit in the space left after the newer, unrelated notes.
+    cited = {**note(53), "evidence": [{"kind": "file", "path": "calc.py", "line": 2, "observation": "x" * 700}]}
+    other = [{**note(i), "text": f"LAT-{i}: " + "x" * 400, "evidence": [{"kind": "command", "command": f"check extra{i}.py", "result": "ok"}]}
+             for i in range(54, 155)]
+    # Escaping alone puts this row beyond the budget.
+    huge = {**note(155, result="\u2603" * 1000), "text": "\u2603" * 2000}
+    huge["evidence"] *= 4
+    shown = next(line for line in prompt([cited, note(0, result="x" * 700), *other, huge]).splitlines() if line.startswith(PROJECT))
+    body = json.loads(shown.split(": ", 1)[1])
+    ids = {entry["id"] for entry in body["entries"]}
+    require({"0", "53", "154"} <= ids and "155" not in ids and len(ids) + body["left_out"] == 104,
+            "lost relevant file or command evidence, oversize row not skipped, or omitted count wrong")
+    require(len(json.dumps(body["entries"], separators=(",", ":"))) <= BODY_CHARS, "context exceeded its allowance")
+    print("PASS context keeps the newest duplicate, distinct sources, contrary evidence and older references in scope")
+
+
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
+    prove_selection()
     prove_notes(scratch)
 
 

@@ -473,8 +473,11 @@ def prove_split(scratch):
     world, root = world_and_root(scratch, "split")
     made = defect(["api"])
     made["plan"]["chunks"][1].update(split=True, size="XL", est_loc=1500)
+    for item in made["plan"]["criteria"]:
+        item["runtime"] = True
     scripted(world, scope("refactor"), planning(made), planning(review("pass")))
     require(root.ticks(1) == ["advance LAT-1 plan"] and child(root, 3)[0] == "plan", f"missing split: {root.claims()}")
+    require(all(len(child(root, n)[1]["scope"]["done_when"]) == 2 for n in (3, 4)), "a split was treated as a local leaf")
     # contract builds while the split waits on it and page on the split; its scope is stripped of the skill, a record from before skills.
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE issues SET description = json_remove(description, '$.scope.skill') WHERE number = 2")

@@ -11,7 +11,7 @@ from http_oracle import require
 from support.project_http import install_wheel
 from support.worker_world import require_exit
 from worker_build import stage
-from worker_verify import BLOCKER, DOUBLES, FOUND, HONEST, IMPORTS, PROOF, REWORK, SONNET, TWO, built, case, completed, finding, launched, printed, report, require_ticks, retried, row
+from worker_verify import BLOCKER, DOUBLES, FOUND, HONEST, IMPORTS, PROOF, REWORK, SONNET, TWO, built, case, completed, finding, launched, printed, report, require_ticks, reworked_by, retried, row
 
 from lattice.cli import worker as cli_worker
 from lattice.cli.host import load_host
@@ -59,7 +59,10 @@ def prove_unproven(scratch):
 def prove_parks(scratch):
     again = built(2)
     # The scope rated low; with no `autopilot` in host.json its default envelope (high, 400) raises each rebuild one difficulty tier, to medium.
-    world, root = case(scratch, "capped", [built(3), REWORK, again, REWORK, again, HONEST], scoped=TWO)
+    shifted = reworked_by(finding("still incorrect", lines=[("calc.py", 2)]),
+                         finding("unrelated", severity="P2", lines=[("crlf.txt", 1)]),
+                         finding("unsupported", lines=[("absent.py", 1)]))
+    world, root = case(scratch, "capped", [built(3), REWORK, again, shifted, again, HONEST], scoped=TWO)
     root.one_block()
     os.environ["HOME"] = str(world.home)  # the owner's home, which the agent's must be outside of
     require(load_host(root.path).autopilot == Envelope(maxDifficulty="high", maxTurns=400), "capped: the autopilot's default is not high, 400")
@@ -68,7 +71,7 @@ def prove_parks(scratch):
     ticks = ("advance plan", *("advance build", "advance verify") * 2, "closed build")
     require(result.stdout == printed(root, *ticks), f"capped: the worker printed {result.stdout!r}")
     require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"capped: claims {root.claims()}")
-    require(stage(root) == "stage: build" and root.show().count("closed: Closed as failed: the build was sent back") == 1 and FOUND[0]["claim"][:40] in root.show(),
+    require(stage(root) == "stage: build" and root.show().count("closed: Closed as failed: the build was sent back") == 1 and "still incorrect" in root.show(),
             f"capped: show printed {root.show()!r}")
     require(Path(f"{world.claude}.taken").read_text() == "5", "a third build session started")
     require([launched(world, number) for number in (1, 3)] == [(SONNET, "medium"), (SONNET, "high")],
@@ -88,6 +91,23 @@ def prove_parks(scratch):
           "criterion text twice closes the ask as failed at its next build claim, before any build session, with a reply quoting the "
           "finding, and nothing waits for an answer; a rework of another criterion text builds again; each rework records its "
           "criteria-text signature")
+
+
+def prove_paths(scratch):
+    calc = finding("wrong result", lines=[("calc.py", 1)])
+    data = finding("wrong fixture", lines=[("crlf.txt", 1)])
+    both = reworked_by(calc, data)
+    fewer = reworked_by(calc, finding("a nit", severity="P2", lines=[("crlf.txt", 2)]))
+    sessions = [built(3), both, built(3, "  # one"), fewer, built(3, "  # two"), reworked_by(data), built(2), HONEST]
+    world, root = case(scratch, "paths", sessions, scoped=TWO)
+    require_ticks(root, "paths", "advance plan", *("advance build", "advance verify") * 4, "advance merge")
+    root.require_clean("paths")
+    quoted = reworked_by(finding("wrong result", quotes=["def double(x):"]))
+    world, root = case(scratch, "quote", [built(3), both, built(3, "  # changed"), quoted], scoped=TWO)
+    root.one_block()
+    require_ticks(root, "quote", "advance plan", *("advance build", "advance verify") * 2, "closed build")
+    root.require_clean("quote")
+    print("PASS shrinking then disjoint blocking files under one criterion build again, but a quote alone gives no extra attempt")
 
 
 def prove_alternating(scratch):
@@ -148,7 +168,7 @@ def prove_unnamed(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_unproven, prove_parks, prove_alternating, prove_unnamed):
+    for prove in (prove_unproven, prove_parks, prove_paths, prove_alternating, prove_unnamed):
         prove(scratch)
 
 

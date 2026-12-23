@@ -16,7 +16,7 @@ from folder_start import LIVE, asked, card_of, started_notes
 from folder_rework import RED, checked, fix, prompt
 from http_oracle import require
 from lattice.gate.triggers import on_push
-from parent_verify import AUDIT, block
+from parent_verify import AUDIT, api_block, block
 from project_files import FolderApi
 from support.folder_publishing import PENDING, SECOND, approve, bare_files, gh_state, merged, one_repo, part_claims, parts, run, say, served, settle_state, two_repos
 from support.published import PLAN, publish, two
@@ -264,7 +264,7 @@ def approve_repair(world, root, folder, branch, api, previous=None):
 
 
 def delivered_parts(scratch):
-    (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
+    (first, first_check), (second, second_check) = block("contract.txt"), api_block()
     missing = {"kind": "blocker", "title": "The change file is missing", "done_when": "change.txt exists",
                "evidence": [{"kind": "command", "command": "test -f change.txt", "result": "exit 1"}]}
     blocked = {"commands": ["test -f contract.txt"], "output": {"status": "blocked", "pr": None, "head": None, "questions": [], "discovered": [missing]}}
@@ -450,7 +450,7 @@ def prove_audit_replay(scratch):
     findings = [{"claim": claim, "part": part, "correctness": part == "black-box", "evidence": [{"path": "api.txt", "line": 1}]}
                 for claim, part in (("Reject empty input", "black-box"), ("Report its index", "engineering"))]
     original = verified("contract.txt", "api.txt")
-    world, root, folder = asked(scratch, "audit", *block("contract.txt"), *block("api.txt"), original, {**AUDIT, "output": {"findings": findings}})
+    world, root, folder = asked(scratch, "audit", *block("contract.txt"), *api_block(), original, {**AUDIT, "output": {"findings": findings}})
     served(world, root)
     require(asyncio.run(publish(root, two(PLAN))) == "advance", "the plan was not published")
     require(root.ticks(7)[-1] == "repair LAT-1 verify", f"the audit did not file a repair: {root.claims()}")
@@ -460,8 +460,9 @@ def prove_audit_replay(scratch):
     require(asyncio.run(publish(root, two(PLAN))) == "advance", "the repair did not split")
     checks = ["test -f contract.txt", "grep -q reject api.txt", "grep -q index api.txt"]
     combined = {"commands": checks, "output": report("verified", [row(f"d{i}", cmd) for i, cmd in enumerate(checks, 1)])}
-    _, check = block("api.txt")
-    sessions(world, fix("api.txt", "reject", "grep -qx one api.txt"), check, fix("api.txt", "reject at index", "grep -qx reject api.txt"), check,
+    _, first_check = block("api.txt")
+    _, check = api_block()
+    sessions(world, fix("api.txt", "reject", "grep -qx one api.txt"), first_check, fix("api.txt", "reject at index", "grep -qx reject api.txt"), check,
              original, AUDIT, PM, combined, PM)
     ran = root.worker()
     require_exit(ran, 0, "the audit repair")
