@@ -38,6 +38,8 @@ type _RoutedAttempt = tuple[Route, bool, dict[str, str]]
 class NoConfiguredExecutor(OracleProtocolError):
     """The host has no enabled executor for the requested access and provider."""
 
+    repair = "Configure an eligible executor"
+
 
 class ExecutorsCoolingDown(OracleProcessError):
     """Every eligible executor waits out its process failures; no session was started."""

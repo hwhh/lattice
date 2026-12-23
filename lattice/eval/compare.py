@@ -102,13 +102,16 @@ def _tokens_per_pass(rows: list[dict], passes: int) -> str:
     return f"{spent / passes:.2f}" + (f" (partial, {missing} runs without usage)" if missing else "")
 
 
+def _send_backs(stages: object) -> int | None:
+    if not isinstance(stages, dict):
+        return None
+    return _total(counts.get("sendBacks") if isinstance(counts, dict) else None for counts in stages.values())
+
+
 def _metrics(cases: dict[str, _Case], passes: int) -> dict[str, str]:
     rows = [case.row for case in cases.values()]
     seconds = _total(row.get("seconds") for row in rows)
-    stages = [row.get("stages") for row in rows]
-    backs = None
-    if all(isinstance(stage, dict) and stage for stage in stages):
-        backs = _total(counts.get("sendBacks") if isinstance(counts, dict) else None for stage in stages for counts in stage.values())
+    backs = _total(_send_backs(row.get("stages")) for row in rows)
     return {
         "total ask seconds": str(seconds) if seconds is not None else "unknown",
         "recorded tokens per pass (excluding cache reads)": _tokens_per_pass(rows, passes),
