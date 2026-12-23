@@ -16,7 +16,7 @@ from folder_projects import commit, repository, require_no_paths, session_world
 from folder_start import asked
 from http_oracle import require
 from member_plan import member_plan
-from parent_verify import AUDIT, block
+from parent_verify import AUDIT, api_block, block
 from support.plan_world import CONTRACT, chunk, plan, review
 from worker_plan import planning, scope
 from project_files import FolderApi, write
@@ -36,7 +36,7 @@ LIVE = ["test -f a/alpha.txt", "test -f b/beta.txt"]
 PARENT = {"commands": LIVE, "output": {**report("verified", [row("d1", LIVE[0])]), "head": "@COMPOSITE"}}
 
 
-def two_folders(scratch, name):
+def two_folders(scratch, name, ordered=False):
     """Two folders mid-work named by one project file, and an ask split into one part for each, planned and published."""
     world = session_world(scratch)
     root = Root(world, "root", kind=None)
@@ -47,12 +47,15 @@ def two_folders(scratch, name):
     (root.path / "repos/lattice.json").write_text(json.dumps(file))
     root.identifier = root.run("change", "--repo", "lattice", "Add the change files").stdout.strip()
     plan = member_plan(("alpha", "a", ["alpha.txt"]), ("beta", "b", ["beta.txt"]), repos=("a", "b"))
+    if ordered:  # beta cannot exercise alpha in its own checkout, even after alpha lands
+        plan["plan"]["chunks"][1]["depends"] = ["alpha"]
+        plan["plan"]["criteria"][1]["runtime"] = True
     require(asyncio.run(publish(root, plan["plan"])) == "advance", "the plan was not published")
     return world, root, folders
 
 
 def prove_delivers_each(scratch):
-    world, root, folders = two_folders(scratch, "both")
+    world, root, folders = two_folders(scratch, "both", ordered=True)
     (alpha, alpha_check), (beta, beta_check) = BUILDS
     sessions(world, alpha, alpha_check, beta, beta_check, PARENT, PM)
     branch = branch_of(root, "LAT-1")
@@ -129,7 +132,7 @@ def prove_split_repair_audit(scratch):
     require(root.ticks(5)[-1] == "repair LAT-1 verify", f"no repair: {root.claims()}")
     original = tip(world, folder, branch)
     require(asyncio.run(publish(root, two(PLAN))) == "advance", "the repair's plan was not published")
-    (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
+    (first, first_check), (second, second_check) = block("contract.txt"), api_block()
     second["commands"].insert(0, "test -f contract.txt")
     seen = scratch / "audit-head"
     sessions(world, first, first_check, second, second_check, verified("contract.txt", "api.txt"), {**AUDIT, "observe": f"git rev-parse HEAD > {seen}"}, PM, CHECK)

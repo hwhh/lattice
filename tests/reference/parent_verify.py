@@ -17,10 +17,12 @@ from tempfile import TemporaryDirectory
 
 from http_oracle import require
 from support.agent_host import agent_in
+from support.plan_world import chunk, plan, review
 from support.published import PLAN, publish, rows, two
 from support.project_http import install_wheel
 from support.worker_world import git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, blocked, case
+from worker_plan import child, planning
 from worker_scope import SCOPE
 from worker_verify import BLOCKER, OPUS, near_limit, report, row
 
@@ -49,12 +51,16 @@ FINDING = {"severity": "P1", "claim": "the insights page lists nothing", "eviden
 DOCS = {"severity": "P2", "claim": "the runbook never mentions the rollback steps", "evidence": "docs/runbook.md", "criterion": "d2", "quotes": [], "lines": []}
 
 
-def block(name):
+def block(name, *extra):
     """A build session that commits `name` and bundles it, which the controller publishes, then the verify of it."""
     commands = [f"printf 'one\\n' > {name}", f"git add -- {name}", COMMIT, *BUNDLE]
-    checks = [f"test -f {name}", f"test -s {name}"]
+    checks = [f"test -f {name}", f"test -s {name}", *extra]
     return ({"commands": commands, "output": OPENED},
-            {"commands": checks, "output": report("verified", [row("d1", checks[0]), row("d2", checks[1])])})
+            {"commands": checks, "output": report("verified", [row(f"d{i}", check) for i, check in enumerate(checks, 1)])})
+
+
+def api_block():
+    return block(API[1], "test -s contract.txt && test -s api.txt")
 
 
 def parent(verdict, **kwargs):
@@ -118,7 +124,7 @@ PARENT = "SELECT {} FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.par
 
 def play_all(scratch, name, last, earlier=False, after=(), before=None):
     """`play` with every block built, verified and merged, then the session `last`: the parent's verify, then the sessions `after`."""
-    return play(scratch, name, [*block(API[1]), last, *after], earlier, before=before)
+    return play(scratch, name, [*api_block(), last, *after], earlier, before=before)
 
 
 def edit(root, sql, params=()):
@@ -165,10 +171,47 @@ def prove_done(scratch):
           "where both blocks are, and returns done: the parent closes with that head recorded")
 
 
+def prove_integration(scratch):
+    made = plan(chunk("contract", ["contract.txt"]), chunk("api", ["api.sh"], ["contract"]), chunk("page", ["page.txt"], ["api"]))
+    made["plan"]["criteria"][1].update(runtime=True, check="Accept the contract value", bad_input="Reject zero")
+    command = "sh api.sh one && ! sh api.sh zero"
+    broken, missing = block("api.sh")
+    broken["commands"][0] = "echo 'exit 0' > api.sh"
+    sent = {**FINDING, "criterion": "d3", "claim": "zero accepted", "evidence": "api.sh zero exited 0",
+            "lines": [{"path": "api.sh", "line": 1}]}
+    failed = {"observe": "sh api.sh zero", "commands": [command], "output": report("rework", findings=[sent])}
+    fixed, verified = block("api.sh", command)
+    fixed["commands"][0] = """echo 'test "$1" = "$(cat contract.txt)"' > api.sh"""
+    downstream, checked = block("page.txt")
+    parent_check = command + " && test -s page.txt"
+    sessions = [
+        planning(made), planning(review("pass")), *block("contract.txt"), broken, missing, failed,
+        {**fixed, "model": OPUS}, {**verified, "model": OPUS, "observe": command},
+        {**downstream, "observe": command}, checked,
+        {"observe": parent_check, "commands": [parent_check], "output": report("verified", [row("d1", parent_check)])}, AUDIT, PM,
+    ]
+    world, root = case(scratch, "integration", sessions, scoped={**SCOPE, "plan": True})
+    result = root.worker()
+    require_exit(result, 0, "integration")
+    checks = child(root, 3)[1]["scope"]["done_when"]
+    require(checks[:2] == ["demo of api", "Accept the contract value"] and len(checks) == 3 and
+            "contract" in checks[2] and "Reject zero" in checks[2], f"integration: {checks}")
+    expected = ["advance LAT-1 plan", "advance LAT-2 build", "advance LAT-2 verify", "done LAT-2 merge",
+                "advance LAT-3 build", "retry LAT-3 verify", "advance LAT-3 verify", "advance LAT-3 build",
+                "advance LAT-3 verify", "done LAT-3 merge", "advance LAT-4 build", "advance LAT-4 verify",
+                "done LAT-4 merge", "done LAT-1 verify"]
+    require(result.stdout.splitlines()[:len(expected)] == expected, f"integration: {result.stdout!r} {root.claims()}")
+    require(any("evidence criteria" in str(reason) for *_, reason in root.claims()), "the missing integration row was accepted")
+    require(int(Path(f"{world.claude}.taken").read_text()) == len(sessions) + 1, "unexpected check-only session")
+    root.require_clean("integration")
+    print("PASS a missing integration row retries, a consumer accepting bad input is repaired before the next build, "
+          "and the parent checks the result")
+
+
 def prove_unreadable_child(scratch):
     """A block whose description carries no valid scope and whose verify run is gone still has its entry in the PM's summary,
     its done-when and evidence empty, and the PM's event is recorded and filed as for any other."""
-    world, root = prepared(scratch, "unreadable", [*block(API[1]), parent("verified"), AUDIT, PM])
+    world, root = prepared(scratch, "unreadable", [*api_block(), parent("verified"), AUDIT, PM])
     require(root.ticks(len(CHILDREN)) == lines(*CHILDREN).splitlines(), "unreadable: the blocks did not merge")
     edit(root, "UPDATE issues SET description = 'not a scope' WHERE number = 2")
     edit(root, "DELETE FROM claims WHERE stage = 'verify' AND issue_id = (SELECT id FROM issues WHERE number = 2)")
@@ -217,7 +260,7 @@ def prove_failed_child(scratch):
 def prove_rework(scratch):
     """A parent whose live check reports rework files one repair for the whole of it and waits on it at verify, with no session
     spent sending it back to build; when the repair is done, the live check runs again and a pass closes the parent."""
-    world, root = prepared(scratch, "rework", [*block(API[1]), parent("rework", findings=[FINDING, DOCS]), parent("verified"), AUDIT, PM])
+    world, root = prepared(scratch, "rework", [*api_block(), parent("rework", findings=[FINDING, DOCS]), parent("verified"), AUDIT, PM])
     require(root.ticks(len(CHILDREN) + 1) == lines(*CHILDREN, ("repair", "LAT-1", "verify")).splitlines(), "rework: the repair was not filed")
     require(root.show().splitlines()[:2] == ["status: todo", "stage: verify"], f"rework: show printed {root.show()!r}")
     require(rows(root, PARENT.format("c.state, c.kind, c.code, c.end_reason")) == [("released", "blocked", None, LIVE_CHECK_FAILED)],
@@ -249,7 +292,7 @@ def prove_audit_repair(scratch):
     incomplete["output"]["evidence"].append(row("d2", "test -f api.txt"))
     plan = {**PLAN, "out_of_scope": ["src/semver.js"]}
     world, root = prepared(scratch, "audit-repair", [
-        *block(API[1]), parent("verified"), {**AUDIT, "output": {"findings": [defect, bad]}},
+        *api_block(), parent("verified"), {**AUDIT, "output": {"findings": [defect, bad]}},
         parent("verified"), {**AUDIT, "output": {"findings": [defect, other]}}, {**AUDIT, "output": SCOPE},
         incomplete, parent("rework", findings=[FINDING]),
     ], plan=plan)
@@ -277,7 +320,7 @@ def prove_audit_admission(scratch):
     request = pause_request(scratch / "audit-budget/root/state/journal.json")
     paused = {**parent("verified"), "observe": f"touch '{request}'"}
     verified = {**parent("verified"), "usage": {"input_tokens": 1000}}
-    world, root = prepared(scratch, "audit-budget", [*block(API[1]), paused, paused, verified, AUDIT])
+    world, root = prepared(scratch, "audit-budget", [*api_block(), paused, paused, verified, AUDIT])
     project = root.path / "repos/lattice.json"
     project.write_text(json.dumps({**json.loads(project.read_text()), "askTokenBudget": 1000}))
     for _ in range(2):
@@ -295,6 +338,7 @@ def prove_audit_admission(scratch):
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     prove_done(scratch)
+    prove_integration(scratch)
     prove_unreadable_child(scratch)
     prove_blocker(scratch)
     prove_failed_child(scratch)
