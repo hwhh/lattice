@@ -152,6 +152,24 @@ def prove_part(scratch):
           "its parts bind and merge, and the part, then the ask, are verified done")
 
 
+def prove_dependent(scratch):
+    made, root = world(scratch, "dependent")
+    original = plan(chunk("api", API), chunk("page", PAGE, ["api"]))
+    original["plan"]["criteria"][1]["runtime"] = True
+    scripted(made, scope(), planning(original), planning(review("pass")), *block("api.txt"), building(STOPPED), building(STOPPED))
+    require(root.ticks(6)[-1] == "advance LAT-3 build" and status(root, 3) == ("todo", "plan"), f"dependent: {root.claims()}")
+    _, check, combined = child(root, 3)[1]["scope"]["done_when"]
+    replacement = sub(chunk("view", ["view.tsx"]), chunk("data", ["data.ts"]), done_when=[check])
+    scripted(made, planning(replacement), planning(replacement))
+    require(root.ticks(1) == ["retry LAT-3 plan"] and combined in root.claims()[-1][3],
+            f"dependent: dropped the integration check: {root.claims()[-1]}")
+    replacement["plan"]["done_when"].append(combined)
+    scripted(made, planning(replacement), planning(review("pass")))
+    require(root.ticks(1) == ["advance LAT-3 plan"], f"dependent: the replacement did not publish: {root.claims()}")
+    root.require_clean("dependent")
+    print("PASS a replanned leaf must keep its integration check with its dependency")
+
+
 def prove_ask(scratch):
     """k2: an ask sent back twice for the same finding, with a PR open, is planned again with its scope's skill and reading, which
     is posted once; the finding reaches the planner only as quoted data; a sub-plan that drops one of the scope's done_when is
@@ -285,7 +303,7 @@ def prove_rules(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    claim_cases((prove_part, prove_ask, prove_depth, prove_rules), scratch)
+    claim_cases((prove_part, prove_ask, prove_depth, prove_rules, prove_dependent), scratch)
 
 
 if __name__ == "__main__":

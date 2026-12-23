@@ -2,7 +2,7 @@
 `plan-check` must accept before the controller does."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
@@ -24,6 +24,7 @@ from lattice.worker.ladder import PLAN_CHECK_RULES
 from lattice.worker.oracle import InvalidOracleOutput, OracleArtifact, OracleSessionFailed, OracleTurnLimit
 from lattice.worker.processes import ProcessError, run_bounded
 from lattice.worker.routing import provider_of
+from lattice.worker.scope import carried_scope
 from lattice.worker.skills import SKILLS, recheck_pinned_skills
 
 from .critic import (
@@ -79,10 +80,15 @@ class Parent:
     siblings: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (sibling id, its files)
     blocking: bool = False
     redirected: bool = False
+    extra_checks: tuple[str, ...] = ()  # published after the demo and criterion checks on a leaf
 
 
 def _listed(value: object) -> list:
     return value if isinstance(value, list) else []
+
+
+def _base_checks(demo: str, checks: Iterable[str]) -> list[str]:
+    return [text for text in (demo, *checks) if text.strip()]
 
 
 def split_parent(description: str, replan: bool = False) -> Parent | None:
@@ -100,12 +106,15 @@ def split_parent(description: str, replan: bool = False) -> Parent | None:
     if not (isinstance(above, dict) and isinstance(above.get("slug"), str) and type(above.get("depth")) is int):
         return None
     siblings = data.get("siblingFiles") if isinstance(data.get("siblingFiles"), dict) else {}
+    criteria = tuple((one["id"], one["check"]) for one in _listed(data.get("criteria"))
+                     if isinstance(one, dict) and isinstance(one.get("id"), str) and isinstance(one.get("check"), str))
+    scope = carried_scope(description) if replan and not data.get("split") else None
+    original = _base_checks(str(data.get("demo", "")), (check for _, check in criteria))
     return Parent(
-        above["slug"], above["depth"],
-        tuple((one["id"], one["check"]) for one in _listed(data.get("criteria"))
-              if isinstance(one, dict) and isinstance(one.get("id"), str) and isinstance(one.get("check"), str)),
+        above["slug"], above["depth"], criteria,
         tuple((name, tuple(str(path) for path in _listed(files))) for name, files in siblings.items()),
         bool(_listed(data.get("blocking"))),
+        extra_checks=scope.done_when[len(original):] if scope else (),
     )
 
 
@@ -263,7 +272,7 @@ def block_criteria(plan: Mapping[str, Any], chunk: Mapping[str, Any]) -> list[Ma
 def block_done_when(plan: Mapping[str, Any], chunk: Mapping[str, Any]) -> tuple[str, ...]:
     """The preview and published scope require the same evidence. A split may ultimately deliver in another member."""
     criteria = block_criteria(plan, chunk)
-    checks = [text for text in (chunk["demo"], *(item["check"] for item in criteria)) if text.strip()]
+    checks = _base_checks(chunk["demo"], (item["check"] for item in criteria))
     if not checks or chunk.get("split") or not chunk.get("repo"):
         return tuple(checks)
     local = [f"{other['id']} ({other['title']})" for other in plan["chunks"]
