@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import sqlite3
 
 from .ownership import OWNED
-from .token_counts import session_counts
+from .token_counts import priced_counts
 
 
 def allowance(budget: int, answered: int) -> int:
@@ -50,7 +50,7 @@ def ask_spend(db: sqlite3.Connection, issue_id: str) -> AskSpend:
     complete = True
     for member, answered, latest, model, *counts in rows:
         members.add(member)
-        inputs, output, cached, written = session_counts(model, counts)
+        inputs, output, cached, written = priced_counts(model, counts)
         tokens = sum(n for n in (inputs, output, written) if type(n) is int)
         spend += tokens
         if latest:

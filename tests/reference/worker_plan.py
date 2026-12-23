@@ -622,7 +622,7 @@ async def build_admission(database):
         db.execute("UPDATE claims SET lease_expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?", (active.claim.id,))
     replacement = await claim("build", "replacement")
     require(replacement.job, "expiry left the tight ask without a runnable build")
-    await verify(replacement, [counts, {"outputTokens": 10}])
+    await verify(replacement, [counts, {"inputTokens": 8, "outputTokens": 2, "cacheReadTokens": 0}])
     require(await queue.ask_spend(root) == (85, 0), "incomplete reporting hid actual spend")
     a, b = await asyncio.gather(claim("build", "a"), claim("build", "b"))
     require(a.job and b.job, "an incomplete latest verify forecast a cost or fell back to an older verify")
