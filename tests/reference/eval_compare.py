@@ -37,6 +37,30 @@ def refused(result, detail):
             f"expected refusal mentioning {detail!r}: {result.returncode} {result.stdout!r} {result.stderr!r}")
 
 
+def prove_costs(root):
+    before, after = [record(start, ("pass", "fail", "pass", "fail")) for start in (BASELINE, CANDIDATE)]
+    for extra, run in enumerate((before, after)):
+        for ask in run["asks"]:
+            ask.update(seconds=10 + extra, usage={"codex": {"input": 6, "output": 10 + extra, "cacheCreation": 4, "cacheRead": 100}},
+                       stages={"verify": {"sendBacks": extra}})
+        write_record(root, run)
+    result = compare(root)
+    require(result.returncode == 0 and all(pair in result.stdout for pair in ("40 -> 44", "40.00 -> 42.00", "0 -> 4")),
+            "equal verdicts hid changes in time, non-cache-read tokens including failures, or send-backs")
+
+    before["asks"][1]["usage"]["codex"]["missing"] = 1
+    after["asks"][0].update(seconds=False, stages={"verify": {"sendBacks": -1}}, usage={"codex": {"input": 1}})
+    for run in (before, after):
+        write_record(root, run)
+    result = compare(root)
+    require(result.returncode == 0 and "partial" in result.stdout and result.stdout.count("-> unknown") == 3,
+            "partial or invalid counters were presented as complete")
+    write_record(root, record(CANDIDATE, ("fail",) * 4))
+    result = compare(root)
+    require(result.returncode == 0 and "-> n/a" in result.stdout, "a run with no passes returned a cost per pass")
+    print("PASS eval compare charges failed work and distinguishes partial or unusable readings from zero")
+
+
 def main(directory):
     root = Path(directory).resolve() / "root"
     root.mkdir(mode=0o700)
@@ -69,6 +93,7 @@ def main(directory):
     write_record(root, candidate)
     refused(compare(root), "missing or invalid fixture commit")
     print("PASS eval compare finds offsetting case changes, separates no evidence, and refuses unfinished or incompatible records")
+    prove_costs(root)
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ from lattice.state.workflow import Context
 from lattice.team import pm, reply
 from lattice.team.audit import audit_schema
 from lattice.team.decide import Decider, decision_schema
-from lattice.worker.oracle import ORACLE_OUTPUT_SCHEMA, InvalidOracleOutput, OracleProtocolError, OracleSessionFailed, OracleUsageLimit
+from lattice.worker.oracle import ORACLE_OUTPUT_SCHEMA, InvalidOracleOutput, OracleProtocolError, OracleSessionFailed, OracleUsageLimit, UnsupportedOracleEvent
 from lattice.worker.scope import scope_transport_schema
 
 SCHEMAS = {
@@ -229,6 +229,45 @@ def prove_cache_write_budget():
     print("PASS a malformed Codex cache write counts the session's uncached input and output toward the ask's spend")
 
 
+def prove_collaboration():
+    """Codex 0.171.0 exec_events.rs: a wait starts and completes before the main thread answers."""
+    sender, receiver = (f"00000000-0000-0000-0000-00000000000{i}" for i in (1, 2))
+    wait = [{"type": f"item.{event}", "item": {
+        "type": "collab_tool_call", "id": "item_0", "tool": "wait", "sender_thread_id": sender,
+        "receiver_thread_ids": [receiver], "prompt": None, "agents_states": {receiver: {"status": state, "message": None}}, "status": status,
+    }} for event, state, status in (("started", "running", "in_progress"), ("completed", "completed", "completed"))]
+
+    def replay(items, empty=False, answer='{"ok":true}'):
+        stream = CodexStream("m", PROBE, empty=empty)
+        for event in ({"type": "thread.started", "thread_id": sender}, {"type": "turn.started"}, *items,
+                      {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": answer}},
+                      {"type": "turn.completed", "usage": {"input_tokens": 150, "output_tokens": 12, "cached_input_tokens": 0}}):
+            stream.feed(json.dumps(event).encode() + b"\n", observed_at=datetime.now(UTC))
+        return json.loads(stream.finish(0).output)
+
+    require(replay(wait) == {"ok": True}, "the collaboration hid the main thread's answer")
+    for kind, expected in (("future.event", UnsupportedOracleEvent), ("turn.started", OracleProtocolError), ([], OracleProtocolError)):
+        try:
+            CodexStream("m", PROBE).feed(json.dumps({"type": kind}).encode() + b"\n", observed_at=datetime.now(UTC))
+        except OracleProtocolError as error:
+            require(type(error) is expected, f"wrong failure for initial event {kind!r}")
+        else:
+            require(False, "accepted a first event other than thread.started")
+    for items, empty, answer, expected in (
+        (wait, True, '{"ok":true}', OracleProtocolError),
+        ([{"type": "private-marker"}], False, '{"ok":true}', UnsupportedOracleEvent),
+        ([{"type": "item.completed", "item": {"type": ["private-marker"]}}], False, '{"ok":true}', UnsupportedOracleEvent),
+        (wait, False, '{"ok":"private-marker"}', InvalidOracleOutput),
+    ):
+        try:
+            replay(items, empty, answer)
+        except OracleProtocolError as error:
+            require(type(error) is expected and "private-marker" not in str(error), "wrong failure or leaked payload")
+        else:
+            require(False, "an invalid Codex stream succeeded")
+    print("PASS collaboration requires tools and a valid final answer, with unknown events and private data refused")
+
+
 def prove_invalid_final_payloads():
     """An unusable final answer can park an incomplete plan review. An unconfirmed stream policy is a protocol failure."""
     schema = {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]}
@@ -248,6 +287,7 @@ def prove_invalid_final_payloads():
          {"type": "result", "subtype": "error_max_structured_output_retries", "is_error": True}]),
         (CodexStream("m", schema), codex_events()),
         (CodexStream("m", schema), codex_events(lone)),
+        (CodexStream("m", schema), codex_events('{"a":"earlier"}', None)),
         (AntigravityStream("m", schema), [init, {"event": "result", "result": result}]),
         (AntigravityStream("m", schema), [init, {"event": "result", "result": {**result, "structured_output": {}}}]),
         (AntigravityStream("m", schema), [init, {"event": "result", "result": {**result, "structured_output": json.loads(lone)}}]),
@@ -371,6 +411,7 @@ if __name__ == "__main__":
     prove_checked()
     prove_cache_write()
     prove_cache_write_budget()
+    prove_collaboration()
     prove_invalid_final_payloads()
     prove_terminal_session_failure()
     prove_codex_terminal_failure()
