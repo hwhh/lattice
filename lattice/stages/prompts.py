@@ -60,7 +60,7 @@ def _shown(what: str, entries: Sequence[Mapping[str, Any]], scope: str) -> tuple
         return ()
 
     paths = re.compile(r"[\w./-]+")
-    targets = set(paths.findall(scope))
+    targets = {token.rstrip(".") for token in paths.findall(scope)}
 
     def relevant(entry: Mapping[str, Any]) -> bool:
         # Verified project notes cite commands, while findings can name files directly.

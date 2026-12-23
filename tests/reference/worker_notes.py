@@ -73,7 +73,7 @@ def prove_selection():
                 "evidence": [{"kind": "command", "command": "check calc.py", "result": result}]}
 
     def prompt(entries):
-        scope = Scope("fix", ("checked",), "calc.py", (), False, DEFAULT_BUILD, DEFAULT_BUILD)
+        scope = Scope("fix", ("checked",), "Fix calc.py.", (), False, DEFAULT_BUILD, DEFAULT_BUILD)
         return build_prompt(title="fix", description="", scope=scope, branch="b", base_head="a" * 40, install_cmd="", back=None, context=entries)
 
     duplicates = [note(i) for i in range(50)]
@@ -81,13 +81,14 @@ def prove_selection():
     rendered = prompt(rows)
     require('"id":"49"' in rendered and '"id":"0"' not in rendered and rendered.count("same fact") == 4 and "failed" in rendered,
             "lost a scope, contradiction or newest correction ID, or repeated an identical note")
-    cited = {**note(53), "evidence": [{"kind": "file", "path": "calc.py", "line": 2, "observation": "old file"}]}
+    # Neither older note should fit in the space left after the newer, unrelated notes.
+    cited = {**note(53), "evidence": [{"kind": "file", "path": "calc.py", "line": 2, "observation": "x" * 700}]}
     other = [{**note(i), "text": f"LAT-{i}: " + "x" * 400, "evidence": [{"kind": "command", "command": f"check extra{i}.py", "result": "ok"}]}
              for i in range(54, 155)]
     # Escaping alone puts this row beyond the budget.
     huge = {**note(155, result="\u2603" * 1000), "text": "\u2603" * 2000}
     huge["evidence"] *= 4
-    shown = next(line for line in prompt([cited, note(0), *other, huge]).splitlines() if line.startswith(PROJECT))
+    shown = next(line for line in prompt([cited, note(0, result="x" * 700), *other, huge]).splitlines() if line.startswith(PROJECT))
     body = json.loads(shown.split(": ", 1)[1])
     ids = {entry["id"] for entry in body["entries"]}
     require({"0", "53", "154"} <= ids and "155" not in ids and len(ids) + body["left_out"] == 104,

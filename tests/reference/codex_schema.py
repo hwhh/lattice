@@ -246,6 +246,13 @@ def prove_collaboration():
         return json.loads(stream.finish(0).output)
 
     require(replay(wait) == {"ok": True}, "the collaboration hid the main thread's answer")
+    for kind, expected in (("future.event", UnsupportedOracleEvent), ("turn.started", OracleProtocolError), ([], OracleProtocolError)):
+        try:
+            CodexStream("m", PROBE).feed(json.dumps({"type": kind}).encode() + b"\n", observed_at=datetime.now(UTC))
+        except OracleProtocolError as error:
+            require(type(error) is expected, f"wrong failure for initial event {kind!r}")
+        else:
+            require(False, "accepted a first event other than thread.started")
     for items, empty, answer, expected in (
         (wait, True, '{"ok":true}', OracleProtocolError),
         ([{"type": "private-marker"}], False, '{"ok":true}', UnsupportedOracleEvent),

@@ -35,6 +35,8 @@ EMPTY_RUN_OPTIONS = (
 SHELL_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PYTHONDONTWRITEBYTECODE": "1"}
 USAGE_LIMIT = "hit your usage limit"
 _ERROR_CHARS = 300
+_ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
+_EVENTS = ("thread.started", "turn.started", "error", *_ITEM_EVENTS, "turn.failed", "turn.completed")
 _ITEMS = frozenset((
     "agent_message", "reasoning", "command_execution", "file_change", "mcp_tool_call", "collab_tool_call", "web_search", "todo_list", "error",
 ))
@@ -291,16 +293,25 @@ class CodexStream(LineStream):
         if USAGE_LIMIT in message:
             self._limit = OracleUsageLimit()
 
+    def _event_kind(self, event: dict) -> str:
+        kind = event.get("type")
+        if not isinstance(kind, str) or not kind.strip():
+            raise OracleProtocolError("Malformed Codex stream event")
+        if kind not in _EVENTS:
+            raise UnsupportedOracleEvent("Unsupported Codex stream event")
+        if self._ended or (kind == "thread.started" and self._begun):
+            raise OracleProtocolError("Unexpected Codex stream event order")
+        if kind != "thread.started" and not self._begun:
+            raise OracleProtocolError("Codex event arrived before thread.started")
+        return kind
+
     def _line(self) -> None:
         event = self._event()
         if event is BLANK:
             return
-        if not isinstance(event, dict) or self._ended:
-            raise OracleProtocolError("Unexpected Codex stream event order")
-        kind = event.get("type")
-        if kind != "thread.started" and not self._begun:
-            raise OracleProtocolError("Codex event arrived before thread.started")
-        if kind == "thread.started" and not self._begun:
+        event = as_object(event)
+        kind = self._event_kind(event)
+        if kind == "thread.started":
             self._begun = True
             thread_id = event.get("thread_id")
             self._thread_id = thread_id if isinstance(thread_id, str) else None
@@ -309,14 +320,12 @@ class CodexStream(LineStream):
             pass
         elif kind == "error":
             self._error = self._error or self._error_message(event.get("message"))
-        elif kind in ("item.started", "item.updated", "item.completed"):
+        elif kind in _ITEM_EVENTS:
             self._item(event, kind)
         elif kind == "turn.failed":
             self._turn_failed(event)
         elif kind == "turn.completed":
             self._completed(event)
-        else:
-            raise UnsupportedOracleEvent("Unsupported Codex stream event")
 
     def _item(self, event: dict, kind: str) -> None:
         item = as_object(event.get("item"))
