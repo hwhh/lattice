@@ -446,7 +446,7 @@ class VerifyStage(GuardedStage):
             return Retry(UNBLOCKED, record={"dropped": dropped})
         result["output"] = {**result["output"], "findings": [item.model_dump() for item in kept]}
         first = next(item for item in kept if item.severity != "P2")
-        # The criteria texts the blocking findings fail: a repeat of them is no progress. "none" is no criterion, so when every
+        # The ladder compares admitted paths when these criteria repeat. "none" is no criterion, so when every
         # blocker is filed under it the claims themselves identify the failure (the set of them, so a fixed one is progress).
         blocking = [item for item in kept if item.severity != "P2"]
         named = [texts.get(item.criterion, item.criterion) for item in blocking if item.criterion and item.criterion != "none"]

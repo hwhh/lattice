@@ -132,7 +132,7 @@ class ScopeStage:
             if planned.resumed:
                 record["resumed"] = planned.resumed
             result = _stored(record, skill, forced, planned)
-            outcome = published(result, f"planned@{base.head}: {planned.review}", dict(parent.siblings) if parent else None, skill)
+            outcome = published(result, f"planned@{base.head}: {planned.review}", dict(parent.siblings) if parent else None, skill, solo=base.solo)
             children = outcome.publication["children"] if isinstance(outcome, Advance) and outcome.publication else []
             over = [child["key"] for child in children if len(child["description"]) > MAX_DESCRIPTION]
             if over:
@@ -191,8 +191,8 @@ class ScopeStage:
         latest = latest_scope(attempt.runs)
         skill = forced or _fitting("change", issue.inheritedSkill or (latest.skill if latest else ""))
         redone = redirected(attempt.runs)
-        carry = latest.done_when if latest and parent is None and not redone else ()
-        policy = replace(attempt.scope_policy, min_blocks=2, carry=tuple(carry))
+        carry = parent.extra_checks if parent else latest.done_when if latest else ()
+        policy = replace(attempt.scope_policy, min_blocks=2, carry=() if redone else carry)
         return await self._planned(
             replace(attempt, scope_policy=policy), base, skill, bool(forced), replace(parent, redirected=redone) if parent else None,
             latest, _assumed(latest) if latest else None, told(failed),

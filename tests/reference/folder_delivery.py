@@ -16,7 +16,7 @@ from time import monotonic, sleep
 
 from folder_projects import commit, held, repository, require_no_paths, require_parked, session_world, started
 from http_oracle import require
-from parent_verify import AUDIT, block
+from parent_verify import AUDIT, api_block, block
 from project_files import FolderApi, write
 from support.agent_host import agent_in
 from support.published import PLAN, publish, two
@@ -285,7 +285,7 @@ def split_case(scratch, name, plan, *entries, linked=False):
 
 def prove_split(scratch):
     """Two dependent leaves in a linked work tree; before the second lands the owner checks the branch out, then adds a commit to it."""
-    (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
+    (first, first_check), (second, second_check) = block("contract.txt"), api_block()
     second["commands"].insert(0, "test -f contract.txt")
     world, root, folder, branch = split_case(scratch, "split", two(PLAN), first, first_check, second, second_check, verified("contract.txt", "api.txt"), {**AUDIT, "observe": f"git rev-parse HEAD > {scratch}/audit-head"}, PM, linked=True)
     left = as_left(folder, branch)
@@ -515,7 +515,7 @@ def prove_shallow(scratch):
 
 def prove_prerequisite(scratch):
     """The second leaf finds something missing: the issue filed for it starts from the ask's branch and lands there, so the leaf goes on with it."""
-    (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
+    (first, first_check), (second, second_check) = block("contract.txt"), api_block()
     missing = {"kind": "blocker", "title": "The change file is missing", "done_when": "change.txt exists",
                "evidence": [{"kind": "command", "command": "test -f change.txt", "result": "exit 1"}]}
     blocked = {"commands": ["test -f contract.txt"], "output": {"status": "blocked", "pr": None, "head": None, "questions": [], "discovered": [missing]}}

@@ -2,7 +2,7 @@
 `plan-check` must accept before the controller does."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
@@ -24,6 +24,7 @@ from lattice.worker.ladder import PLAN_CHECK_RULES
 from lattice.worker.oracle import InvalidOracleOutput, OracleArtifact, OracleSessionFailed, OracleTurnLimit
 from lattice.worker.processes import ProcessError, run_bounded
 from lattice.worker.routing import provider_of
+from lattice.worker.scope import carried_scope
 from lattice.worker.skills import SKILLS, recheck_pinned_skills
 
 from .critic import (
@@ -79,10 +80,15 @@ class Parent:
     siblings: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (sibling id, its files)
     blocking: bool = False
     redirected: bool = False
+    extra_checks: tuple[str, ...] = ()  # published after the demo and criterion checks on a leaf
 
 
 def _listed(value: object) -> list:
     return value if isinstance(value, list) else []
+
+
+def _base_checks(demo: str, checks: Iterable[str]) -> list[str]:
+    return [text for text in (demo, *checks) if text.strip()]
 
 
 def split_parent(description: str, replan: bool = False) -> Parent | None:
@@ -100,12 +106,15 @@ def split_parent(description: str, replan: bool = False) -> Parent | None:
     if not (isinstance(above, dict) and isinstance(above.get("slug"), str) and type(above.get("depth")) is int):
         return None
     siblings = data.get("siblingFiles") if isinstance(data.get("siblingFiles"), dict) else {}
+    criteria = tuple((one["id"], one["check"]) for one in _listed(data.get("criteria"))
+                     if isinstance(one, dict) and isinstance(one.get("id"), str) and isinstance(one.get("check"), str))
+    scope = carried_scope(description) if replan and not data.get("split") else None
+    original = _base_checks(str(data.get("demo", "")), (check for _, check in criteria))
     return Parent(
-        above["slug"], above["depth"],
-        tuple((one["id"], one["check"]) for one in _listed(data.get("criteria"))
-              if isinstance(one, dict) and isinstance(one.get("id"), str) and isinstance(one.get("check"), str)),
+        above["slug"], above["depth"], criteria,
         tuple((name, tuple(str(path) for path in _listed(files))) for name, files in siblings.items()),
         bool(_listed(data.get("blocking"))),
+        extra_checks=scope.done_when[len(original):] if scope else (),
     )
 
 
@@ -113,7 +122,7 @@ def split_parent(description: str, replan: bool = False) -> Parent | None:
 class Block:
     id: str
     title: str
-    done_when: tuple[str, ...]  # the block's demo, then each of its criteria's check
+    done_when: tuple[str, ...]
     bad_inputs: tuple[str, ...]
     needs: tuple[str, ...]  # ids of the sibling blocks it waits on
     files: tuple[str, ...]
@@ -224,7 +233,9 @@ def plan_prompt(
         "When the ask specifies viable PR boundaries and order, use them. Check the affected files, consumers and "
         "gates before considering a different split. Keep prose to a short rationale (aim for 100 words). "
         "State each decision briefly. Put binding details in the relevant chunk's criteria, the part its builder sees. "
-        "Group related cases under one observable check. Mark program execution as runtime. Verify the combined "
+        "Group related cases under one observable check. Mark program execution as runtime. In a single-repository project, "
+        "make a dependent leaf's runtime check and bad input exercise it with its direct leaf dependencies. "
+        "In a project with several members, leave integration to the parent. Verify the combined "
         "result against the original ask and use the supplied starting revision for whole-change comparisons.",
         DISPLAY_FORMAT_RULE,
         *context_lines(context),
@@ -254,14 +265,30 @@ def _asked(
     return lambda head: plan_prompt(repo=repo, ask=ask, head=head, policy=policy, parent=parent, keys=_keys(base), context=context) + extra
 
 
-def _blocks(plan: _Plan) -> tuple[Block, ...]:
-    criteria = {criterion.id: criterion for criterion in plan.criteria}
+def block_criteria(plan: Mapping[str, Any], chunk: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [criterion for criterion in plan["criteria"] if criterion["id"] in chunk["criteria"]]
+
+
+def block_done_when(plan: Mapping[str, Any], chunk: Mapping[str, Any], *, solo: bool) -> tuple[str, ...]:
+    """In a multi-member project even a leaf can move to another member on replan."""
+    criteria = block_criteria(plan, chunk)
+    checks = _base_checks(chunk["demo"], (item["check"] for item in criteria))
+    if not solo or not checks or chunk.get("split") or not chunk.get("repo"):
+        return tuple(checks)
+    local = [f"{other['id']} ({other['title']})" for other in plan["chunks"]
+             if other["id"] in chunk["depends"] and not other.get("split") and other.get("repo") == chunk["repo"]]
+    if local:
+        checks.extend(f"Exercise {chunk['id']} with {', '.join(local)} for plan criterion {item['id']}. Include {item['bad_input']}"
+                      for item in criteria if item.get("runtime") is True)
+    return tuple(checks)
+
+
+def _blocks(plan: dict, *, solo: bool) -> tuple[Block, ...]:
     return tuple(Block(
-        chunk.id, chunk.title,
-        (chunk.demo, *(criteria[name].check for name in chunk.criteria)),
-        tuple(criteria[name].bad_input for name in chunk.criteria),
-        tuple(chunk.depends), tuple(chunk.files),
-    ) for chunk in plan.chunks)
+        chunk["id"], chunk["title"], block_done_when(plan, chunk, solo=solo),
+        tuple(item["bad_input"] for item in block_criteria(plan, chunk)),
+        tuple(chunk["depends"]), tuple(chunk["files"]),
+    ) for chunk in plan["chunks"])
 
 
 def _accepted(output: bytes) -> tuple[str, dict, _Plan, str | None]:
@@ -643,6 +670,6 @@ class PlanStage:
         repairs = [", ".join(one["repaired"]) for one in rounds if one["repaired"]]
         verdict = "passed" + (" after repair of " + " then ".join(repairs) if repairs else "")
         return Planned(
-            base, _blocks(current[2]), _recorded(current[1], dropped), verdict,
+            base, _blocks(current[1], solo=base.solo), _recorded(current[1], dropped), verdict,
             notes(*reviews, dropped=dropped), current[0], tuple(rounds), current[4], history, resumed=resumed,
         )
