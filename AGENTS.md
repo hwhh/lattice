@@ -26,6 +26,7 @@ Every agent follows the [Task Execution Protocol](lattice/ai_skills/skills/execu
 ## Rules for this repo
 
 - Gate: `pnpm check` (eslint, tsc, next build) and `bash tests/reference/run.sh` (ruff, import-linter, then every proof in `tests/reference`).
+- Reviewer check: `main-gate`
 - CI: `main-gate` is this repo's one required check (`.github/workflows/main.yml`). Lattice's own project is a folder, so its changes wait on a branch until the owner presses Publish.
 - The React UI in `src/` fetches relative `/api/*` paths, which only the Python API (`lattice/api`) serves. `pnpm build` exports it (`output: "export"`, so no server code in `src/app`) and `python -m lattice.api --ui-dir` serves the export on the API's origin. Dynamic routes have one `_` page and read their reference from `usePathname()`.
 - Client components that read `useSearchParams`/`usePathname` must render inside `<Suspense>`, or prerendering fails.

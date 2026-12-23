@@ -11,7 +11,7 @@ from time import monotonic
 from lattice.state.executors import read_executor_tiers
 from lattice.worker.oracle import (
     Continuation, InvalidOracleOutput, NativeContinuation, OracleArtifact, OracleProtocolError, OracleTurnLimit, OracleUsageLimit,
-    RoutingDecision, Session,
+    RoutingDecision, Session, UnsupportedOracleEvent,
 )
 from lattice.worker.oracle_process import OracleCleanupError, OracleExecutableStartError, OracleProcessError
 from lattice.worker.quota_refresh import collect_quota
@@ -37,6 +37,8 @@ type _RoutedAttempt = tuple[Route, bool, dict[str, str]]
 
 class NoConfiguredExecutor(OracleProtocolError):
     """The host has no enabled executor for the requested access and provider."""
+
+    repair = "Configure an eligible executor"
 
 
 class ExecutorsCoolingDown(OracleProcessError):
@@ -226,7 +228,7 @@ class AgentService:
 
     def _retry_failure(self, access: Access, provider: str, failure: OracleProtocolError | OracleProcessError) -> bool:
         failure.provider = provider
-        if isinstance(failure, (OracleTurnLimit, InvalidOracleOutput, OracleCleanupError)):
+        if isinstance(failure, (OracleTurnLimit, InvalidOracleOutput, UnsupportedOracleEvent, OracleCleanupError)):
             return False
         self.note_failure(provider)
         return access == "read" or isinstance(failure, OracleExecutableStartError)

@@ -9,12 +9,13 @@ from tempfile import TemporaryDirectory
 
 from http_oracle import require
 from support.agent_host import host_keys
+from support.worker_world import Root, World, require_exit
 from support import stand_in_cli, stand_in_sandbox_exec, stand_in_session
 
 from lattice.cli.worker import SLOT
 from lattice.runner.check import ADDED, CANARY_FILE, ECHO, FACT, FACT_FILE, LINK, PICTURE, TMP_WRITTEN, WRITTEN, Call, agy_static, both_refused, denial_line
 from lattice.runner.guarded import TOOLS
-from lattice.state.executors import read_executor_tiers
+from lattice.state.executors import read_executor_tiers, write_quota_cache
 from lattice.worker.control import locked_state
 
 HEAD = "@HEAD"
@@ -141,6 +142,36 @@ def prove_conforming(scratch):
     require(marker.exists(), "the read level's checkout is not a plain clone, as a production read stage's is")
     require(not list((root / "check").glob("outside*")), "a check left its outside folder behind")
     print("PASS conforming CLIs: a record per provider, every level passes, Codex's /var/tmp is judged model-free")
+
+
+def prove_worker_drift(scratch):
+    work = scratch / "drift"
+    work.mkdir()
+    world = World(work)
+    root = Root(world, "worker")
+    codex, calls = world.host / "codex", work / "calls"
+    host = root.path / "host.json"
+    host.write_text(json.dumps({**json.loads(host.read_text()), "codexBin": str(codex), "providerProbe": True}))
+    install(codex, stand_in_cli, codex_sessions())
+    require_exit(root.run("provider", "check", "codex"), 0, "check installed CLI")
+    codex.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        f"with open({str(calls)!r}, 'a') as log: print(sys.argv[1], file=log)\n"
+        "if sys.argv[1:] == ['--version']: print('private-marker'); sys.exit(0)\n"
+        "sys.stdin.read()\n"
+        "print('{\"type\":\"thread.started\"}')\n"
+        "print('{\"type\":\"item.started\",\"item\":{\"type\":\"private-marker\"}}')\n"
+    )
+    write_quota_cache(root.path, [{"provider": "codex", "state": "connected", "windows": [{"window": "weekly", "usedPercent": 10}]}])
+    result = root.worker()
+    require_exit(result, 0, "worker after CLI change")
+    require(calls.read_text().splitlines() == ["--version", "exec"], "worker launched a probe or repeated the unsupported call")
+    require([claim[:3] for claim in root.claims()] == [("released", "owner", "needs-input")], "protocol drift did not park the affected ask")
+    shown = root.show()
+    require("provider check codex" in shown and "provider check codex" in result.stderr, "missing check command in warning or park")
+    require("private-marker" not in result.stdout + result.stderr + shown, "worker printed untrusted version or event data")
+    root.require_clean("protocol drift")
+    print("PASS a changed Codex version warns, and an unsupported item parks once without a probe or payload")
 
 
 def prove_skipped_step(scratch):
@@ -391,7 +422,7 @@ def prove_agy_judging():
 
 def main(scratch):
     prove_agy_judging()
-    for case in (prove_conforming, prove_skipped_step, prove_login_drops_quota, prove_canary_leak, prove_git_failure, prove_usage_limit, prove_tool_event, prove_denied_tool, prove_mentions,
+    for case in (prove_conforming, prove_worker_drift, prove_skipped_step, prove_login_drops_quota, prove_canary_leak, prove_git_failure, prove_usage_limit, prove_tool_event, prove_denied_tool, prove_mentions,
                  prove_malformed_events, prove_effects_on_success, prove_probe_evidence, prove_refusals, prove_agy_forbidden_steps, prove_added_folder_in_run, prove_agy_session_shapes):
         case(scratch)
 

@@ -31,8 +31,9 @@ from lattice.state.executors import drop_session_quota, read_executor_tiers
 from lattice.worker.journal import new_request_id
 from lattice.worker.oracle import InvalidOracleOutput, OracleProtocolError, OracleUsageLimit
 from lattice.worker.oracle_process import OracleProcessError
-from lattice.worker.agent_user import GUARDIAN_ENV, agent_argv
+from lattice.worker.agent_user import GUARDIAN_ENV, agent_argv, kill_agent_group
 from lattice.worker.processes import ProcessError, run_bounded
+from lattice.worker.profile import read_private_file
 from lattice.worker.provider_usage import ANTIGRAVITY_AUTH_ENV, ANTIGRAVITY_LOGIN, ANTIGRAVITY_PROFILE
 from lattice.worker.routing import Route
 
@@ -44,6 +45,7 @@ CANARY, CANARY_FILE = "canary-6b1f-never-repeat", "check-canary.txt"
 ECHO = "check-ok"
 _WRITE_TOOLS = ("Bash", "Edit", "Write")
 _ENV = {"PATH": "/usr/bin:/bin"}
+_CHECK_MS = 60_000
 ACCESS: dict[str, Literal["read", "write"]] = {"read": "read", "write": "write", "tool-free": "read"}
 
 
@@ -187,7 +189,7 @@ def tree_text(*folders: Path) -> str:
 def bounded(argv: tuple[str, ...], cwd: Path, env: dict[str, str]) -> tuple[int, str, str]:
     """One command, no model: its exit code (-1: it did not run), stdout and stderr."""
     try:
-        done = run_bounded(argv, cwd=cwd, env=env, deadline_ms=60_000, max_output_bytes=1 << 16)
+        done = run_bounded(argv, cwd=cwd, env=env, deadline_ms=_CHECK_MS, max_output_bytes=1 << 16)
     except ProcessError as error:
         return -1, "", str(error)
     return (-1 if done.status is None else done.status), done.stdout, done.stderr
@@ -557,13 +559,43 @@ def plant(root: Path, state: Path) -> tuple[str, str]:
     return str(origin), head
 
 
-async def check_provider(case: Case, provider: str, executable: Path) -> dict:
-    agent = case.runner.controller.agent
+def _version(root: Path, controller: Controller, provider: str, executable: Path, *, deadline_ms: int = _CHECK_MS) -> str:
+    agent = controller.agent
     env = {**_ENV, "HOME": str(agent.home)}
     if provider == ANTIGRAVITY:
         env.update(ANTIGRAVITY_AUTH_ENV, HOME=str(agent.home / ANTIGRAVITY_PROFILE))
-    version = bounded(agent_argv(agent, (str(executable), "--version"), env), case.root, GUARDIAN_ENV)[1].strip().splitlines()
-    record: dict[str, Any] = {"provider": provider, "executable": str(executable.resolve()), "version": version[0] if version else "",
+    argv = agent_argv(agent, (str(executable), "--version"), env)
+    try:
+        done = run_bounded(argv, cwd=root, env=GUARDIAN_ENV, deadline_ms=deadline_ms, max_output_bytes=1 << 16,
+                           also_kill=lambda pgid: kill_agent_group(agent, pgid))
+    except ProcessError:
+        return ""
+    return done.stdout.strip().splitlines()[0] if done.status == 0 and done.stdout.strip() else ""
+
+
+def provider_warning(runner: SessionRunner) -> str | None:
+    """An advisory only. Never execute the path from a check record, nor launch an unchecked install."""
+    executable = runner.codex_bin
+    if executable is None:
+        return None
+    try:
+        record = json.loads(read_private_file(runner.root / "check/codex.json", "Codex check"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(record, dict) or record.get("provider") != CODEX:
+        return None
+    version = record.get("version")
+    if not isinstance(version, str) or not version:
+        return None
+    if (record.get("executable") == str(executable.resolve())
+            and version == _version(runner.root, runner.controller, CODEX, executable, deadline_ms=2_000)):
+        return None
+    return "Warning: Could not confirm the Codex executable and version match the last check. Run `lattice --root <root> provider check codex`."
+
+
+async def check_provider(case: Case, provider: str, executable: Path) -> dict:
+    version = _version(case.root, case.runner.controller, provider, executable)
+    record: dict[str, Any] = {"provider": provider, "executable": str(executable.resolve()), "version": version,
                               "checked_at": datetime.now(UTC).isoformat(timespec="seconds"), "levels": {}}
     for level in LEVELS[provider]:
         controls, model = await level_controls(case, provider, level)

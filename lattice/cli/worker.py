@@ -21,6 +21,7 @@ from lattice.eval.uptime import Uptime
 from lattice.gate.branch import BranchMergeStage
 from lattice.gate.publish import ProbeFailed
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
+from lattice.runner.check import provider_warning
 from lattice.runner.rundir import ControllerGitError, RunDirError, require_git, sweep_pm, takes_files
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.runner.session import Controller
@@ -803,11 +804,14 @@ def run_worker(
         )
         for project in projects
     ]
-    provider = ProviderProbe(root, session_runner(root, host, projects[0].profiles, controller, health)) if host.providerProbe else None
+    runner = session_runner(root, host, projects[0].profiles, controller, health)
+    provider = ProviderProbe(root, runner) if host.providerProbe else None
     try:
         with ExitStack() as locks:  # the slots are this worker's from here to its exit, not only during a step
             state = locks.enter_context(locked_state(root, SLOT))
             stranded, lanes = _lock_slots(locks, root, host.slots)
+            if warning := provider_warning(runner):
+                print(warning, file=sys.stderr)
             return drive(root, state, controller, served, until_idle, host.pushUrl, service, stranded, lanes, provider)
     except STOPPED as error:
         return stopped(error)
