@@ -590,7 +590,7 @@ def provider_warning(runner: SessionRunner) -> str | None:
     if (record.get("executable") == str(executable.resolve())
             and version == _version(runner.root, runner.controller, CODEX, executable, deadline_ms=2_000)):
         return None
-    return "Warning: Could not confirm the Codex executable and version match the last check. Run `lattice --root <root> provider check codex`."
+    return "Warning: Could not confirm the Codex executable and version match the last check. With the worker stopped, run `lattice --root <root> provider check codex` (uses model sessions)."
 
 
 async def check_provider(case: Case, provider: str, executable: Path) -> dict:
