@@ -191,8 +191,8 @@ class ScopeStage:
         latest = latest_scope(attempt.runs)
         skill = forced or _fitting("change", issue.inheritedSkill or (latest.skill if latest else ""))
         redone = redirected(attempt.runs)
-        carry = latest.done_when if latest and parent is None and not redone else ()
-        policy = replace(attempt.scope_policy, min_blocks=2, carry=tuple(carry))
+        carry = parent.extra_checks if parent else latest.done_when if latest else ()
+        policy = replace(attempt.scope_policy, min_blocks=2, carry=() if redone else carry)
         return await self._planned(
             replace(attempt, scope_policy=policy), base, skill, bool(forced), replace(parent, redirected=redone) if parent else None,
             latest, _assumed(latest) if latest else None, told(failed),
