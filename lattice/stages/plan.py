@@ -113,7 +113,7 @@ def split_parent(description: str, replan: bool = False) -> Parent | None:
 class Block:
     id: str
     title: str
-    done_when: tuple[str, ...]  # the block's demo, then each of its criteria's check
+    done_when: tuple[str, ...]
     bad_inputs: tuple[str, ...]
     needs: tuple[str, ...]  # ids of the sibling blocks it waits on
     files: tuple[str, ...]
@@ -224,7 +224,9 @@ def plan_prompt(
         "When the ask specifies viable PR boundaries and order, use them. Check the affected files, consumers and "
         "gates before considering a different split. Keep prose to a short rationale (aim for 100 words). "
         "State each decision briefly. Put binding details in the relevant chunk's criteria, the part its builder sees. "
-        "Group related cases under one observable check. Mark program execution as runtime. Verify the combined "
+        "Group related cases under one observable check. Mark program execution as runtime. For a leaf that depends "
+        "on another leaf in the same repository, make its runtime check and bad input exercise them together. "
+        "Leave cross-repository integration to the parent. Verify the combined "
         "result against the original ask and use the supplied starting revision for whole-change comparisons.",
         DISPLAY_FORMAT_RULE,
         *context_lines(context),
@@ -254,14 +256,30 @@ def _asked(
     return lambda head: plan_prompt(repo=repo, ask=ask, head=head, policy=policy, parent=parent, keys=_keys(base), context=context) + extra
 
 
-def _blocks(plan: _Plan) -> tuple[Block, ...]:
-    criteria = {criterion.id: criterion for criterion in plan.criteria}
+def block_criteria(plan: Mapping[str, Any], chunk: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [criterion for criterion in plan["criteria"] if criterion["id"] in chunk["criteria"]]
+
+
+def block_done_when(plan: Mapping[str, Any], chunk: Mapping[str, Any]) -> tuple[str, ...]:
+    """The preview and published scope require the same evidence. A split may ultimately deliver in another member."""
+    criteria = block_criteria(plan, chunk)
+    checks = [text for text in (chunk["demo"], *(item["check"] for item in criteria)) if text.strip()]
+    if not checks or chunk.get("split") or not chunk.get("repo"):
+        return tuple(checks)
+    local = [f"{other['id']} ({other['title']})" for other in plan["chunks"]
+             if other["id"] in chunk["depends"] and not other.get("split") and other.get("repo") == chunk["repo"]]
+    if local:
+        checks.extend(f"Exercise {chunk['id']} with {', '.join(local)} for plan criterion {item['id']}. Include {item['bad_input']}"
+                      for item in criteria if item.get("runtime") is True)
+    return tuple(checks)
+
+
+def _blocks(plan: dict) -> tuple[Block, ...]:
     return tuple(Block(
-        chunk.id, chunk.title,
-        (chunk.demo, *(criteria[name].check for name in chunk.criteria)),
-        tuple(criteria[name].bad_input for name in chunk.criteria),
-        tuple(chunk.depends), tuple(chunk.files),
-    ) for chunk in plan.chunks)
+        chunk["id"], chunk["title"], block_done_when(plan, chunk),
+        tuple(item["bad_input"] for item in block_criteria(plan, chunk)),
+        tuple(chunk["depends"]), tuple(chunk["files"]),
+    ) for chunk in plan["chunks"])
 
 
 def _accepted(output: bytes) -> tuple[str, dict, _Plan, str | None]:
@@ -643,6 +661,6 @@ class PlanStage:
         repairs = [", ".join(one["repaired"]) for one in rounds if one["repaired"]]
         verdict = "passed" + (" after repair of " + " then ".join(repairs) if repairs else "")
         return Planned(
-            base, _blocks(current[2]), _recorded(current[1], dropped), verdict,
+            base, _blocks(current[1]), _recorded(current[1], dropped), verdict,
             notes(*reviews, dropped=dropped), current[0], tuple(rounds), current[4], history, resumed=resumed,
         )

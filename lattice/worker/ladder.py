@@ -283,6 +283,27 @@ def spent(runs: Sequence[Run], claim_id: str, failure: Signature | None = None, 
     return None
 
 
+def _blocking_paths(run: Run) -> set[str]:
+    """Only verify stores admitted anchors. Missing history or a quote-only blocker cannot establish a change of files."""
+    findings = _object(_object(run.get("result")).get("output")).get("findings")
+    if run["stage"] != "verify" or not isinstance(findings, list):
+        return set()
+    paths: set[str] = set()
+    for finding in findings:
+        item = _object(finding)
+        if item.get("severity") not in ("P0", "P1") or item.get("criterion") in (None, "", "none"):
+            continue
+        lines = item.get("lines")
+        if not isinstance(lines, list) or not lines:
+            return set()
+        for line in lines:
+            path = _object(line).get("path")
+            if not isinstance(path, str) or not path:
+                return set()
+            paths.add(path)
+    return paths
+
+
 def stalled_send_back(runs: Sequence[Run], claim_id: str) -> Stall | None:
     """Why this build claim, which follows a send-back, must not start: the same send-back twice in a row, or a window of
     BACKSTOP_CAP failures. A send-back is a completed run, so it never reaches `spent`; the build claim after it decides here."""
@@ -292,6 +313,10 @@ def stalled_send_back(runs: Sequence[Run], claim_id: str) -> Stall | None:
     by = "backstop" if len(events) >= BACKSTOP_CAP else "same" if _repeats(events[1:SAME_CAP], signature(events[0])) else None
     if by is None:
         return None
+    if by == "same":
+        before, now = _blocking_paths(events[1]), _blocking_paths(events[0])
+        if before and now and (now < before or now.isdisjoint(before)):
+            return None
     return Stall(by, _evidence(events[1]), _evidence(events[0]))
 
 

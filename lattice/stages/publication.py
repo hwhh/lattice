@@ -10,7 +10,7 @@ from lattice.worker.difficulty import DEFAULT_BUILD
 from lattice.worker.scope import Scope
 
 from .outcome import Advance, Retry
-from .plan import reaches
+from .plan import block_criteria, block_done_when, reaches
 
 type Chunk = Mapping[str, Any]
 
@@ -23,15 +23,6 @@ def _loop(chunks: Sequence[Chunk]) -> list[str] | None:
         (Dependency(issue_id=chunk["id"], depends_on_id=other) for chunk in chunks for other in chunk["depends"]),
     )
     return graph.find_cycle()
-
-
-def _criteria(plan: Mapping[str, Any], chunk: Chunk) -> list[Mapping[str, Any]]:
-    return [criterion for criterion in plan["criteria"] if criterion["id"] in chunk["criteria"]]
-
-
-def _done_when(plan: Mapping[str, Any], chunk: Chunk) -> list[str]:
-    """What the chunk's demo and the checks of the criteria it cites say is done; blank entries are dropped."""
-    return [text for text in (chunk["demo"], *(criterion["check"] for criterion in _criteria(plan, chunk))) if text.strip()]
 
 
 def _apart(plan: Mapping[str, Any], chunk: Chunk, inherited: Mapping[str, Sequence[str]]) -> dict[str, list[str]]:
@@ -50,13 +41,13 @@ def _child(plan: Mapping[str, Any], chunk: Chunk, inherited: Mapping[str, Sequen
     with the criteria it cites, the plan's goal, the plan's slug and depth, which a plan of a split
     chunk (or of a part planned again) names as its parent, the chunk's unordered siblings' files, and the scope a build reads when no scope session ran
     on the child, with the ask's effective `skill`."""
-    scope = Scope(chunk["title"], tuple(_done_when(plan, chunk)), ", ".join(chunk["files"]), tuple(plan["out_of_scope"]),
+    scope = Scope(chunk["title"], block_done_when(plan, chunk), ", ".join(chunk["files"]), tuple(plan["out_of_scope"]),
                   False, DEFAULT_BUILD, DEFAULT_BUILD, skill=skill)
     above = {"slug": plan["slug"], "depth": plan["depth"]}
     apart = {"siblingFiles": _apart(plan, chunk, inherited)}
     carried = {"projectGoal": pinned_goal(plan.get("projectGoal"))}  # the controller's, after the planner's own chunk keys; a leaf of a one-folder project binds no assignment to hold it
     description = json.dumps(
-        {"goal": plan["goal"], "plan": above, **chunk, "criteria": _criteria(plan, chunk), **apart, **carried, "scope": scope.as_wire()},
+        {"goal": plan["goal"], "plan": above, **chunk, "criteria": block_criteria(plan, chunk), **apart, **carried, "scope": scope.as_wire()},
         indent=2)
     return {"key": chunk["id"], "title": chunk["title"], "description": description,
             "stage": "plan" if chunk.get("split") else "build"}
@@ -71,7 +62,7 @@ def published(plan: Mapping[str, Any], reason: str, inherited: Mapping[str, Sequ
         at = next(index for index, chunk in enumerate(chunks) if chunk["id"] == loop[0])
         return Retry(f"plan.chunks.{at}.depends: forms a loop: {' -> '.join(loop)}")
     for at, chunk in enumerate(chunks):
-        if not _done_when(plan, chunk):
+        if not block_done_when(plan, chunk):
             return Retry(f"plan.chunks.{at}: has no done-when")
     edges = [{"issue": chunk["id"], "dependsOn": other} for chunk in chunks for other in chunk["depends"]]
     return Advance("close", reason, plan, {"children": [_child(plan, chunk, inherited or {}, skill) for chunk in chunks], "edges": edges})
