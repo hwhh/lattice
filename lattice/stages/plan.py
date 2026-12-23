@@ -233,9 +233,9 @@ def plan_prompt(
         "When the ask specifies viable PR boundaries and order, use them. Check the affected files, consumers and "
         "gates before considering a different split. Keep prose to a short rationale (aim for 100 words). "
         "State each decision briefly. Put binding details in the relevant chunk's criteria, the part its builder sees. "
-        "Group related cases under one observable check. Mark program execution as runtime. For a leaf that depends "
-        "on another leaf in the same repository, make its runtime check and bad input exercise them together. "
-        "Leave cross-repository integration to the parent. Verify the combined "
+        "Group related cases under one observable check. Mark program execution as runtime. In a single-repository project, "
+        "make a dependent leaf's runtime check and bad input exercise it with its direct leaf dependencies. "
+        "In a project with several members, leave integration to the parent. Verify the combined "
         "result against the original ask and use the supplied starting revision for whole-change comparisons.",
         DISPLAY_FORMAT_RULE,
         *context_lines(context),
@@ -269,11 +269,11 @@ def block_criteria(plan: Mapping[str, Any], chunk: Mapping[str, Any]) -> list[Ma
     return [criterion for criterion in plan["criteria"] if criterion["id"] in chunk["criteria"]]
 
 
-def block_done_when(plan: Mapping[str, Any], chunk: Mapping[str, Any]) -> tuple[str, ...]:
-    """The preview and published scope require the same evidence. A split may ultimately deliver in another member."""
+def block_done_when(plan: Mapping[str, Any], chunk: Mapping[str, Any], *, solo: bool) -> tuple[str, ...]:
+    """In a multi-member project even a leaf can move to another member on replan."""
     criteria = block_criteria(plan, chunk)
     checks = _base_checks(chunk["demo"], (item["check"] for item in criteria))
-    if not checks or chunk.get("split") or not chunk.get("repo"):
+    if not solo or not checks or chunk.get("split") or not chunk.get("repo"):
         return tuple(checks)
     local = [f"{other['id']} ({other['title']})" for other in plan["chunks"]
              if other["id"] in chunk["depends"] and not other.get("split") and other.get("repo") == chunk["repo"]]
@@ -283,9 +283,9 @@ def block_done_when(plan: Mapping[str, Any], chunk: Mapping[str, Any]) -> tuple[
     return tuple(checks)
 
 
-def _blocks(plan: dict) -> tuple[Block, ...]:
+def _blocks(plan: dict, *, solo: bool) -> tuple[Block, ...]:
     return tuple(Block(
-        chunk["id"], chunk["title"], block_done_when(plan, chunk),
+        chunk["id"], chunk["title"], block_done_when(plan, chunk, solo=solo),
         tuple(item["bad_input"] for item in block_criteria(plan, chunk)),
         tuple(chunk["depends"]), tuple(chunk["files"]),
     ) for chunk in plan["chunks"])
@@ -670,6 +670,6 @@ class PlanStage:
         repairs = [", ".join(one["repaired"]) for one in rounds if one["repaired"]]
         verdict = "passed" + (" after repair of " + " then ".join(repairs) if repairs else "")
         return Planned(
-            base, _blocks(current[1]), _recorded(current[1], dropped), verdict,
+            base, _blocks(current[1], solo=base.solo), _recorded(current[1], dropped), verdict,
             notes(*reviews, dropped=dropped), current[0], tuple(rounds), current[4], history, resumed=resumed,
         )

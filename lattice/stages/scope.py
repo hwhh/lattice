@@ -132,7 +132,7 @@ class ScopeStage:
             if planned.resumed:
                 record["resumed"] = planned.resumed
             result = _stored(record, skill, forced, planned)
-            outcome = published(result, f"planned@{base.head}: {planned.review}", dict(parent.siblings) if parent else None, skill)
+            outcome = published(result, f"planned@{base.head}: {planned.review}", dict(parent.siblings) if parent else None, skill, solo=base.solo)
             children = outcome.publication["children"] if isinstance(outcome, Advance) and outcome.publication else []
             over = [child["key"] for child in children if len(child["description"]) > MAX_DESCRIPTION]
             if over:

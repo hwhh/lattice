@@ -310,8 +310,23 @@ def prove_routing_cap(scratch):
     print(f"PASS installed corrected plan retains {len(stored['prose'])} prose bytes and all three rounds at the cap")
 
 
+def prove_member_integration(scratch):
+    scratch.mkdir()
+    fixture = Trio(scratch)
+    identifier = fixture.ask()
+    parent = fixture.queue.show(identifier)["id"]
+    made = member_plan(("api", "a", ["api.py"]), ("page", "a", ["page.py"], {"depends": ["api"]}), repos=("a",))
+    made["plan"]["criteria"][1]["runtime"] = True
+    require(settle(fixture, made, review("pass")) == "advance", f"plan did not publish: {fixture.claims(identifier)}")
+    ((description,),) = fixture.sql("SELECT description FROM issues WHERE parent_id = ? AND title = 'Block page'", parent)
+    checks = json.loads(description)["scope"]["done_when"]
+    require(checks == ["demo of page", "check page"], f"multi-member consumer checks: {checks}")
+    print("PASS a multi-member plan naming only a leaves integration to the parent")
+
+
 def prove_installed(scratch):
     require("site-packages" in Path(lattice.__file__).parts, "the routing proof must run against the installed package")
+    prove_member_integration(scratch / "integration")
     prove_route(scratch / "pinned", pinned=True)
     prove_route(scratch / "plain", pinned=False)
     prove_routing_cap(scratch / "cap")
