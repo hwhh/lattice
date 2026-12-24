@@ -511,7 +511,7 @@ def _blocked_release(tx: Context, claim: sqlite3.Row, blocked: BlockedDiscovery)
 
 
 def _repair_release(tx: Context, claim: sqlite3.Row, repair: dict[str, JSONValue]) -> Literal["blocked"]:
-    """A failed live check's release: file its one repair, make the ask wait on it and keep the record, which stays at verify.
+    """A failed live check's release: file its repair, make the ask wait on it and keep the record, which stays at verify.
     Only a live check (a published parent's verify, or the verify of a merged change) may release one."""
     issue_id = claim["issue_id"]
     if claim["stage"] != "verify" or not (_is_published_parent(tx, issue_id) or landed(tx.db, issue_id)):

@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
+from itertools import takewhile
 import re
 from typing import Any, Literal
 
@@ -179,14 +180,18 @@ def _repair_filed(run: Run) -> bool:
     return run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED
 
 
-def _owner_boundary(run: Run) -> bool:
-    """The owner's answer to a park that asks for one, the owner's redirect of any park, or a failed live check's repair: new
-    information, so the failures before it no longer count. Budget parks, preverification waits, state parks (whose answer is not
-    the remedy) and automated answers keep the window."""
+def _owner_spoke(run: Run) -> bool:
+    """The owner's answer to a park that asks for one, or the owner's redirect of any park. Budget parks, preverification waits, state parks
+    (whose answer is not the remedy) and automated answers are none."""
     if run.get("kind") == "owner" and isinstance(_object(run.get("result")).get("redirect"), str):
         return True
-    return _repair_filed(run) or (run.get("kind") == "owner" and run.get("code") not in _NON_RESETTING_PARKS and not _oracle_answered(run)
+    return (run.get("kind") == "owner" and run.get("code") not in _NON_RESETTING_PARKS and not _oracle_answered(run)
             and park_kind(run.get("code")).remedy == ANSWER and _owner_answered(run))
+
+
+def _owner_boundary(run: Run) -> bool:
+    """The owner's word or a failed live check's repair: new information, so the failures before it no longer count."""
+    return _repair_filed(run) or _owner_spoke(run)
 
 
 def _newest(runs: Sequence[Run], claim_id: str) -> list[Run]:
@@ -217,6 +222,11 @@ def failure_window(runs: Sequence[Run], claim_id: str) -> list[Run]:
         if (run.get("kind") == "retry" and not _kept(run)) or _paused_failure(run) or (is_rework(run) and not _conflicts(run)):
             events.append(run)
     return events
+
+
+def repairs_filed(runs: Sequence[Run], claim_id: str) -> int:
+    """How many repairs the issue's failed live checks have filed since the owner's last word."""
+    return sum(map(_repair_filed, takewhile(lambda run: not _owner_spoke(run), _newest(runs, claim_id))))
 
 
 def turn_limit_hit(runs: Sequence[Run], claim_id: str, stage: str) -> int | None:

@@ -486,7 +486,26 @@ def prove_audit_replay(scratch):
     print("PASS a split audit repair folds into the second of two ordered PRs and the final replay must prove both findings again")
 
 
-PROOFS = (prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_moved_after_checks, prove_no_remote, prove_replanned, prove_reopened, prove_audit_replay)
+def prove_repaired(scratch):
+    """An ask repaired twice is one delivery: neither the commit nor the first repair that failed its live check is published alone."""
+    def broken(name):
+        return {"commands": ["true"], "output": report("rework", findings=[finding(f"{name} is wrong", lines=[(name, 1)])])}
+
+    world, root, folder = asked(scratch, "repaired", SCOPED, BUILD, CHECK, broken("change.txt"), SCOPED, block("one.txt")[0], verified("one.txt"),
+                                broken("one.txt"), SCOPED, block("two.txt")[0], verified("two.txt"), CHECK, PM)
+    served(world, root)
+    ran = root.worker()
+    require_exit(ran, 0, "the ask repaired twice")
+    require(ran.stdout.count("repair LAT-1 verify") == 2 and ran.stdout.endswith("done LAT-1 verify\nidle\n"), f"{ran.stdout} {ran.stderr}")
+    api = FolderApi(root)
+    with api.running():
+        filed = say(api, "LAT-1")["parts"]
+    head = tip(world, folder, branch_of(root, "LAT-1"))
+    require(len(filed) == 1 and query(root, "SELECT publish_head FROM issues WHERE publish_for IS NOT NULL") == [(head,)], f"{filed} is not the checked commit alone")
+    print("PASS an ask repaired twice files one part, for the commit its last live check passed")
+
+
+PROOFS = (prove_repaired, prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_moved_after_checks, prove_no_remote, prove_replanned, prove_reopened, prove_audit_replay)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-publish-") as scratch:
