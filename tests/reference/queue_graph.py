@@ -731,36 +731,56 @@ def stop(api, project, issue, name, code="stuck", reply="It could not be finishe
     asyncio.run(api.queue.release(issue["id"], claim.token, {"kind": "owner", "code": code, "reason": f"{code}:why", "questions": [question]}))
 
 
-def land(api, project, issue, name):
-    for stage, then in (("build", "verify"), ("verify", "merge"), ("merge", None)):
+def land(api, project, issue, name, merge="a" * 40):
+    """Take the issue through its stages. With no `merge` commit, its merge only found the branch moved and sends it back."""
+    for stage, then in (("build", "verify"), ("verify", "merge"), ("merge", None if merge else "verify")):
         claim = api.claim(stage, f"{name}-{stage}", issue["id"], project)
-        asyncio.run(api.queue.complete(issue["id"], claim.token, "advanced" if then else "done", stage, {"head": "a" * 40, "merge": "a" * 40}, **({"next_stage": then} if then else {})))
+        asyncio.run(api.queue.complete(issue["id"], claim.token, "advanced" if then else "done", stage, {"head": "a" * 40, **({"merge": merge} if stage == "merge" and merge else {})}, **({"next_stage": then} if then else {})))
 
 
 def prove_tried_again(api, project):
-    """A stuck part goes back by itself once, when other work of its ask landed after it stopped and nothing else of the ask can run."""
+    """A stuck part goes back by itself once, when other work of its ask landed since its last attempt began and nothing else of the ask can run."""
+    def split(title, count):
+        parent = api.issue(project, title, "plan")
+        claim = api.claim("plan", title, parent["id"], project)
+        children = [{"key": f"p{number}", "title": f"{title} {number}", "description": f"Leaf {number}", "stage": "build"} for number in range(count)]
+        asyncio.run(api.queue.complete(parent["id"], claim.token, "advanced", "plan ready", {"chunks": count}, next_stage="close", publication={"children": children, "edges": []}))
+        return [{"id": id_, "stage": "build"} for id_, in api.rows("SELECT id FROM issues WHERE parent_id = ? ORDER BY number", (parent["id"],))]
+
     def state(issue):
         return api.rows("SELECT status FROM issues WHERE id = ?", (issue["id"],))[0][0]
 
     def poll(name):
         return asyncio.run(api.queue.claim("build", LOCAL_AGENT, 60, name, project_id=project, repo="alpha")).job
 
-    parent = api.issue(project, "Tried again", "plan")
-    claim = api.claim("plan", "tried-plan", parent["id"], project)
-    children = [{"key": key, "title": f"Part {key}", "description": f"Leaf {key}", "stage": "build"} for key in "abcd"]
-    asyncio.run(api.queue.complete(parent["id"], claim.token, "advanced", "plan ready", {"chunks": 4}, next_stage="close", publication={"children": children, "edges": []}))
-    stuck, question, first, last = ({"id": id_, "stage": "build"} for id_, in api.rows("SELECT id FROM issues WHERE parent_id = ? ORDER BY number", (parent["id"],)))
-    stop(api, project, stuck, "tried-stuck")
-    stop(api, project, question, "tried-question", "needs-input", "Which key?")
-    land(api, project, first, "tried-first")
-    require(asyncio.run(api.queue.claim("verify", LOCAL_AGENT, 60, "tried-busy", project_id=project, repo="alpha")).job is None and state(stuck) == "backlog",
+    first, stuck = split("Landed before", 2)
+    land(api, project, first, "before")
+    stop(api, project, stuck, "before-stuck")
+    require(poll("before-poll") is None and state(stuck) == "backlog", "a part that already had the other's work went back")
+
+    stuck, moved = split("Landed nothing", 2)
+    stop(api, project, stuck, "nothing-stuck")
+    land(api, project, moved, "nothing", merge=None)
+    stop(api, project, {**moved, "stage": "verify"}, "nothing-moved", "needs-input", "Which one?")
+    require(poll("nothing-poll") is None and state(stuck) == "backlog", "a merge that landed nothing sent a part back")
+
+    during, stuck, question, last = split("Landed during", 4)
+    for stage, then in (("build", "verify"), ("verify", "merge")):
+        asyncio.run(api.queue.complete(during["id"], api.claim(stage, f"during-{stage}", during["id"], project).token, "advanced", stage, {"head": "a" * 40}, next_stage=then))
+    attempt = api.claim("build", "during-stuck", stuck["id"], project)
+    asyncio.run(api.queue.complete(during["id"], api.claim("merge", "during-merge", during["id"], project).token, "done", "merge", {"head": "a" * 40, "merge": "a" * 40}))
+    asyncio.run(api.queue.release(stuck["id"], attempt.token, {"kind": "owner", "code": "stuck", "reason": "stuck:why", "questions": [
+        {"q": "It could not be finished.", "options": ["Try again"], "recommendation": "", "blocking": True}]}))
+    stop(api, project, question, "during-question", "needs-input", "Which key?")
+    require(asyncio.run(api.queue.claim("verify", LOCAL_AGENT, 60, "during-busy", project_id=project, repo="alpha")).job is None and state(stuck) == "backlog",
             "a stuck part went back while another part could still run")
-    land(api, project, last, "tried-last")
-    require(poll("tried-quiet") is None and (state(stuck), state(question)) == ("todo", "backlog"), f"only the stuck part goes back: {state(stuck), state(question)}")
-    require(api.rows("SELECT kind, code, requeued_at IS NOT NULL FROM claims WHERE issue_id = ?", (stuck["id"],)) == [("wait", "stuck", 1)], "the stop still reads as a question")
-    stop(api, project, stuck, "tried-again")
-    require(poll("tried-over") is None and poll("tried-over-again") is None and state(stuck) == "backlog", "a part went back twice for the same landing")
-    print("PASS a stuck part goes back once by itself, after other work of its ask landed and nothing else can run; a question to the owner never does")
+    stop(api, project, last, "during-last", "needs-input", "Which name?")
+    stop(api, project, stuck, "during-again")  # the poll that puts it back is the one that claims it
+    require(api.rows("SELECT kind, code, requeued_at IS NOT NULL FROM claims WHERE issue_id = ? ORDER BY rowid", (stuck["id"],)) == [("wait", "stuck", 1), ("owner", "stuck", 0)],
+            "the first stop still reads as a question, or the second does not")
+    require(poll("during-over") is None and [state(issue) for issue in (stuck, question, last)] == ["backlog"] * 3, "a part went back twice for one landing, or a question to the owner did")
+    print("PASS a stuck part goes back once by itself, after other work of its ask landed since its attempt began and nothing else can run; a merge that landed nothing "
+          "never sends it back, and a question to the owner never goes back")
 
 
 def prove_refused_prerequisite(api, project):

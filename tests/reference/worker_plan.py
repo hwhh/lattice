@@ -221,6 +221,10 @@ def prove_standing(scratch):
     require(root.ticks(2) == ["park LAT-1 plan", "advance LAT-1 plan"], f"standing: the finding was not resolved: {root.claims()}")
     require(rows(root, "SELECT oracle_verdict FROM claims WHERE kind = 'owner'") == [("answered",)] and RESOLVE in prompt(world, 4) and "page uses api's endpoint with no edge" in prompt(world, 4),
             "standing: the planner was not told to resolve the finding, or the owner was asked")
+    world, root = world_and_root(scratch, "standing-later")  # a decision of the PM's on something else does not use the answer up
+    scripted(world, scope(), planning(asking()), deciding("web", 0.9), deciding("no", 0.9),
+             scope(), planning(defect()), planning(fix), planning(defect()), planning(defect(["api"])), planning(review("pass")))
+    require(root.ticks(3) == ["park LAT-1 plan", "park LAT-1 plan", "advance LAT-1 plan"], f"standing-later: {root.claims()}")
     world, root = world_and_root(scratch, "standing-open")
     scripted(world, scope(), planning(defect()), planning(fix), planning(defect()), planning(defect()))
     require(root.worker().stdout == "park LAT-1 plan\npark LAT-1 plan\nidle\n" and taken(world) == 5, f"standing-open: {root.claims()}")
@@ -409,8 +413,9 @@ def prove_leaf_revision(scratch):
     for case, end in (("unchanged", (partial,)), ("reverted", (independent_api(),)), ("outside", (outside,)),
                       ("needs-input", (asking(),)), ("still-open", (final, fix))):
         world, root = world_and_root(scratch, case)
-        scripted(world, scope(), *(planning(item) for item in (*prefix, *end)), deciding(PROCEED, 0.9))
-        require(for_owner(root) == ["park LAT-1 plan"] and taken(world) == 5 + len(end), f"{case}: repeated repair or PM call")
+        asks = case == "needs-input"  # only a question of the planner's own goes to the PM
+        scripted(world, scope(), *(planning(item) for item in (*prefix, *end)), deciding(OWNER_ONLY if asks else PROCEED, 0.9))
+        require(for_owner(root) == ["park LAT-1 plan"] and taken(world) == 5 + len(end) + asks, f"{case}: repeated repair or PM call")
         ((stored,),) = rows(root, "SELECT result FROM claims")
         record = json.loads(stored)
         kept = record["resume"]

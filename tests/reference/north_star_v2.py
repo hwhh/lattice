@@ -239,7 +239,7 @@ def prove_worker_groom_and_wake(scratch: Path) -> None:
         ]},
     }
     # Order: the groom's session (the owner's write lands during it), then the scope of each promoted ask.
-    scripted(world, pm_session, _park_scope(), _park_scope())
+    scripted(world, pm_session, *[_park_scope()] * 4)  # each asks its question again after Lattice's own answer
     res = root.worker()
     require_exit(res, 0, "p2-worker-e2e")
     (groom,) = [json.loads(line) for line in (root.state / "pm.jsonl").read_text().splitlines()]
@@ -260,11 +260,11 @@ def prove_worker_groom_and_wake(scratch: Path) -> None:
         "model": "claude-sonnet-5-5", "tools": [],
         "output": {"decisions": [{"identifier": lat4, "action": "promote", "priority": 1, "why": "Wake idle worker"}]},
     }
-    scripted(world, pm_wake, _park_scope())
+    scripted(world, pm_wake, _park_scope(), _park_scope())
     wake_res = root.worker()
     require_exit(wake_res, 0, "p2-idle-wake")
     lat4_claims = query(root, "SELECT c.stage, c.code FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 4")
-    require(lat4_claims == [("plan", "needs-input")], f"--until-idle exited without running newly promoted {lat4}: {lat4_claims}")
+    require(lat4_claims == [("plan", "needs-input")] * 2, f"--until-idle exited without running newly promoted {lat4}: {lat4_claims}")
     print("PASS Pillar 2 Worker E2E: PM groom optimistic concurrency, idempotent overlap notification and --until-idle wake verified")
 
 

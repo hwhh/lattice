@@ -23,7 +23,7 @@ from support.project_http import install_wheel
 from support.published import PLAN
 from support.worker_world import require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, clone_of
-from worker_scope import SCOPE, SCOPE_MODEL
+from worker_scope import SCOPE, SCOPE_MODEL, scripted as scope_scripted
 from worker_verify import HONEST, REWORK, TWO, built, case, closing_view, finding, printed, report
 
 from lattice.cli import worker as cli_worker
@@ -180,8 +180,9 @@ def prove_followup(scratch):
             f"part: followup exited {of_part.returncode}: {of_part.stderr!r}")
     # An ask the owner dismissed carries no closure reply: it is retried as one the owner stopped.
     rule = "AGENTS.md: the gate job may not be bypassed. Set it aside for this ask?"
-    _, dropped = case(scratch, "dismissed", [], scoped={**SCOPE, "done_when": [], "question": rule})
-    require(dropped.worker().stdout == f"park {dropped.identifier} plan\nidle\n", "dismissed: the ask did not park")
+    world, dropped = case(scratch, "dismissed", [], scoped={**SCOPE, "done_when": [], "question": rule})
+    scope_scripted(world, {**SCOPE, "done_when": [], "question": rule}, scopes=2)
+    require(dropped.worker().stdout == f"park {dropped.identifier} plan\n" * 2 + "idle\n", "dismissed: the ask did not park")
     require_exit(dropped.run("dismiss", dropped.identifier), 0, "dismiss")
     retried = dropped.run("followup", dropped.identifier, "try again")
     require_exit(retried, 0, "dismissed")
