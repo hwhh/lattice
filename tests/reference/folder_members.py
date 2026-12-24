@@ -192,7 +192,7 @@ def repaired(scratch, name, *entries):
 
 
 def prove_repair(scratch):
-    """The one repair of a failed live check builds on the ask's branch and lands there; then the ask is checked again. A repair that fails its own check closes."""
+    """The one repair of a failed live check builds on the ask's branch and lands there; then the ask is checked again. A repair that fails its own check is stuck, and its ask waits."""
     fix = block("fix.txt")[0]
     world, root, folder, branch = repaired(scratch, "repair", SCOPED, fix, verified("fix.txt"), CHECK)
     left = as_left(folder, branch)
@@ -234,10 +234,10 @@ def prove_repair(scratch):
             moved = git(world.home, folder, "commit-tree", "-p", head, "-m", "owner change", f"{head}^{{tree}}")
             git(world.home, folder, "branch", "-f", branch, moved)
         result = root.worker()
-        require("closed LAT-2 verify" in result.stdout.splitlines(), f"{name}: {result.stdout!r} {result.stderr!r}")
-        require(query(root, "SELECT count(*) FROM issues") == [(2,)] and "filed no other" in str(query(root, "SELECT body FROM issue_comments")),
-                f"a second repair was filed, or the close was not explained: {result.stdout!r}")
-    print("PASS a changed commit, missing evidence, failed gate or changed scope forces a fresh check whose failure closes without a second repair")
+        require("park LAT-2 verify" in result.stdout.splitlines(), f"{name}: {result.stdout!r} {result.stderr!r}")
+        require(query(root, "SELECT count(*) FROM issues") == [(2,)] and "filed no other" in str(query(root, "SELECT result FROM claims WHERE code = 'stuck'")),
+                f"a second repair was filed, or the stop was not explained: {result.stdout!r}")
+    print("PASS a changed commit, missing evidence, failed gate or changed scope forces a fresh check whose failure is stuck without a second repair")
 
 
 def prove_rewritten_branch(scratch):
@@ -390,10 +390,10 @@ def prove_gone_github_ask(scratch):
         writing.commit()
     result = root.worker()
     said = result.stdout.splitlines()
-    require(said[0].startswith("closed LAT-") and not any(line.startswith(("advance", "done")) for line in said), f"{result.stdout!r} {result.stderr!r}")
+    require(said[0].startswith("park LAT-") and not any(line.startswith(("advance", "done")) for line in said), f"{result.stdout!r} {result.stderr!r}")
     require(not Path(f"{world.claude}.taken").exists() or Path(f"{world.claude}.taken").read_text() == "0", "a session ran")
-    comments = str(query(root, "SELECT body FROM issue_comments"))
-    require("ask for it again in the same folder" in comments and "example-owner/gone" in comments, f"closed with {comments}")
+    asked = str(query(root, "SELECT result FROM claims WHERE code = 'stuck'"))
+    require("ask for it again in the same folder" in asked and "example-owner/gone" in asked, f"the owner is told {asked}")
     require(all(not tip(world, folder, branch_of(root, "LAT-1")) for folder in folders.values()), "a folder got a branch")
 
     world, root, folder = asked(scratch / "finished", "finished", SCOPED, BUILD, CHECK, CHECK)
@@ -422,7 +422,7 @@ def rebind(root, where="1 = 1"):
 def prove_old_asks(scratch):
     """The routes that start an old GitHub ask again once the project works from folders: a reply on a finished ask is answered and a change to its merged part is
     refused as too late; trying a canceled ask again files a new ask that is planned against the folders and runs there; answering a parked leaf still bound to the GitHub
-    repository closes it with a plain account of what was not done, and runs nothing."""
+    repository leaves it stuck with a plain account of what was not done, and runs nothing."""
     world, root, folders = two_folders(scratch, "old")
     (alpha, alpha_check), (beta, beta_check) = BUILDS
     sessions(world, alpha, alpha_check, beta, beta_check, PARENT, PM)
@@ -462,11 +462,11 @@ def prove_old_asks(scratch):
     taken = Path(f"{world.claude}.taken").read_text()
     require_exit(root.run("answer", "LAT-3", "Go on."), 0, "answer")
     result = root.worker()
-    require(result.stdout.splitlines()[0].startswith("closed LAT-3") and Path(f"{world.claude}.taken").read_text() == taken, f"{result.stdout!r} {result.stderr!r}")
-    said = str(query(root, "SELECT body FROM issue_comments"))
+    require(result.stdout.splitlines()[0].startswith("park LAT-3") and Path(f"{world.claude}.taken").read_text() == taken, f"{result.stdout!r} {result.stderr!r}")
+    said = str(query(root, "SELECT result FROM claims WHERE code = 'stuck'"))
     require(f"It was set up for the GitHub repository {GONE}" in said and "ask for it again in the same folder" in said, f"the owner is told {said}")
     print("PASS an old GitHub ask is answered, and refused as too late for its merged part; tried again it is planned against and run in the folder; a parked leaf still bound to the "
-          "GitHub repository closes with a plain account and runs nothing")
+          "GitHub repository is stuck with a plain account and runs nothing")
 
 
 def prove_settings(scratch):

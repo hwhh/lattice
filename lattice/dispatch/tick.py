@@ -11,7 +11,7 @@ from lattice.localqueue.queue import LocalQueue
 from lattice.runner.kept import drop, is_kept, records
 from lattice.runner.rundir import FolderError, RunDirError, rename_paths, sweep
 from lattice.runner.service import NoConfiguredExecutor
-from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Audit, Closed, Held, Outcome, Park, Retry, Stage, TurnLimit, Usage
+from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Audit, Held, Outcome, Park, Retry, Stage, TurnLimit, Usage
 from lattice.stages.replan import TURN_LIMIT, exhausted, replan
 from lattice.state.assignments import NativeCompletion
 from lattice.state.budget import allowance
@@ -234,7 +234,7 @@ async def _outcome(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
         return Usage()
     except TurnLimit as hit:
         stopped = turn_limit(attempt.runs, attempt.claim_id, stage.stage, hit.limit)
-        return replan(attempt, stopped, TURN_LIMIT) if isinstance(stopped, Closed) else stopped
+        return replan(attempt, stopped, TURN_LIMIT) if isinstance(stopped, Park) else stopped
     except (NoConfiguredExecutor, UnsupportedOracleEvent) as error:
         return owner_park("needs-input", f"{error}. {error.repair}, then resume this issue.")
     except InvalidOracleOutput:

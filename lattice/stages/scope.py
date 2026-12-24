@@ -43,7 +43,7 @@ def _undeliverable(base: ReadOnlyBase) -> Closed | Park:
     if base.captured:
         return owner_park("blocked", f"This asks for a change, and Lattice only reads a folder that has no git. In {base.captured[0]} run "
                           "`git init` and commit the files, then answer.")
-    return Closed("no member can deliver a change", "Closed as failed: this asks for a change, and the repository here cannot take one. Put right what stands "
+    return Closed("no member can deliver a change", "This asks for a change, and the repository here cannot take one. Put right what stands "
                   "beside it (a setting it lacks goes in the project file, then restart the worker: pause, then resume once it has stopped), then "
                   f"file the ask again, or file it as a question. Repository: {'; '.join(base.read_only)}.")
 
@@ -99,7 +99,7 @@ def _forced_answer(issue: Issue, skill: str) -> Outcome:
     """A forced read-only skill answers the ask's text with no scope session, so it can never reach build; the record has no
     `change`, so the answer files nothing."""
     if not issue.description.strip() or len(issue.description) > MAX_QUESTION:
-        return Closed("forced answer skill has no usable question", f"Closed as failed: this ask is set to the {skill} skill, which answers the "
+        return Closed("forced answer skill has no usable question", f"This ask is set to the {skill} skill, which answers the "
                       f"question in its text, and its text is empty or over {MAX_QUESTION} characters. File it again with the question in its text.")
     return Advance("answer", f"skill:{skill}", routed({}, skill, True))
 
@@ -210,14 +210,14 @@ class ScopeStage:
         except InvalidScopeOutput:
             return Retry("invalid scope output")
         if scope.close:
-            return Closed("scope found no repo that holds the ask", "Closed as failed: the scope session found no place for this ask in this "
+            return Closed("scope found no repo that holds the ask", "The scope session found no place for this ask in this "
                           f"project's repos. {scope.close} File it again where it belongs, or reworded to fit this project.")
         if scope.question and (scope.kind != "change" or scope.done_when or scope.assumption or scope.plan):
             return Retry("question is only for a change that would break a rule in AGENTS.md, and it parks the ask before any scoping: "
                          "with it, use kind change, leave done_when empty and omit assumption and plan; without it, omit question and "
                          "scope the ask")
         if forced and scope.kind in ("question", "mixed"):
-            return Closed("forced change skill on a question", f"Closed as failed: this ask is set to the {forced} skill, which changes code, but it "
+            return Closed("forced change skill on a question", f"This ask is set to the {forced} skill, which changes code, but it "
                           "reads as a question. File it again without the skill, or with the change to make.")
         try:
             assumed = _assumed(scope)

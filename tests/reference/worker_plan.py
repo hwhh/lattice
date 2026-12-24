@@ -797,10 +797,10 @@ def prove_same_rule_closes(scratch):
     scripted(world, *(session for claim in claims for session in claim))
     result = root.worker()
     require_exit(result, 0, "same-rule")
-    require(result.stdout == "retry LAT-1 plan\nclosed LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
+    require(result.stdout == "retry LAT-1 plan\npark LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
     require(taken(world) == 6, f"{taken(world)} sessions were taken, not two scope, planner and fix sessions")
     first, park = root.claims()
-    require(park[:3] == ("released", "owner", "closed") and "shared-file" in park[3], f"claims {root.claims()}")
+    require(park[:3] == ("released", "owner", "stuck") and "shared-file" in park[3], f"claims {root.claims()}")
     require("b0.py" in first[3] and json.dumps(first[3]) in prompt(world, 4), f"the next planner was not told {first[3]!r}")
     root.require_clean("same-rule")
 
@@ -1413,19 +1413,18 @@ def deciding(option, confidence):
 
 def prove_asked(scratch):
     """A planner's questions go to decide() first; a verdict it is not sure of is a retry that binds nothing and parks nothing, and
-    a second question at the stage closes the ask with no second decision; a token in a question is in no stored byte, in the
-    decide prompt or in the closing reply."""
+    a second question at the stage is the owner's with no second decision; a token in a question is in no stored byte, in the
+    decide prompt or in what the owner is asked."""
     token = "gh" + "p_" + "A1b2" * 9
     world, root = world_and_root(scratch, "asked")
     scripted(world, scope(), planning(asking(f" {token}")), deciding("web", 0.5), scope(), planning(asking(f" {token}")))
     result = root.worker()
     require_exit(result, 0, "asked")
-    require(result.stdout == "retry LAT-1 plan\nclosed LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
+    require(result.stdout == "retry LAT-1 plan\npark LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
     require(taken(world) == 5, f"the questions took {taken(world)} sessions, not two scopes, two planners and one decision")
     require(root.claims()[0][:3] == ("released", "retry", None) and root.claims()[0][3].startswith("undecided question: "), f"claims {root.claims()}")
-    require(not rows(root, "SELECT 1 FROM claims WHERE kind = 'owner' AND code != 'closed'"), f"a question parked for the owner: {root.claims()}")
-    ((reply,),) = rows(root, "SELECT body FROM issue_comments WHERE kind = 'closure'")
-    require("plan" in reply and "which platform first" in reply, f"the closing reply is {reply!r}")
+    ((code, asked),) = rows(root, "SELECT code, json_extract(result, '$.questions[0].q') FROM claims WHERE kind = 'owner'")
+    require(code == "needs-input" and "which platform first" in asked, f"the owner is asked {code} {asked!r}")
     require_hidden(root, token, "undecided question")
     require(token[:30] not in prompt(world, 2), "the decide prompt holds the token")
     root.require_clean("asked")

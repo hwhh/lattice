@@ -279,15 +279,15 @@ def prove_unevidenced(scratch):
             "unevidenced: a build ran after the unevidenced rework")
     root.require_clean("unevidenced")
     # A P0/P1 finding of 40 anchors whose first four do not check (a quote not in the diff, a path outside the repository, a line past the
-    # end) is dropped naming the failed anchor, not for its count; the drop is one failure to the run cap, so the second closes the ask and no build or merge follows.
+    # end) is dropped naming the failed anchor, not for its count; the drop is one failure to the run cap, so the second leaves the ask stuck and no build or merge follows.
     huge = finding("c-forty", quotes=["return x * 7 is nowhere in the diff"], lines=[("../../etc/passwd", 1), ("calc.py", 99), *[("calc.py", 1)] * 37])
     world, root = case(scratch, "unevidenced-cap", [built(3), reworked_by(huge), reworked_by(huge), HONEST], scoped=TWO)
     result = root.worker()
     require_exit(result, 0, "unevidenced-cap")
-    require(result.stdout == printed(root, "advance plan", "advance build", "retry verify", "closed verify"),
+    require(result.stdout == printed(root, "advance plan", "advance build", "retry verify", "park verify"),
             f"unevidenced-cap: the worker printed {result.stdout!r}")
     retries = settled_retries(root)
-    require([reason for reason, _ in retries] == [UNBLOCKED] and root.claims()[-1][:3] == ("released", "owner", "closed"), f"unevidenced-cap: claims {root.claims()}")
+    require([reason for reason, _ in retries] == [UNBLOCKED] and root.claims()[-1][:3] == ("released", "owner", "stuck"), f"unevidenced-cap: claims {root.claims()}")
     require_dropped(retries[0][1], ["c-forty"], "unevidenced-cap")
     require("is not in the text it cites" in retries[0][1]["dropped"][0]["reason"] and "more than" not in retries[0][1]["dropped"][0]["reason"],
             f"unevidenced-cap: the drop names {retries[0][1]['dropped']}, not the failed first anchor")

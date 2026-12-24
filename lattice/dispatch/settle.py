@@ -11,24 +11,20 @@ from lattice.localqueue.queue import LocalQueue
 from lattice.stages.anchors import bounded_drops
 from lattice.stages.bounds import line, questions
 from lattice.stages.outcome import Advance, Blocked, Closed, Done, Held, Outcome, Park, Repair, Retry, Usage
-from lattice.stages.results import question
+from lattice.stages.results import question, stuck
 from lattice.state.completion_inputs import completion_input
 from lattice.state.errors import DomainError
-from lattice.state.park import CLOSED
+from lattice.state.park import CLOSED, STUCK
 from lattice.state.release_inputs import release_input
 from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.worker.journal import RunRecord, read_journal, recovery_for, update
-from lattice.worker.ladder import BACKSTOP_CAP, INFRA_BLOCKS, Evidence, FailureOutcome, failure_evidence, failure_outcome, failure_signature, infra_question, infra_reporters, infra_said, signature_text, spent
+from lattice.worker.ladder import BACKSTOP_CAP, INFRA_BLOCKS, Evidence, FailureOutcome, failure_evidence, failure_outcome, failure_signature, infra_stop, infra_reporters, infra_said, signature_text, spent
+from lattice.worker.queue_models import SettlementResponse
 from lattice.worker.wire import HttpStatusError, Refused
 
 from .worker import Worker, command
 
 _PUBLICATION = ("children", "edges", "change", "assumption", "start")
-def _closing(why: str, reply: str) -> dict[str, Any]:
-    """The release that closes the ask as failed: the reply is its one question, which the queue stores as the closure comment."""
-    return {"kind": "owner", "code": CLOSED, "reason": f"{CLOSED}:{why}", "questions": question(reply)}
-
-
 def strike(streak: int, window_spent: bool, pause: str) -> tuple[dict[str, object], FailureOutcome]:
     """The worker-wide journal changes after one failure, by the ladder: the one place a strike is counted."""
     decision = failure_outcome(window_spent, streak)
@@ -83,7 +79,8 @@ def _completion(token: str, outcome: Advance | Done) -> dict[str, Any]:
 
 def _release(token: str, outcome: Park | Blocked | Closed | Repair) -> dict[str, Any]:
     if isinstance(outcome, Closed):
-        return {"token": token, **_closing(outcome.why, outcome.reply)}
+        # The reply is its one question, which the queue stores as the closure comment.
+        return {"token": token, "kind": "owner", "code": CLOSED, "reason": f"{CLOSED}:{outcome.why}", "questions": question(outcome.reply)}
     if isinstance(outcome, Repair):
         return {"token": token, "kind": "repair", "reason": LIVE_CHECK_FAILED,
                 "repair": {"listed": list(outcome.listed), "omitted": outcome.omitted, "reply": outcome.reply, "audit": outcome.audit}}
@@ -121,15 +118,22 @@ def admitted(outcome: Outcome, token: str) -> Outcome:
     return Retry("the queue would refuse this outcome") if _refused(token, outcome) else outcome
 
 
-async def _send(queue: LocalQueue, issue: str, token: str, outcome: Advance | Done | Park | Blocked | Closed | Repair) -> None:
-    """The settlement call, sending the body `admitted` checked."""
+async def _send(queue: LocalQueue, issue: str, token: str, outcome: Advance | Done | Park | Blocked | Closed | Repair) -> str:
+    """The settlement call, sending the body `admitted` checked: how the run ended, as the queue stored it."""
     if isinstance(outcome, Park | Blocked | Closed | Repair):
-        await queue.release(issue, token, _release(token, outcome))
-        return
+        return _ended(await queue.release(issue, token, _release(token, outcome)), type(outcome).__name__.lower())
     body = _completion(token, outcome)
     await queue.complete(issue, token, body["outcome"], body["reason"], body["result"], next_stage=body.get("nextStage"),
                          publication={key: body[key] for key in _PUBLICATION if key in body} or None,
                          native=outcome.native if isinstance(outcome, Advance) else None)
+    return type(outcome).__name__.lower()
+
+
+def _ended(receipt: SettlementResponse, stopped: str) -> str:
+    """A stop the queue stored as the other: a part of an ask is never closed, and a publish part is never left stuck."""
+    if stopped not in ("park", "closed"):
+        return stopped
+    return "closed" if receipt.issue.status == "canceled" else "park"
 
 
 async def _leave(queue: LocalQueue, issue: str, token: str, outcome: Advance | Done | Park | Blocked | Closed | Repair) -> None:
@@ -142,19 +146,18 @@ async def _leave(queue: LocalQueue, issue: str, token: str, outcome: Advance | D
                 raise
 
 
-async def _refusal(queue: LocalQueue, issue: str, token: str, outcome: Advance | Done | Park | Blocked | Closed | Repair) -> str | None:
-    """Make the settlement call: None once the queue took it, else the queue's reason for refusing it, after which the
+async def _settled(queue: LocalQueue, issue: str, token: str, outcome: Advance | Done | Park | Blocked | Closed | Repair) -> str | Retry:
+    """Make the settlement call: how the run ended once the queue took it, else the failure its refusal is, after which the
     claim is still live. `admitted` already ran the queue's validators, so a 400 is the queue's transaction refusing
     the body, as a Refused is."""
     try:
-        await _send(queue, issue, token, outcome)
+        return await _send(queue, issue, token, outcome)
     except Refused as refused:
-        return f"the queue refused this outcome: {refused.code}: {refused}"
+        return Retry(f"the queue refused this outcome: {refused.code}: {refused}")
     except HttpStatusError as error:
         if error.status != 400:
             raise
-        return f"the queue refused this outcome: {error}"
-    return None
+        return Retry(f"the queue refused this outcome: {error}")
 
 
 async def settle(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, outcome: Outcome) -> str:
@@ -178,13 +181,14 @@ async def settle(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, 
             return await _retry(queue, worker, path, run, outcome)
         case Advance() | Done() | Park() | Blocked() | Closed() | Repair():
             await _leave(queue, issue, token, outcome)
-            refusal = await _refusal(queue, issue, token, outcome)
-            if refusal is not None:
-                return await _retry(queue, worker, path, run, _bounded(Retry(refusal)))
+            ended = await _settled(queue, issue, token, outcome)
+            if isinstance(ended, Retry):
+                return await _retry(queue, worker, path, run, _bounded(ended))
             # A completion is a success, which ends the infra streak; a park or a filed blocker leaves it as it was. Under
             # `settling`, so a failure that read the streak before this success cannot write its stale count over the reset.
             async with worker.settling:
                 commit_run(worker, path, {"infraStreak": 0} if isinstance(outcome, Advance | Done) else {})
+            return ended
         case _:
             assert_never(outcome)
     return type(outcome).__name__.lower()
@@ -194,8 +198,8 @@ async def failed_run(
     queue: LocalQueue, worker: Worker, run: RunRecord, reason: str, pause: str | None, detail: str = "", provider: str = "",
     record: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, object], dict[str, object]]:
-    """The worker-wide journal changes after one failed run and the release body the ladder decides: closing release or a
-    plain retry. A close's reason ends with the session's `detail`, which never enters the failure's signature; an infra
+    """The worker-wide journal changes after one failed run and the release body the ladder decides: a stop as `stuck` or a
+    plain retry. A stop's reason ends with the session's `detail`, which never enters the failure's signature; an infra
     block's retry reason carries it too, named by its provider. Only a failure marked with a `pause` strikes the worker;
     any other counts toward the issue's cap alone.
     The streak is read here, so the caller holds `worker.settling` until it has committed the changes."""
@@ -206,7 +210,7 @@ async def failed_run(
     if pause is not None:
         journal = read_journal(worker.journal)
         # A peer's failure may have paused the worker for the infra streak while this run was in flight: this failure
-        # still counts toward the streak, but the outage is the cause, so it never closes the issue.
+        # still counts toward the streak, but the outage is the cause, so it never stops the issue.
         outage = bool(journal.get("paused")) and recovery_for(journal.get("pauseReason")) == "infra"
         changes, decision = strike(journal["infraStreak"], window is not None and not outage, pause)
         park = decision.park
@@ -217,10 +221,10 @@ async def failed_run(
     said = infra_said(provider, detail) if infra else f"; the session said: {detail}" if detail else ""
     why = failure_evidence(window.previous, Evidence(signature_text(failure), reason))  # ty: ignore[invalid-argument-type, missing-union-attribute]
     cause = "failed the same way repeatedly" if window.by == "same" else f"reached the failure limit ({BACKSTOP_CAP} failures)"  # ty: ignore[missing-union-attribute]
-    reply = f"Closed as failed: the {run['stage']} stage {cause}. The last failure was `{line(reason, 300)}`{said}. Follow up to try again."
+    told = f"The {run['stage']} stage {cause}. The last failure was `{line(reason, 300)}`{said}."
     if (reporters := infra_reporters(runs, run["claimId"], run["stage"], reason, provider)) is not None:
-        reply = "Closed as failed. " + infra_question(run["stage"], detail, reporters, partial(command, worker.root))["q"]
-    return changes, _closing(why[:1000 - len(said) - len(CLOSED) - 1] + said, reply)
+        told = infra_stop(run["stage"], detail, reporters, partial(command, worker.root))
+    return changes, _release(run["token"], stuck(why[:1000 - len(said) - len(STUCK) - 1] + said, told))
 
 
 async def _retry(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, outcome: Retry) -> str:
@@ -228,6 +232,6 @@ async def _retry(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, 
     # again as `interrupted` and writes the journal after its release.
     async with worker.settling:
         changes, release = await failed_run(queue, worker, run, outcome.reason, outcome.pause, outcome.detail, outcome.provider, outcome.record)
-        await queue.release(run["issueId"], run["token"], release)
+        receipt = await queue.release(run["issueId"], run["token"], release)
         commit_run(worker, path, changes)
-    return "closed" if release["kind"] == "owner" else "retry"
+    return _ended(receipt, "park") if release["kind"] == "owner" else "retry"

@@ -25,21 +25,21 @@ from lattice.worker.scope import Scope
 
 from .guarded import GuardedStage
 from .handoff import SentBack, sent_back, to_verify
-from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Closed, Outcome, Park, Retry
+from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Outcome, Park, Retry
 from .prompts import build_prompt
 from .replan import NO_PROGRESS, replan
-from .results import BuildResult, branch_park, owner_park, park, summarized
+from .results import BuildResult, branch_park, owner_park, park, stuck, summarized
 
 
-def _no_progress(runs: tuple, stall: Stall) -> Closed:
+def _no_progress(runs: tuple, stall: Stall) -> Park:
     back = sent_back(runs)
     blocker = next((item for item in back.findings if item.get("severity") != "P2"), None) if back else None
     why = ("was sent back to the builder twice for the same reason" if stall.by == "same"
            else f"reached the failure limit ({BACKSTOP_CAP} failures)")
-    # The stage and the cause come first: settle cuts a long reply, and the cut must only shorten the finding.
-    reply = (f"Closed as failed: the build {why} ({stall.previous.signature}, {stall.current.signature}) and made no progress."
-             + (f" Latest finding: {blocker['claim']}" if blocker else "") + " Follow up to try again.")
-    return Closed(f"build {failure_evidence(stall.previous, stall.current)}", reply)
+    # The stage and the cause come first: settle cuts a long question, and the cut must only shorten the finding.
+    said = (f"The build {why} ({stall.previous.signature}, {stall.current.signature}) and made no progress."
+            + (f" Latest finding: {blocker['claim']}" if blocker else ""))
+    return stuck(f"build {failure_evidence(stall.previous, stall.current)}", said)
 
 
 def _earlier(attempt: Attempt) -> list[Mapping[str, Any]]:
@@ -152,7 +152,7 @@ class BuildStage(GuardedStage):
     async def run(self, attempt: Attempt) -> Outcome:
         outcome = await self._build(attempt)
         # Any other outcome may be carried on in these files: they hold neither a blocker's work nor the work of a run whose result was accepted.
-        if isinstance(outcome, Advance | Blocked | Closed):
+        if isinstance(outcome, Advance | Blocked):
             drop(self.root, attempt.request_id)
         return outcome
 

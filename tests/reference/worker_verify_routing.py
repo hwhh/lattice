@@ -70,13 +70,13 @@ def closed_infra(scratch, name, spans=None, unrelated=(), legacy=False):
             conn.execute("UPDATE claims SET end_reason = ? || '; the session said: relay down; the codex session said: gone' "
                          "WHERE kind = 'retry' AND stage = 'verify'", (BLOCK,))
     write_journal(root.state / "journal.json", {**root.journal(), "infraStreak": 0})
-    require(root.ticks(1) == [f"closed {root.identifier} verify"], f"{name}: the third report did not close the ask")
+    require(root.ticks(1) == [f"park {root.identifier} verify"], f"{name}: the third report did not stop the ask")
     reasons = [reason for state, kind, code, reason in root.claims() if kind == "retry" and reason.startswith(BLOCK)]
     require(legacy or reasons == [BLOCK + "; the claude session said:", BLOCK + "; the claude session said: sandbox still down [hidden]"],
             f"{name}: the retries ended {reasons} of {root.claims()}")
-    (closed,) = [json.loads(result) for (result,) in query(root, "SELECT result FROM claims WHERE code = 'closed'")]
+    (stuck,) = [json.loads(result) for (result,) in query(root, "SELECT result FROM claims WHERE code = 'stuck'")]
     root.require_clean(name)
-    return root, closed["questions"][0], root.claims()[-1][3]
+    return root, stuck["questions"][0], root.claims()[-1][3]
 
 
 def prove_infra_legacy(scratch):
@@ -125,41 +125,41 @@ def prove_codex_switch(scratch):
     require(root.run("provider", "codex", "on").returncode == 0, "codex-switch: Codex did not come back on")
     require(len(root.ticks(2)) == 2, "the first reports did not run")
     write_journal(root.state / "journal.json", {**root.journal(), "infraStreak": 0})  # as a success between would
-    require(root.ticks(1) == [f"closed {root.identifier} verify"], f"codex-switch: the third report did not close: {root.claims()}")
+    require(root.ticks(1) == [f"park {root.identifier} verify"], f"codex-switch: the third report did not stop it: {root.claims()}")
     runs = (codex.parent / "codex.runs").read_text().splitlines()
     require(len(runs) == 3, f"codex-switch: Codex verified {len(runs)} times")
-    text = json.loads(query(root, "SELECT result FROM claims WHERE code = 'closed'")[0][0])["questions"][0]["q"]
-    require("Reported by: codex" in text and f"closed: {text}" in root.show(), f"codex-switch: question {text!r}")
+    text = json.loads(query(root, "SELECT result FROM claims WHERE code = 'stuck'")[0][0])["questions"][0]["q"]
+    require("Reported by: codex" in text and f"question: {text}" in root.show(), f"codex-switch: question {text!r}")
     switch = re.findall(r"`([^`]+)`", text)[:2]
     require(len(switch) == 2 and switch[0].endswith("provider claude on") and switch[1].endswith("provider codex off"), f"codex-switch: commands {switch}")
     for printed_cmd, said in zip(switch, ("claude -> on\n", "codex -> off\n")):
         done = root.run_printed(printed_cmd)
         require_exit(done, 0, f"the printed command {printed_cmd!r}")
         require(done.stdout == said, f"{printed_cmd!r} printed {done.stdout!r}")
-    require(root.show().splitlines()[0] == "status: canceled", f"codex-switch: show printed {root.show()!r}")
+    require(root.show().splitlines()[0] == "status: backlog", f"codex-switch: show printed {root.show()!r}")
     root.require_clean("codex-switch")
-    print("PASS Codex-only infra reports close the ask as failed with a switch step; its printed provider commands, run as printed, turn "
+    print("PASS Codex-only infra reports leave the ask stuck with a switch step; its printed provider commands, run as printed, turn "
           "Claude on and Codex off")
 
 
 def prove_infra_close(scratch):
-    """Verify reports of an infra block, in different words, are one failure that the infra streak governs, never the same-failure cap: the backstop closes the ask, after three unrelated failures and two reports, with a reply
+    """Verify reports of an infra block, in different words, are one failure that the infra streak governs, never the same-failure cap: the backstop stops the ask, after three unrelated failures and two reports, with a question
     that names the words, the reporter and the way out, and `show` prints it. The reporter is the
     provider each retry recorded, not the spans the claim holds: a Codex span beside the Claude reports is not named, and
-    a Claude reporter has no switch step (a Codex-only one is in the ladder table). The infra reply is chosen under the
-    backstop, and the closed ask is canceled with no dismiss step."""
+    a Claude reporter has no switch step (a Codex-only one is in the ladder table). The infra words are chosen under the
+    backstop."""
     for name, spans, unrelated in (("infra-claude", None, UNRELATED), ("infra-spans", CODEX, UNRELATED)):
         root, question, reason = closed_infra(scratch, name, spans, unrelated)
         text = question["q"]
-        for part in ("Closed as failed.", "The latest verify attempts produced no verdict", f"It said: {LONG_SHOWN}.", "Reported by: claude (the reporter"):
+        for part in ("The latest verify attempts produced no verdict", f"It said: {LONG_SHOWN}.", "Reported by: claude (the reporter"):
             require(part in text, f"{name}: {part!r} is not in {text!r}")
         require("switch" not in text and "codex" not in text, f"{name}: a switch step or another provider in {text!r}")
         require(reason.count("sandbox gone") == 1 and reason.endswith(f"; the claude session said: {LONG_SHOWN}") and len(reason) <= 1000,
                 f"{name}: reason {reason!r}")
         shown = root.show()
-        require(f"closed: {text}" in shown and shown.splitlines()[0] == "status: canceled" and "dismiss" not in text, f"{name}: show printed {shown!r}")
+        require(f"question: {text}" in shown and shown.splitlines()[0] == "status: backlog", f"{name}: show printed {shown!r}")
         require(TOKEN[:10] not in shown + text + reason + repr(root.claims()), f"{name}: the session's token reached show, the question or a claim")
-    print("PASS verify infra-block reports in different words close the ask at the backstop, never as a repeat: the reply "
+    print("PASS verify infra-block reports in different words leave the ask stuck at the backstop, never as a repeat: the question "
           "names the session's words and the provider each report recorded, never a span's")
 
 

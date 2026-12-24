@@ -11,7 +11,7 @@ from ..domain.scrub import named
 from ..domain.timeline import assess_plan_timeline
 from .assignments import NativeCompletion, published_origin, record_assignment, record_provenance
 from .budget import OVER_BUDGET, budget_asked
-from .closure import close_failed
+from .closure import close_failed, giving_up
 from .comments import insert_comment, notify_backlog_overlap_in_tx
 from .dependencies import insert_dependency
 from .discovery import DiscoveryItem, file_blockers, file_discoveries, file_repair
@@ -19,7 +19,7 @@ from .errors import conflict, invalid_field
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp, sqlite_text
 from .file_rule import built_snapshot
 from .issues import assert_acyclic, insert_issue
-from .park import CLOSED, tabled
+from .park import CLOSED, STUCK, tabled
 from .publish import unpublished_note
 from .queue import (
     DispatchConfig, QueueScope, _assert_scoped_live, _claim_unknown, assert_live, find_claim, find_scoped_claim, landed,
@@ -562,6 +562,9 @@ def release_stage_job(
             kind = _repair_release(tx, claim, request["repair"])
         elif code == OVER_BUDGET and budget_asked(tx.db, issue_id, claim["claimed_at"]):
             kind = "wait"  # another slot's part asked first: one question an ask, and one answer buys one allowance
+        elif code in (CLOSED, STUCK):
+            code = giving_up(tx, issue_id, code)
+            reason = f"{code}:{reason.partition(':')[2]}"
         end_claim(tx, claim_id, "released", sqlite_text(reason))
         questions = request.get("questions") if kind == "owner" else None
         oracle = request.get("oracle") if kind == "owner" else None

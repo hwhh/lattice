@@ -11,12 +11,13 @@ from lattice.domain.scrub import one_line, scrub, scrub_all
 from lattice.domain.summary import summary_of
 from lattice.runner.askbranch import AskBranch
 from lattice.runner.rundir import without_paths
+from lattice.state.park import STUCK
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.ladder import TURN_LIMIT, turn_limit_hit
 from lattice.worker.profile import RepoProfile
 
 from .anchors import Line, first_anchors, refusal, rejected
-from .outcome import Closed, Outcome, Park, Retry
+from .outcome import Outcome, Park, Retry
 
 
 class Question(BaseModel):
@@ -185,14 +186,19 @@ def displayed(result: dict, prose: str, rounds: Sequence[dict]) -> dict:
     return enriched if result_size(enriched) <= MAX_RESULT_BYTES else fitted
 
 
-def question(ask: str) -> list[dict[str, Any]]:
+def question(ask: str, *options: str) -> list[dict[str, Any]]:
     """The one question the controller itself asks an owner."""
-    return [{"q": ask, "options": [], "recommendation": "", "blocking": True}]
+    return [{"q": ask, "options": list(options), "recommendation": "", "blocking": True}]
 
 
 def owner_park(code: str, ask: str, record: Mapping[str, Any] | None = None) -> Park:
     """Park with the controller's own one question, and the record kept beside it, if any."""
     return Park(code, f"parked:{code}", question(ask), record=record)
+
+
+def stuck(why: str, said: str) -> Park:
+    """Recovery is spent: this part waits with its work kept, and the rest of its ask runs on. `said` tells the owner what stopped it."""
+    return Park(STUCK, f"{STUCK}:{why}", question(said, "Try again"))
 
 
 def folder_park(reason: str, folder: str) -> Park:
@@ -248,9 +254,9 @@ def park(result: "BuildResult | VerifyResult") -> Park:
 
 
 def turn_limit(runs: Sequence[Mapping[str, Any]], claim_id: str, stage: str, limit: int) -> Outcome:
-    """A first turn-limit hit at a stage is retried (the next session gets twice the turns); a second one closes the ask."""
+    """A first turn-limit hit at a stage is retried (the next session gets twice the turns); a second one stops the part."""
     before = turn_limit_hit(runs, claim_id, stage)
     if before is None:
         return Retry(f"{TURN_LIMIT}:{limit}")
     hits = f"hit its turn limit twice, at {before} and {limit} turns"
-    return Closed(f"{stage} {hits}", f"Closed as failed: the {stage} session {hits}, so the work is too large for one session. Follow up with a smaller ask to try again.")
+    return stuck(f"{stage} {hits}", f"The {stage} session {hits}, so the work may be too large for one session.")

@@ -36,6 +36,7 @@ const PARK_CODES: Record<string, [string, string]> = {
   "needs-input": ["agent has a question", ANSWER],
   refused: ["blocker refused", ANSWER],
   blocked: ["blocked with no evidenced prerequisite", ANSWER],
+  stuck: ["could not finish this part", ANSWER],
   "replan-refused": ["replan refused", INVESTIGATE],
   "plan-changed": ["plan changed since the build", INVESTIGATE],
   "no-build-record": ["build record missing", INVESTIGATE],

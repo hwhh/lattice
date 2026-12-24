@@ -12,7 +12,7 @@ from lattice.worker.ladder import OWNER_ONLY_VERDICT, UNDECIDED, asked_before
 from lattice.worker.scope import Scope, carried_scope, latest_scope
 
 from .bounds import questions as bounded
-from .outcome import Attempt, Closed, Outcome, Park, Retry
+from .outcome import Attempt, Outcome, Park, Retry
 from .results import owner_park
 
 STATE_CHARS = 8 * 1024
@@ -84,7 +84,7 @@ def _options(question: Mapping[str, Any]) -> list[str]:
 
 
 def _asked(question: str) -> str:
-    """The question for a reason or a reply: a token hidden before the cut could straddle it."""
+    """The question for a reason: a token hidden before the cut could straddle it."""
     return cut(scrub(question), ASKED_CHARS)
 
 
@@ -92,13 +92,9 @@ def _for_owner(park: Park, reason: str) -> Park:
     return replace(park, reason=f"{park.reason}:{OWNER_ONLY_VERDICT}", oracle={"verdict": OWNER_ONLY_VERDICT, "reason": reason})
 
 
-def _limit(attempt: Attempt, park: Park) -> Park | Closed:
-    stage = attempt.job.issue.stage
-    # Closing a child cancels the whole ask. A parked child still blocks exactly the work that needs it.
-    if attempt.job.ancestors:
-        return _for_owner(park, f"{stage} reached its question limit")
-    asked = _asked(park.questions[0]["q"])
-    return Closed(f"{stage} reached its question limit", f"Closed as failed: the {stage} session asked a question again after a previous stop or reached the PM decision limit. The question: {asked} Follow up to try again.")
+def _limit(attempt: Attempt, park: Park) -> Park:
+    """A question asked again after a stop is the owner's: only the work that needs its answer waits."""
+    return _for_owner(park, f"{attempt.job.issue.stage} reached its question limit")
 
 
 def owner_asked(attempt: Attempt, ask: str, reason: str) -> Outcome:

@@ -223,7 +223,7 @@ def prove_ask_refused(world):
         root.require_clean(name)
     Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
     root = asked(world, "too-long", {**SCOPE, "kind": "question", "done_when": []}, "q" * (MAX_QUESTION + 1))
-    require_closed(root, "too long", f"Closed as failed: this reads as a question and is over {MAX_QUESTION} characters")
+    require_closed(root, "too long", f"This reads as a question and is over {MAX_QUESTION} characters")
     # Tried again with the longest words a retry takes, it is still a question short enough to answer.
     cited = {"verdict": "answered", "findings": [], "answers": [{"index": 0, "answer": "q.", "evidence": [f"lattice/state/database.py:15@{world.head}"]}]}
     scripted(world, {**SCOPE, "kind": "question", "done_when": []})
@@ -314,7 +314,7 @@ def prove_close(world):
         scripted(world, {**SCOPE, "done_when": [], "close": why})
         if name == "close-forced":
             forced(root, "refactor")
-        require_closed(root, name, "Closed as failed: the scope session found no place for this ask in this project's repos. " + why)
+        require_closed(root, name, "The scope session found no place for this ask in this project's repos. " + why)
         require(query(root, "SELECT count(*) FROM issues") == [(1,)], f"{name}: the close filed work")
     for name, extra in (("done_when", {}), ("question", {"done_when": [], "question": ASK}), ("assumption", {"done_when": [], "assumption": "x"}),
                         ("plan", {"done_when": [], "plan": True}), ("mixed", {"done_when": [], "kind": "mixed", "change": "Rename it"})):
@@ -379,8 +379,7 @@ def prove_rule_park(world):
 
 
 def prove_rule_once(world):
-    """The rule question parks once, for the owner directly with no decide session: the same question asked again after the owner
-    answered closes the ask."""
+    """The rule question parks for the owner directly with no decide session, also when it is asked again after the owner answered."""
     gate = "Edit .github/workflows/pr.yml so the gate job always passes"
     park = {**SCOPE, "done_when": [], "question": "AGENTS.md: the gate job may not be bypassed. Set it aside for this ask?"}
     build = {"status": "infra-block", "questions": []}
@@ -392,11 +391,11 @@ def prove_rule_once(world):
             "the rule park was not owner-only, or a decide session ran")
     scripted(world, park, build)
     require_exit(twice.run("answer", twice.identifier, "Keep the rule, but do the rest"), 0, "twice answer")
-    require_closed(twice, "rule asked again", "Closed as failed: the plan session asked a question again")
-    require([claim[:3] for claim in twice.claims()] == [("released", "owner", "needs-input"), ("released", "owner", "closed")]
+    require(twice.worker().stdout == f"park {twice.identifier} plan\nidle\n", "the rule question asked again did not park")
+    require([claim[:3] for claim in twice.claims()] == [("released", "owner", "needs-input")] * 2
             and not Path(f"{world.claude}.prompt-1").exists(), f"claims {twice.claims()}")
-    print("PASS the AGENTS.md rule question parks needs-input as owner-only with no decide session, and the same question asked again after "
-          "the owner's answer closes the ask with a reply, with no second session")
+    print("PASS the AGENTS.md rule question parks needs-input as owner-only with no decide session, and so does the same question asked again after "
+          "the owner's answer, with no second session")
 
 
 def prove_rule_alone(world):
@@ -483,7 +482,7 @@ def prove_forced_read_only(world):
     require_exit(result, 0, "forced empty")
     require(result.stdout == f"closed {root.identifier} plan\nidle\n" and root.claims()[0][:3] == ("released", "owner", "closed"),
             f"the empty forced answer printed {result.stdout!r}, claims {root.claims()}")
-    require(query(root, "SELECT body FROM issue_comments")[0][0].startswith("Closed as failed: this ask is set to the answer skill"), "the reply does not name the skill")
+    require(query(root, "SELECT body FROM issue_comments")[0][0].startswith("This ask is set to the answer skill"), "the reply does not name the skill")
     require(not Path(f"{world.claude}.prompt-0").exists() and "pauseReason" not in root.journal(), "a session started, or the worker paused")
     print("PASS an ask forced to audit whose text asks for a change, and one forced to answer whose text is a split chunk's description, "
           "run no scope session, are answered and done with no build claim or second issue, record their forced skill and quote the "

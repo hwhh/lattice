@@ -28,7 +28,7 @@ def _for_ask(stage: Any, job: Job) -> Stage:
 
 
 def _undeliverable(why: str) -> Closed:
-    return Closed("no member can deliver it", f"Closed as failed: {why}, so Lattice stopped. Follow up with the ask for a repository this project delivers to.")
+    return Closed("no member can deliver it", f"{why}, so Lattice stopped. Follow up with the ask for a repository this project delivers to.")
 
 
 @dataclass(frozen=True)

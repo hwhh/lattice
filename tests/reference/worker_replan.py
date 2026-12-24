@@ -210,18 +210,18 @@ def prove_ask(scratch):
 
 
 def prove_depth(scratch):
-    """k3: at maxDepth 1 a part that hits its turn limit twice closes as it did, cancels its siblings and plans nothing."""
+    """k3: at maxDepth 1 a part that hits its turn limit twice is stuck, cancels nothing and plans nothing."""
     made, root = world(scratch, "depth")
     scripted(made, scope(), planning(two_parts()), planning(review("pass")))
     require(root.ticks(1) == ["advance LAT-1 plan"], f"depth: the claims are {root.claims()}")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE issues SET execution_settings = ? WHERE number = 1", (json.dumps({"maxDepth": 1}),))
     run_sessions(made, *matched("Block api", building(STOPPED), building(STOPPED)))
-    require(root.ticks(2) == ["retry LAT-2 build", "closed LAT-2 build"], f"depth: the claims are {root.claims()}")
-    require(status(root, 2)[0] == "canceled" and status(root, 3)[0] == "canceled" and not query(root, "SELECT 1 FROM claims WHERE stage = 'plan' AND issue_id = (SELECT id FROM issues WHERE number = 2)"),
+    require(root.ticks(2) == ["retry LAT-2 build", "park LAT-2 build"], f"depth: the claims are {root.claims()}")
+    require(status(root, 2)[0] == "backlog" and status(root, 3)[0] == "todo" and not query(root, "SELECT 1 FROM claims WHERE stage = 'plan' AND issue_id = (SELECT id FROM issues WHERE number = 2)"),
             f"depth: the part or its sibling is {status(root, 2), status(root, 3)}")
     root.require_clean("depth")
-    print("PASS at maxDepth 1 a part that hits its turn limit twice closes the ask as failed and is not planned again")
+    print("PASS at maxDepth 1 a part that hits its turn limit twice is stuck, its sibling stays open and it is not planned again")
 
 
 def attempt(*runs, publish=None, policy=ScopePolicy(), description="Change the helper.", ancestors=(), children=()):

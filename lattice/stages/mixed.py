@@ -29,7 +29,7 @@ def filed_by_lattice(issue: Issue) -> bool:
 
 
 def too_long() -> Closed:
-    return Closed("question too long to answer", f"Closed as failed: this reads as a question and is over {MAX_QUESTION} characters, too long to "
+    return Closed("question too long to answer", f"This reads as a question and is over {MAX_QUESTION} characters, too long to "
                   "answer. File it again shorter with the question command, or file the change to make with the change command.")
 
 

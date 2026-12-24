@@ -361,8 +361,8 @@ def infra_reporters(runs: Sequence[Run], claim_id: str, stage: str, reason: str,
     return {_reporter(run.get("endReason")) for run in window} | {"" if provider == UNKNOWN else provider}
 
 
-def infra_question(stage: str, said: str, providers: set[str], owner_command: Callable[..., str]) -> dict[str, Any]:
-    """The words of an infra-block close, as a question's: its words, who reported, the way out, each as a
+def infra_stop(stage: str, said: str, providers: set[str], owner_command: Callable[..., str]) -> str:
+    """What the owner is told of a part stopped by an infra block: its words, who reported, the way out, each as a
     command from `owner_command`. Only reports all from one non-Claude provider can be cured by switching it off (Claude is
     the only build provider); turning Claude on first makes the step work whatever its state."""
     named = sorted(providers - {""})
@@ -374,5 +374,5 @@ def infra_question(stage: str, said: str, providers: set[str], owner_command: Ca
         text += f" Reported by: {', '.join(named)} (the reporter, not necessarily the cause)."
     if len(named) == 1 and len(providers) == 1 and named != ["claude"]:
         text += (f" To switch provider, run `{owner_command('provider', 'claude', 'on')}` then"
-                 f" `{owner_command('provider', named[0], 'off')}`, then follow up to try again.")
-    return {"q": text, "options": ["Retry"], "recommendation": "", "blocking": True}
+                 f" `{owner_command('provider', named[0], 'off')}`, then try again.")
+    return text

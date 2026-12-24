@@ -177,8 +177,8 @@ def later_parts(tx: Context, issue: dict) -> list[str]:
 
 
 def cancel_open(tx: Context, issue_ids: list[str]) -> None:
-    """Cancel each open issue of `issue_ids`, revoking its claim. The caller names the whole set (a failed ask's, with the asks that
-    depend on it), so there are no dependents left to send back to planning."""
+    """Cancel each open issue of `issue_ids`, revoking its claim. The caller names the whole set and has checked that no other
+    open work depends on it, so there are no dependents left to send back to planning."""
     now = iso_timestamp(tx.now())
     for issue_id in issue_ids:
         _set_status(tx, issue_id, "canceled", now)

@@ -308,12 +308,12 @@ def prove_audit_repair(scratch):
     edit(root, "UPDATE issues SET status = 'done' WHERE number = 4")
     result = root.worker()
     require_exit(result, 0, "audit recheck")
-    require(result.stdout.splitlines() == ["retry LAT-1 verify", "closed LAT-1 verify", "idle"], f"audit recheck: {result.stdout!r}")
+    require(result.stdout.splitlines() == ["retry LAT-1 verify", "park LAT-1 verify", "idle"], f"audit recheck: {result.stdout!r}")
     check = Path(f"{world.claude}.prompt-9").read_text()
     require(all(item["claim"] in check for item in (defect, other)), "the recheck lost a finding")
     require(rows(root, "SELECT count(*) FROM issues") == [(4,)], "a failed recheck filed a second repair")
     root.require_clean("audit recheck")
-    print("PASS a bad citation prevents repair, the audit and repair keep the parent scope, both obligations must pass and a second failure closes the ask")
+    print("PASS a bad citation prevents repair, the audit and repair keep the parent scope, both obligations must pass and a second failure leaves the ask stuck")
 
 
 def prove_audit_admission(scratch):
