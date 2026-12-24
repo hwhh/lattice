@@ -154,6 +154,8 @@ ROWS = [
      True),
     # Send-backs reaching the backstop park the build claim after them, alternating or not.
     ("alternating send-backs below the backstop do not park", lambda: stalled_by(history(*alternating(BACKSTOP_CAP - 1))), None),
+    ("send-backs that only merge another part's delivery are no failures", lambda: stalled_by(history(*[
+        {**rework(f"integrate {n}"), "result": {"head": "a", "integrate": f"{n}"}} for n in range(BACKSTOP_CAP)])), None),
     ("alternating send-backs at the backstop park", lambda: stalled_by(history(*alternating(BACKSTOP_CAP))), "backstop"),
     ("the same send-back twice parks as the same failure", lambda: stalled_by(history(rework("a", "x"), rework("b", "x"))), "same"),
     ("verify and merge send-backs taking turns count toward the backstop",

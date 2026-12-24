@@ -116,6 +116,11 @@ def is_rework(run: Run) -> bool:
     return run.get("state") == "completed" and run.get("stage") in ("verify", "merge") and run.get("nextStage") == "build"
 
 
+def _conflicts(run: Run) -> bool:
+    """A build sent back only to merge another part's delivery: the work did not fail, and each one needs a new delivery."""
+    return "integrate" in _object(run.get("result"))
+
+
 def is_replan(run: Run) -> bool:
     """A build that went back to plan to be planned again, as the trace and the owner's redirect read it: any completed build to plan
     but the intake's own hand-over (`trigger: "intake"`), whose result may be missing or not an object in an old history."""
@@ -209,7 +214,7 @@ def failure_window(runs: Sequence[Run], claim_id: str) -> list[Run]:
     for run in _newest(runs, claim_id):
         if _owner_boundary(run) or is_replan(run):
             break
-        if (run.get("kind") == "retry" and not _kept(run)) or _paused_failure(run) or is_rework(run):
+        if (run.get("kind") == "retry" and not _kept(run)) or _paused_failure(run) or (is_rework(run) and not _conflicts(run)):
             events.append(run)
     return events
 
