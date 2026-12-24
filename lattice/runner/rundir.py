@@ -56,6 +56,10 @@ class ControllerGitError(RunDirError):
     """Controller git could not start, or its disk is full: the worker's trouble, whatever it was about to read."""
 
 
+class MergeConflict(RunDirError):
+    """Git merged two commits and they conflict: the work's trouble, not git's."""
+
+
 class GitLoginError(ControllerGitError):
     """Controller git has no login to run with."""
 
@@ -205,6 +209,8 @@ def _git(
         raise ControllerGitError(f"git {verb} could not run: {error}") from error
     except ProcessError as error:
         raise RunDirError(f"git {verb} could not run: {error}") from error
+    if verb == "merge-tree" and result.status == 1 and result.stdout:  # git also exits 1 for a commit it does not have, and prints no tree then
+        raise MergeConflict("git merge-tree found a conflict")
     if result.timed_out or result.status != 0:
         full = os.strerror(errno.ENOSPC)  # or in git's own words; git deletes what it wrote as it fails, so the space may be back, and may say this after its first lines
         told = sorted(result.stderr.strip().splitlines(), key=lambda line: not line.startswith("remote: "))  # the side that read the repository says why, and either side may be heard first

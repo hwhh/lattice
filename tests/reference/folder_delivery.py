@@ -394,9 +394,14 @@ def prove_killed(scratch):
     require_exit(result, 0, "the worker after the kill")
     said = result.stdout.splitlines()
     require(sum(line == "done LAT-1 verify" for line in said) == 1 and not any(line.startswith(("park", "retry", "closed")) for line in said), f"{result.stdout!r} {result.stderr!r} {root.claims()}")
-    deliveries = [[following for stage, following, _ in results(root, leaf) if stage == "merge" or (stage, following) == ("verify", "verify")]
-                  for leaf in ("LAT-2", "LAT-3")]
-    require(deliveries == [[None], ["verify", None]], f"the leaves delivered {deliveries}")
+    first, second = ([(stage, following) for stage, following, _ in results(root, leaf)] for leaf in ("LAT-2", "LAT-3"))
+    once = [("build", "verify"), ("verify", "merge"), ("merge", None)]
+    require([run for run in first if run[0] != "plan"] == once, f"the interrupted leaf ran {first}")
+    # The second leaf's check restarts on either side of the first one's recovered record; only after it does that check see the delivery.
+    early = [("verify", "merge"), ("merge", "verify")] if ("merge", "verify") in second else []
+    require([run for run in second if run[0] != "plan"] == [once[0], *early, ("verify", "verify"), *once[1:]], f"the second leaf ran {second}")
+    require([row["output"]["head"] for stage, following, row in results(root, "LAT-3") if (stage, following) == ("verify", "merge")][-1] == tip(world, folder, branch),
+            "the branch holds a commit that was not checked")
     require({"contract.txt", "api.txt"} <= names_at(world, folder, branch) and rundir.in_history(clone, controller_of(world, root), tip(world, folder, branch), pushed),
             "a leaf's change was lost")
     require(tip(world, folder, branch) == results(root, "LAT-1")[-1][2]["head"] and as_left(folder, branch) == left, "the parent did not check the branch as it is")

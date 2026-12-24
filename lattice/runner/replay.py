@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from .rundir import ControllerGitError, RunDirError, _clones_locked, _git
+from .rundir import MergeConflict, _clones_locked, _git
 from .session import Controller
 
 _AUTHOR = ("user.name=Lattice", "user.email=lattice@localhost")
@@ -13,9 +13,7 @@ def join(controller: Controller, clone: Path, head: str, delivery: str, branch: 
     with _clones_locked(clone.parent):
         try:
             tree = _git(controller, clone, "merge-tree", "--write-tree", head, delivery, git_dir=clone)
-        except ControllerGitError:
-            raise
-        except RunDirError:
+        except MergeConflict:
             return None
         joined = _git(controller, clone, "commit-tree", tree, "-p", head, "-p", delivery, "-m", "Merge the newer delivery of the ask", git_dir=clone, config=_AUTHOR)
         _git(controller, clone, "update-ref", f"refs/lattice/{branch}", joined, git_dir=clone)
@@ -27,7 +25,7 @@ def replay(controller: Controller, clone: Path, previous: str, source: str, main
     with _clones_locked(clone.parent):
         try:
             tree = _git(controller, clone, "merge-tree", "--write-tree", f"--merge-base={previous}", main, source, git_dir=clone)
-        except RunDirError:
+        except MergeConflict:
             return None
         head = _git(controller, clone, "commit-tree", tree, "-p", main, "-m", title, git_dir=clone, config=_AUTHOR)
         _git(controller, clone, "update-ref", f"refs/lattice/{branch}", head, git_dir=clone)

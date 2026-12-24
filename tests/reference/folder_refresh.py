@@ -17,6 +17,15 @@ from lattice.runner.askbranch import deliver
 from lattice.runner.rundir import in_history
 
 
+def require_retried(world, root, clone, delivery):
+    """Git cannot merge a delivery it cannot read. That is no conflict, so the check is retried and no builder is started."""
+    tree = git(world.home, clone, "rev-parse", f"{delivery}^{{tree}}")
+    stored, kept = clone / "objects" / tree[:2] / tree[2:], world.scratch / "tree"
+    stored.rename(kept)
+    require(root.ticks(1) == ["retry LAT-3 verify"] and "controller git failed" in root.claims()[-1][3], f"a failure of git was taken for a conflict: {root.claims()}")
+    kept.rename(stored)
+
+
 def prove_refresh(scratch):
     first, check = block("contract.txt")
     # The conflict is on contract.txt: the builder keeps its own side.
@@ -42,10 +51,11 @@ def prove_refresh(scratch):
     require(root.ticks(1) == ["advance LAT-3 build"], f"not built: {root.claims()}")
     old = results(root, "LAT-3")[-1][2]["head"]
     one = advance("first delivery")
+    clone = clone_of(root)
+    require_retried(world, root, clone, one)
     require(root.ticks(1) == ["advance LAT-3 verify"] and results(root, "LAT-3")[-1][:2] == ("verify", "verify"),
             f"checked a stale build: {root.claims()}")
     merged = results(root, "LAT-3")[-1][2]
-    clone = clone_of(root)
     require(merged["base"] == one and git(world.home, clone, "rev-parse", f"{merged['head']}^1", f"{merged['head']}^2").split() == [old, one],
             f"not the build and the delivery together: {merged}")
     require(Path(f"{world.claude}.taken").read_text() == "1" and not ran.exists(), "a session or the folder's own command made the merge")
@@ -78,7 +88,7 @@ def prove_refresh(scratch):
     require([row["output"]["head"] for stage, then, row in runs if (stage, then) == ("verify", "merge")] == [final]
             and all(in_history(clone, controller, final, sha) for sha in (old, merged["head"], two_head)), "unverified or missing work")
     require(git(world.home, folder, "show", f"{branch}:contract.txt") == "one" and not ran.exists(), "the builder's resolution was lost")
-    print("PASS a stale child is merged with a sibling's delivery by the controller, with no session and no command of the folder's, and a conflict that lands during its check goes "
+    print("PASS a stale child is merged with a sibling's delivery by the controller, with no session and no command of the folder's, a failure of git is retried as one, and a conflict that lands during its check goes "
           "to the builder, who is refused missing and foreign bases; the freshly checked combined commit is delivered")
 
 
