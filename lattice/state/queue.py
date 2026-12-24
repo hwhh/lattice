@@ -317,8 +317,10 @@ def _held_files(tx: Context, graph: WorkGraph, project_repos: Mapping[str, str],
     """What each in-flight issue of this scope holds, by issue: the files of its latest build, verify or merge claim (the
     snapshot, not the description, which the owner may have edited since). An issue holds them while it has an active claim at
     one of those stages, whatever its history, or when it has no active claim, a build claim on record, a stage among them and
-    is ready for its next claim. A waiting issue holds nothing. A new plan resets the edits from the previous build."""
+    is ready for its next claim. A waiting issue holds nothing, nor does one whose ask waits for a budget. A new plan resets the edits from the
+    previous build."""
     held = {}
+    waiting = awaiting_budget(tx.db)
     for issue_id, project, claim_stage, files in tx.db.execute(
         """SELECT i.id, i.project_id, c.stage, c.files FROM claims c JOIN issues i ON i.id = c.issue_id
            WHERE c.state = 'active'"""
@@ -337,7 +339,7 @@ def _held_files(tx: Context, graph: WorkGraph, project_repos: Mapping[str, str],
              AND EXISTS (SELECT 1 FROM claims c WHERE c.issue_id = i.id AND c.stage = 'build')""",
         (json.dumps((*RULED_STAGES, "plan")), ruled),
     ):
-        if project_repos.get(project) == scope.repo and graph.readiness(issue_id).state == "ready" and not landed(tx.db, issue_id):
+        if project_repos.get(project) == scope.repo and issue_id not in waiting and graph.readiness(issue_id).state == "ready" and not landed(tx.db, issue_id):
             held[issue_id] = _Hold(*stored_files(files), False)
     return held
 

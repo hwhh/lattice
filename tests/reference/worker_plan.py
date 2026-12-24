@@ -636,7 +636,7 @@ def prove_one_budget_question(scratch):
 
 async def one_budget_question(database):
     """Two slots overspend one ask together. The second stop arrives before or after the owner's answer, and never asks again."""
-    queue = LocalQueue(database, DispatchConfig(capacity_for(4), {"LAT": "lattice"}), QueueScope(LOCAL_AGENT, "lattice"), 99)
+    queue = LocalQueue(database, DispatchConfig(capacity_for(4), {"LAT": "lattice"}, file_rule=True), QueueScope(LOCAL_AGENT, "lattice"), 99)
     queue.ensure_project("Question", "LAT")
     root = queue.file("LAT", stage="plan", title="Budget", description="Independent leaves")
     keys = iter(range(99))
@@ -672,8 +672,12 @@ async def one_budget_question(database):
     await over(second)
     require(asked() == ["over-budget"], f"two parts asked {asked()}")
     require((await claim("build")).job is None, "a part was built while the ask's budget question was open")
-    free = queue.file("LAT", stage="build", title="Unrelated", description="Independent ask")
-    require((await claim("build")).job.issue.identifier == free, "the question held another ask off")
+    free = queue.file("LAT", stage="build", title="Unrelated", description=json.dumps({"files": ["two.py"]}))  # a file of a part that waits for the answer
+    other = await claim("build")
+    require(other.job is not None and other.job.issue.identifier == free, "the question held another ask off")
+    await queue.release(other.job.issue.id, other.claim.token, {"kind": "retry", "reason": "stopped"})
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE issues SET status = 'canceled' WHERE id = ?", (other.job.issue.id,))
     queue.answer(first.job.issue.identifier, "Go on")
     await over(third)
     require(asked() == ["over-budget"] and (await queue.ask_spend(root))[1] == 1, f"a stop that arrived after the answer asked again: {asked()}")

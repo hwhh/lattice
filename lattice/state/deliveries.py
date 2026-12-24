@@ -121,20 +121,21 @@ def deliveries(db: sqlite3.Connection, issues: list[str], parts: list[Part]) -> 
             landing.parts.append(part)
     ordered = list(landings.values())
     if len(ordered) > 1:
-        ordered = _fold_repairs(ordered, {issue for repair in repairs(db, issues[0])[0] for issue in ask_tree(db, repair)})
+        ordered = _fold_repairs(ordered, {issue for checked in issues for repair in repairs(db, checked)[0] for issue in ask_tree(db, repair)})
     return _sequence(ordered)
 
 
 def _fold_repairs(landings: list[Landing], repair: set[str]) -> list[Landing]:
-    """Keep the last planned part's identity, advancing its source through the repairs, so no commit that failed its live check is published alone.
-    A previously filed source keeps its own boundary, including after cancellation or a merge."""
+    """Keep the identity and place of the last planned part of the repaired folder, advancing its source through the repairs, so no commit that failed
+    its live check is published alone. A previously filed source keeps its own boundary, including after cancellation or a merge."""
     folded: list[Landing] = []
     for landing in landings:
-        if folded and landing.leaf in repair:
-            prior = folded[-1]
-            if not prior.parts and prior.origin == landing.origin and prior.branch == landing.branch:
-                landing.leaf = folded.pop().leaf
-        folded.append(landing)
+        prior = next((one for one in reversed(folded) if (one.origin, one.branch) == (landing.origin, landing.branch)), None)
+        if landing.leaf in repair and prior is not None and not prior.parts:
+            landing.leaf = prior.leaf
+            folded[folded.index(prior)] = landing
+        else:
+            folded.append(landing)
     return folded
 
 

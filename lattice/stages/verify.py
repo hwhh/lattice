@@ -128,7 +128,8 @@ def _failed_live(
     attempt: Attempt, kept: dict, head: str, revert: str, repo: str, places: Sequence[Place], *, audit: bool = False,
 ) -> Repair | Closed | Park:
     """A failed live check: a repair, which the issue then waits on, `LIVE_REPAIRS` times since the owner's last word. A repair that fails its own is
-    given up, so the check that filed it runs again and files the next. Stuck, the owner is told the change is broken, merged or on its branch (`places`)."""
+    given up, so the check that filed it runs again and files the next; what the audit of a repair finds is repaired beneath it, because that check does
+    not look for it. Stuck, the owner is told the change is broken, merged or on its branch (`places`)."""
     listed, omitted = kept["listed"], kept["omitted"]
     total = len(listed) + omitted
     shown = "; ".join(f"{number}) {cut(text, 200)}" for number, text in enumerate(listed[:SHOWN_FINDINGS], 1))
@@ -138,7 +139,7 @@ def _failed_live(
     else:
         said = f"The change is merged and fails its live check at {head}{f' of {repo}' if repo else ''}; to undo it, revert {revert}. "
     reply = f"{said}The check found {total} defect(s): {shown}{more}."
-    if attempt.repair_of is not None:
+    if attempt.repair_of is not None and not audit:
         return Closed("the repair failed its own live check", f"{reply} This was the repair of {named(attempt.repair_of)}.")
     if (tried := repairs_filed(attempt.runs, attempt.claim_id)) >= LIVE_REPAIRS:
         return stuck(f"the live check failed after {tried} repairs", f"{reply} Lattice already tried {tried} repairs of it.")

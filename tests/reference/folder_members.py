@@ -125,7 +125,8 @@ def rewind_repair(world, root, folder, branch, original):
 
 
 def prove_split_repair_audit(scratch):
-    """The repair of a failed live check that splits is built on the ask's branch, and the milestone audit of it reads that branch."""
+    """The repair of a failed live check that splits is built on the ask's branch, and the milestone audit of it reads that branch. What that audit
+    finds is repaired beneath it and must be proved before the repair is done: the ask's own check does not look for it."""
     found = {"commands": ["true"], "output": report("rework", findings=[finding("it says one line", lines=[("change.txt", 1)])])}
     world, root, folder = asked(scratch, "splitfix", SCOPED, BUILD, CHECK, found)
     branch = branch_of(root, "LAT-1")
@@ -135,51 +136,57 @@ def prove_split_repair_audit(scratch):
     (first, first_check), (second, second_check) = block("contract.txt"), api_block()
     second["commands"].insert(0, "test -f contract.txt")
     seen = scratch / "audit-head"
-    sessions(world, first, first_check, second, second_check, verified("contract.txt", "api.txt"), {**AUDIT, "observe": f"git rev-parse HEAD > {seen}"}, PM, CHECK)
-    require("done LAT-2 verify" in root.ticks(9), f"the split repair did not finish: {root.claims()}")
+    missing = {"claim": "Nothing checks the contract", "part": "black-box", "correctness": True, "evidence": [{"path": "api.txt", "line": 1}]}
+    again = verified("contract.txt", "api.txt")
+    again["output"]["evidence"].append(row("d2", "test -f deeper.txt"))
+    sessions(world, first, first_check, second, second_check, verified("contract.txt", "api.txt"),
+             {**AUDIT, "output": {"findings": [missing]}, "observe": f"git rev-parse HEAD > {seen}"}, SCOPED, block("deeper.txt")[0], verified("deeper.txt"), again, CHECK)
+    said = root.ticks(13)
+    require("repair LAT-2 verify" in said and "done LAT-5 verify" in said and said[-1] == "done LAT-2 verify", f"the split repair did not finish: {said} {root.claims()}")
+    require(missing["claim"] in Path(f"{world.claude}.prompt-9").read_text(), "the repair is not checked for what its audit found")
     rewind_repair(world, root, folder, branch, original)
     result = root.worker()
     require_exit(result, 0, "the worker")
     require(result.stdout.splitlines()[-1] == "idle" and "done LAT-1 verify" in result.stdout and not any(line.startswith(("park", "closed", "retry")) for line in result.stdout.splitlines()),
             f"{result.stdout!r} {result.stderr!r} {root.claims()}")
-    require({"change.txt", "contract.txt", "api.txt"} <= names_at(world, folder, branch), "the repair is not on the ask's branch")
+    require({"change.txt", "contract.txt", "api.txt", "deeper.txt"} <= names_at(world, folder, branch), "the repair is not on the ask's branch")
     require(git(world.home, folder, "for-each-ref", "--format=%(refname:short)", "refs/heads/lattice") == branch, "the repair made a branch of its own")
-    require(seen.exists() and seen.read_text().strip() == tip(world, folder, branch), f"the audit of the repair did not read the ask's branch: {result.stdout!r}")
-    print("PASS the audit reads the split repair on the ask's branch, and losing the repair parks the final check until restored")
+    require(seen.exists() and {"contract.txt", "api.txt"} <= names_at(world, folder, seen.read_text().strip()), f"the audit of the repair did not read the ask's branch: {result.stdout!r}")
+    print("PASS the audit reads the split repair on the ask's branch, what it finds is repaired and proved before the repair is done, and losing the repair parks the final check until restored")
 
 
 def prove_repair_two_folders(scratch):
     """The repair of a failed check over two folders is a change in one of them: it builds and lands on the ask's branch there, the parent is checked again with the
-    repair's file in its checkout and ends done, and the press of the ask publishes the repaired commit in that folder and the first landing in the other."""
+    repair's file in its checkout and ends done, and the press of the ask publishes each folder once, the repaired commit in that one, though the other folder landed between the two."""
     world, root, folders = two_folders(scratch, "mended")
     (alpha, alpha_check), (beta, beta_check) = BUILDS
-    found = {"commands": ["true"], "output": {**report("rework", findings=[finding("it says one line", lines=[("b/beta.txt", 1)])]), "head": "@COMPOSITE"}}
+    found = {"commands": ["true"], "output": {**report("rework", findings=[finding("it says one line", lines=[("a/alpha.txt", 1)])]), "head": "@COMPOSITE"}}
     sessions(world, alpha, alpha_check, beta, beta_check, found)
     branch = branch_of(root, "LAT-1")
     require(root.ticks(7)[-1] == "repair LAT-1 verify", f"no repair: {root.claims()}")
     first = {key: tip(world, folder, branch) for key, folder in folders.items()}
     fix, fix_check = block("fix.txt")
-    require(asyncio.run(publish(root, member_plan(("fix", "b", ["fix.txt"]), repos=("a", "b"))["plan"])) == "advance", "the repair's plan was not published")
+    require(asyncio.run(publish(root, member_plan(("fix", "a", ["fix.txt"]), repos=("a", "b"))["plan"])) == "advance", "the repair's plan was not published")
     seen = world.scratch / "seen.txt"
-    again = {"commands": ["test -f a/alpha.txt", "test -f b/beta.txt", f"cp b/fix.txt {seen}"],
+    again = {"commands": ["test -f a/alpha.txt", "test -f b/beta.txt", f"cp a/fix.txt {seen}"],
              "output": {**report("verified", [row("d1", "test -f a/alpha.txt")]), "head": "@COMPOSITE"}}
     mended = {"commands": ["test -f fix.txt"], "output": {**report("verified", [row("d1", "test -f fix.txt")]), "head": "@HEAD"}}
     sessions(world, fix, fix_check, mended, PM, again, PM)
     require("done LAT-4 verify" in root.ticks(6), f"the repair did not finish: {root.claims()}")
-    rewind_repair(world, root, folders["b"], branch, first["b"])
+    rewind_repair(world, root, folders["a"], branch, first["a"])
     result = root.worker()
     require_exit(result, 0, "the worker after the repair was planned")
     said = result.stdout.splitlines()
     require("done LAT-1 verify" in said and not any(line.startswith(("park", "closed", "retry")) for line in said), f"{result.stdout!r} {result.stderr!r} {root.claims()}")
     require(seen.exists() and query(root, "SELECT status FROM issues WHERE number = 1") == [("done",)], "the second check had no repair in its checkout, or the ask is not done")
     last = {key: tip(world, folder, branch) for key, folder in folders.items()}
-    require(last["a"] == first["a"] and last["b"] != first["b"] and "fix.txt" in names_at(world, folders["b"], branch), f"the repair did not land on b's branch: {first} {last}")
-    require(git(world.home, folders["b"], "for-each-ref", "--format=%(refname:short)", "refs/heads/lattice") == branch, "the repair made a branch of its own")
+    require(last["b"] == first["b"] and last["a"] != first["a"] and "fix.txt" in names_at(world, folders["a"], branch), f"the repair did not land on a's branch: {first} {last}")
+    require(git(world.home, folders["a"], "for-each-ref", "--format=%(refname:short)", "refs/heads/lattice") == branch, "the repair made a branch of its own")
     api = FolderApi(root)
     with api.running():
         api.send("POST", "/api/issues/LAT-1/publish", 200)
-    heads = {origin: head for origin, head in query(root, "SELECT (SELECT a.github FROM leaf_assignments a WHERE a.leaf = i.id), i.publish_head FROM issues i WHERE i.publish_for IS NOT NULL")}
-    require(heads == {str(folders["a"]): last["a"], str(folders["b"]): last["b"]}, f"the press publishes {heads}, not {last}")
+    heads = query(root, "SELECT (SELECT a.github FROM leaf_assignments a WHERE a.leaf = i.id), i.publish_head FROM issues i WHERE i.publish_for IS NOT NULL ORDER BY i.number")
+    require(heads == [(str(folders[key]), last[key]) for key in ("a", "b")], f"the press publishes {heads}, not {last} once each")  # b landed between a's change and its repair
     print("PASS a repair of a failed check over two folders lands on the ask's branch in its folder, the parent is checked again with the repair in its checkout and ends done, "
           "and the press publishes the repaired commit")
 
