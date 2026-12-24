@@ -6,9 +6,9 @@ import json
 import sqlite3
 from typing import Any
 
+from .budget import paid_under
 from .events import ISSUES_TOPIC
 from .ownership import LIVE_CHECK_FAILED
-from .workflow import ask_tree
 
 
 def _audit_listed(result: dict) -> tuple[str, ...]:
@@ -121,7 +121,7 @@ def deliveries(db: sqlite3.Connection, issues: list[str], parts: list[Part]) -> 
             landing.parts.append(part)
     ordered = list(landings.values())
     if len(ordered) > 1:
-        ordered = _fold_repairs(ordered, {issue for checked in issues for repair in repairs(db, checked)[0] for issue in ask_tree(db, repair)})
+        ordered = _fold_repairs(ordered, {issue for checked in issues for repair in repairs(db, checked)[0] for issue in paid_under(db, repair)})
     return _sequence(ordered)
 
 

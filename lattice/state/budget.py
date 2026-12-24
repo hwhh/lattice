@@ -66,6 +66,12 @@ def ask_spend(db: sqlite3.Connection, issue_id: str) -> AskSpend:
     return AskSpend(frozenset(members), spend, answered, verification if complete and verification else None)
 
 
+def paid_under(db: sqlite3.Connection, issue_id: str) -> list[str]:
+    """The issue and everything filed for it: its parts, their repairs and the prerequisites agents filed for them."""
+    return [id_ for id_, in db.execute(f"""WITH RECURSIVE {_PAID}, under(id) AS (
+               SELECT ? UNION SELECT i.id FROM paid i JOIN under ON i.parent_id = under.id) SELECT id FROM under""", (issue_id,))]
+
+
 def awaiting_budget(db: sqlite3.Connection) -> set[str]:
     """Every issue of an ask whose over-budget question is open: none starts another session until it is answered."""
     asked = db.execute(

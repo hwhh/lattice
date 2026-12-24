@@ -134,7 +134,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
     del run["unlaunched"]
     update(path, run=run)
     try:
-        budget = await _over_budget(queue, stage, run)
+        budget = await _over_budget(queue, stage, job)
         if isinstance(budget, Park):
             return Tick(await settle(queue, worker, path, run, admitted(budget, run["token"])), run)
         role = READERS.get(stage.stage)
@@ -151,7 +151,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
             if queue.ask_token_budget is not None:
                 if spans := _spans(run, attempt, started, None):
                     await queue.telemetry(run["issueId"], run["token"], {"spans": spans})
-                if isinstance(parked := await _over_budget(queue, stage, run), Park):
+                if isinstance(parked := await _over_budget(queue, stage, job), Park):
                     return parked
             if not may_claim(worker):
                 return Held("milestone audit interrupted")
@@ -180,12 +180,12 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         return Tick("fenced", run)
 
 
-async def _over_budget(queue: LocalQueue, stage: Stage, run: RunRecord) -> Park | str | None:
-    """Park only for actual overspend. Low headroom is advice to the builder alone."""
+async def _over_budget(queue: LocalQueue, stage: Stage, job: Job) -> Park | str | None:
+    """Park only for actual overspend. Low headroom is advice to the builder alone. A publish part is not held: the owner asked for it on finished work."""
     budget = queue.ask_token_budget
-    if budget is None or stage.stage == "merge":
+    if budget is None or stage.stage == "merge" or job.issue.publishFor is not None:
         return None
-    usage = await queue.ask_usage(run["issueId"])
+    usage = await queue.ask_usage(job.issue.id)
     allowed = allowance(budget, usage.answered)
     if over(usage.tokens, budget, usage.answered):
         return owner_park(OVER_BUDGET, f"This ask has spent {usage.tokens} tokens and is allowed {allowed}. How should it proceed?")

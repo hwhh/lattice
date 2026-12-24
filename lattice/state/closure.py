@@ -30,7 +30,7 @@ def giving_up(tx: Context, issue_id: str, code: str) -> str:
     graph, rows = load_graph(tx.db)
     issue, checked = rows[issue_id], repair_source(tx.db, issue_id)
     if issue["publish_for"] is not None:
-        return CLOSED
+        return STUCK if _needed(graph, rows, [issue_id, *later_parts(tx, get_issue(tx.db, issue_id))], None) else CLOSED
     if issue["parent_id"] is not None or _needed(graph, rows, _open_tree(tx, rows, issue_id), checked):
         return STUCK
     return CLOSED if checked is not None else code
