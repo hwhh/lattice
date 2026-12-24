@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from lattice.domain.scrub import cut, named, scrub
 from lattice.runner.askbranch import accept, holding
+from lattice.runner.replay import join
 from lattice.runner.rundir import (
     Run, blob_lines, clone_path, composite_head, diff_text, in_history, prepare, prepare_members, refresh_clone, tree_changes,
 )
@@ -21,7 +22,7 @@ from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.worker.difficulty import DIFFICULTIES, Choice, at_least, choice_for
 from lattice.worker.ladder import UNKNOWN, VERIFY_INFRA_BLOCK, criteria_signature
-from lattice.worker.profile import RepoProfile
+from lattice.worker.profile import RepoProfile, branch_for
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope, parent_scope
 
@@ -291,16 +292,18 @@ class VerifyStage(GuardedStage):
         return await self._verify(attempt, scope, build["head"], build["base"])
 
     async def _refresh(self, attempt: Attempt, head: str) -> Advance | None:
-        """Only a sibling's recorded delivery can invalidate a child's isolated build. Delivery still owns branch conflicts."""
-        if not attempt.job.ancestors or attempt.job.issue.publishFor or attempt.repair_of:
+        """Another part of the ask was delivered since this one was built: what is checked is the two together. The controller merges them itself and
+        the merged commit is checked next; only a conflict costs a build session. Delivery still owns a branch the owner moved."""
+        if attempt.job.issue.publishFor:
             return None
-        profile = self.profile
+        profile, clone = self.profile, clone_path(self.root, self.profile.origin)
         found = await asyncio.to_thread(holding, self.root, self.controller, profile.origin, profile.base_branch, ())
-        if not found.tip or found.tip != found.ours:
+        if not found.tip or found.tip != found.ours or await asyncio.to_thread(in_history, clone, self.controller, head, found.tip):
             return None
-        if await asyncio.to_thread(in_history, clone_path(self.root, profile.origin), self.controller, head, found.tip):
-            return None
-        return Advance("build", f"rework@{head}:integrate {found.tip}", {"head": head, "integrate": found.tip})
+        joined = await asyncio.to_thread(join, self.controller, clone, head, found.tip, branch_for(profile, attempt.job.issue.identifier))
+        if joined is None:
+            return Advance("build", f"rework@{head}:integrate {found.tip}", {"head": head, "integrate": found.tip})
+        return Advance("verify", f"merged@{joined}", {"head": joined, "base": found.tip})
 
     async def _session(
         self, attempt: Attempt, scope: Scope, base: str, head: str, launched: tuple[Sequence[str], str | None],

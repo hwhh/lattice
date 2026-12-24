@@ -21,7 +21,7 @@ from project_files import FolderApi, write
 from support.agent_host import agent_in
 from support.published import PLAN, publish, two
 from support.worker_world import GITHUB, Root, git, project_file, require_exit
-from worker_build import AGAIN, BUNDLE, OPENED
+from worker_build import AGAIN, OPENED
 from worker_scope import BUILD_MODEL, SCOPE, SCOPE_MODEL, query
 from worker_verify import finding, report, row
 
@@ -347,9 +347,9 @@ def killed_after_push(root, folder, world, branch):
                 held(worker, Path(f"{world.claude}.held-{index}-0"))
             for index in (0, 1):  # both leaves are built from one commit, and neither is delivered
                 Path(f"{world.claude}.release-{index}-0").touch()
-            for index in (4, 5):
+            for index in (2, 3):
                 held(worker, Path(f"{world.claude}.held-{index}-0"))
-            Path(f"{world.claude}.release-4-0").touch()
+            Path(f"{world.claude}.release-2-0").touch()
             while not list((root.path / "clones").glob(f"local-*/refs/lattice-intended/{branch}")):
                 require(worker.poll() is None and monotonic() < until, "no merge recorded its intent")
                 sleep(0.001)
@@ -378,12 +378,11 @@ def prove_killed(scratch):
         title = next(one["title"] for one in plan["chunks"] if one["id"] == chunk)
         builds.append({**build, "match": f"Branch: work/{leaf} "})
         checks.append({**check, "match": f'"title": "{title}", "description":'})
-    # A launch takes the first entry left whose match its prompt holds, and a build's prompt holds its check's match too, so builds come first. A rebuild and its
-    # check run a tier higher.
+    # A launch takes the first entry left whose match its prompt holds, and a build's prompt holds its check's match too, so builds come first.
     # The interrupted second check can restart before the first delivery recovers its marker. Only that check uses the original base.
     original = git(world.home, folder, "rev-parse", "HEAD")
-    sessions(world, *({**build, "hold": True} for build in builds), *({**build, "model": SCOPE_MODEL, "commands": [*AUTHOR, *BUNDLE]} for build in builds), *({**check, "hold": True} for check in checks),
-             {**checks[1], "match": f"git diff {original} "}, *({**check, "model": SCOPE_MODEL} for check in checks), {**verified("contract.txt", "api.txt"), "match": "live check of work that is merged"},
+    sessions(world, *({**build, "hold": True} for build in builds), *({**check, "hold": True} for check in checks),
+             {**checks[1], "match": f"git diff {original} "}, *checks, {**verified("contract.txt", "api.txt"), "match": "live check of work that is merged"},
              {**AUDIT, "match": ""}, {**PM, "match": ""})
     left = as_left(folder, branch)
     killed_after_push(root, folder, world, branch)
@@ -395,15 +394,15 @@ def prove_killed(scratch):
     require_exit(result, 0, "the worker after the kill")
     said = result.stdout.splitlines()
     require(sum(line == "done LAT-1 verify" for line in said) == 1 and not any(line.startswith(("park", "retry", "closed")) for line in said), f"{result.stdout!r} {result.stderr!r} {root.claims()}")
-    deliveries = [[following for stage, following, _ in results(root, leaf) if stage == "merge" or (stage, following) == ("verify", "build")]
+    deliveries = [[following for stage, following, _ in results(root, leaf) if stage == "merge" or (stage, following) == ("verify", "verify")]
                   for leaf in ("LAT-2", "LAT-3")]
-    require(deliveries == [[None], ["build", None]], f"the leaves delivered {deliveries}")
+    require(deliveries == [[None], ["verify", None]], f"the leaves delivered {deliveries}")
     require({"contract.txt", "api.txt"} <= names_at(world, folder, branch) and rundir.in_history(clone, controller_of(world, root), tip(world, folder, branch), pushed),
             "a leaf's change was lost")
     require(tip(world, folder, branch) == results(root, "LAT-1")[-1][2]["head"] and as_left(folder, branch) == left, "the parent did not check the branch as it is")
     root.require_clean("killed")
-    print("PASS a worker killed after its push and before its record finishes that leaf once; the second leaf, built from the same commit, is sent back to take "
-          "the branch in, and the parent verifies both changes on it")
+    print("PASS a worker killed after its push and before its record finishes that leaf once; the controller merges the branch into the second "
+          "leaf, built from the same commit, and the parent verifies both changes on it")
 
 
 def controller_of(world, root):

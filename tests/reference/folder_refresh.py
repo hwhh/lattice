@@ -1,4 +1,5 @@
-"""A split ask's branch advances before a child's check, then again while the checker asks for help."""
+"""A split ask's branch advances before a child's check, then again, with a conflict, while the checker asks for help: the controller merges the first
+itself and a builder resolves the second."""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +11,6 @@ from parent_verify import block
 from support.published import PLAN, two
 from support.worker_world import git
 from worker_build import BASE, BUNDLE, OPENED, clone_of
-from worker_scope import SCOPE_MODEL
 from worker_verify import report
 
 from lattice.runner.askbranch import deliver
@@ -19,14 +19,21 @@ from lattice.runner.rundir import in_history
 
 def prove_refresh(scratch):
     first, check = block("contract.txt")
-    rebuild = {"commands": [*AUTHOR, *BUNDLE], "output": OPENED}
-    blocked = {"model": SCOPE_MODEL, "commands": ["test -f contract.txt"], "hold": True, "output": report("blocked")}
+    # The conflict is on contract.txt: the builder keeps its own side.
+    keep_ours = f"git merge -q --no-edit -X ours {BASE}"
+    blocked = {"commands": ["test -f contract.txt"], "hold": True, "output": report("blocked")}
     lost = {"commands": [*AUTHOR, f"git checkout --detach {BASE}", "git commit --allow-empty -m replacement", *BUNDLE], "output": OPENED}
-    resume = {"commands": ["git checkout work/lat-3", *BUNDLE], "output": OPENED}
-    world, root, folder, branch = split_case(scratch, "refresh", two(PLAN), first, {**rebuild, "model": SCOPE_MODEL}, blocked, lost, resume, check)
+    resume = {"commands": ["git checkout work/lat-3", *AUTHOR, keep_ours, *BUNDLE], "output": OPENED}
+    world, root, folder, branch = split_case(scratch, "refresh", two(PLAN), first, blocked, lost, resume, check)
     controller = controller_of(world, root)
 
-    def advance(text):
+    # The folder's own git names a command as a merge driver, for every file: the controller's merge must not run it.
+    ran = world.scratch / "driver-ran"
+    git(world.home, folder, "config", "merge.trap.driver", f"touch {ran}")
+    (folder / ".git/info/attributes").write_text("* merge=trap\n")
+
+    def advance(text, name="note.txt"):
+        (folder / name).write_text(f"{text}\n")
         head = commit(world, folder, text).partition("@")[2]
         found = deliver(root.path, controller, str(folder), branch, head)
         require(found.tip == found.ours == head, f"delivery failed: {found}")
@@ -35,18 +42,21 @@ def prove_refresh(scratch):
     require(root.ticks(1) == ["advance LAT-3 build"], f"not built: {root.claims()}")
     old = results(root, "LAT-3")[-1][2]["head"]
     one = advance("first delivery")
-    require(root.ticks(1) == ["advance LAT-3 verify"] and results(root, "LAT-3")[-1][:2] == ("verify", "build"),
+    require(root.ticks(1) == ["advance LAT-3 verify"] and results(root, "LAT-3")[-1][:2] == ("verify", "verify"),
             f"checked a stale build: {root.claims()}")
-    require(Path(f"{world.claude}.taken").read_text() == "1", "launched a session before integrating")
+    merged = results(root, "LAT-3")[-1][2]
+    clone = clone_of(root)
+    require(merged["base"] == one and git(world.home, clone, "rev-parse", f"{merged['head']}^1", f"{merged['head']}^2").split() == [old, one],
+            f"not the build and the delivery together: {merged}")
+    require(Path(f"{world.claude}.taken").read_text() == "1" and not ran.exists(), "a session or the folder's own command made the merge")
 
-    git(world.home, clone_of(root), "update-ref", "-d", "refs/lattice/work/lat-3")
     worker = started(root, "--repo", "lattice", "--until-idle")
     try:
-        held(worker, Path(f"{world.claude}.held-2-0"))
-        two_head = advance("second delivery")
-        Path(f"{world.claude}.release-2-0").touch()
-        lines = [worker.stdout.readline().strip() for _ in range(2)]
-        require(lines == ["advance LAT-3 build", "advance LAT-3 verify"], f"{lines}: {root.claims()}")
+        held(worker, Path(f"{world.claude}.held-1-0"))
+        two_head = advance("second delivery", "contract.txt")
+        Path(f"{world.claude}.release-1-0").touch()
+        said = worker.stdout.readline().strip()
+        require(said == "advance LAT-3 verify", f"{said}: {root.claims()}")
     finally:
         worker.terminate()
         worker.wait(timeout=10)
@@ -58,15 +68,18 @@ def prove_refresh(scratch):
         answer(root, "LAT-3")
     git(world.home, folder, "branch", "-f", branch, two_head)
     require(root.ticks(1) == ["retry LAT-3 build"] and root.claims()[-1][3].endswith("previousHead"), f"lost prior work: {root.claims()}")
-    require(git(world.home, clone_of(root), "rev-parse", "refs/lattice/work/lat-3") == results(root, "LAT-3")[-1][2]["head"],
+    require(git(world.home, clone, "rev-parse", "refs/lattice/work/lat-3") == merged["head"],
             "the refused bundle replaced the accepted work")
+    git(world.home, clone, "update-ref", "-d", "refs/lattice/work/lat-3")  # the accepted commit is pinned by the record, not by the ref
     require(root.ticks(3) == ["advance LAT-3 build", "advance LAT-3 verify", "done LAT-3 merge"], f"not delivered: {root.claims()}")
     runs = results(root, "LAT-3")
-    require([row.get("base") for stage, _, row in runs if stage == "build"][1:] == [one, two_head], f"wrong bases: {runs}")
+    require([row.get("base") for stage, _, row in runs if stage == "build"][1:] == [two_head], f"wrong bases: {runs}")
     final = tip(world, folder, branch)
     require([row["output"]["head"] for stage, then, row in runs if (stage, then) == ("verify", "merge")] == [final]
-            and all(in_history(clone_of(root), controller, final, sha) for sha in (old, one, two_head)), "unverified or missing work")
-    print("PASS stale child rebuilds before verification and again before consulting, refuses missing and foreign bases and delivers the freshly checked combined commit")
+            and all(in_history(clone, controller, final, sha) for sha in (old, merged["head"], two_head)), "unverified or missing work")
+    require(git(world.home, folder, "show", f"{branch}:contract.txt") == "one" and not ran.exists(), "the builder's resolution was lost")
+    print("PASS a stale child is merged with a sibling's delivery by the controller, with no session and no command of the folder's, and a conflict that lands during its check goes "
+          "to the builder, who is refused missing and foreign bases; the freshly checked combined commit is delivered")
 
 
 if __name__ == "__main__":

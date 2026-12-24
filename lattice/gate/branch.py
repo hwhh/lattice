@@ -12,7 +12,7 @@ from lattice.runner.phase import cleanup_phase
 from lattice.runner.rundir import run_at
 from lattice.runner.session import Controller
 from lattice.stages.handoff import latest
-from lattice.stages.outcome import Attempt, Done, Outcome, Retry
+from lattice.stages.outcome import Advance, Attempt, Done, Outcome, Retry
 from lattice.stages.results import on_branch
 from lattice.worker.profile import RepoProfile
 
@@ -46,6 +46,8 @@ class BranchMergeStage:
         head, profile = verified["head"], self.profile
         await attempt.land()
         found = await asyncio.to_thread(deliver, self.root, self.controller, profile.origin, profile.base_branch, head)
+        if found.state == "behind":  # another part landed while this one was checked: the verify stage takes it in, then checks the two together
+            return Advance("verify", f"moved@{head}", {"head": head, "base": found.tip})
         if (stopped := unmoved(profile, found, head)) is not None:
             return stopped
         return attempt.after_merge(Done(f"merged@{head}", {"head": head, "merge": head, **on_branch(profile)}))

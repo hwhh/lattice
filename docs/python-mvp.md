@@ -288,7 +288,7 @@ When verify sends a build back twice for the same named criteria, the worker com
 
   `python -m lattice --root "$ROOT" answer LAT-1 "Use lattice/state/database.py"`
 
-When a sibling has advanced the local ask branch, a child whose build lacks that delivery returns to build to integrate it before verification. Lattice checks again if the verifier encounters a blocker. Only a tip that matches the recorded delivery qualifies. The combined revision needs independent verification. Reaching the question limit parks a child for the owner, keeping its dependents blocked and unrelated tasks available.
+When another part has advanced the ask's local branch, a build that lacks that delivery is merged with it by the controller, with git alone, and the merged commit is what verify checks and delivers. Only a conflict goes back to a builder. Lattice looks again if the verifier meets a blocker, and again when it delivers. Only a tip that matches the recorded delivery qualifies. Reaching the question limit parks a child for the owner, keeping its dependents blocked and unrelated tasks available.
 
 - `decisions` prints the parks, one line each: priority, identifier, stage, the decision, and why, P0 first, then P1, P2 and P3, newest first. It prints `no decisions` when there are none.
 
