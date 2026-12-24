@@ -10,6 +10,7 @@ from ..domain.planning import MAX_PLAN_DEPTH, plan_depth
 from ..domain.scrub import named
 from ..domain.timeline import assess_plan_timeline
 from .assignments import NativeCompletion, published_origin, record_assignment, record_provenance
+from .budget import OVER_BUDGET, budget_asked
 from .closure import close_failed
 from .comments import insert_comment, notify_backlog_overlap_in_tx
 from .dependencies import insert_dependency
@@ -559,9 +560,11 @@ def release_stage_job(
             kind, code = _blocked_release(tx, claim, request["blocked"]), tabled("blocked")
         elif request["kind"] == "repair":
             kind = _repair_release(tx, claim, request["repair"])
+        elif code == OVER_BUDGET and budget_asked(tx.db, issue_id, claim["claimed_at"]):
+            kind = "wait"  # another slot's part asked first: one question an ask, and one answer buys one allowance
         end_claim(tx, claim_id, "released", sqlite_text(reason))
-        questions = request.get("questions") if request["kind"] == "owner" else None
-        oracle = request.get("oracle") if request["kind"] == "owner" else None
+        questions = request.get("questions") if kind == "owner" else None
+        oracle = request.get("oracle") if kind == "owner" else None
         tx.db.execute(
             "UPDATE claims SET kind = ?, code = ?, oracle_verdict = ? WHERE id = ?",
             (kind, code, oracle["verdict"] if oracle else None, claim_id),

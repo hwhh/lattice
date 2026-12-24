@@ -18,6 +18,7 @@ from lattice.worker.profile import (
 
 # A file's stem is the queue's repo name, so NAME follows REPO_NAME in lattice/state/queue_inputs.py; a member key follows it too.
 _PROJECT_KEY = re.compile(r"[A-Za-z][A-Za-z0-9]{1,9}")
+DEFAULT_ASK_BUDGET = 20_000_000  # tokens an ask may spend when the file names no askTokenBudget: about twice the largest ask before 2026-12-24
 _TOP = {"project", "name", "branchPrefix", "askTokenBudget", "members", "paths"}
 # What discovery decides for a member under `paths`, so an override may not set it.
 _IDENTITY = {"github", "baseBranch", "local"}
@@ -48,7 +49,7 @@ class Project:
     members: dict[str, Member]
     paths: tuple[str, ...]  # the folders its members were found in; none when the file names the members
     skipped: tuple[str, ...]  # what was left out of the members, each with its reason
-    ask_token_budget: int | None  # the file's top-level askTokenBudget, which a project with no member that can deliver has no profile to carry
+    ask_token_budget: int  # the file's top-level askTokenBudget, else the default, which a project with no member that can deliver has no profile to carry
     fault: str | None = None  # why its folders give it no member, so its asks park
 
     @property
@@ -200,12 +201,13 @@ def parse_project(path: Path, data: object) -> Project:
         raise ProfileError(f"{label}: <root>: unknown key")
     if problems := _problems(data):
         raise ProfileError(f"{label}: {'; '.join(problems)}")
+    budget = data.get("askTokenBudget", DEFAULT_ASK_BUDGET)
     paths = data.get("paths", [])
     raw, skipped, fault = _discovered(paths, data.get("members", {}), label) if paths else (
         {key: (member.get("local"), member) for key, member in data["members"].items()}, [], None)
 
     def profile(member: dict) -> RepoProfile:
-        return member_profile(member, name, data["project"], data["branchPrefix"], data.get("askTokenBudget"))
+        return member_profile(member, name, data["project"], data["branchPrefix"], budget)
 
     members = {key: _member(member, folder, profile) for key, (folder, member) in raw.items()}
     again = _again(members, data.get("members", {}))
@@ -217,7 +219,7 @@ def parse_project(path: Path, data: object) -> Project:
     elif again:
         raise ProfileError(f"{path.name}: {'; '.join(again.values())}, at {path.parent}")
     title = data["name"].strip(TRIM) if "name" in data else None
-    return Project(name, title, data["project"], path, members, tuple(paths), tuple(skipped), data.get("askTokenBudget"), fault)
+    return Project(name, title, data["project"], path, members, tuple(paths), tuple(skipped), budget, fault)
 
 
 def folder_hash(folder: str) -> str:

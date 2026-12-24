@@ -16,7 +16,7 @@ from lattice.domain.merged import is_merge
 
 from lattice.worker.skills import SKILL_NAMES
 
-from .budget import ask_spend
+from .budget import ask_spend, awaiting_budget
 from .deliveries import publications
 from .errors import DomainError, conflict, invalid_request
 from .discovery import repair_source
@@ -295,6 +295,8 @@ def _select(
     if available:
         held = _held_files(tx, graph, project_repos, scope) if config.file_rule and stage in RULED_STAGES else {}
         blocked = _tight_siblings(db, active, budget) if stage == "build" and budget is not None else set()
+        if stage != "merge":  # a merge launches no session, so finished work still lands
+            blocked |= awaiting_budget(db)
         selected = min(
             (issue for issue in matching if issue["id"] not in blocked and _claimable_by(issue, scope.agent)
              and graph.readiness(issue["id"]).state == "ready" and not _clashes(db, issue["id"], held)),

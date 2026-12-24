@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from lattice.domain.merged import LANDING
 from lattice.domain.scrub import cut, scrub
+from lattice.state.budget import OVER_BUDGET
 from lattice.state.park import ANSWER, park_kind
 from lattice.state.worker_history import owner_pairs, redirect_of, was_decided
 from lattice.state.ownership import LIVE_CHECK_FAILED
@@ -21,7 +22,6 @@ INFRA_PAUSE_STREAK = 3
 INTERRUPTED = "interrupted"  # the worker died or was stopped while the run was under way
 KEPT = "kept"  # in an interrupted build's record: its files are kept, so its next run carries on and nothing failed
 KEPT_CAP = 20  # an ask whose build keeps killing the worker still ends
-OVER_BUDGET = "over-budget"
 TURN_LIMIT = "turn-limit"
 # The reason of a retry whose question decide() could not settle; `asked_before` finds it again by this prefix.
 UNDECIDED = "undecided question"

@@ -41,7 +41,7 @@ from lattice.stages.critic import _Finding, _passages, critic_prompt, open_quest
 from lattice.stages.plan import _rendered
 from lattice.stages.publication import published
 from lattice.worker.scope import parent_scope
-from lattice.stages.results import displayed
+from lattice.stages.results import displayed, owner_park
 from lattice.state.executors import write_quota_cache
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
@@ -628,6 +628,58 @@ async def build_admission(database):
     require(a.job and b.job, "an incomplete latest verify forecast a cost or fell back to an older verify")
     print("PASS actual sibling admissions under three slots at budget limits off, 101, 100 and 99 were 2, 2, 2 and 1. "
           "Other asks run, leases expire and partial reports count without forecasting.")
+
+
+def prove_one_budget_question(scratch):
+    asyncio.run(one_budget_question(scratch / "question.sqlite"))
+
+
+async def one_budget_question(database):
+    """Two slots overspend one ask together. The second stop arrives before or after the owner's answer, and never asks again."""
+    queue = LocalQueue(database, DispatchConfig(capacity_for(4), {"LAT": "lattice"}), QueueScope(LOCAL_AGENT, "lattice"), 99)
+    queue.ensure_project("Question", "LAT")
+    root = queue.file("LAT", stage="plan", title="Budget", description="Independent leaves")
+    keys = iter(range(99))
+
+    async def claim(stage):
+        return await queue.claim(stage, LOCAL_AGENT, 300, f"claim-{next(keys)}")
+
+    async def over(run):
+        stop = owner_park("over-budget", "This ask is over its budget. How should it proceed?")
+        await queue.release(run.job.issue.id, run.claim.token, {"kind": "owner", "code": stop.code, "reason": stop.reason, "questions": list(stop.questions)})
+
+    def asked():
+        with closing(sqlite3.connect(database)) as db:
+            return [code for code, in db.execute("SELECT code FROM claims WHERE kind = 'owner'")]
+
+    candidate = plan(*(chunk(name, [f"{name}.py"]) for name in ("one", "two", "three", "four", "five")))["plan"]
+    start = await claim("plan")
+    await queue.complete(start.job.issue.id, start.claim.token, "advanced", "planned", candidate, next_stage="close",
+                         publication=published(candidate, "planned").publication)
+    first, second, third, needs = [await claim("build") for _ in range(4)]
+    await queue.release(needs.job.issue.id, needs.claim.token, {"kind": "blocked", "reason": "blocked on a prerequisite", "blocked": {"result": {}, "discovered": [{
+        "kind": "blocker", "title": "Serve a port", "done_when": "The port answers.", "evidence": [{"kind": "command", "command": "nc -z localhost 1", "result": "refused"}]}]}})
+    prerequisite = await claim("plan")
+    require(prerequisite.job.issue.title == "Serve a port", f"claimed {prerequisite.job.issue}")
+    await queue.telemetry(prerequisite.job.issue.id, prerequisite.claim.token, {"spans": [
+        {"spanId": "run", "kind": "run", "name": "plan", "startMs": 0, "status": "open"},
+        {"spanId": "agent", "parentId": "run", "kind": "phase", "name": "agent", "startMs": 0, "status": "open"},
+        {"spanId": "s", "parentId": "agent", "kind": "session", "name": "worker", "startMs": 0, "endMs": 1, "status": "ok",
+         "attrs": {"model": "gpt-6.1-sol"}, "inputTokens": 30, "outputTokens": 5, "cacheReadTokens": 10, "cacheCreationTokens": 0}]})
+    require(await queue.ask_spend(root) == (25, 0), "what the prerequisite spent was not the ask's")
+
+    await over(first)
+    await over(second)
+    require(asked() == ["over-budget"], f"two parts asked {asked()}")
+    require((await claim("build")).job is None, "a part was built while the ask's budget question was open")
+    free = queue.file("LAT", stage="build", title="Unrelated", description="Independent ask")
+    require((await claim("build")).job.issue.identifier == free, "the question held another ask off")
+    queue.answer(first.job.issue.identifier, "Go on")
+    await over(third)
+    require(asked() == ["over-budget"] and (await queue.ask_spend(root))[1] == 1, f"a stop that arrived after the answer asked again: {asked()}")
+    resumed = {(await claim("build")).job.issue.identifier for _ in range(3)}
+    require(resumed == {run.job.issue.identifier for run in (first, second, third)}, f"the answer freed only {resumed}")
+    print("PASS an ask over its budget asks once however many slots stop together, holds its other parts until the answer, and pays for the prerequisites its parts file")
 
 
 def prove_split_cap(scratch):
@@ -1768,7 +1820,7 @@ def prove_redirect_fresh(scratch):
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_planned_folder, prove_open_must_fix, prove_leaf_revision, prove_child_question_limit, prove_mixed_revision, prove_split, prove_split_deep, prove_parallel,
-                 prove_build_admission, prove_split_cap, prove_split_capped, prove_refused, prove_repair_fixed, prove_anchors,
+                 prove_build_admission, prove_one_budget_question, prove_split_cap, prove_split_capped, prove_refused, prove_repair_fixed, prove_anchors,
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,
                  prove_cuts, prove_asked, prove_asked_decided, prove_decide_sees_active_scope,
