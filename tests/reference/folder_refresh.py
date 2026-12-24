@@ -17,6 +17,15 @@ from lattice.runner.askbranch import deliver
 from lattice.runner.rundir import in_history
 
 
+def delivered(world, root, folder, branch, text, name="note.txt"):
+    """A sibling's commit delivered to the ask's branch."""
+    (folder / name).write_text(f"{text}\n")
+    head = commit(world, folder, text).partition("@")[2]
+    found = deliver(root.path, controller_of(world, root), str(folder), branch, head)
+    require(found.tip == found.ours == head, f"delivery failed: {found}")
+    return head
+
+
 def require_retried(world, root, clone, delivery):
     """Git cannot merge a delivery it cannot read. That is no conflict, so the check is retried and no builder is started."""
     tree = git(world.home, clone, "rev-parse", f"{delivery}^{{tree}}")
@@ -42,11 +51,7 @@ def prove_refresh(scratch):
     (folder / ".git/info/attributes").write_text("* merge=trap\n")
 
     def advance(text, name="note.txt"):
-        (folder / name).write_text(f"{text}\n")
-        head = commit(world, folder, text).partition("@")[2]
-        found = deliver(root.path, controller, str(folder), branch, head)
-        require(found.tip == found.ours == head, f"delivery failed: {found}")
-        return head
+        return delivered(world, root, folder, branch, text, name)
 
     require(root.ticks(1) == ["advance LAT-3 build"], f"not built: {root.claims()}")
     old = results(root, "LAT-3")[-1][2]["head"]
@@ -60,7 +65,7 @@ def prove_refresh(scratch):
             f"not the build and the delivery together: {merged}")
     require(Path(f"{world.claude}.taken").read_text() == "1" and not ran.exists(), "a session or the folder's own command made the merge")
 
-    worker = started(root, "--repo", "lattice", "--until-idle")
+    worker = started(root, "--repo", "lattice")  # waits between its runs, so the next build is not claimed before it is stopped
     try:
         held(worker, Path(f"{world.claude}.held-1-0"))
         two_head = advance("second delivery", "contract.txt")
@@ -92,6 +97,23 @@ def prove_refresh(scratch):
           "to the builder, who is refused missing and foreign bases; the freshly checked combined commit is delivered")
 
 
+def prove_moved(scratch):
+    """A sibling delivered after a part passed its check and before its merge: the part goes back to verify, and what lands is the checked merge of both."""
+    first, check = block("contract.txt")
+    world, root, folder, branch = split_case(scratch, "moved", two(PLAN), first, check, check)
+    require(root.ticks(2) == ["advance LAT-3 build", "advance LAT-3 verify"], f"not checked: {root.claims()}")
+    sibling = delivered(world, root, folder, branch, "a sibling")
+    require(root.ticks(4) == ["advance LAT-3 merge", "advance LAT-3 verify", "advance LAT-3 verify", "done LAT-3 merge"], f"not delivered: {root.claims()}")
+    runs = results(root, "LAT-3")
+    require([(stage, then) for stage, then, _ in runs if stage != "plan"] == [("build", "verify"), ("verify", "merge"), ("merge", "verify"), ("verify", "verify"),
+                                                                               ("verify", "merge"), ("merge", None)], f"wrong route: {runs}")
+    final = tip(world, folder, branch)
+    require(runs[-2][2]["output"]["head"] == final and in_history(clone_of(root), controller_of(world, root), final, sibling), "what landed was not checked, or lost the sibling")
+    require(Path(f"{world.claude}.taken").read_text() == "3", "a builder ran")
+    print("PASS a part whose branch moved between its check and its merge is merged and checked again, with no builder")
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-refresh-") as scratch:
         prove_refresh(Path(scratch).resolve() / "proof")
+        prove_moved(Path(scratch).resolve() / "moved")
