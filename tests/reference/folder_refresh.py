@@ -4,10 +4,10 @@ itself and a builder resolves the second."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from folder_delivery import AUTHOR, answer, controller_of, require_parked_last, require_words, results, split_case, tip
+from folder_delivery import AUTHOR, answer, controller_of, require_parked_last, results, split_case, tip
 from folder_projects import commit, held, started
 from http_oracle import require
-from parent_verify import block
+from parent_verify import block, edit
 from support.published import PLAN, two
 from support.worker_world import git
 from worker_build import BASE, BUNDLE, OPENED, clone_of
@@ -65,20 +65,24 @@ def prove_refresh(scratch):
             f"not the build and the delivery together: {merged}")
     require(Path(f"{world.claude}.taken").read_text() == "1" and not ran.exists(), "a session or the folder's own command made the merge")
 
-    worker = started(root, "--repo", "lattice")  # waits between its runs, so the next build is not claimed before it is stopped
+    worker = started(root, "--repo", "lattice", "--until-idle")
     try:
         held(worker, Path(f"{world.claude}.held-1-0"))
         two_head = advance("second delivery", "contract.txt")
+        # The worker claims its next run at once: it must not hold the build when it is stopped, only the request for one.
+        edit(root, "CREATE TRIGGER no_build BEFORE INSERT ON claims WHEN new.stage = 'build' BEGIN SELECT RAISE(ABORT, 'no build yet'); END")
         Path(f"{world.claude}.release-1-0").touch()
         said = worker.stdout.readline().strip()
         require(said == "advance LAT-3 verify", f"{said}: {root.claims()}")
     finally:
         worker.terminate()
         worker.wait(timeout=10)
+    edit(root, "DROP TRIGGER no_build")
     # A deleted or owner-moved branch between the handoff and build cannot supply a new base.
     for change in (("branch", "-D", branch), ("branch", branch, "HEAD~1")):
         git(world.home, folder, *change)
-        require_words(root.worker(), "park LAT-3 build", "idle")
+        said = root.worker()
+        require([line for line in said.stdout.splitlines() if line != "recovered"] == ["park LAT-3 build", "idle"], f"built on a foreign base: {said.stdout!r} {said.stderr!r}")
         require_parked_last(root, "LAT-3", two_head)
         answer(root, "LAT-3")
     git(world.home, folder, "branch", "-f", branch, two_head)
