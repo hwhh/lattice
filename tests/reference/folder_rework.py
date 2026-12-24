@@ -176,7 +176,7 @@ def prove_same_failure(scratch):
     api, part = start(world, root, fix("fix.txt"), checked("fix.txt"))
     ran(root, "the worker with a check that stays red")
     head = tip(world, folder, branch)
-    ((reply,),) = query(root, "SELECT body FROM issue_comments c WHERE body LIKE 'Closed as failed%'")
+    ((reply,),) = query(root, "SELECT body FROM issue_comments c WHERE kind = 'closure'")
     require(query(root, f"SELECT status FROM issues WHERE number = {part.split('-')[1]}") == [("canceled",)] and "twice for the same reason" in reply and "ci / gate" in reply and head != approved and not merged(world, GITHUB)[0],
             f"the part ended {parts(root)} with {reply!r}")
     set_state(world, merge={})

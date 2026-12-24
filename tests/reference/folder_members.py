@@ -392,8 +392,8 @@ def prove_gone_github_ask(scratch):
     said = result.stdout.splitlines()
     require(said[0].startswith("park LAT-") and not any(line.startswith(("advance", "done")) for line in said), f"{result.stdout!r} {result.stderr!r}")
     require(not Path(f"{world.claude}.taken").exists() or Path(f"{world.claude}.taken").read_text() == "0", "a session ran")
-    asked = str(query(root, "SELECT result FROM claims WHERE code = 'stuck'"))
-    require("ask for it again in the same folder" in asked and "example-owner/gone" in asked, f"the owner is told {asked}")
+    told = str(query(root, "SELECT result FROM claims WHERE code = 'stuck'"))
+    require("ask for it again in the same folder" in told and "example-owner/gone" in told, f"the owner is told {told}")
     require(all(not tip(world, folder, branch_of(root, "LAT-1")) for folder in folders.values()), "a folder got a branch")
 
     world, root, folder = asked(scratch / "finished", "finished", SCOPED, BUILD, CHECK, CHECK)
@@ -404,7 +404,7 @@ def prove_gone_github_ask(scratch):
         db_.execute("UPDATE claims SET result = json_remove(result, '$.branch') WHERE stage = 'merge'")
         require(unpublished(db_, project) == [], "a finished ask that went to GitHub is called not published")
     require(query(root, "SELECT status FROM issues") == [("done",)], "the finished ask changed")
-    print("PASS a leaf bound to a GitHub repository that is no longer a member is closed with what became of it and runs no session, "
+    print("PASS a leaf bound to a GitHub repository that is no longer a member is stuck, told what became of it, and runs no session, "
           "and a finished ask that went to GitHub stays done and is not counted as unpublished")
 
 

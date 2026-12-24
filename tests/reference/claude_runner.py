@@ -376,30 +376,30 @@ def truncated_recording(scratch):
     return path
 
 
-async def prove_same_failure_closes(scratch, repo, head, cut):
+async def prove_same_failure_stops(scratch, repo, head, cut):
     """Issue A's session process fails the same way: two identical failures never park it (the first repeat may be the outage
-    itself), B answered between ends the streak, and the third closes A as failed with one reply while the slot stays unpaused."""
+    itself), B answered between ends the streak, and the third parks A as stuck with one question while the slot stays unpaused."""
     slot = Slot(scratch, "run cap", {"A": cut, "B": citing(repo, head, 1)})
     first = slot.file("A")
     require([await slot.tick() for _ in range(2)] == ["retry", "retry"], "A did not retry twice")
     answered = slot.file("B", priority=1)
     require(await slot.tick() == "done" and slot.issue(answered)[0] == "done", "B was not answered")
-    require(await slot.tick() == "closed", "A's third failure was not closed")
+    require(await slot.tick() == "park", "A's third failure did not stop it")
     claims = slot.claims(first)
-    require([claim[1:3] for claim in claims] == [("retry", None)] * 2 + [("owner", "closed")], f"A's claims were {claims}")
-    require(slot.issue(first) == ("canceled", "answer") and len(json.loads(claims[-1][4])["questions"]) == 1,
-            "A was not closed with one reply")
+    require([claim[1:3] for claim in claims] == [("retry", None)] * 2 + [("owner", "stuck")], f"A's claims were {claims}")
+    require(slot.issue(first) == ("backlog", "answer") and len(json.loads(claims[-1][4])["questions"]) == 1,
+            "A did not wait with one question")
     reply = json.loads(claims[-1][4])["questions"][0]["q"]
-    require("failed the same way repeatedly" in reply and "twice" not in reply, f"the reply says how often it failed: {reply!r}")  # three, not two, closed it
+    require("failed the same way repeatedly" in reply and "twice" not in reply, f"the reply says how often it failed: {reply!r}")  # three, not two, stopped it
     require("pauseReason" not in slot.journal(), "one issue's cap paused the slot")
-    print("PASS A's identical session failures do not close it twice in a row; the third closes it as failed with one reply "
+    print("PASS A's identical session failures do not stop it twice in a row; the third parks it as stuck with one question "
           "and never pauses the slot")
 
 
 async def prove_ladder(scratch):
     repo, head = make_repo(scratch / "ladder")
     cut = recording(truncated_recording(scratch))
-    await prove_same_failure_closes(scratch, repo, head, cut)
+    await prove_same_failure_stops(scratch, repo, head, cut)
 
 
 async def prove_crash_loop_parks(scratch, repo, head, cut):
@@ -420,11 +420,11 @@ async def prove_crash_loop_parks(scratch, repo, head, cut):
     require(await slot.tick() == "done" and slot.issue(answered)[0] == "done", "B was not answered")
     await crash()
     claims = slot.claims(first)
-    require([claim[1:3] for claim in claims] == [("retry", None)] * 2 + [("owner", "closed")], f"A's claims were {claims}")
-    require(slot.issue(first) == ("canceled", "answer") and len(json.loads(claims[-1][4])["questions"]) == 1,
-            "A was not closed with one reply")
+    require([claim[1:3] for claim in claims] == [("retry", None)] * 2 + [("owner", "stuck")], f"A's claims were {claims}")
+    require(slot.issue(first) == ("backlog", "answer") and len(json.loads(claims[-1][4])["questions"]) == 1,
+            "A did not wait with one question")
     require("pauseReason" not in slot.journal(), "one issue's cap paused the slot")
-    print("PASS A's third recovered crash closes it as failed with one reply, never left retrying")
+    print("PASS A's third recovered crash parks it as stuck with one question, never left retrying")
 
 
 async def prove_recovery_counts_strikes(scratch):
