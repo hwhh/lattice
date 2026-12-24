@@ -82,10 +82,12 @@ def block_in(prompt, question, answer):
 
 
 def prove_question_park(scratch):
-    """A scope park (the ask would break a rule written in AGENTS.md) is answered with one command."""
+    """A scope park (the ask would break a rule written in AGENTS.md, and still would when scoped again within it) is answered with one command."""
     rule = "AGENTS.md: the gate job may not be bypassed. Set it aside for this ask?"
-    world, root = case(scratch, "question", [], scoped={**SCOPE, "done_when": [], "question": rule})
-    require(root.worker().stdout == f"park {root.identifier} plan\nidle\n", "the rule question did not park")
+    asks = {**SCOPE, "done_when": [], "question": rule}
+    world, root = case(scratch, "question", [], scoped=asks)
+    scope_scripted(world, asks, scopes=2)
+    require(root.worker().stdout == f"park {root.identifier} plan\n" * 2 + "idle\n", "the rule question did not park")
     require(ANSWER not in Path(f"{world.claude}.prompt-0").read_text(), "the first prompt held the answer")
     parked = root.run("list").stdout
     require(f"{root.identifier} parked plan needs-input" in parked, f"list printed {parked!r}")
@@ -108,7 +110,7 @@ def prove_question_park(scratch):
     refused(root, "not parked", root.identifier, "again")
     refused(root, "dismiss an issue that is not parked", root.identifier, command="dismiss")
     refused(root, "dismiss an unknown issue", "LAT-99999", command="dismiss")
-    require(root.run("decisions").stdout == "no decisions\n", "decisions still lists a park")
+    require(root.run("decisions").stdout.startswith(f"P2 {root.identifier} plan "), "decisions lists more than the answer Lattice gave itself")
     root.require_clean("question park")
     print("PASS a scope park at stage plan is answered with one command, list stops showing it parked, its next run "
           "carries the answer inside a fenced block that a fence and an instruction in the answer cannot close, and the "

@@ -16,7 +16,7 @@ from lattice.domain.merged import is_merge
 
 from lattice.worker.skills import SKILL_NAMES
 
-from .budget import ask_spend, awaiting_budget
+from .budget import ask_members, ask_spend, awaiting_budget
 from .deliveries import publications
 from .errors import DomainError, conflict, invalid_request
 from .discovery import repair_source
@@ -24,6 +24,7 @@ from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp
 from .issues import later_parts
 from .file_rule import RULED_STAGES, declared_files, overlaps, snapshot, stored_files
 from .ownership import workflows
+from .park import STUCK
 from .projects import get_project
 from .rows import get_issue, load_graph
 from .worker_history import decided_pairs, owner_pairs
@@ -132,6 +133,29 @@ def _requeue_waits(tx: Context, graph: WorkGraph, scope: QueueScope, project_rep
             continue
         tx.db.execute("UPDATE claims SET requeued_at = ? WHERE id = ?", (iso_timestamp(tx.now()), claim_id))
         return_to_todo(tx, issue_id, "backlog")
+
+
+def _retry_stuck(tx: Context, scope: QueueScope, project_repos: Mapping[str, str]) -> None:
+    """Try a stuck part once more, with no answer, when other work of its ask landed since its last attempt began and nothing else of the ask can run:
+    what it lacked may be there now. Every try needs a new landing, so they end."""
+    stopped = tx.db.execute(
+        """SELECT c.id, c.issue_id, i.project_id, c.claimed_at FROM claims c JOIN issues i ON i.id = c.issue_id
+           WHERE c.agent = ? AND c.kind = 'owner' AND c.code = ? AND i.status = 'backlog' AND json_extract(c.result, '$.answers') IS NULL
+             AND c.rowid = (SELECT max(rowid) FROM claims WHERE issue_id = c.issue_id)""", (scope.agent, STUCK),
+    ).fetchall()
+    if not stopped:
+        return
+    (graph, _), asking = load_graph(tx.db), awaiting_budget(tx.db)
+    for claim_id, issue_id, project_id, began in stopped:
+        if project_repos.get(project_id) != scope.repo or issue_id in asking or graph.paused_by(issue_id):
+            continue
+        others = ask_members(tx.db, issue_id) - {issue_id}
+        merges = tx.db.execute("SELECT result FROM claims WHERE stage = 'merge' AND state = 'completed' AND ended_at > ? AND issue_id IN (SELECT value FROM json_each(?))",
+                               (began, json.dumps(list(others))))
+        landed_since = any(is_merge("merge", "completed", json.loads(result) if result else None) for result, in merges)
+        if landed_since and not any(graph.readiness(other).state in ("ready", "claimed", "active") for other in others):
+            tx.db.execute("UPDATE claims SET kind = 'wait', requeued_at = ? WHERE id = ?", (iso_timestamp(tx.now()), claim_id))
+            return_to_todo(tx, issue_id, "backlog")
 
 
 def _inherited_skill(db: sqlite3.Connection, issue: dict) -> str:
@@ -411,6 +435,7 @@ def claim_next(
                 return _claim_response(tx, previous, project_repos)  # ty: ignore[invalid-argument-type]
 
         sweep_expired_claims(tx)
+        _retry_stuck(tx, scope, project_repos)  # ty: ignore[invalid-argument-type]
         graph, matching, selected, changed = _select(tx, config, scope, project_repos, stage, project, budget)  # ty: ignore[invalid-argument-type]
 
         # The current selection and summary use the graph from before own waits are consumed.

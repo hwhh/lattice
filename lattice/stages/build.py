@@ -18,7 +18,7 @@ from lattice.runner.rundir import Run, branch_tip, clone_path, files_between, ow
 from lattice.runner.session import Controller
 from lattice.state.file_rule import MAX_ENTRIES, WHOLE_REPO
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
-from lattice.worker.ladder import BACKSTOP_CAP, BUILD_INFRA_BLOCK, UNKNOWN, Stall, failure_evidence, stalled_send_back
+from lattice.worker.ladder import BACKSTOP_CAP, BUILD_INFRA_BLOCK, SAME_CAP, UNKNOWN, Stall, failure_evidence, refusals, stalled_send_back
 from lattice.worker.profile import branch_for
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope
@@ -27,7 +27,7 @@ from .guarded import GuardedStage
 from .handoff import SentBack, sent_back, to_verify
 from .outcome import INFRA_STREAK, Advance, Attempt, Blocked, Outcome, Park, Retry
 from .prompts import build_prompt
-from .replan import NO_PROGRESS, replan
+from .replan import FAILURES, NO_PROGRESS, replan
 from .results import BuildResult, branch_park, owner_park, park, stuck, summarized
 
 
@@ -179,6 +179,9 @@ class BuildStage(GuardedStage):
             if attempt.job.issue.publishFor:
                 # Publication can only repair the approved part. A new prerequisite would be outside the finished ask.
                 return owner_park("blocked", f"Publishing needs {named(blocker.title)}. Resolve it, then press Publish again.")
+            if (refused := refusals(attempt.runs, attempt.claim_id)) >= SAME_CAP:
+                return replan(attempt, stuck("the prerequisites it filed were refused", f"The build needs {named(blocker.title)}. Lattice refused {refused} "
+                                             "prerequisites it asked for before."), FAILURES)
             output = json.loads(artifact.output)
             said = output.pop("summary", None)
             return Blocked("blocked", output["discovered"], {"output": summarized(output, said)})

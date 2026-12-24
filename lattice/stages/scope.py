@@ -11,6 +11,7 @@ from lattice.runner.askbranch import ask_branch
 from lattice.state.completion_inputs import MAX_ASSUMPTION, MAX_DESCRIPTION
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.team.decide import Decider
+from lattice.worker.ladder import owner_spoke
 from lattice.worker.oracle import MAX_QUESTION
 from lattice.worker.queue_models import Issue
 from lattice.worker.scope import InvalidScopeOutput, Scope, latest_scope, parse_scope_output, scope_prompt
@@ -18,7 +19,7 @@ from lattice.worker.skills import READ_ONLY
 
 from . import mixed
 from .bounds import line, questions as bounded
-from .consult import consulted, owner_asked
+from .consult import consulted, standing
 from .critic import PlanQuestion, PlanRefused
 from .handoff import redirected
 from .outcome import Advance, Attempt, Closed, Outcome, Park, Retry
@@ -26,7 +27,7 @@ from .plan import Parent, Planned, PlanStage, resumable, split_parent
 from .publication import published
 from .readonly import ReadOnlyBase, ReadOnlySession
 from .prompts import context_lines
-from .replan import pending, told
+from .replan import must_split, pending, told
 from .resume import Kept
 from .results import displayed, owner_park, routed, summarized
 
@@ -61,6 +62,13 @@ def _assumed(scope: Scope) -> dict | None:
     if not scope.assumption:
         return None
     return {"reading": line(scope.assumption, MAX_ASSUMPTION), "done_when": [line(item, MAX_ASSUMPTION) for item in scope.done_when]}
+
+
+# Lattice's standing answers, each given once: a second question is the owner's.
+KEEP_RULE = ("Keep the rule. Do what the ask needs in a way that stays within it, leave out only what cannot be done within it, and say in the assumption "
+             "what is left out.")
+RESOLVE = ("Resolve every must-fix finding within the original scope, take your own recommendation on anything left open, and have the plan reviewed "
+           "again.")
 
 
 def _told(assumed: dict | None) -> str:
@@ -153,11 +161,9 @@ class ScopeStage:
             resume = {**asked.resume, "skill": skill, **({"assumption": assumed} if assumed else {})} if asked.resume is not None else None
             kept = resume is not None and result_size({"questions": questions, "resume": resume}) + RESUME_HEADROOM <= MAX_RESULT_BYTES
             record = {"resume": resume} if kept else None
-            if resume is not None:
-                # A generic PM "proceed" cannot resolve a failed repair or justify repeating it.
-                stop = owner_asked(attempt, questions[0]["q"], "The plan still has an open must-fix finding.")
-                return replace(stop, questions=questions, record=record) if isinstance(stop, Park) else stop
-            park = Park("needs-input", "parked:needs-input:plan", questions)
+            park = Park("needs-input", "parked:needs-input:plan", questions, record=record)
+            if resume is not None and not any("options" in question for question in asked.args):  # an open finding, not a question the planner asked
+                return standing(attempt, park, RESOLVE, "The plan still has an open must-fix finding.")
             return await consulted(Decider(self._session.root, self._session.runner), attempt, park, scope)
         return outcome
 
@@ -192,7 +198,7 @@ class ScopeStage:
         skill = forced or _fitting("change", issue.inheritedSkill or (latest.skill if latest else ""))
         redone = redirected(attempt.runs)
         carry = parent.extra_checks if parent else latest.done_when if latest else ()
-        policy = replace(attempt.scope_policy, min_blocks=2, carry=() if redone else carry)
+        policy = replace(attempt.scope_policy, min_blocks=2 if must_split(failed) else 1, carry=() if redone else carry)
         return await self._planned(
             replace(attempt, scope_policy=policy), base, skill, bool(forced), replace(parent, redirected=redone) if parent else None,
             latest, _assumed(latest) if latest else None, told(failed),
@@ -249,10 +255,13 @@ class ScopeStage:
         self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, carried: dict, head: str, said: str | None, forced: bool,
         assumed: dict | None,
     ) -> Outcome:
+        issue = attempt.job.issue
         if not base.can_deliver:  # before the done_when check: an empty done_when or a question must not slip past it
             return _undeliverable(base)
         if scope.question:  # only for a rule in AGENTS.md: the scope holds no done_when, assumption or plan beside it (_scoped)
-            return owner_asked(attempt, scope.question, "scope found a rule in AGENTS.md that the ask would break")
+            if issue.discovery and issue.discovery.kind == "blocker" and not owner_spoke(attempt.runs):
+                return Closed("it would break a rule in AGENTS.md", f"This prerequisite would break a rule in AGENTS.md, so it is refused. {scope.question}")
+            return standing(attempt, owner_park("needs-input", scope.question), KEEP_RULE, "Scope found a rule in AGENTS.md that the ask would break.")
         if not scope.done_when and not scope.plan:
             return Retry("scope has no done_when")
         if scope.plan or not base.solo:  # a project of several members plans every change: only a plan names the member

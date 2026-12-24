@@ -6,14 +6,13 @@ import json
 from typing import Any
 
 from lattice.domain.scrub import cut, scrub, scrub_all
-from lattice.state.worker_history import decided_pairs, owner_pairs, redirect_of
+from lattice.state.worker_history import STANDING, decided_pairs, owner_pairs, redirect_of
 from lattice.team.decide import Decider
-from lattice.worker.ladder import OWNER_ONLY_VERDICT, UNDECIDED, asked_before
+from lattice.worker.ladder import OWNER_ONLY_VERDICT, UNDECIDED, answered_before, asked_before
 from lattice.worker.scope import Scope, carried_scope, latest_scope
 
 from .bounds import questions as bounded
 from .outcome import Attempt, Outcome, Park, Retry
-from .results import owner_park
 
 STATE_CHARS = 8 * 1024
 ASKED_CHARS = 300
@@ -97,12 +96,14 @@ def _limit(attempt: Attempt, park: Park) -> Park:
     return _for_owner(park, f"{attempt.job.issue.stage} reached its question limit")
 
 
-def owner_asked(attempt: Attempt, ask: str, reason: str) -> Outcome:
-    """A question only the owner can settle, without a decide session."""
-    park = owner_park("needs-input", ask)
-    if asked_before(attempt.runs, attempt.claim_id, attempt.job.issue.stage):
+def standing(attempt: Attempt, park: Park, answer: str, reason: str) -> Park:
+    """A stop Lattice has one `answer` to, for the `reason` given: it is given once, without a decide session. After it, or at the stage's question
+    limit, the question is the owner's."""
+    stage = attempt.job.issue.stage
+    if answered_before(attempt.runs, attempt.claim_id, stage, answer) or asked_before(attempt.runs, attempt.claim_id, stage, [item["q"] for item in park.questions]):
         return _limit(attempt, park)
-    return _for_owner(park, reason)
+    return replace(park, oracle={"verdict": "answered", "answers": [{"index": index, "answer": answer, "evidence": [STANDING, reason]}
+                                                                    for index in range(len(park.questions))]})
 
 
 async def consulted(decider: Decider, attempt: Attempt, park: Park, scope: Scope | None = None) -> Outcome:

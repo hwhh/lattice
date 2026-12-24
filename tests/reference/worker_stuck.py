@@ -16,7 +16,7 @@ import sys
 from datetime import UTC, datetime
 from tempfile import TemporaryDirectory
 
-from folder_delivery import PM, answer, controller_of, names_at, sessions, split_case, tip, verified
+from folder_delivery import BUILD, CHECK, PM, SCOPED, asked, controller_of, names_at, sessions, split_case, tip, verified
 from http_oracle import require
 from parent_verify import AUDIT, api_block, block
 from support.project_http import install_wheel
@@ -106,7 +106,7 @@ def prove_stuck(scratch):
 
 
 def prove_split(scratch):
-    """One part of three is stuck: the part that does not need it lands, the one that does waits, and after the answer the ask finishes."""
+    """One part of three is stuck: the part that does not need it lands, the one that does waits, and the part is tried again and the ask finishes, with no answer."""
     (contract, contract_check), (api, api_check), (page, page_check) = block("contract.txt"), api_block(), block("page.txt")
     titles = {chunk["id"]: chunk["title"] for chunk in PLAN["chunks"]}
     wrong = {"commands": ["test -f contract.txt"], "output": report("rework", findings=[finding("it says one line", lines=[("contract.txt", 1)])])}
@@ -126,20 +126,18 @@ def prove_split(scratch):
     result = root.worker()
     require_exit(result, 0, "split")
     said = result.stdout.splitlines()
-    require("park LAT-3 build" in said and "done LAT-4 merge" in said and not any("LAT-2" in line or "LAT-1" in line for line in said),
+    stop, landed, again = said.index("park LAT-3 build"), said.index("done LAT-4 merge"), said.index("advance LAT-3 build", 4)
+    require(stop < landed < again < said.index("done LAT-2 merge") < said.index("done LAT-1 verify") and not any("LAT-2" in line or "LAT-1" in line for line in said[:again]),
             f"split: {result.stdout!r} {result.stderr!r} {root.claims()}")
-    require(sql(root, STATUSES) == [(1, "todo"), (2, "todo"), (3, "backlog"), (4, "done")] and "page.txt" in names_at(world, folder, branch),
-            f"split: statuses {sql(root, STATUSES)}")
-    kept = sql(root, "SELECT json_extract(result, '$.head') FROM claims WHERE stage = 'build' AND state = 'completed' AND issue_id = (SELECT id FROM issues WHERE number = 3) ORDER BY rowid DESC LIMIT 1")[0][0]
-    answer(root, "LAT-3")
-    result = root.worker()
-    said = result.stdout.splitlines()
-    require(said[0] == "advance LAT-3 build" and "done LAT-2 merge" in said and "done LAT-1 verify" in said, f"split: after the answer {result.stdout!r} {result.stderr!r} {root.claims()}")
+    builds = "SELECT json_extract(result, '$.head') FROM claims WHERE stage = 'build' AND state = 'completed' AND issue_id = (SELECT id FROM issues WHERE number = 3) ORDER BY rowid"
+    kept = sql(root, builds)[1][0]
     head = tip(world, folder, branch)
     require({"contract.txt", "api.txt", "page.txt"} <= names_at(world, folder, branch) and in_history(clone_of(root), controller_of(world, root), head, kept),
             "split: the branch lacks a part's change, or the stuck part began again from nothing")
+    require(sql(root, "SELECT count(*) FROM claims WHERE json_extract(result, '$.answers') IS NOT NULL") == [(0,)], "split: someone answered")
     require(set(sql(root, STATUSES)) == {(number, "done") for number in (1, 2, 3, 4)}, f"split: statuses {sql(root, STATUSES)}")
-    print("PASS a stuck part of a split ask cancels nothing: the part that does not need it lands, the one that does waits, and one answer finishes the whole ask on the same branch")
+    print("PASS a stuck part of a split ask cancels nothing: the part that does not need it lands, the one that does waits, and once nothing else can run the stuck one is tried again "
+          "and the whole ask finishes on the same branch, with no answer from anyone")
 
 
 def prove_followup(scratch):
@@ -225,11 +223,32 @@ def prove_needed(scratch):
     print("PASS an ask that another ask waits for is never closed: it is stuck, and the other one waits")
 
 
+def prove_refused_prerequisite(scratch):
+    """A build files a prerequisite that would break a rule of the repo. Lattice refuses it and tells the build that asked, which finishes without it. The owner is asked nothing."""
+    rule = "AGENTS.md says lint findings are fixed, never suppressed. Suppress this one?"
+    needs = {"commands": [], "output": {**OPENED, "status": "blocked", "head": None, "discovered": [
+        {"kind": "blocker", "title": "Exempt the helper from lint", "done_when": "lint skips the helper",
+         "evidence": [{"kind": "file", "path": "tracked.txt", "line": 1, "observation": "lint refuses the helper's name"}]}]}}
+    refusal = {**SCOPED, "output": {**SCOPE, "done_when": [], "question": rule}}
+    world, root, folder = asked(scratch, "refused", SCOPED, needs, refusal, BUILD, CHECK, CHECK, PM)
+    result = root.worker()
+    require_exit(result, 0, "refused")
+    said = result.stdout.splitlines()
+    require(said[:3] == ["advance LAT-1 plan", "blocked LAT-1 build", "closed LAT-2 plan"] and "done LAT-1 verify" in said, f"refused: {result.stdout!r} {result.stderr!r} {root.claims()}")
+    told = Path(f"{world.claude}.prompt-3").read_text()
+    require("the prerequisite this build filed was refused" in told and rule in told, "refused: the next build is not told why")
+    require(sql(root, STATUSES) == [(1, "done"), (2, "canceled")] and sql(root, "SELECT count(*) FROM dependencies") == [(0,)] and rule in sql(root, CLOSURES)[0][3],
+            f"refused: {sql(root, STATUSES)} {sql(root, CLOSURES)}")
+    require(sql(root, "SELECT count(*) FROM claims WHERE kind = 'owner' AND code != 'closed'") == [(0,)], f"refused: the owner was asked: {root.claims()}")
+    print("PASS a prerequisite a build filed that would break a rule is refused with its reason given to the next build, which finishes the ask with no question to the owner")
+
+
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     for prove in (prove_stuck, prove_followup, prove_turn_ceiling, prove_needed):
         prove(scratch)
     prove_split(scratch / "asks")
+    prove_refused_prerequisite(scratch / "prerequisite")
 
 
 if __name__ == "__main__":
