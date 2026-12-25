@@ -64,10 +64,10 @@ def prove_killed(scratch):
 
 
 def prove_limit_and_refused(scratch):
-    """A usage limit, then a result the controller refuses: both carry on. A resumed conversation that then fails is replaced, its files kept."""
+    """A usage limit, then a result the controller refuses: both carry on, though the session removed folders Lattice can make again. A resumed conversation that then fails is replaced, its files kept."""
     wrong = {**OPENED, "head": "0" * 40}
     world, root = case(scratch, "limit", [
-        {"commands": HALF, "usage_limit": True}, {"commands": ["test -f loose.txt"], "output": wrong}, {"commands": CARRIED, "output": OPENED}])
+        {"commands": [*HALF, "rm -rf ../brief ../gh"], "usage_limit": True}, {"commands": ["test -f loose.txt"], "output": wrong}, {"commands": CARRIED, "output": OPENED}])
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"usage {root.identifier} build"], f"the limit was not a hold: {root.claims()}")
     require(len(list(root.runs.iterdir())) == 1, "the held build's files are gone")
     require(root.ticks(2) == [f"retry {root.identifier} build", f"advance {root.identifier} build"], f"the build did not carry on: {root.claims()}")
@@ -121,9 +121,29 @@ def prove_redirected(scratch):
     print("PASS a redirected ask builds afresh and its old files are deleted")
 
 
+def prove_unusable(scratch):
+    """The session broke its own directory before it stopped: no other session could start in it, or work there."""
+    outside = scratch / "outside"
+    outside.mkdir()
+    (outside / "sentinel").write_text("keep")
+    ran = scratch / "planted-ran"
+    planted = f"printf '#!/bin/sh\\ntouch {ran}\\n' > ../build.git/hooks/post-checkout && chmod +x ../build.git/hooks/post-checkout"
+    for name, broken in {
+        "no-checkout": "cd .. && rm -rf repo", "linked-checkout": f"cd .. && rm -rf repo && ln -s {outside} repo",
+        "linked-cache": f"rm -rf ../cache && ln -s {outside} ../cache", "own-repository": "rm .git && git init -q .", "no-repository": "rm -rf ../build.git",
+    }.items():
+        world, root = case(scratch, name, [{"commands": ["mkdir -p ../build.git/hooks", planted, broken], "usage_limit": True}, {"commands": FIRST, "output": OPENED}])
+        root.ticks(2)
+        require(root.ticks(1) == [f"advance {root.identifier} build"], f"{name}: the next build did not start: {root.claims()}")
+        require(RESUME not in prompt(world, 2), f"{name}: the next build was told to resume")
+        require([path.name for path in outside.iterdir()] == ["sentinel"] and not ran.exists(), f"{name}: a link was followed, or a planted hook ran")
+        root.require_clean(name)
+    print("PASS a build that broke its own directory is let go, no link in it followed and nothing in it run, and the next build starts fresh")
+
+
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_killed, prove_limit_and_refused, prove_let_go, prove_replaced, prove_redirected):
+    for prove in (prove_killed, prove_limit_and_refused, prove_let_go, prove_unusable, prove_replaced, prove_redirected):
         prove(scratch)
 
 

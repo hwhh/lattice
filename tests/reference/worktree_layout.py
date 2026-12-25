@@ -116,7 +116,7 @@ def prove_private_refs(world, root, controller):
     bundle = build.path / "change.bundle"
     git(world.home, build.repo, "bundle", "create", str(bundle), f"{world.head}..HEAD")
     require(rundir.take_bundle(controller, clone, bundle, BRANCH, head, world.head) is None, "the controller refused a valid bundle")
-    retry = rundir.prepare_branch(root.path, controller, str(folder), "build-retry", BRANCH, world.head)
+    retry = rundir.prepare_branch(root.path, controller, str(folder), "build-retry", BRANCH, rundir.accepted_tip(controller, clone, BRANCH))
     require(git(world.home, retry.repo, "rev-parse", "HEAD") == head, "the retry lost a commit held only by the controller's accepted ref")
     asyncio.run(rundir.sweep(root.path, root.runs, controller.agent, root.state, None, 0))
     require(not list(root.runs.iterdir()), "the sweep left private build repositories")
