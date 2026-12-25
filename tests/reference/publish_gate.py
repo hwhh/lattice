@@ -24,7 +24,7 @@ TOKEN = "gh" + "p_" + "A" * 36  # synthesized so this file holds no literal toke
 GIT_ENV = {
     **os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
 }
-APP_TOKEN = "gh" + "s_1234567_" + ".".join(("eyJh", "eyJp", "s-i_g" * 60))
+APP_TOKEN = "gh" + "s_1234567_" + ".".join(("eyJhbGciOi", "eyJpc3MiOi", "s-i_g" * 60))
 SECRETS = [*TERMS, TOKEN, APP_TOKEN]
 
 

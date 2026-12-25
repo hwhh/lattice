@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 # An App's installation token since October 2026: `ghs_<app id>_<JWT>`, about 520 characters.
-_APP_TOKEN = re.compile(r"ghs_[A-Za-z0-9._-]{36,}")
+_APP_TOKEN = re.compile(r"ghs_\d+_eyJ[A-Za-z0-9._-]{30,}")
 _GITHUB_TOKEN = re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}")
 NAMED_CHARS = 80
 _SYSTEM_PATH = re.compile(r"(?<![\w.:/-])/(?:Users|home|private|var|tmp|opt|Volumes|Library)(?:/[^\s'\"`<>|)\]}]*)?")

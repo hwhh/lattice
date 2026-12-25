@@ -23,9 +23,11 @@ SELECT 1 FROM context_entries e WHERE id = ? AND project_id = ? AND issue_id IS 
 """
 _BRIEF = """
 SELECT id, kind, text, evidence, claim_id, issue_id FROM context_entries e
-WHERE (issue_id IN (SELECT value FROM json_each(?)) OR (issue_id IS NULL AND project_id = ?))
-  AND kind IN (SELECT value FROM json_each(?))
-  AND NOT EXISTS (SELECT 1 FROM context_entries newer WHERE newer.supersedes = e.id)
+WHERE (issue_id IN (SELECT value FROM json_each(:sources)) OR (issue_id IS NULL AND project_id = :project))
+  AND kind IN (SELECT value FROM json_each(:kinds))
+  AND (e.issue_id IS NOT NULL OR e.claim_id NOT IN (SELECT value FROM json_each(:apart)))
+  AND NOT EXISTS (SELECT 1 FROM context_entries newer WHERE newer.supersedes = e.id
+                  AND (newer.issue_id IS NOT NULL OR newer.claim_id NOT IN (SELECT value FROM json_each(:apart))))
   AND (e.issue_id IS NULL OR NOT EXISTS (SELECT 1 FROM claims c JOIN claims n ON n.issue_id = c.issue_id AND n.stage = c.stage
     AND n.state = 'completed' AND n.rowid > c.rowid WHERE c.id = e.claim_id))
 ORDER BY rowid
@@ -61,19 +63,19 @@ def record_entry(ctx: Context, config: DispatchConfig, scope: QueueScope, ref: s
     return write(ctx, record)
 
 
-def assemble_brief(ctx: Context, ref: str, kinds: tuple[str, ...]) -> list[dict]:
+def _runs_of_ask(ctx: Context, issue: str) -> list[str]:
+    roots, groups = workflows(ctx.db, *load_graph(ctx.db))
+    root = roots[issue]
+    return [claim for claim, in ctx.db.execute("SELECT id FROM claims WHERE issue_id IN (SELECT value FROM json_each(?))", (json.dumps([root, *groups.get(root, ())]),))]
+
+
+def assemble_brief(ctx: Context, ref: str, kinds: tuple[str, ...], *, apart: bool = False) -> list[dict]:
     """The entries of the issue's parent chain, its dependencies and its project, of these kinds, superseded ones dropped, and an issue's entries
-    of a run a newer completed run of the same stage has replaced."""
+    of a run a newer completed run of the same stage has replaced. With `apart`, the project's notes are as they stand without those of the ask itself:
+    each says how its author sees the very change a checker is about to judge."""
     issue = get_issue(ctx.db, ref)
     graph, _ = load_graph(ctx.db)
     sources = [*graph.ancestors(issue["id"]), *graph.blockers(issue["id"])]
-    rows = ctx.db.execute(_BRIEF, (json.dumps(sources), issue["projectId"], json.dumps(kinds)))
+    rows = ctx.db.execute(_BRIEF, {"sources": json.dumps(sources), "project": issue["projectId"], "kinds": json.dumps(kinds),
+                                   "apart": json.dumps(_runs_of_ask(ctx, issue["id"]) if apart else [])})
     return [_entry(row) for row in rows]
-
-
-def written_by(ctx: Context, ref: str) -> set[str]:
-    """The runs of the ask the issue is part of: a note one of them left says how its author sees the very change a checker is about to judge."""
-    issue = get_issue(ctx.db, ref)["id"]
-    roots, groups = workflows(ctx.db, *load_graph(ctx.db))
-    root = roots[issue]
-    return {claim for claim, in ctx.db.execute("SELECT id FROM claims WHERE issue_id IN (SELECT value FROM json_each(?))", (json.dumps([root, *groups.get(root, ())]),))}

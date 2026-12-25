@@ -32,7 +32,7 @@ EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+@(?:(?:[A-Za-z0-9-]{1,63}\.){1,10}[A-
 TOKEN = re.compile(
     r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w*|sk-ant-[\w-]*|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
 )
-APP_TOKEN = re.compile(r"ghs_[\w.-]{36,}")  # GitHub's App installation token since October 2026: `ghs_<app id>_<JWT>`
+APP_TOKEN = re.compile(r"ghs_\d+_eyJ[\w.-]{30,}")  # GitHub's App installation token since October 2026: `ghs_<app id>_<JWT>`
 PRIVATE_IP = re.compile(
     r"(?<![\d.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
     r"|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?!\d|\.\d)"

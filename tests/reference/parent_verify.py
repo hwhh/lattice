@@ -218,8 +218,11 @@ def require_shared(world, root):
 
     require(brief(4).keys() == {"left out", "decided", "went wrong", "noticed"} and brief(4, "critic") == {}, f"integration: the parts share {brief(4)}")
     owner(3, {"questions": [{"q": "Where does it live?", "options": []}], "answers": [{"index": 0, "answer": "Use the database, and add the heartbeat."}]})
-    require(all(brief(4, role).get("owner said") == "Use the database, and add the heartbeat. (asked: Where does it live?)" for role in ("planner", "builder", "verifier"))
-            and brief(4, "verifier").keys() == {"owner said", "left out"}, f"integration: what the owner told one part does not reach the next: {brief(4)}")
+    edit(root, "INSERT INTO claims (id, issue_id, agent, token, state, claimed_at, lease_seconds, lease_expires_at, stage, next_stage, outcome, result) "
+               "SELECT 'planned-since', id, ?, 'planned-since', 'completed', '2026-01-02T00:00:00.000Z', 60, '2026-01-02T00:01:00.000Z', 'plan', 'build', 'advanced', '{}' FROM issues WHERE number = 3", (LOCAL_AGENT,))
+    said = "Use the database, and add the heartbeat."
+    require([brief(4, role).get("owner said") for role in ("planner", "builder", "verifier")] == [f"{said} (asked: Where does it live?)"] * 2 + [said]
+            and brief(4, "verifier").keys() == {"owner said", "left out"}, f"integration: what the owner told one part does not reach the next once it is planned again: {brief(4)}")
     require_exit(root.run("change", "--repo", "lattice", "Another ask"), 0, "another ask")
     ((other,),) = rows(root, "SELECT max(number) FROM issues")
     require(brief(other) == {}, f"integration: another ask was told {brief(other)}")
@@ -232,8 +235,9 @@ def require_shared(world, root):
     owner(1, {"questions": [], "redirect": "Do it another way."})
     require(brief(4) == {"owner said": "Do it another way."}, f"integration: a plan the owner overruled still tells {brief(4)}")
     many = [{"part": "LAT-3 api", "kind": "went wrong", "text": f"{number} " + "x" * 400, "evidence": []} for number in range(200)]
-    held, line = context_lines([{"part": "LAT-1 ask", "kind": "decided", "text": "決" * 1000, "evidence": []}, *many])
-    require("決" * 1000 in held, "integration: findings crowd out what was decided")
+    decided = [{"part": "LAT-1 ask", "kind": "decided", "text": f"{number} " + "決" * 900, "evidence": []} for number in range(40)]
+    held, line = context_lines([{"part": "LAT-3 api", "kind": "owner said", "text": said, "evidence": []}, *decided, *many[1:], {**many[0], "text": "half a \ud83d pair"}])
+    require(said in held and "決" * 900 in held and line.encode(), "integration: later decisions crowd out the owner's words, findings what was decided, or a broken character cannot be sent")
     kept = json.loads(line[line.index('{"left_out"'):])
     require(len(line) < 20_600 and kept["left_out"] + len(kept["entries"]) == 200 and '"199 ' in line and '"0 x' not in line, f"200 findings make {len(line)} characters: {line[:600]}")
 

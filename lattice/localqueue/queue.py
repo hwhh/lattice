@@ -25,7 +25,7 @@ from lattice.state.discovery import repair_of
 from lattice.state.dispatcher import dispatcher_status, record_dispatcher_status
 from lattice.state.dropped import dropped_dependents
 from lattice.state.completion_inputs import completion_input
-from lattice.state.entries import assemble_brief, record_entry, written_by
+from lattice.state.entries import assemble_brief, record_entry
 from lattice.state.entry_inputs import entry_input, role_kinds
 from lattice.state.errors import DomainError
 from lattice.state.issue_detail import stage_answers
@@ -219,11 +219,7 @@ class LocalQueue:
         """The context entries the role reads for the issue, then what the other parts of its ask have learned. A checker gets no project note
         from the ask it checks."""
         kinds = _checked(role_kinds, role)
-
-        def read(ctx: Context) -> list[dict]:
-            own = written_by(ctx, issue) if role == "verifier" else set()
-            return [*(entry for entry in assemble_brief(ctx, issue, kinds) if entry["issueId"] is not None or entry["claimId"] not in own), *shared(ctx, issue, role)]
-        return await self._call(read)
+        return await self._call(lambda ctx: [*assemble_brief(ctx, issue, kinds, apart=role == "verifier"), *shared(ctx, issue, role)])
 
     async def shared(self, issue: str, role: str) -> list[dict]:
         """What the other parts of the issue's ask have learned, of the kinds the role reads."""

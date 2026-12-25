@@ -60,6 +60,7 @@ def prove_notes(scratch):
     next_ask(root, "Double it again.")
     require_exit(root.worker(), 0, "second")
     require(all(PROJECT in prompt(index) and LEARNED["text"] in prompt(index) for index in (4, 5, 6)), "the next ask did not start from the note")
+    require(LEARNED["text"] in prompt(6) and CORRECTED not in prompt(6), "the live check of the ask that corrected a note was not shown it as it stood before")
     next_ask(root, "And again.")
     root.ticks(1)
     require(CORRECTED in prompt(8) and LEARNED["text"] not in prompt(8), "the corrected note is still shown")

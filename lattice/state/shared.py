@@ -26,7 +26,7 @@ WHERE c.issue_id IN (SELECT value FROM json_each(:parts)) AND json_valid(c.resul
   AND (c.state = 'completed' AND c.stage IN ('plan', 'build', 'verify') OR c.state = 'released' AND c.kind = 'owner')
   AND NOT EXISTS (SELECT 1 FROM claims r WHERE r.issue_id IN (c.issue_id, :root) AND r.rowid > c.rowid
                   AND r.kind = 'owner' AND CASE WHEN json_valid(r.result) THEN json_type(r.result, '$.redirect') = 'text' END)
-  AND NOT (c.stage = 'plan' AND EXISTS (SELECT 1 FROM claims n WHERE n.issue_id = c.issue_id AND n.rowid > c.rowid
+  AND NOT (c.state = 'completed' AND c.stage = 'plan' AND EXISTS (SELECT 1 FROM claims n WHERE n.issue_id = c.issue_id AND n.rowid > c.rowid
                                         AND n.stage = 'plan' AND n.state = 'completed'))
 ORDER BY c.rowid"""
 
@@ -45,18 +45,18 @@ def _short(text: object, limit: int) -> str:
     return line if len(line) <= limit else f"{line[:limit - 1].rstrip()}…"
 
 
-def _owner_said(run: Mapping[str, Any]) -> Iterator[str]:
-    """The owner's direction or their answers; one that only sends a stopped part back says nothing."""
+def _owner_said(run: Mapping[str, Any], asked: bool) -> Iterator[str]:
+    """The owner's direction or their answers, with what was `asked`; one that only sends a stopped part back says nothing."""
     if (direction := redirect_of(run)) is not None:
         yield _short(direction, WORDS_CHARS)
         return
     try:
         pairs = owner_pairs(run["result"])
-    except (KeyError, TypeError, AttributeError):  # a record of an older shape
+    except (LookupError, TypeError, AttributeError):  # a record of an older shape
         return
     for _, question, answer in pairs:
-        if answer.strip() != TRY_AGAIN:
-            yield f"{_short(answer, WORDS_CHARS)} (asked: {_short(question, TEXT_CHARS // 2)})"
+        if answer.strip(" .").casefold() != TRY_AGAIN.casefold():
+            yield _short(answer, WORDS_CHARS) + (f" (asked: {_short(question, TEXT_CHARS // 2)})" if asked else "")
 
 
 def _cited(evidence: object) -> list[dict[str, Any]]:
@@ -103,9 +103,10 @@ def shared(ctx: Context, ref: str, role: str) -> list[dict[str, Any]]:
     if not parts:
         return []
     told = []
+    asked = role != "verifier"  # a question can hold the reasons or findings of the agent that asked it
     for part, stage, next_stage, state, kind, stored in ctx.db.execute(_RUNS, {"parts": json.dumps(parts), "root": root}):
         result = _dict(json.loads(stored))
-        said = ([("owner said", text, []) for text in _owner_said({"state": state, "kind": kind, "result": result})] if state == "released"
+        said = ([("owner said", text, []) for text in _owner_said({"state": state, "kind": kind, "result": result}, asked)] if state == "released"
                 else _said(stage, next_stage, result))
         told += [{"part": f"{graph.label(part)} {one_line(rows[part]['title'], 100)}", "kind": what, "text": text, "evidence": cited}
                  for what, text, cited in said if what in kinds]
