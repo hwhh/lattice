@@ -15,7 +15,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import sqlite3
 import subprocess
 import sys
@@ -24,7 +23,7 @@ import threading
 import time
 
 from http_oracle import require
-from process_adapter import group_alive
+from process_adapter import end_group
 from support.project_http import install_wheel
 from support.worker_world import EXIT_USAGE, QUESTION, Root, World, git, require_exit
 
@@ -501,8 +500,8 @@ def killed_mid_session(world, root):
         if worker.poll() is None:
             worker.kill()
             worker.wait(timeout=10)
-        if group is not None and group_alive(group):
-            os.killpg(group, signal.SIGKILL)
+        if group is not None:
+            end_group(group)
 
 
 def prove_probe_down(world):

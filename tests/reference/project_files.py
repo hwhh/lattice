@@ -11,7 +11,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
@@ -24,7 +23,7 @@ from http_oracle import require
 from lattice.api.folders import Folders
 from lattice.worker.project import project_named
 from lattice.state.workflow import Context
-from process_adapter import group_alive
+from process_adapter import end_group
 from support.api_server import OWNER, api_start, available_port, get, request, serve
 from support.worker_world import QUESTION, Root, World, git, require_exit
 from support.worker_world import project_file as file_of
@@ -559,8 +558,8 @@ def prove_new_profile_while_busy(world):
     finally:
         worker.kill()
         worker.wait()
-        if held.exists() and group_alive(group := json.loads(held.read_text())["pgid"]):
-            os.killpg(group, signal.SIGKILL)
+        if held.exists():
+            end_group(json.loads(held.read_text())["pgid"])
     print("PASS a project that appears while another's session runs is served at once by a free slot; a file that does not load is told once")
 
 

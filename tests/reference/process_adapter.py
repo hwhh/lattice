@@ -1,6 +1,7 @@
 """Prove the process adapter leaves no process and no run record after any way a run can end."""
 
 import asyncio
+from contextlib import suppress
 from dataclasses import asdict
 import json
 import os
@@ -60,6 +61,12 @@ def fake(mode, root, name):
 
 def record(root, name):
     return root / f"oracle-process-{name}.json"
+
+
+def end_group(pgid):
+    """Kill what is left of a process group; one that ended by itself is no error."""
+    with suppress(ProcessLookupError, PermissionError):  # macOS refuses to signal a group that holds only zombies
+        os.killpg(pgid, signal.SIGKILL)
 
 
 def group_alive(pgid):
