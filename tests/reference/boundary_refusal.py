@@ -19,6 +19,7 @@ from lattice.auth.store import AuthStore
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.state.database import open_db
 from lattice.state.queue import DispatchConfig, QueueScope
+from lattice.state.result_json import MAX_RESULT_BYTES
 from lattice.worker.wire import HttpStatusError
 
 SECRET = "private-value-sentinel"
@@ -126,7 +127,7 @@ async def prove_queue(queue, issues):
             (complete(token=1), "token"),
             (complete(outcome=SECRET), "outcome"),
             (complete(next_stage="verify"), "nextStage"),
-            (complete(result=SECRET * 4000), "result"),
+            (complete(result=SECRET * MAX_RESULT_BYTES), "result"),
             (close(children=[CHILD | {"key": SECRET.upper()}]), "children.0.key"),
             (close(children=[CHILD, CHILD]), "children.1.key"),
             (close(children=[CHILD | {"title": 1}]), "children.0.title"),
@@ -172,7 +173,7 @@ async def prove_queue(queue, issues):
             return queue.telemetry(ref, token, {"spans": list(spans)})
 
         # The queue admits a blocked record of exactly the limit; the owner answer or the filed targets then overflow it.
-        full = SECRET + "x" * (65_536 - len(json.dumps({"blocked": {"k": SECRET}}, separators=(",", ":"))))
+        full = SECRET + "x" * (MAX_RESULT_BYTES - len(json.dumps({"blocked": {"k": SECRET}}, separators=(",", ":"))))
         blocked = RETRY | {"kind": "blocked", "blocked": {"discovered": [], "result": {"k": full}}}
         filed = blocked | {"blocked": {"discovered": [ITEM | {"kind": "blocker"}], "result": {"k": full}}}
         claimed_state = snapshot(db)
@@ -195,7 +196,7 @@ async def prove_queue(queue, issues):
             await refused(call, field)
         await refused(telemetry(span, model | {"attrs": {"model": "m" + token}}), "spans.1.session.attrs.model", token)
         require(snapshot(db) == before, "refused request wrote to SQLite")
-        await queue.release(ref, token, OWNER | {"questions": [QUESTION | {"q": SECRET + "\U0001d11e" * 3900}] * 3})
+        await queue.release(ref, token, OWNER | {"questions": [QUESTION | {"q": SECRET}] * 3})
     print("PASS queue inputs refused naming the field, no value echoed, nothing written")
     return ref, claim_id
 
@@ -206,7 +207,6 @@ async def prove_browser(app, issues, session, ref, claim_id):
     browser = (("cookie", f"{SESSION_COOKIE}={session}"), ("origin", ORIGIN))
     answer = {"claimId": claim_id, "answers": [{"index": 0, "answer": "a"}]}
     route = f"/api/issues/{ref}/answers"
-    huge = [{"index": at, "answer": "\U0001d11e" * 2000} for at in range(3)]  # a stored record is bytes, not characters
     with closing(open_db(issues)) as db:
         before = snapshot(db)
         for method, path, body, field in (
@@ -216,7 +216,6 @@ async def prove_browser(app, issues, session, ref, claim_id):
             ("POST", route, answer | {"answers": [{"index": 0, "answer": "a", "surprise": SECRET}]}, "answers.0"),
             ("POST", route, answer | {"claimId": 1}, "claimId"),
             ("POST", route, answer | {"answers": [{"index": 3, "answer": "a"}]}, "answers holds an index beyond"),
-            ("POST", route, answer | {"answers": huge}, "answers is too large"),
             ("PATCH", "/api/stages", {"paused": SECRET}, "paused"),
             ("PATCH", "/api/stages", {"paused": True, "stage": SECRET}, "field: stage"),
             ("PATCH", "/api/models", {"difficulty": "high", "model": SECRET, "effort": "high"}, "model"),

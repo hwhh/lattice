@@ -52,7 +52,7 @@ def _child(
     carried = {"projectGoal": pinned_goal(plan.get("projectGoal"))}  # the controller's, after the planner's own chunk keys; a leaf of a one-folder project binds no assignment to hold it
     description = json.dumps(
         {"goal": plan["goal"], "plan": above, **chunk, "criteria": block_criteria(plan, chunk), **asked, **apart, **carried, "scope": scope.as_wire()},
-        indent=2)
+        indent=2, ensure_ascii=False)
     return {"key": chunk["id"], "title": chunk["title"], "description": description,
             "stage": "plan" if chunk.get("split") else "build"}
 
