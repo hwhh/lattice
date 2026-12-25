@@ -488,8 +488,8 @@ def kept_work(world, clone):
     return git(world.home, clone, "for-each-ref", "--format=%(objectname) %(refname)", "refs/lattice/")
 
 
-def built_on(world, clone, ref, data, *, torn=False):
-    """A commit that only the clone holds, on its main: one file of `data`, whose object is emptied when `torn`."""
+def built_on(world, clone, ref, data, *, left=None):
+    """A commit that only the clone holds, on its main: one file of `data`, whose object is cut to the share `left` of it."""
     file = clone.with_name("built")
     file.write_bytes(data)
     blob = git(world.home, clone, "hash-object", "-w", str(file))
@@ -500,10 +500,10 @@ def built_on(world, clone, ref, data, *, torn=False):
     tree = subprocess.run(["git", "-C", str(clone), "write-tree"], check=True, env={**os.environ, **index}, capture_output=True, text=True).stdout.strip()
     Path(index["GIT_INDEX_FILE"]).unlink()
     git(world.home, clone, "update-ref", ref, git(world.home, clone, "commit-tree", "-p", "main", "-m", ref, tree))
-    if torn:
+    if left is not None:
         held = clone / "objects" / blob[:2] / blob[2:]
         held.chmod(0o600)
-        held.write_bytes(b"")
+        os.truncate(held, int(held.stat().st_size * left))
 
 
 def prove_kept_or_untouched(scratch):
@@ -550,7 +550,8 @@ def prove_lost_clone(scratch):
     require(root.ticks(2)[-1] == f"advance {lat} build", f"not built: {root.claims()}")
     (clone,) = (root.path / "clones").glob("local-*")
     work = kept_work(world, clone)
-    built_on(world, clone, "refs/lattice/torn", b"torn", torn=True)
+    built_on(world, clone, "refs/lattice/torn", b"torn", left=0)
+    built_on(world, clone, "refs/lattice/cut", os.urandom(5000), left=0.5)  # git crashes on this one
     (clone / "refs/heads/main").write_text("")  # as a power cut leaves a file whose data was not written yet
     rundir.refresh_clone(root.path, controller_of(world, root), str(folder))
     require(work and kept_work(world, clone) == work, "a built commit that could be read was dropped, or a torn one kept")

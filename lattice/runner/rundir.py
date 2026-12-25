@@ -610,13 +610,14 @@ def _keep_refs(controller: Controller, damaged: Path, fresh: Path) -> None:
 
 
 def _walks(controller: Controller, clone: Path, ref: str) -> bool:
-    """Whether the clone holds every object of `ref`, whole. Git says of a damaged one but may still exit 0; a walk that did not end says nothing against it."""
+    """Whether the clone holds every object of `ref`, whole. Git names a damaged one but may still exit 0, or crash on it; a walk that ran out of time, or
+    was killed with nothing said, tells nothing against it."""
     argv = (*_GIT, f"--git-dir={clone}", "rev-list", "--objects", "--verify-objects", "--quiet", ref)
     try:
         result = run_bounded(argv, cwd=clone, env=controller_env(controller, login=False), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
     except ProcessError as error:
         raise ControllerGitError(f"git rev-list could not run: {error}") from error
-    return result.timed_out or result.status is None or (result.status == 0 and not result.stderr)
+    return result.timed_out or not (result.status or result.stderr)
 
 
 def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_out: bool = False) -> Path:
