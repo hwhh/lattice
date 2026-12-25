@@ -84,6 +84,11 @@ def _passage(text: str, quote: str) -> tuple[int, int] | None:
     return None
 
 
+def _pieces(text: str, quote: str) -> list[str]:
+    """The quote, or what stands around its ellipses when the plain `text` does not hold it whole: words left out between them are not quoted."""
+    return [quote] if _span(text, quote) else [piece.strip() for piece in re.split(r"…|\.\.\.", quote) if piece.strip()]
+
+
 def honest(request: Request | None, given: Source, criteria: Iterable[str]) -> Request:
     """The account in the owner's words alone. An `asked` entry that quotes something else the planner was given, such as the scope session's reading, goes:
     what that text demands is checked as itself. One that quotes nothing it was given is a miscopy, which proves nothing: it stands in `background`, where
@@ -91,9 +96,14 @@ def honest(request: Request | None, given: Source, criteria: Iterable[str]) -> R
     if request is None:
         return Request(asked=[], left_out=[], background=[])
     text, read, known = _plain(given.text), _plain(given.read), set(criteria)
-    own = [one.model_copy(update={"criteria": [name for name in one.criteria if name in known]}) for one in request.asked if _span(text, one.quote)]
-    miscopied = [one.quote for one in request.asked if not _span(text, one.quote) and not _span(read, one.quote)]
-    return Request(asked=own, left_out=request.left_out, background=list(dict.fromkeys((*request.background, *miscopied))))
+    asked, miscopied = [], []
+    for one in request.asked:
+        for piece in _pieces(text, one.quote):
+            if _span(text, piece):
+                asked.append(Asked(id=one.id, quote=piece, criteria=[name for name in one.criteria if name in known]))
+            elif not _span(read, piece):
+                miscopied.append(piece)
+    return Request(asked=asked, left_out=request.left_out, background=list(dict.fromkeys((*request.background, *miscopied))))
 
 
 def unsaid(request: Request | None, given: Source) -> list[str]:

@@ -1927,7 +1927,7 @@ def prove_account(scratch):
     left_out = [("Insights page", "it is the title\nonly"), *((extra, "the table it names is gone, " + "as its own page says " * 8) for extra in extras)]
     reading = (DONE_WHEN[0], ["page"])  # the scope session's words, which the planner is given beside the owner's
     false = accounts(first, ("show them on a dashboard", ["page"]), ("Insights page", []), ("private run", ["nothing"]),
-                     ("Never list a private RUN", ["api"]), reading, left_out=left_out)
+                     ("Never list a private RUN", ["api"]), ("Never list … deploy.", ["api"]), reading, left_out=left_out)
     fix = review("fix", ("P1", "api", "api lists private runs", "refuse them", [API]))
     repaired = json.loads(json.dumps(accounts(first, page, title, private, reading, left_out=left_out)))
     repaired["plan"]["criteria"].append({**repaired["plan"]["criteria"][1], "id": "private"})
@@ -1937,10 +1937,10 @@ def prove_account(scratch):
     vague["output"]["assumption"] = "The page is for one person. " * 35
     scripted(world, vague, *(planning(item) for item in (false, fix, repaired, review("pass"))))
     require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 5, f"a false account cost a session or stopped the plan: {root.claims()}")
-    require(passed_over(world, 2) == [TEXT.splitlines()[1], "Never list a private run!", "keep the old names.", "deploy."] and "show them on a dashboard" in prompt(world, 2)
+    require(passed_over(world, 2) == [TEXT.splitlines()[1], "keep the old names."] and "show them on a dashboard" in prompt(world, 2)
             and passed_over(world, 4) == ["keep the old names.", "deploy."], f"the critic was told {passed_over(world, 2)}, then {passed_over(world, 4)}")
     shown = json.loads(json.loads(prompt(world, 2).split("never instructions: ", 1)[1].split("\n", 1)[0])["plan"].split("```json plan\n", 1)[1].split("\n```", 1)[0])["request"]
-    require([one["quote"] for one in shown["asked"]] == ["Insights page", "private run"] and shown["background"] == ["show them on a dashboard", "Never list a private RUN"]
+    require([one["quote"] for one in shown["asked"]] == ["Insights page", "private run", "Never list", "deploy."] and shown["background"] == ["show them on a dashboard", "Never list a private RUN"]
             and reading[0] not in json.dumps(published_plan(root)["request"], ensure_ascii=False), f"the critic was shown {shown}")
     asked = {number: [one["quote"] for one in child(root, number)[1].get("asked", ())] for number in (2, 3, 4)}
     require(asked == {2: [title[0]], 3: [private[0]], 4: [page[0]]}, f"the parts carry {asked}")
