@@ -217,9 +217,10 @@ class LocalQueue:
         return await self._call(lambda ctx: record_entry(ctx, self._config, self._scope, issue_id, token, fields))
 
     async def brief(self, issue: str, role: str) -> list[dict]:
-        """The context entries the role reads for the issue, then what the other parts of its ask have learned."""
+        """The context entries the role reads for the issue, then what the other parts of its ask have learned. A checker gets no project note
+        from the ask it checks."""
         kinds = _checked(role_kinds, role)
-        return await self._call(lambda ctx: [*assemble_brief(ctx, issue, kinds), *shared(ctx, issue, role)])
+        return await self._call(lambda ctx: [*assemble_brief(ctx, issue, kinds, apart=role == "verifier"), *shared(ctx, issue, role)])
 
     async def shared(self, issue: str, role: str) -> list[dict]:
         """What the other parts of the issue's ask have learned, of the kinds the role reads."""

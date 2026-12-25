@@ -25,6 +25,7 @@ from lattice.worker.oracle import InvalidOracleOutput
 from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError
 from lattice.worker.queue_models import Job
 from lattice.worker.wire import Fenced, HttpStatusError
+from lattice.worker.scope import Scope
 
 from .awake import keep_awake
 from .budget import over
@@ -146,7 +147,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
         landed = await queue.landed(job.issue.id) if stage.stage == "verify" else ()
         repair_of = await queue.repair_of(job.issue.id) if stage.stage == "verify" else None
         policy = await queue.scope_policy(job.issue.id)
-        async def admitted_audit(attempt: Attempt, head: str) -> list[str] | Retry | Park | Held:
+        async def admitted_audit(attempt: Attempt, head: str, scope: Scope) -> list[str] | Retry | Park | Held:
             # The budget counts this verify too, even when it finished between telemetry batches.
             if queue.ask_token_budget is not None:
                 if spans := _spans(run, attempt, started, None):
@@ -156,7 +157,7 @@ async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, clai
             if not may_claim(worker):
                 return Held("milestone audit interrupted")
             assert audit is not None
-            return await audit(attempt, head)
+            return await audit(attempt, head, scope)
 
         attempt = Attempt(
             job, run["requestId"], state, run["claimId"], runs, context, pictures,
