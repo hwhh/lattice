@@ -359,10 +359,8 @@ export function useConnections(enabled: boolean) {
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
-    // Each check starts both provider CLIs, so only opening the section or Check again runs one:
-    // no check on reconnect, and none paused offline to resume after the section closes.
+    // Each check starts both provider CLIs, so only opening the section or Check again runs one.
     refetchOnReconnect: false,
-    networkMode: "always",
   });
 }
 

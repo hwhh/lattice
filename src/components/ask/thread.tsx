@@ -290,7 +290,8 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   const failed = detail.isError || (!detail.data && (detail.failureCount > 0 || detail.errorUpdateCount > 0));
   // Read here, not under each message: a line that came without a render of the thread would push the end out of view.
   const work = useLayoutWork();
-  const owed = work.data ? teamHalted(work.data, work.dataUpdatedAt) ?? "Replying…" : null;
+  const halted = work.data ? teamHalted(work.data, work.dataUpdatedAt) : null;
+  const owed = work.data ? halted ?? "Replying…" : null;
   const card = checklist(trace);
   // A done ask opens folded, but one that finishes while it is read keeps its rows where they are: the fold is a line before them, never a parent of them.
   const [folded, setFolded] = useState(() => trace.issue.status === "done");
@@ -315,10 +316,10 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
     <div className="sticky bottom-0 mt-auto flex flex-col gap-2 bg-background pt-3 pb-4">
       {failed && <p role="alert" className="px-2 text-sm text-destructive">Couldn’t load the messages.</p>}
       {notice && <p role="alert" className="px-2 text-sm text-destructive [overflow-wrap:anywhere]">{notice}</p>}
-      <LiveLine trace={trace} owner={owner} />
+      <LiveLine trace={trace} owner={owner} halted={halted} />
       {trace.ask ? <Link href={issueHref(trace.ask.identifier)} className="w-fit text-sm font-medium underline underline-offset-4 [overflow-wrap:anywhere]">
         Back to the conversation · {trace.ask.title}
-      </Link> : owner && (trace.issue.status === "canceled" ? <TryAgain issueRef={trace.issue.identifier} /> : <Composer issueRef={trace.issue.identifier} onSent={sent} />)}
+      </Link> : owner && (trace.issue.status === "canceled" ? <TryAgain issueId={trace.issue.id} issueRef={trace.issue.identifier} /> : <Composer issueId={trace.issue.id} issueRef={trace.issue.identifier} onSent={sent} />)}
     </div>
   </section>;
 }

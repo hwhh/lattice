@@ -1,4 +1,4 @@
-import { ATTACHMENT_TYPES, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_NAME, sniffImage, type AttachmentCreate } from "@/contract/attachments";
+import { ATTACHMENT_TYPES, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_NAME, sniffImage, type AttachmentCreate } from "@/contract/attachments";
 
 /** The longest side a picture is redrawn at when it has to be made smaller. */
 const MAX_SIDE = 2400;
@@ -7,8 +7,20 @@ const JPEG_QUALITY = 0.85;
 /** The `accept` of the file input: the types stored as they are. Anything else the browser can draw is redrawn as JPEG. */
 export const PICTURE_ACCEPT = ATTACHMENT_TYPES.join(",");
 
-/** Whether a pasted or dropped file is a picture at all. */
-export const isPicture = (file: File) => file.type.startsWith("image/");
+const named = (files: File[]) => files.map((file) => file.name).join(", ");
+
+/** The pictures of `files` an ask with `room` left takes, and what to tell the owner about the rest, or null when it takes all. */
+export function takePictures(files: Iterable<File>, room: number): { taken: File[]; left: string | null } {
+  const all = [...files];
+  const pictures = all.filter((file) => file.type.startsWith("image/"));
+  const taken = pictures.slice(0, Math.max(0, room));
+  const others = all.filter((file) => !pictures.includes(file)), over = pictures.slice(taken.length);
+  const left = [
+    others.length > 0 && `Not attached, not a picture: ${named(others)}.`,
+    over.length > 0 && `Not attached, an ask holds ${MAX_ATTACHMENTS} pictures: ${named(over)}.`,
+  ].filter(Boolean).join(" ");
+  return { taken, left: left || null };
+}
 
 function base64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {

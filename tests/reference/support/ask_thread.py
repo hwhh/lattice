@@ -6,7 +6,7 @@ k6: the request, messages and replies, then one checklist card (the plan's words
 one thread, which opens on the question with the work panel closed; a click answers it there and the answer stays as one folded line. A finished ask's answer and a backlog ask's Queue work and Close are
 in the thread, the answer's markdown drawn (bad input: its script and image show as text and never run); the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
 holding a script tag is text; at 375 px a 400-character reply is readable to its end above the box and nothing overflows sideways.
-k7: a draft survives a reload, and an earlier slow send; a reader who scrolled up is not moved by a new row, by rows above them that go or change, nor by a long request or a pane they open, but is taken to their own
+k7: a draft survives a reload, and an earlier slow send leaves what was written since; a reader who scrolled up is not moved by a new row, by rows above them that go or change, nor by a long request or a pane they open, but is taken to their own
 message or answer; one at the end follows, all of an answer whose code is drawn later, and reads a long answer from its start, while one in the panel under it stays. Bad input: a 503 keeps the
 draft and says so; a double Enter sends once, Shift+Enter is a new line and an Enter that confirms an IME composition sends nothing.
 k1: a split ask's card lists its parts in the Map's order with their state, a sent-back part's reason and no event line for anything a row shows,
@@ -15,6 +15,10 @@ k2: while a build runs the line above the box names its newest step and the time
 unrecorded step, a 503 on the transcript, a member and a team that stopped reporting show stage and time only or nothing; a group's live check is named.
 k3: an answered question is one line, a done ask is its request, one "of work" line (the parts' time too) and its result, and an ask that finishes
 while it is read keeps its rows where they are. Bad input: a done question ask has no fold.
+Kept: a press made while the browser says it is offline is sent; New ask's words, a question's picks and words and a Try again note survive
+another ask and a reload, show on no other ask and go once sent or answered; a tab's cached page and a second tab change no other tab's box, and a
+slow send is not offered again but comes back if it fails; New ask names what it does not attach. Bad input: a file that is no
+picture and a ninth picture; a Stop pressed after the ask finished is refused and says so; a queued ask under a usage hold says so.
 k8: a message owed a reply says Replying…, or that the team is paused or stopped, until the reply arrives in the open page. Bad input: a
 member's session sees the thread with no message box and no button that changes anything, and its POST is a 403. Run by live_ui.py, which needs out/index.html."""
 
@@ -24,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 import json
 import re
 from threading import Thread
-from time import sleep
+from time import sleep, time
 from types import SimpleNamespace
 
 from http_oracle import ROOT, OracleFailure, require
@@ -563,8 +567,8 @@ def slow_send(tab):
     tab.evaluate("[...document.querySelectorAll('a')].find((link) => link.innerText === 'New ask').click()")
     until(tab, f"!!{BOX}", False, "New ask did not leave the page")
     tab.evaluate("history.back()")
-    until(tab, box, "Sent slowly", "the draft of a message still on its way was not kept")
-    tab.evaluate(f"{BOX}.focus(); {BOX}.select()")
+    until(tab, box, "", "a message still on its way was offered to send again")
+    tab.evaluate(f"{BOX}.focus()")
     tab.call("Input.insertText", text="Written since")
     require(tab.evaluate(box) == "Written since", f"the box took {tab.evaluate(box)!r} while the message was on its way")
     tab.evaluate("window.__go()")
@@ -1225,6 +1229,306 @@ def markdown_and_mermaid(tab, world, shoot):
     require(tab.evaluate("document.documentElement.scrollWidth") <= 375, "markdown/mermaid overflows sideways at 375 px")
 
 
+NEW_ASK = 'textarea[aria-label="Your ask"]'
+OWN = 'textarea[aria-label="Your own answer"]'
+ELSE_BUTTON = f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Something else')"
+STORED = "Object.keys(localStorage).filter((key) => key.startsWith('lattice.draft.')).sort()"
+SEND = "document.querySelector('button[aria-label=Send]')"
+
+
+def value(selector):
+    return f"document.querySelector({json.dumps(selector)})?.value ?? null"
+
+
+def put(tab, selector, text):
+    until(tab, f"!!document.querySelector({json.dumps(selector)})", True, f"{selector} never showed")
+    tab.evaluate(f"(() => {{ const box = document.querySelector({json.dumps(selector)}); box.focus(); box.setSelectionRange(box.value.length, box.value.length); }})()")
+    tab.call("Input.insertText", text=text)
+
+
+def visit(tab, path, selector=None, wanted=None):
+    """The page at `path` loaded afresh, and, given a box, what it holds."""
+    tab.go(f"http://{tab.authority}{path}")
+    if selector:
+        until(tab, value(selector), wanted, f"{path}: {selector} did not hold {wanted!r}")
+
+
+def around(tab, ask, selector, wanted, what):
+    """To another ask by its sidebar link and back, then a reload: the box still holds `wanted` each time."""
+    here = tab.evaluate("location.pathname")
+    link = f"""document.querySelector('a[href="/issues/{ask["identifier"]}"]')"""
+    until(tab, f"!!{link}", True, "the sidebar never listed the other ask")
+    tab.evaluate(f"{link}.click()")
+    until(tab, "location.pathname", f"/issues/{ask['identifier']}", "the sidebar link did not open the other ask")
+    tab.evaluate("history.back()")
+    until(tab, f"[location.pathname, {value(selector)}]", [here, wanted], f"{what} was lost on the way to another ask and back")
+    visit(tab, here)
+    until(tab, value(selector), wanted, f"{what} was lost on a reload")
+
+
+def pressed(tab):
+    until(tab, f"(() => {{ const send = {SEND}; send?.click(); return !!send && !send.disabled; }})()", True, "Send was not enabled")
+
+
+def offline_write(tab, world, ask):
+    """A browser that says it is offline still reaches the server on this machine: a press is sent, not queued."""
+    opened(tab, ask, ask["title"])
+    more = "document.querySelector('button[aria-label=\"More\"]')"
+    item = "[...document.querySelectorAll('[role=menuitem]')].find((item) => item.innerText === 'Pause')"
+    until(tab, f"!!{more}", True, "the ask's menu never showed")
+    tab.evaluate("window.dispatchEvent(new Event('offline'))")
+    tab.evaluate(f"{more}.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0 }}))")
+    until(tab, f"!!{item}", True, "the ask's menu did not open")
+    tab.evaluate(f"{item}.click()")
+    until(tab, "document.body.innerText.includes('Paused. Nothing in this ask runs')", True, "a press made while the browser said it was offline never reached the server")
+    require(world.seed.call("GET", f"/api/issues/{ask['id']}")["issue"]["pausedAt"] is not None, "Pause was not stored")
+    tab.evaluate("window.dispatchEvent(new Event('online'))")
+
+
+def new_ask_draft(tab, ask):
+    """New ask keeps its words and mode until they are sent."""
+    words, pill = "A long careful ask\nline two", "!!document.querySelector('button[aria-label=\"Remove mode Debug\"]')"
+    visit(tab, "/projects/FERRY", NEW_ASK, "")
+    put(tab, NEW_ASK, "/de")
+    until(tab, "!!document.querySelector('[role=option]')", True, "'/de' listed no mode")
+    press(tab, "Enter")
+    tab.call("Input.insertText", text=words)
+    around(tab, ask, NEW_ASK, words, "the new ask's text")
+    require(tab.evaluate(pill), "the new ask's mode was lost")
+    visit(tab, "/", NEW_ASK, words)
+    visit(tab, "/projects/FERRY", NEW_ASK, words)
+    pressed(tab)
+    until(tab, "location.pathname.startsWith('/issues/')", True, "Send did not open the new ask")
+    require(tab.evaluate(STORED) == [], f"a sent ask left drafts: {tab.evaluate(STORED)}")
+    visit(tab, "/", NEW_ASK, "")
+    require(not tab.evaluate(pill), "a sent ask left its mode")
+
+
+def answer_drafts(tab, world, ferry):
+    """Picks and words are kept for their own question, and go once it is answered, here or elsewhere."""
+    seed = world.seed
+    two = seed.ask(ferry, "Repaint the hull", "build")
+    colours = {"q": "Which colour?", "options": ["Blue", "Red"], "recommendation": "Blue", "blocking": True}
+    claim = seed.park(two, "build", "needs-input", "Two questions", [colours, {"q": "Which finish?", "options": [], "recommendation": "", "blocking": True}])
+    one = seed.ask(ferry, "Name the boat", "build")
+    seed.park(one, "build", "needs-input", "One question", [{"q": "What name?", "options": ["Gull", "Tern"], "recommendation": "Gull", "blocking": True}])
+    finish = 'textarea[aria-label="Answer to: Which finish?"]'
+    red = f"[...{THREAD}.querySelectorAll('label')].find((label) => label.innerText === 'Red').querySelector('input')"
+    opened(tab, two, "Which finish?")
+    until(tab, f"!!document.querySelector('{finish}')", True, "the second question had no box")
+    tab.evaluate(f"{red}.click()")
+    put(tab, finish, "Satin, two coats")
+    around(tab, one, finish, "Satin, two coats", "a typed answer")
+    require(tab.evaluate(f"{red}.checked"), "a picked option was lost")
+    opened(tab, one, "What name?")
+    until(tab, f"!!{ELSE_BUTTON}", True, "the question's buttons never came")
+    require(tab.evaluate(value(OWN)) is None, "a draft of one ask's answer showed on another")
+    tab.evaluate(f"{ELSE_BUTTON}.click()")
+    put(tab, OWN, "Puffin")
+    around(tab, two, OWN, "Puffin", "the owner's own answer")
+    opened(tab, two, "Which finish?")
+    until(tab, value(finish), "Satin, two coats", "the first ask's draft did not come back")
+    opened(tab, one, "What name?")
+    until(tab, value(OWN), "Puffin", "the second ask's draft did not come back")
+    tab.evaluate(f"document.querySelector('{OWN}').form.requestSubmit()")
+    until(tab, f"{STORED}.length", 1, "a sent answer left its draft")
+    require(tab.evaluate(STORED) == [f"lattice.draft.answer.{claim}"], f"the drafts are {tab.evaluate(STORED)}")
+    tab.evaluate("localStorage.clear()")
+
+
+def cached_page(tab, chrome, world):
+    """An answer typed in one tab stays when another tab, whose copy of the ask is from before the question, goes back to it."""
+    seed = world.seed
+    pier = seed.project("PIER", "Pier")  # its own folder: the parked claim takes its oldest queued ask
+    ask, other = seed.ask(pier, "Splice the line", "build"), seed.ask(pier, "Coil the hose", "build", status="backlog")
+    link = '(ref) => document.querySelector(`a[href="/issues/${ref}"]`)'
+    opened(tab, ask, ask["title"])
+    until(tab, f"!!{BOX} && !!({link})('{other['identifier']}')", True, "the ask's page never loaded")
+    tab.evaluate(f"({link})('{other['identifier']}').click()")
+    until(tab, "location.pathname", f"/issues/{other['identifier']}", "the sidebar link did not open the other ask")
+    seed.park(ask, "build", "needs-input", "One question", [{"q": "How long a splice?", "options": [], "recommendation": "", "blocking": True}])
+    box = 'textarea[aria-label="Answer to: How long a splice?"]'
+    second = chrome.open()
+    second.authority = tab.authority
+    size(second, 1280)
+    opened(second, ask, "How long a splice?")
+    put(second, box, "Twelve tucks")
+    chrome.tab = tab
+    tab.call("Page.bringToFront")
+    until(tab, f"!!({link})('{ask['identifier']}')", True, "the sidebar never listed the ask")
+    tab.evaluate(f"({link})('{ask['identifier']}').click()")
+    until(tab, f"!!document.querySelector('{box}')", True, "the question never showed on the cached page")
+    visit(second, f"/issues/{ask['identifier']}", box, "Twelve tucks")
+    second.call("Page.close")
+
+
+def two_tabs(tab, chrome, world, ferry):
+    """Two tabs on New ask each keep their own words, and one files only its own."""
+    visit(tab, "/projects/FERRY", NEW_ASK, "")
+    second = chrome.open()
+    second.authority = tab.authority
+    size(second, 1280)
+    visit(second, "/projects/FERRY", NEW_ASK, "")
+    put(second, NEW_ASK, "Words of the second tab")
+    chrome.tab = tab
+    tab.call("Page.bringToFront")
+    put(tab, NEW_ASK, "Words of the first tab")
+    put(second, NEW_ASK, ", and more")
+    # A dropped file renders the first tab's box again.
+    tab.evaluate("""(() => { const data = new DataTransfer(); data.items.add(new File(['x'], 'a.txt', { type: 'text/plain' }));
+  document.querySelector('form[aria-label="New ask"]').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })); })()""")
+    until(tab, "!!document.querySelector('form[aria-label=\"New ask\"] [role=alert]')", True, "the drop was not seen")
+    require(tab.evaluate(value(NEW_ASK)) == "Words of the first tab", f"another tab changed the box to {tab.evaluate(value(NEW_ASK))!r}")
+    pressed(tab)
+    until(tab, "location.pathname.startsWith('/issues/')", True, "Send did not open the new ask")
+    opened_ref = tab.evaluate("location.pathname").rsplit("/", 1)[1]
+    filed = world.seed.call("GET", f"/api/issues/{opened_ref}")["issue"]["description"]
+    require(filed == "Words of the first tab", f"the first tab filed {filed!r}")
+    require(second.evaluate(value(NEW_ASK)) == "Words of the second tab, and more", f"the second tab's box holds {second.evaluate(value(NEW_ASK))!r}")
+    second.call("Page.close")
+    chrome.tab = tab
+    tab.call("Page.bringToFront")
+    tab.evaluate("localStorage.clear()")
+
+
+def chosen_folder(tab):
+    """A folder picked for an ask is back with its words, but not on the page of a folder pressed since."""
+    menu = "document.querySelector('button[aria-label^=\"Folder: \"]')"
+    visit(tab, "/", NEW_ASK, "")
+    until(tab, f"!!{menu} && !{menu}.disabled", True, "the folder menu never opened for use")
+    tab.evaluate(f"{menu}.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0 }}))")
+    item = "[...document.querySelectorAll('[role=menuitemradio]')].find((item) => item.innerText.includes('Pier'))"
+    until(tab, f"!!{item}", True, "the folder menu did not list Pier")
+    tab.evaluate(f"{item}.click()")
+    put(tab, NEW_ASK, "Words for the pier")
+    title = "document.querySelector('h1')?.innerText ?? ''"
+    visit(tab, "/", NEW_ASK, "Words for the pier")
+    until(tab, title, "What should we build in Pier?", "a reload kept the words and lost their folder")
+    press = "document.querySelector('a[aria-label=\"New ask in Ferry\"]')"
+    until(tab, f"!!{press}", True, "the sidebar never listed Ferry")
+    tab.evaluate(f"{press}.click()")
+    until(tab, f"[location.pathname, {title}]", ["/projects/FERRY", "What should we build in Ferry?"], "New ask in Ferry opened on another folder")
+    tab.evaluate("localStorage.clear()")
+
+
+def slow_new_ask(tab, world, ferry, other, proxy):
+    """Back on New ask while the ask is on its way, the box is empty; one that then fails puts its words back."""
+    def filed():
+        return [issue["title"] for issue in world.seed.call("GET", "/api/projects/FERRY/board")["issues"]].count("Sent over a slow line")
+    link = f"""document.querySelector('a[href="/issues/{other['identifier']}"]')"""
+    for failing in (("POST", re.compile(r"/api/issues$")), None):
+        visit(tab, "/projects/FERRY", NEW_ASK, "" if failing else "Sent over a slow line")
+        if failing:
+            put(tab, NEW_ASK, "Sent over a slow line")
+        proxy.options.failing = failing
+        hold(tab, "method === 'POST'")
+        pressed(tab)
+        until(tab, f"!!{link}", True, "the sidebar never listed the other ask")
+        tab.evaluate(f"{link}.click()")
+        until(tab, "location.pathname", f"/issues/{other['identifier']}", "the sidebar link did not open the other ask")
+        tab.evaluate("history.back()")
+        until(tab, f"[location.pathname, {value(NEW_ASK)}]", ["/projects/FERRY", ""], "an ask still on its way was offered to send again")
+        tab.evaluate("window.__go()")
+        if failing:
+            until(tab, f"{STORED}.length", 1, "a send that failed after the page was left did not put the words back")
+    until(tab, "location.pathname", "/projects/FERRY", "a send that finished after the page was left moved the owner")
+    end = time() + 15
+    while filed() != 1:
+        require(time() < end, f"the ask was filed {filed()} times")
+        sleep(0.1)
+    require(tab.evaluate(STORED) == [], f"a sent ask left drafts: {tab.evaluate(STORED)}")
+
+
+def stopped_draft(tab, world, ferry, other):
+    """Words typed under an ask that is then stopped are in its Try again box, and go once that is pressed."""
+    seed = world.seed
+    ask = seed.ask(ferry, "Oil the winch", "plan")
+    box, again = 'textarea[aria-label="Message the team"]', 'textarea[aria-label="What to do differently"]'
+    opened(tab, ask, ask["title"])
+    put(tab, box, "Use the marine oil")
+    seed.call("PATCH", f"/api/issues/{ask['id']}", body={"status": "canceled"})
+    until(tab, value(again), "Use the marine oil", "the words typed before the ask stopped were dropped")
+    put(tab, again, ", twice")
+    around(tab, other, again, "Use the marine oil, twice", "the Try again note")
+    tab.evaluate("document.querySelector('form[aria-label=\"Try again\"] button').click()")
+    until(tab, f"location.pathname !== '/issues/{ask['identifier']}'", True, "Try again did not open the new ask")
+    require(tab.evaluate(STORED) == [], f"a sent note left drafts: {tab.evaluate(STORED)}")
+
+
+def left_out(tab, shoot):
+    """What New ask does not attach, it names: a file that is no picture, and a picture past the limit."""
+    visit(tab, "/projects/FERRY", NEW_ASK, "")
+    until(tab, "!!document.querySelector('button[aria-label^=\"Folder: F\"]')", True, "the composer never loaded its folder")
+    tab.evaluate("""(() => { const data = new DataTransfer(), png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+  data.items.add(new File(['%PDF'], 'design.pdf', { type: 'application/pdf' }));
+  for (let i = 1; i <= 9; i++) data.items.add(new File([png], `shot${i}.png`, { type: 'image/png' }));
+  document.querySelector('form[aria-label="New ask"]').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })); })()""")
+    until(tab, "document.querySelectorAll('ul[aria-label=\"Attached pictures\"] img').length", 8, "the eight pictures were not attached")
+    said = tab.evaluate("[...document.querySelectorAll('form[aria-label=\"New ask\"] [role=alert]')].map((line) => line.innerText).join(' ')")
+    require("design.pdf" in said and "shot9.png" in said and "shot8.png" not in said, f"the files left out were not named: {said!r}")
+    put(tab, NEW_ASK, "Match these pictures")
+    shoot(tab, "left-out")
+    tab.evaluate("document.querySelector('button[aria-label=\"Remove shot1.png\"]').click()")
+    until(tab, "document.querySelector('form[aria-label=\"New ask\"] [role=alert]') === null", True, "the notice stayed after a picture was removed")
+    put(tab, NEW_ASK, "")
+    tab.evaluate("localStorage.clear()")
+
+
+def late_stop(tab, world, ferry):
+    """Stop pressed on an ask that finished under the dialog is refused, says so, and the page shows it done."""
+    seed = world.seed
+    ask = seed.ask(ferry, "Which rope holds the anchor?", "answer")
+    opened(tab, ask, ask["title"])
+    more = "document.querySelector('button[aria-label=\"More\"]')"
+    item = "[...document.querySelectorAll('[role=menuitem]')].find((item) => item.innerText === 'Stop ask')"
+    stop = "[...document.querySelectorAll('[role=dialog] button')].find((button) => button.innerText === 'Stop ask')"
+    until(tab, f"!!{more}", True, "the ask's menu never showed")
+    tab.evaluate(f"{more}.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0 }}))")
+    until(tab, f"!!{item}", True, "the ask's menu did not open")
+    tab.evaluate(f"{item}.click()")
+    until(tab, f"!!{stop}", True, "the Stop dialog did not open")
+    seed.finish(ask, "answer", {"verdict": "answered", "answers": [{"answer": "The blue one.", "evidence": ["src/rope.ts:1"]}]})
+    until(tab, f"({TEXT}).includes('The blue one.')", True, "the page never showed the answer")
+    require(tab.evaluate(f"!!{stop}"), "the Stop dialog vanished, saying nothing, as the ask finished")
+    tab.evaluate(f"{stop}.click()")
+    until(tab, "document.querySelector('[role=dialog] [role=alert]')?.innerText ?? ''", f"{ask['identifier']} is done and cannot be canceled", "a late Stop was not refused")
+    require(seed.call("GET", f"/api/issues/{ask['id']}")["issue"]["status"] == "done", "a late Stop changed a finished ask")
+
+
+def held_queue(tab, world, ferry):
+    """A queued ask's page says why nothing is taking it."""
+    ask = world.seed.ask(ferry, "Count the lifebuoys", "plan")
+    world.queue.report(DispatcherReport(agent=LOCAL_AGENT, state="usage-hold", intervalSeconds=BEAT,
+                                        holdUntil=(datetime.now(UTC) + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")))
+    opened(tab, ask, ask["title"])
+    until(tab, f"{THREAD}.querySelector('[aria-label=Now]')?.innerText.includes('On a usage hold, resumes in') ?? false", True, "a queued ask did not say the team is on a usage hold")
+    world.team("running")
+
+
+def kept(tab, chrome, world, proxy, shoot):
+    """What the owner types or clicks is not lost without a word."""
+    ferry = world.seed.project("FERRY", "Ferry")
+    size(tab, 1280, 900)
+    tab.evaluate("localStorage.clear()")  # the earlier checks leave drafts of their own
+    other = world.seed.ask(ferry, "Paint the gangway", "build")
+    offline_write(tab, world, other)
+    new_ask_draft(tab, other)
+    world.seed.call("PATCH", f"/api/issues/{other['id']}", body={"status": "canceled"})
+    for ask in world.seed.call("GET", "/api/projects/FERRY/board")["issues"]:
+        if ask["status"] == "todo":
+            world.seed.call("PATCH", f"/api/issues/{ask['id']}", body={"status": "canceled"})
+    answer_drafts(tab, world, ferry)
+    cached_page(tab, chrome, world)
+    two_tabs(tab, chrome, world, ferry)
+    chosen_folder(tab)
+    standing = world.seed.ask(ferry, "Mend the sail", "build", status="backlog")
+    stopped_draft(tab, world, ferry, standing)
+    slow_new_ask(tab, world, ferry, standing, proxy)
+    left_out(tab, shoot)
+    late_stop(tab, world, ferry)
+    held_queue(tab, world, ferry)
+
+
 def proof(scratch, binary, shoot=lambda tab, name: None):
     with api(scratch, ROOT / "out") as (port, session, member, db):
         world = World(Seeder(port, session, db))
@@ -1262,6 +1566,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 changed(tab, world, shoot)
                 recommended_followup(tab, world, proxy, shoot)
                 markdown_and_mermaid(tab, world, shoot)
+                kept(tab, chrome, world, proxy, shoot)
         finally:
             proxy.shutdown()
             proxy.server_close()
@@ -1281,4 +1586,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
           "part on a split ask; a plain reply had no card, and a change from before changes were made at once showed its direction alone")
     print("PASS a recommended follow-up rendered only when present and for the owner, supported direct send and edit-before-send with error recovery, and omitted Fix it otherwise")
     print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came, and none said it on a paused ask, a part of one or a stopped ask; a member saw no message box or action buttons and its POST was a 403")
-    print("PASS markdown and mermaid rendered in answers and replies; malformed mermaid fell back cleanly and raw script/img stayed inert")
+    print("PASS markdown and mermaid rendered in answers and replies; malformed mermaid fell back cleanly and raw script/img stayed inert\n"
+          "PASS a press made while the browser said it was offline reached the server; New ask's words and mode, a question's picks and words and a Try again "
+          "note survived another ask and a reload, showed on no other ask and went once sent or answered; a cached page and a second tab changed no other box, a slow send was filed once and a failed one put its words back; New ask named the files it left out; "
+          "a late Stop on a finished ask was refused and said so; a queued ask said the team was on a usage hold")

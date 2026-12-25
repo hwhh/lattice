@@ -7,7 +7,7 @@ a GET reads it straight after, whether the claim it took back was a part's or th
 part's build session, a pause takes the claim back and the worker settles nothing; a resume has the part claimed again at build, with
 no failure counted for the revoked run. Bad input changes no issue or claim row: a non-boolean, an empty body and a pause mixed with
 another field are 400, an unknown issue 404, a part of an ask, a canceled ask or a pause that changes nothing 409, a member 403 and no session 401.
-A paused ask that is canceled reads canceled."""
+A paused ask that is canceled reads canceled. A cancel of a finished issue is 409 and changes nothing."""
 
 import asyncio
 import json
@@ -86,6 +86,8 @@ def prove_canceled(call, state, port, owner):
     for paused_value in (True, False):
         call("PATCH", "/api/issues/LAT-1", 409, {"paused": paused_value})
     require(state() == before, "a refused pause of a canceled ask changed a row")
+    refused = call("PATCH", "/api/issues/LAT-2", 409, {"status": "canceled"})["error"]["message"]  # a Stop that arrives after the work finished
+    require("LAT-2 is done" in refused and state() == before, f"a stop of a finished issue said {refused!r} or changed a row")
 
 
 def prove_worker(scratch):

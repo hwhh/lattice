@@ -10,12 +10,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { MAX_ATTACHMENTS } from "@/contract/attachments";
 import { inlineError, useAsk, useHydrated, useProjects } from "@/lib/api";
 import { SKILLS, type SkillName } from "@/lib/domain/model";
-import { isPicture, PICTURE_ACCEPT } from "@/lib/picture";
+import { PICTURE_ACCEPT, takePictures } from "@/lib/picture";
 import { entersSubmit } from "@/lib/enter-submits";
 import { folderHint } from "@/lib/folder-hint";
 import { useOpenIssue } from "@/lib/use-search-param";
-import { store, useStored } from "@/lib/stored";
+import { draftKey, store, useDraftFields, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
+import { z } from "zod";
 
 /** The API refuses a longer description (lattice/api/issue_inputs.py); the count shows from COUNT_FROM. */
 export const MAX_CHARS = 50_000;
@@ -23,6 +24,8 @@ const COUNT_FROM = 45_000;
 const number = (n: number) => n.toLocaleString("en-US");
 
 const LAST_PROJECT = "lattice.project";
+// One draft for every folder's New ask page: the folder can change while it is written.
+const DRAFT = z.object({ text: z.string(), mode: z.string(), folder: z.string() });
 
 const SKILL_HINTS: Record<SkillName, string> = {
   debug: "Find the cause of a bug and fix it",
@@ -68,13 +71,21 @@ function Composer({ projectKey }: { projectKey?: string }) {
   // The API upper-cases a project reference before it looks it up, so the address may carry any case.
   const wanted = projectKey?.toUpperCase();
   const last = useStored(LAST_PROJECT);
-  const [text, setText] = useState("");
-  const [chosen, setChosen] = useState<string | null>(null);
+  // A folder picked with nothing written is not worth opening with again: the address and the last ask say where to start.
+  const draft = useDraftFields(draftKey("new"), DRAFT, (fields) => !!(fields.text || fields.mode));
+  const { text = "", folder: kept = null, mode } = draft.fields;
+  const [picked, setPicked] = useState<string | null>(null);
+  const chosen = picked ?? (wanted ? null : kept); // an address that names a folder was pressed after the kept one was picked
+  const setChosen = (folder: string) => {
+    setPicked(folder);
+    draft.keep({ folder });
+  };
   const [opening, setOpening] = useState(false);
-  const [skill, setSkill] = useState<SkillName | null>(null);
+  const skill = SKILL_NAMES.find((name) => name === mode) ?? null;
   const [active, setActive] = useState(0);
   const [menuClosed, setMenuClosed] = useState(false);
   const [pictures, setPictures] = useState<{ key: string; file: File }[]>([]);
+  const [leftOut, setLeftOut] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderButton = useRef<HTMLButtonElement>(null);
   // Until the page has hydrated the projects are unknown, so Send stays disabled and no notice shows.
@@ -93,34 +104,36 @@ function Composer({ projectKey }: { projectKey?: string }) {
   const highlighted = matches[Math.min(active, matches.length - 1)];
 
   const pick = (name: SkillName) => {
-    setSkill(name);
-    setText("");
+    draft.keep({ mode: name, text: "" });
   };
 
   const addPictures = (files: Iterable<File>) => {
     if (ask.isPending) return;
-    const added = [...files].filter(isPicture).map((file) => ({ key: crypto.randomUUID(), file }));
-    setPictures((current) => [...current, ...added].slice(0, MAX_ATTACHMENTS));
+    const { taken, left } = takePictures(files, MAX_ATTACHMENTS - pictures.length);
+    const added = taken.map((file) => ({ key: crypto.randomUUID(), file }));
+    setPictures((current) => [...current, ...added]);
+    setLeftOut(left);
   };
 
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (disabled || !project) return;
-    once((done) =>
-      ask.mutate(
+    once((done) => {
+      const sending = draft.send();
+      ask.mutateAsync(
         { projectId: project.id, text, files: pictures.map((picture) => picture.file), skill },
         {
           onSuccess: (issue) => {
             store(LAST_PROJECT, project.id);
-            setText("");
+            sending.sent();
             setPictures([]);
-            setSkill(null);
+            setLeftOut(null);
             openIssue(issue.identifier);
           },
           onSettled: done,
         },
-      ),
-    );
+      ).catch(sending.failed);
+    });
   };
 
   return (
@@ -165,7 +178,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
               placeholder="Describe a change, or ask a question"
               className="max-h-[40vh] min-h-[84px] resize-none overflow-y-auto rounded-none border-0 bg-transparent px-2 py-1.5 text-[17px] shadow-none focus-visible:ring-0 md:text-[17px] dark:bg-transparent"
               onChange={(event) => {
-                setText(event.target.value);
+                draft.keep({ text: event.target.value });
                 setActive(0);
                 setMenuClosed(false);
               }}
@@ -218,7 +231,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
                       aria-label={`Remove ${file.name}`}
                       disabled={ask.isPending}
                       className="absolute -top-1.5 -right-1.5 rounded-full border bg-background p-0.5"
-                      onClick={() => setPictures((current) => current.filter((picture) => picture.key !== key))}
+                      onClick={() => { setPictures((current) => current.filter((picture) => picture.key !== key)); setLeftOut(null); }}
                     >
                       <X size={12} aria-hidden />
                     </button>
@@ -226,6 +239,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
                 ))}
               </ul>
             )}
+            {leftOut && <p role="alert" className="px-2 text-sm [overflow-wrap:anywhere] text-destructive">{leftOut}</p>}
             {text.length >= COUNT_FROM && (
               <p id={`${id}-count`} className={tooLong ? "px-2 text-xs text-destructive" : "px-2 text-xs text-muted-foreground"}>
                 {number(text.length)} / {number(MAX_CHARS)} characters
@@ -273,7 +287,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
                 <span className="inline-flex h-9 items-center gap-1 rounded-full border pr-1.5 pl-3 text-sm">
                   {SKILLS[skill]}
                   <button type="button" aria-label={`Remove mode ${SKILLS[skill]}`} disabled={ask.isPending}
-                    className="rounded-full p-1 text-muted-foreground hover:text-foreground" onClick={() => setSkill(null)}>
+                    className="rounded-full p-1 text-muted-foreground hover:text-foreground" onClick={() => draft.keep({ mode: "" })}>
                     <X size={14} aria-hidden />
                   </button>
                 </span>
