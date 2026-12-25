@@ -9,7 +9,7 @@ from typing import Literal
 from lattice.worker.queue_models import Job
 
 from .rundir import (
-    PushResult, RunDirError, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, folder_failures, has_commit, in_history, push_branch,
+    PushRefused, PushResult, RunDirError, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, disk_full, folder_failures, has_commit, in_history, push_branch,
     refresh_clone,
 )
 from .session import Controller, config_env
@@ -26,7 +26,7 @@ _RECEIVE = ("git -c core.hooksPath=/dev/null -c core.alternateRefsCommand=true -
 class AskBranch:
     """How the branch stands: at `tip` in the folder, left at `ours` by Lattice; each "" for none."""
 
-    state: Literal["holds", "behind", "foreign", "checked-out", "moved", "lost"]
+    state: Literal["holds", "behind", "foreign", "checked-out", "moved", "lost", "disk-full"]
     tip: str
     ours: str
 
@@ -84,6 +84,17 @@ def receiving(controller: Controller, clone: Path, folder: str) -> tuple[str, di
     return f"GIT_CONFIG_COUNT={hooks['GIT_CONFIG_COUNT']} {_RECEIVE}", {"PATH": "/usr/bin:/bin", "HOME": "/var/empty", "GIT_NO_LAZY_FETCH": "1", **hooks}
 
 
+def _push(controller: Controller, clone: Path, folder: str, branch: str, head: str, tip: str) -> Literal["moved", "disk-full"] | None:
+    """Push `head` to the folder's `branch`, which was at `tip`: what stopped it, None when nothing did."""
+    try:
+        pushed = push_branch(controller, clone, branch, head, tip, receive=receiving(controller, clone, folder))
+    except PushRefused:
+        if disk_full(folder):  # git does not always say that this is why
+            return "disk-full"
+        raise
+    return "moved" if pushed is PushResult.STALE else None
+
+
 def deliver(root: Path, controller: Controller, folder: str, branch: str, head: str) -> AskBranch:
     """Move the folder's `branch` to the verified `head`, only forward and only from where Lattice left it. One lock holds from the read to
     the record, so two parts of one ask never overwrite each other's."""
@@ -110,7 +121,7 @@ def deliver(root: Path, controller: Controller, folder: str, branch: str, head: 
         if checked_out(controller, clone, folder, branch):
             return AskBranch("checked-out", tip, ours)
         record(_INTENDED, head)
-        if push_branch(controller, clone, branch, head, tip, receive=receiving(controller, clone, folder)) is PushResult.STALE:
-            return AskBranch("moved", tip, ours)
+        if stopped := _push(controller, clone, folder, branch, head, tip):
+            return AskBranch(stopped, tip, ours)
         record(_DELIVERED, head)
         return AskBranch("holds", head, head)

@@ -39,6 +39,7 @@ _GIT_DEADLINE_MS = 120_000
 _GIT_OUTPUT_BYTES = 1024 * 1024
 _POINTER_BYTES = 4096  # four times the longest path macOS opens
 _BUNDLE_BYTES = 64 * 1024 * 1024
+_DELIVERY_ROOM = 16 * 1024 * 1024
 _CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a folder has checked out
 _CAPTURED = "captured"  # under `clones`: the copies of the folders that have no git
 _STAGING = "staging"  # beside them: what is being copied
@@ -288,6 +289,14 @@ def takes_files(place: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+def disk_full(folder: str) -> bool:
+    """Whether the disk that holds the objects of the owner's folder has no room for a delivery. Not when it cannot be read: a delivery says why."""
+    try:
+        return shutil.disk_usage(_git_dirs(Path(folder))[1]).free < _DELIVERY_ROOM
+    except (OSError, IndexError, RunDirError):
+        return False
 
 
 @contextmanager

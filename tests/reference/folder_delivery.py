@@ -2,14 +2,16 @@
 moves, through the real API and worker with the stand-in model CLI: unsplit, split, and against an owner who makes, moves, replaces or checks out that branch."""
 
 import asyncio
-from contextlib import closing
+from contextlib import closing, contextmanager, suppress
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import shutil
 import signal
 import sqlite3
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
@@ -431,6 +433,49 @@ def prove_lost_clone(scratch):
     print("PASS a clone of Lattice's that is damaged or gone is made again with the refs that can be read, and a verified commit lost with it is built and verified again")
 
 
+@contextmanager
+def small_disk(at):
+    """A disk of its own, of 64 MB, mounted at `at`."""
+    at.mkdir()
+    if sys.platform == "darwin":
+        image = at.with_suffix(".dmg")
+        make = [["hdiutil", "create", "-size", "64m", "-fs", "HFS+", "-volname", at.name, str(image)],
+                ["hdiutil", "attach", "-nobrowse", "-owners", "on", "-mountpoint", str(at), str(image)]]
+        drop = ["hdiutil", "detach", "-force", str(at)]
+    else:
+        make = [["sudo", "-n", "mount", "-t", "tmpfs", "-o", f"size=64m,mode=700,uid={os.getuid()},gid={os.getgid()}", "lattice", str(at)]]
+        drop = ["sudo", "-n", "umount", "-l", str(at)]
+    for command in make:
+        subprocess.run(command, check=True, capture_output=True)
+    try:
+        yield at
+    finally:
+        subprocess.run(drop, check=True, capture_output=True)
+
+
+def prove_full_folder(scratch):
+    """The disk of the folder is full as the change is delivered: the ask waits, no question to the owner, and is delivered once there is space."""
+    scratch.mkdir()
+    with small_disk(scratch / "disk") as disk:
+        world, root, folder = asked(scratch / "world", "full", SCOPED, BUILD, CHECK, CHECK, PM)
+        folder = Path(shutil.move(folder, disk / "app"))
+        (root.path / "repos/lattice.json").write_text(json.dumps(project_file({"local": str(folder)})))
+        lat, branch = root.identifier, branch_of(root, root.identifier)
+        left = as_left(folder, branch)
+        require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
+        filler = disk / "filler"
+        with filler.open("wb", buffering=0) as full, suppress(OSError):
+            while True:
+                full.write(bytes(4096))
+        result = root.worker()
+        require(result.returncode == 0 and set(result.stdout.splitlines()) == {f"park {lat} merge", "idle"}, f"{result.stdout!r} {result.stderr!r}")
+        require(not tip(world, folder, branch) and "(cause-clears)" in root.run("list", "--parked").stdout, f"the wait is not one: {root.run('list', '--parked').stdout!r}")
+        filler.unlink()
+        require_words(root.worker(), f"requeued {lat} merge", f"advance {lat} merge", f"done {lat} verify", "idle")
+        require_done(world, root, folder, branch, left)
+    print("PASS a change whose folder's disk is full waits, is not the owner's to answer, and is delivered by itself once there is space")
+
+
 def controller_of(world, root):
     return Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=())
 
@@ -641,7 +686,7 @@ def prove_held(scratch):
     print("PASS a message sent before delivery held the move of the ask's branch until its reply, which asked for nothing, and the change was then delivered")
 
 
-PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_none_delivered, prove_split, prove_killed, prove_lost_clone, prove_no_git)
+PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_none_delivered, prove_split, prove_killed, prove_lost_clone, prove_full_folder, prove_no_git)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-delivery-") as scratch:
