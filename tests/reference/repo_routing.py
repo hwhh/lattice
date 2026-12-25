@@ -1,6 +1,6 @@
 """A leaf bound to member b is built, verified and delivered on b with b's profile, never a's: as the ask's branch in b's folder alone with no gh call
 (a leaf rebound to the folder that lacks its commit, or whose branch the owner holds in its folder, parks naming that folder and delivers nothing; a removed or
-repointed member closes the ask naming its folder).
+repointed member is stuck naming its folder).
 Through the real LocalQueue, dispatcher step, member router, BuildStage, VerifyStage and BranchMergeStage over a project of members a
 and b whose plans bound the leaves, with the claude stand-in building and verifying (the worker and the CLI still refuse a project of several,
 so the routers are built here as the worker will build them). Leaf alpha (a) is built in a alone; leaf beta (b) in b alone. A leaf whose bound folder was
@@ -95,9 +95,9 @@ class Routed(Trio):
 
 def refused(fixture, identifier, reason, code="stuck"):
     """The leaf's last claim ended under `code`, a part of an ask as stuck, and what the owner is told holds `reason`."""
-    state, kind, code, _ = fixture.claims(identifier)[-1]
+    state, kind, ended, _ = fixture.claims(identifier)[-1]
     result = fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at, rowid", fixture.queue.show(identifier)["id"])[-1][0]
-    require((state, kind, code) == ("released", "owner", code) and reason in result, f"{identifier}: ended as {state} {kind} {code}: {result}")
+    require((state, kind, ended) == ("released", "owner", code) and reason in result, f"{identifier}: ended as {state} {kind} {ended}: {result}")
 
 
 def setup(fixture):

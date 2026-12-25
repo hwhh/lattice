@@ -3,7 +3,7 @@ stand-in sessions run under the real pinned guard on a plain folder. A verifier 
 to build with its finding, and a verify of the fixed head moves the issue to stage merge
 with the verified head; the verify prompt holds the diff's comparison and the criteria and no `pr view` asks for one.
 A verify result the controller cannot bear out, a hidden edit to the work tree or evidence that leaves a criterion
-bare or names another head, is retried and never reaches merge, and the second rework for the same criteria closes the ask at build with no further session."""
+bare or names another head, is retried and never reaches merge, and the second rework for the same criteria leaves it stuck at build with no further session."""
 
 from contextlib import closing
 from datetime import UTC, datetime
@@ -263,7 +263,7 @@ def prove_evidenced(scratch):
 
 def prove_unevidenced(scratch):
     """A rework none of whose P0/P1 findings has an anchor that checks never reaches build: it retries with the fixed reason and
-    the drops stay readable from the settled claim; the second such retry closes the ask as failed with no build or merge after it."""
+    the drops stay readable from the settled claim; the second such retry leaves it stuck with no build or merge after it."""
     p2 = finding("a nicety", severity="P2")
     # The verify that passes leaves no room under the queue's cap for the Done when: it still advances, without it.
     full = {**HONEST, "output": near_limit(HONEST["output"], head="@HEAD")}
@@ -302,7 +302,7 @@ def prove_unevidenced(scratch):
     root.require_clean("unevidenced-bool")
     print("PASS a rework with no finding whose path whose path, line or quote checks (a path missing at the head, a line past the end, a quote "
           "not in the diff, none, a path outside the repository, a short quote), also one of 40 anchors whose first four fail, retries with the "
-          "fixed reason and the drops in the settled claim's result, runs no build, and the second such retry closes the ask as failed; a verify that then passes "
+          "fixed reason and the drops in the settled claim's result, runs no build, and the second such retry leaves it stuck; a verify that then passes "
           "with no room under the queue's cap for the Done when advances without one")
 
 

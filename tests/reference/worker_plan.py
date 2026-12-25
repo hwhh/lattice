@@ -794,7 +794,7 @@ def prove_decide_sees_active_scope(scratch):
 
 
 def prove_same_rule_closes(scratch):
-    """Plan-check refusals for the same rule on other files are one failure: the second closes the ask as failed, and each next planner is
+    """Plan-check refusals for the same rule on other files are one failure: the second leaves the ask stuck, and each next planner is
     still told the full reasons. A second refusal that adds a rule, its reason past the stored clip, is another failure."""
     world, root = world_and_root(scratch, "same-rule")
     claims = [(scope(), planning(shared([f"a{n}.py"])), planning(shared([f"b{n}.py"]))) for n in range(2)]
@@ -817,7 +817,7 @@ def prove_same_rule_closes(scratch):
     require(root.claims()[-1][3].startswith("plan-check: rules [shared-file,unused-criterion]; plan-check: shared-file:"),
             f"the second reason is {root.claims()[-1][3]!r}")
     root.require_clean("same-rule-added")
-    print("PASS two plan-check refusals for one rule on other files close the ask as failed on the second, each next planner told the full "
+    print("PASS two plan-check refusals for one rule on other files leave the ask stuck on the second, each next planner told the full "
           "reasons; a second that adds a rule past the stored clip is a retry")
 
 
@@ -1432,8 +1432,8 @@ def prove_asked(scratch):
     require_hidden(root, token, "undecided question")
     require(token[:30] not in prompt(world, 2), "the decide prompt holds the token")
     root.require_clean("asked")
-    print("PASS a planner's question decide() is not sure of is retried with nothing decided, a second question closes the ask with no second "
-          "decision and no owner park, a token hidden from the store, the decide prompt and the reply")
+    print("PASS a planner's question decide() is not sure of is retried with nothing decided, a second question is the owner's with no second "
+          "decision, a token hidden from the store, the decide prompt and the reply")
 
 
 def prove_asked_decided(scratch):

@@ -53,7 +53,7 @@ def recorded(scratch, name, edit, model):
 
 def closed_infra(scratch, name, spans=None, unrelated=(), legacy=False):
     """A verify that reports an infra block with different words each time: the `unrelated` outputs first (each a retry of
-    its own kind), then two blocks and (the worker's streak cleared by hand, as a success between would) a third that closes the ask.
+    its own kind), then two blocks and (the worker's streak cleared by hand, as a success between would) a third that leaves it stuck.
     The stand-in's sessions are always Claude; `spans` is what their spans are then edited to say, as a claim that held a
     session of another provider would. With `legacy` the two stored retries are rewritten as ones from before a provider was
     recorded, the first with free text that mimics a provider's attribution."""

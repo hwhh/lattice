@@ -141,9 +141,9 @@ def prove_build_park(scratch):
     require(len(asked) == 2 and [item["answer"] for item in record["answers"]] == [ANSWER] * 2, f"the park holds {stored}")
     for question in asked:
         require(f"{FENCE}owner-answer\nQuestion: {question}\nAnswer: {ANSWER}\n{FENCE}" in second, f"the second prompt lacks the pair for {question!r}")
-    # The resumed build asks again: Lattice does not park a second time for the same stage, it closes the ask.
+    # The resumed build asks again: the question is the owner's, with no decide session.
     root.require_clean("build park")
-    print("PASS a build-stage park is answered too, and the rebuild's prompt carries the park's question and the answer in the fenced block, and the resumed build asking again closes the ask instead of parking twice")
+    print("PASS a build-stage park is answered too, and the rebuild's prompt carries the park's question and the answer in the fenced block, and the resumed build asking again parks for the owner")
 
 
 def published_case(scratch, name, plan=PLAN):

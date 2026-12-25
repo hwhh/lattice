@@ -2,7 +2,7 @@
 stand-in sessions over a project that is a plain git folder. The session commits and writes a bundle; the controller checks it,
 fetches it into its own clone as the ask's branch and only then moves the issue to stage verify. A bundle that is not the claim, a
 build that changes nothing, one whose history does not hold the base or a head the session did not name is retried, and refused three
-times closes the ask as failed; a build that cannot proceed parks naming its blocker."""
+times leaves it stuck; a build that cannot proceed parks naming its blocker."""
 
 from contextlib import closing
 from datetime import UTC, datetime
@@ -478,7 +478,7 @@ def prove_redirect_reopens_the_ask(scratch):
 
 
 def prove_overridden_decision(scratch):
-    """An owner's override of the decided answer does not make the stage's next question a first one: it closes the ask."""
+    """An owner's override of the decided answer does not make the stage's next question a first one: it is the owner's."""
     asked = asking_about("Use A or B?", ["A", "B"])
     world, root = case(scratch, "overridden", [{"commands": [], "output": asked}, deciding("B"), {"commands": [], "output": asked}])
     lat = root.identifier

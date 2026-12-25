@@ -1,4 +1,4 @@
-"""Prove unproven verify results are retried, a PR merged or closed before verify closes the ask, and run-capped ones close, cleanly, from an installed wheel."""
+"""Prove unproven verify results are retried, a PR merged or closed before verify and run-capped ones are stuck, cleanly, from an installed wheel."""
 
 import os
 from pathlib import Path
