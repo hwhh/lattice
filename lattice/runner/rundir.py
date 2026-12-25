@@ -36,6 +36,7 @@ _REPOSITORY = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._
 _GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 _GIT_DEADLINE_MS = 120_000
 _GIT_OUTPUT_BYTES = 1024 * 1024
+_NAMES_BYTES = 64 * 1024 * 1024  # a list of paths, which grows with the repository: a change may touch every file of a large one
 _POINTER_BYTES = 4096  # four times the longest path macOS opens
 _BUNDLE_BYTES = 64 * 1024 * 1024
 _CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a folder has checked out
@@ -193,6 +194,7 @@ def github_url(github: str) -> str:
 def _git(
     controller: Controller, cwd: Path, verb: str, *args: str, git_dir: Path | None = None, work_tree: Path | None = None,
     config: Sequence[str] = (), env: Mapping[str, str] | None = None, strip: bool = True, deadline_ms: int = _GIT_DEADLINE_MS, login: bool = False,
+    max_bytes: int = _GIT_OUTPUT_BYTES,
 ) -> str:
     """Controller git with its own fixed environment. Given a repository, git is told which and never searches for one.
     `strip` False keeps the output byte for byte. `login` is for the call that really goes to GitHub: only it asks for the controller's token,
@@ -202,7 +204,7 @@ def _git(
     where += () if work_tree is None else (f"--work-tree={work_tree}",)
     try:
         result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env={**controller_env(controller, login=login), **(env or {})},
-                             deadline_ms=deadline_ms, max_output_bytes=_GIT_OUTPUT_BYTES)
+                             deadline_ms=deadline_ms, max_output_bytes=max_bytes)
     except AppTokenError as error:
         raise GitLoginError(f"git {verb} could not run: {error}") from error
     except ProcessSpawnError as error:
@@ -541,7 +543,7 @@ def ui_changes(
     `limit` bytes or not UTF-8 text (at the head, or at the merge-base when it had a regular file there), or one past `max_files`. A pure rename (the same blob) is no change."""
     fork = _git(controller, clone, "merge-base", base, head, git_dir=clone)
     raw = _git(controller, clone, "diff", "--raw", "-z", "-M", "--no-abbrev", "--diff-filter=AMRT", "--no-ext-diff", "--no-textconv",
-               fork, head, "--", *(f"*{suffix}" for suffix in suffixes), git_dir=clone, strip=False)
+               fork, head, "--", *(f"*{suffix}" for suffix in suffixes), git_dir=clone, strip=False, max_bytes=_NAMES_BYTES)
     tokens = raw.split("\0")
     files, skipped = [], []
     at = 0
@@ -736,7 +738,7 @@ def fetch_main(root: Path, controller: Controller, folder: str, github: str, bas
 
 def files_between(controller: Controller, clone: Path, old: str, new: str) -> list[str]:
     """The paths that differ between two commits of the clone, a rename as a delete and an add."""
-    listed = _git(controller, clone, "diff", "--name-only", "--no-renames", "-z", old, new, git_dir=clone, strip=False)
+    listed = _git(controller, clone, "diff", "--name-only", "--no-renames", "-z", old, new, git_dir=clone, strip=False, max_bytes=_NAMES_BYTES)
     return [path for path in listed.split("\0") if path]
 
 

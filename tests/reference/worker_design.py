@@ -124,6 +124,17 @@ def prove_many(scratch):
     require(last[2]["signature"] == criteria_signature([SCOPE["done_when"][0], "design"]), f"many: the send-back recorded {last[2].get('signature')}")
 
 
+def prove_wide(scratch):
+    """A change of 1,600 stylesheets whose names alone pass 1 MB is reserved as the whole repository, and its verify scans the first 200 and names the rest."""
+    folders = "/".join(letter * 220 for letter in "abc")
+    wide = f"mkdir -p {folders} && for n in $(seq 1 1600); do printf 'a {{ }}\\n' > {folders}/f$n.css; done"
+    world, root = case(scratch, "wide", [built(wide), verified(OK)], scoped=SCOPE)
+    require_ticks(root, "wide", "advance plan", "advance build", "advance verify", "advance merge")
+    (*_, build), (*_, last) = completed(root)[-2:]
+    require(build["changedFiles"] == ["."] and last["design"] == {**SETTLED, "scanned": 200, "skipped": 1400, "new": 0}, f"wide: {build.get('changedFiles')}, {last['design']}")
+    require("1400 changed web UI file(s) were not scanned" in verify_prompt(world), "wide: the prompt does not count the files left out")
+
+
 def prove_nothing_new(scratch):
     """A non-UI change never starts the engine and records a design check of no files; a verify prompt without findings or skips is
     unchanged."""
@@ -199,7 +210,7 @@ def prove_start_refused(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_flagged, prove_many, prove_nothing_new, prove_introduced, prove_unscannable, prove_broken_engine, prove_start_refused):
+    for prove in (prove_flagged, prove_many, prove_wide, prove_nothing_new, prove_introduced, prove_unscannable, prove_broken_engine, prove_start_refused):
         prove(scratch)
     print("PASS the design check: a change's new findings in web UI files are a `design` criterion of its verify prompt (fifty listed, "
           "the rest counted), a verified result needs a design row and a rework may cite it; a moved line and a renamed file are not new "

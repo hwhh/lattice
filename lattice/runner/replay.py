@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-from .rundir import MergeConflict, _clones_locked, _git
+from .rundir import _NAMES_BYTES, MergeConflict, _clones_locked, _git
 from .session import Controller
 
-_MERGE = ("merge-tree", "--write-tree", "--name-only", "--no-messages")  # only the names of what conflicts, so a large conflict stays under the output cap
+_MERGE = ("merge-tree", "--write-tree", "--name-only", "--no-messages")  # only the names of what conflicts
 _AUTHOR = ("user.name=Lattice", "user.email=lattice@localhost")
 
 
@@ -13,7 +13,7 @@ def join(controller: Controller, clone: Path, head: str, delivery: str, branch: 
     """A part's built `head` with the ask's newer `delivery` merged in, kept as the part's own `branch`; None when they conflict."""
     with _clones_locked(clone.parent):
         try:
-            tree = _git(controller, clone, *_MERGE, head, delivery, git_dir=clone)
+            tree = _git(controller, clone, *_MERGE, head, delivery, git_dir=clone, max_bytes=_NAMES_BYTES)
         except MergeConflict:
             return None
         joined = _git(controller, clone, "commit-tree", tree, "-p", head, "-p", delivery, "-m", "Merge the newer delivery of the ask", git_dir=clone, config=_AUTHOR)
@@ -25,7 +25,7 @@ def replay(controller: Controller, clone: Path, previous: str, source: str, main
     """Carry just one local delivery onto main, including any fixes merged with its predecessors. Use the previous local delivery as the common ancestor: a squash on main has lost that ancestry. Never commit a conflicted tree."""
     with _clones_locked(clone.parent):
         try:
-            tree = _git(controller, clone, *_MERGE, f"--merge-base={previous}", main, source, git_dir=clone)
+            tree = _git(controller, clone, *_MERGE, f"--merge-base={previous}", main, source, git_dir=clone, max_bytes=_NAMES_BYTES)
         except MergeConflict:
             return None
         head = _git(controller, clone, "commit-tree", tree, "-p", main, "-m", title, git_dir=clone, config=_AUTHOR)
