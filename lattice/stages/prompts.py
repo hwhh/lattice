@@ -242,10 +242,19 @@ def design_lines(design: Design | None) -> tuple[str, ...]:
     )
 
 
+def _compared(base_head: str) -> str:
+    """Without it, no check of three real changes with known faults found one, whatever the model."""
+    return (f"Compare with the version before the change: put {base_head} in a scratch copy outside the work tree and give both versions the same "
+            "everyday uses of everything the diff touches, varied the way real use varies: how input arrives (typed, piped, slowly, empty, from a "
+            "file), how much of it, its spelling, and what older data already holds. A difference the request did not ask for is a defect. Then "
+            "follow each value or rule the change alters to every other place that uses it, and check that it holds there too.")
+
+
 def verify_prompt(
     *, protocol: str, title: str, description: str, scope: Scope, head: str, base: str, base_head: str, install_cmd: str,
     design: Design | None = None, context: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """A folder's change has no pull request and no gate: a session checks the change, or at `base_head` the live check of what was delivered."""
-    body = (*subject(head, base, base_head), _install(install_cmd), _local_checks("each criterion"), *design_lines(design))
+    body = (*subject(head, base, base_head), _install(install_cmd), _local_checks("each criterion"),
+            *(() if head == base_head else (_compared(base_head),)), *design_lines(design))
     return _verify_prompt(protocol=protocol, title=title, description=description, scope=scope, head=head, body=body, context=context)

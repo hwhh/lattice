@@ -206,7 +206,7 @@ def _policy(
     # An ask that must be cut in two or more is one a single builder has already failed at.
     whole = "" if policy.min_blocks > 1 else (
         "Each cut costs a build and a check of its own, so cut for what it buys: chunks that can be built side by side, a spike, or work "
-        "too big for one builder (more than about 1,000 changed lines). Chunks that only follow one another and stay under that size "
+        "too big for one builder (more than about 1,000 changed lines). Chunks of one repository that only follow one another and stay under that size "
         "together are one chunk with all their criteria. "
     )
     where = (
