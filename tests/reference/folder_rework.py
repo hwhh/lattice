@@ -151,10 +151,14 @@ def prove_ci_change(scratch):
 
 
 def prove_behind(scratch):
-    """A branch that must be up to date: main's commit goes to the build, the fix is pushed, and the part then stops for the reviewer who requested changes; and a CI file that merging main made the same as main's is no change."""
-    world, root, folder, branch = one_repo(scratch, "behind", SCOPED, BUILD, CHECK, LIVE, PM, state={"bad_count": 1, "view_merge_state": "BEHIND", "review_decision": "CHANGES_REQUESTED"})
+    """A branch that must be up to date: main's commit goes to the build, and so does the next one main gets while that fix is verified; the last fix is pushed, and the part then stops for the reviewer who requested changes; and a CI file that merging main made the same as main's is no change."""
+    world, root, folder, branch = one_repo(scratch, "behind", SCOPED, BUILD, CHECK, LIVE, PM, state={"bad_count": 2, "view_merge_state": "BEHIND", "review_decision": "CHANGES_REQUESTED"})
     approved, news = tip(world, folder, branch), main_moves(world, "CODEOWNERS", "* @owner\n")
-    api, part = start(world, root, fix("fix.txt", "fix", merge_main()), checked("fix.txt"))
+    later = git(world.home, world.scratch / "work", "commit-tree", "-p", news, "-m", "later", f"{news}^{{tree}}")
+    git(world.home, world.scratch / "work", "push", "-q", str(world.origin), f"{later}:refs/held/later")
+    first = checked("fix.txt")
+    first["commands"].append(f"git --git-dir={world.origin} update-ref refs/heads/main {later}")
+    api, part = start(world, root, fix("fix.txt", "fix", merge_main()), first, fix("fix2.txt", "fix", merge_main()), checked("fix2.txt"))
     ran(root, "the worker with a branch that must be up to date")
     head = tip(world, folder, branch)
     require_parked_last(root, part, "requested changes", "merged nothing")  # GitHub keeps the request until the reviewer looks again, so it is never sent to build
@@ -163,10 +167,11 @@ def prove_behind(scratch):
     with api.running():
         approve(api)
     result = ran(root, "the worker once the reviewer approved")
-    require(f"done {part} merge" in result.stdout.splitlines() and merged(world, GITHUB)[1] == [head] and descends(world, folder, head, news) and head != approved, f"{result.stdout!r}: merged {merged(world, GITHUB)}")
-    built = prompt(world, 0)
-    require("up to date" in built and news in built, "the build's prompt lacks what was wrong")
-    print("PASS a branch that must be up to date with main goes to build with main's commit, the fix is pushed and waits for the reviewer who requested changes, and merging main, which brings CODEOWNERS to what main has, is no change of a CI file")
+    require(f"done {part} merge" in result.stdout.splitlines() and merged(world, GITHUB)[1] == [head] and descends(world, folder, head, later) and head != approved, f"{result.stdout!r}: merged {merged(world, GITHUB)}")
+    for number, moved in ((0, news), (2, later)):
+        built = prompt(world, number)
+        require("up to date" in built and moved in built, "the build's prompt lacks what was wrong")
+    print("PASS a branch that must be up to date with main goes to build with main's commit, again when main moves meanwhile, the last fix is pushed and waits for the reviewer who requested changes, and merging main, which brings CODEOWNERS to what main has, is no change of a CI file")
 
 
 def prove_same_failure(scratch):
