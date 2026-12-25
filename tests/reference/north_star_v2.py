@@ -369,11 +369,12 @@ def prove_replies_beside_a_build(scratch: Path) -> None:
     wait_for(launched(world, 6, "held", "-0").exists, "the killed reply was not started again")
     wait_for(lambda: root.claims()[-1][:2] == ("released", "owner"), "the recovered build did not park")
     require_exit(root.run("answer", "LAT-1", "Go on."), 0, "answer the park")
-    wait_for(lambda: root.claims()[-1][2] == "closed", "a build claim did not start and settle beside a held reply")
+    wait_for(lambda: sum(claim[1] == "owner" for claim in root.claims()) == 2, "a build claim did not start and settle beside a held reply")
+    require_exit(root.run("dismiss", "LAT-1"), 0, "dismiss")
     require(len(replies(root)) == 1, "the held reply was written early")
     spent = tries(root)[1][1]
     launched(world, 6, "release", "-0").touch()
-    wait_for(lambda: tries(root)[1][1] == spent - 1, "the refused reply kept its try")  # the failed build canceled the ask: no reply for it now
+    wait_for(lambda: tries(root)[1][1] == spent - 1, "the refused reply kept its try")  # the owner canceled the ask: no reply for it now
     require_exit(root.run("pause"), 0, "pause")
     ended_with(worker, 3, "reply-build")
     require(replies(root) == [("How is it going? [hidden]", "pm", "It is being built.")], f"the replies are {replies(root)}")

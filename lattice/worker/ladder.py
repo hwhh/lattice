@@ -3,11 +3,13 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
+from itertools import takewhile
 import re
 from typing import Any, Literal
 
 from lattice.domain.merged import LANDING
 from lattice.domain.scrub import cut, scrub
+from lattice.state.budget import OVER_BUDGET
 from lattice.state.park import ANSWER, park_kind
 from lattice.state.worker_history import owner_pairs, redirect_of, was_decided
 from lattice.state.ownership import LIVE_CHECK_FAILED
@@ -21,7 +23,6 @@ INFRA_PAUSE_STREAK = 3
 INTERRUPTED = "interrupted"  # the worker died or was stopped while the run was under way
 KEPT = "kept"  # in an interrupted build's record: its files are kept, so its next run carries on and nothing failed
 KEPT_CAP = 20  # an ask whose build keeps killing the worker still ends
-OVER_BUDGET = "over-budget"
 TURN_LIMIT = "turn-limit"
 # The reason of a retry whose question decide() could not settle; `asked_before` finds it again by this prefix.
 UNDECIDED = "undecided question"
@@ -179,14 +180,18 @@ def _repair_filed(run: Run) -> bool:
     return run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED
 
 
-def _owner_boundary(run: Run) -> bool:
-    """The owner's answer to a park that asks for one, the owner's redirect of any park, or a failed live check's repair: new
-    information, so the failures before it no longer count. Budget parks, preverification waits, state parks (whose answer is not
-    the remedy) and automated answers keep the window."""
+def _owner_spoke(run: Run) -> bool:
+    """The owner's answer to a park that asks for one, or the owner's redirect of any park. Budget parks, preverification waits, state parks
+    (whose answer is not the remedy) and automated answers are none."""
     if run.get("kind") == "owner" and isinstance(_object(run.get("result")).get("redirect"), str):
         return True
-    return _repair_filed(run) or (run.get("kind") == "owner" and run.get("code") not in _NON_RESETTING_PARKS and not _oracle_answered(run)
+    return (run.get("kind") == "owner" and run.get("code") not in _NON_RESETTING_PARKS and not _oracle_answered(run)
             and park_kind(run.get("code")).remedy == ANSWER and _owner_answered(run))
+
+
+def _owner_boundary(run: Run) -> bool:
+    """The owner's word or a failed live check's repair: new information, so the failures before it no longer count."""
+    return _repair_filed(run) or _owner_spoke(run)
 
 
 def _newest(runs: Sequence[Run], claim_id: str) -> list[Run]:
@@ -217,6 +222,11 @@ def failure_window(runs: Sequence[Run], claim_id: str) -> list[Run]:
         if (run.get("kind") == "retry" and not _kept(run)) or _paused_failure(run) or (is_rework(run) and not _conflicts(run)):
             events.append(run)
     return events
+
+
+def repairs_filed(runs: Sequence[Run], claim_id: str) -> int:
+    """How many repairs the issue's failed live checks have filed since the owner's last word."""
+    return sum(map(_repair_filed, takewhile(lambda run: not _owner_spoke(run), _newest(runs, claim_id))))
 
 
 def turn_limit_hit(runs: Sequence[Run], claim_id: str, stage: str) -> int | None:
@@ -361,8 +371,8 @@ def infra_reporters(runs: Sequence[Run], claim_id: str, stage: str, reason: str,
     return {_reporter(run.get("endReason")) for run in window} | {"" if provider == UNKNOWN else provider}
 
 
-def infra_question(stage: str, said: str, providers: set[str], owner_command: Callable[..., str]) -> dict[str, Any]:
-    """The words of an infra-block close, as a question's: its words, who reported, the way out, each as a
+def infra_stop(stage: str, said: str, providers: set[str], owner_command: Callable[..., str]) -> str:
+    """What the owner is told of a part stopped by an infra block: its words, who reported, the way out, each as a
     command from `owner_command`. Only reports all from one non-Claude provider can be cured by switching it off (Claude is
     the only build provider); turning Claude on first makes the step work whatever its state."""
     named = sorted(providers - {""})
@@ -374,5 +384,5 @@ def infra_question(stage: str, said: str, providers: set[str], owner_command: Ca
         text += f" Reported by: {', '.join(named)} (the reporter, not necessarily the cause)."
     if len(named) == 1 and len(providers) == 1 and named != ["claude"]:
         text += (f" To switch provider, run `{owner_command('provider', 'claude', 'on')}` then"
-                 f" `{owner_command('provider', named[0], 'off')}`, then follow up to try again.")
-    return {"q": text, "options": ["Retry"], "recommendation": "", "blocking": True}
+                 f" `{owner_command('provider', named[0], 'off')}`, then try again.")
+    return text

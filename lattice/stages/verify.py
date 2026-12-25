@@ -19,9 +19,8 @@ from lattice.state.deliveries import audit_obligations
 from lattice.state.model_tiers import is_top_model
 from lattice.state.release_inputs import MAX_LISTED_FINDINGS
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
-from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.worker.difficulty import DIFFICULTIES, Choice, at_least, choice_for
-from lattice.worker.ladder import UNKNOWN, VERIFY_INFRA_BLOCK, criteria_signature
+from lattice.worker.ladder import UNKNOWN, VERIFY_INFRA_BLOCK, criteria_signature, repairs_filed
 from lattice.worker.profile import RepoProfile, branch_for
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope, parent_scope
@@ -30,9 +29,9 @@ from .anchors import MAX_ANCHORS, bounded_drops, plain, refusal
 from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
 from .guarded import GuardedStage
 from .handoff import landed, latest, to_verify
-from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Repair, Retry
+from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Repair, Retry
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
-from .results import Finding, Place, VerifyResult, admitted, branch_park, on_branch, park, placed, places_of, summarized
+from .results import Finding, Place, VerifyResult, admitted, branch_park, on_branch, park, placed, places_of, stuck, summarized
 
 
 def _discoveries_ok(claim: VerifyResult) -> bool:
@@ -106,7 +105,8 @@ def _blocking(findings: Sequence[Finding]) -> bool:
 
 
 REPAIR_BYTES = 16_384  # of the admitted findings a failed live check's repair keeps for the change it files
-SHOWN_FINDINGS = 3  # of them, the reply of a closed ask quotes this many
+LIVE_REPAIRS = 3  # how many repairs an issue's live check files before the owner is asked
+SHOWN_FINDINGS = 3  # of them, what the owner reads quotes this many
 
 
 def _kept_findings(findings: Sequence[Finding], repo: str = "") -> dict[str, Any]:
@@ -126,9 +126,10 @@ def _kept_findings(findings: Sequence[Finding], repo: str = "") -> dict[str, Any
 
 def _failed_live(
     attempt: Attempt, kept: dict, head: str, revert: str, repo: str, places: Sequence[Place], *, audit: bool = False,
-) -> Repair | Closed:
-    """A failed live check: one repair, which the issue then waits on. An issue gets one, whatever its second check finds, and a repair
-    gets none, so the queue never files a repair for one. Closed, it tells the owner the change is broken, merged or on its branch (`places`)."""
+) -> Repair | Closed | Park:
+    """A failed live check: a repair, which the issue then waits on, `LIVE_REPAIRS` times since the owner's last word. A repair that fails its own is
+    given up, so the check that filed it runs again and files the next; what the audit of a repair found is repaired beneath it, because that check does
+    not look for it. Stuck, the owner is told the change is broken, merged or on its branch (`places`)."""
     listed, omitted = kept["listed"], kept["omitted"]
     total = len(listed) + omitted
     shown = "; ".join(f"{number}) {cut(text, 200)}" for number, text in enumerate(listed[:SHOWN_FINDINGS], 1))
@@ -138,10 +139,10 @@ def _failed_live(
     else:
         said = f"The change is merged and fails its live check at {head}{f' of {repo}' if repo else ''}; to undo it, revert {revert}. "
     reply = f"{said}The check found {total} defect(s): {shown}{more}."
-    if attempt.repair_of is not None:
-        return Closed("the repair failed its own live check", f"{reply} This was the repair of {named(attempt.repair_of)}, so Lattice filed no other. Follow up to try again.")
-    if any(run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED for run in attempt.runs):
-        return Closed("the live check failed again after its repair", f"{reply} Lattice already tried one repair of it. Follow up to try again.")
+    if attempt.repair_of is not None and not audit and not audit_obligations(attempt.runs):
+        return Closed("the repair failed its own live check", f"{reply} This was the repair of {named(attempt.repair_of)}.")
+    if (tried := repairs_filed(attempt.runs, attempt.claim_id)) >= LIVE_REPAIRS:
+        return stuck(f"the live check failed after {tried} repairs", f"{reply} Lattice already tried {tried} repairs of it.")
     return Repair(listed, omitted, reply, audit=audit)
 
 

@@ -16,7 +16,7 @@ from lattice.domain.merged import is_merge
 
 from lattice.worker.skills import SKILL_NAMES
 
-from .budget import ask_spend
+from .budget import ask_spend, awaiting_budget
 from .deliveries import publications
 from .errors import DomainError, conflict, invalid_request
 from .discovery import repair_source
@@ -295,6 +295,8 @@ def _select(
     if available:
         held = _held_files(tx, graph, project_repos, scope) if config.file_rule and stage in RULED_STAGES else {}
         blocked = _tight_siblings(db, active, budget) if stage == "build" and budget is not None else set()
+        if stage != "merge":  # a merge launches no session, so finished work still lands
+            blocked |= awaiting_budget(db)
         selected = min(
             (issue for issue in matching if issue["id"] not in blocked and _claimable_by(issue, scope.agent)
              and graph.readiness(issue["id"]).state == "ready" and not _clashes(db, issue["id"], held)),
@@ -315,8 +317,10 @@ def _held_files(tx: Context, graph: WorkGraph, project_repos: Mapping[str, str],
     """What each in-flight issue of this scope holds, by issue: the files of its latest build, verify or merge claim (the
     snapshot, not the description, which the owner may have edited since). An issue holds them while it has an active claim at
     one of those stages, whatever its history, or when it has no active claim, a build claim on record, a stage among them and
-    is ready for its next claim. A waiting issue holds nothing. A new plan resets the edits from the previous build."""
+    is ready for its next claim. A waiting issue holds nothing, nor does one whose next session waits for a budget. A new plan resets the edits from the
+    previous build."""
     held = {}
+    waiting = awaiting_budget(tx.db)
     for issue_id, project, claim_stage, files in tx.db.execute(
         """SELECT i.id, i.project_id, c.stage, c.files FROM claims c JOIN issues i ON i.id = c.issue_id
            WHERE c.state = 'active'"""
@@ -324,8 +328,8 @@ def _held_files(tx: Context, graph: WorkGraph, project_repos: Mapping[str, str],
         if claim_stage in RULED_STAGES and project_repos.get(project) == scope.repo and not landed(tx.db, issue_id):
             held[issue_id] = _Hold(*stored_files(files), True)
     ruled = json.dumps(RULED_STAGES)
-    for issue_id, project, files in tx.db.execute(
-        """SELECT i.id, i.project_id,
+    for issue_id, project, stage, files in tx.db.execute(
+        """SELECT i.id, i.project_id, i.stage,
                   (SELECT c.files FROM claims c
                    WHERE c.issue_id = i.id AND c.stage IN (SELECT value FROM json_each(?))
                    ORDER BY c.rowid DESC LIMIT 1)
@@ -335,7 +339,7 @@ def _held_files(tx: Context, graph: WorkGraph, project_repos: Mapping[str, str],
              AND EXISTS (SELECT 1 FROM claims c WHERE c.issue_id = i.id AND c.stage = 'build')""",
         (json.dumps((*RULED_STAGES, "plan")), ruled),
     ):
-        if project_repos.get(project) == scope.repo and graph.readiness(issue_id).state == "ready" and not landed(tx.db, issue_id):
+        if project_repos.get(project) == scope.repo and (stage == "merge" or issue_id not in waiting) and graph.readiness(issue_id).state == "ready" and not landed(tx.db, issue_id):
             held[issue_id] = _Hold(*stored_files(files), False)
     return held
 

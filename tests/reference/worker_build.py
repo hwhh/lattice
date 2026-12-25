@@ -2,7 +2,7 @@
 stand-in sessions over a project that is a plain git folder. The session commits and writes a bundle; the controller checks it,
 fetches it into its own clone as the ask's branch and only then moves the issue to stage verify. A bundle that is not the claim, a
 build that changes nothing, one whose history does not hold the base or a head the session did not name is retried, and refused three
-times closes the ask as failed; a build that cannot proceed parks naming its blocker."""
+times leaves it stuck; a build that cannot proceed parks naming its blocker."""
 
 from contextlib import closing
 from datetime import UTC, datetime
@@ -293,7 +293,7 @@ def asking_about(question, options, recommendation="A"):
 
 def owner_parks(root):
     """The parks that wait for the owner: owner releases that are neither answered by Lattice nor a closing."""
-    return query(root, "SELECT code, oracle_verdict FROM claims WHERE kind = 'owner' AND code != 'closed' AND oracle_verdict IS NOT 'answered'")
+    return query(root, "SELECT code, oracle_verdict FROM claims WHERE kind = 'owner' AND oracle_verdict IS NOT 'answered'")
 
 
 def prove_blocked(scratch):
@@ -360,14 +360,14 @@ def prove_decided(scratch):
     require(("error", 0) in spans and ("ok", 7) in spans, f"decided: the attempted sessions' usage was {spans}")
     result = root.worker()
     require_exit(result, 0, "decided")
-    require(result.stdout == f"closed {root.identifier} build\nidle\n", f"decided: the worker printed {result.stdout!r}")
+    require(result.stdout == f"park {root.identifier} build\nidle\n", f"decided: the worker printed {result.stdout!r}")
     require(Path(f"{world.claude}.taken").read_text() == "4", "decided: not scope, build, rate-limited Claude decision and the rebuild")
     first, second = query(root, "SELECT result FROM claims WHERE state = 'released' AND kind = 'owner' ORDER BY rowid")
     decided, closing = json.loads(first[0]), json.loads(second[0])
     require(token[:30] not in repr(root.claims()) + first[0] + second[0], f"decided: a park stored the token: {first[0]}")
-    require(root.claims()[-1][:3] == ("released", "owner", "closed") and "build" in closing["questions"][0]["q"] and "Use A or B?" in closing["questions"][0]["q"],
-            f"decided: the repeat did not close the ask naming the stage and question: {closing}")
-    require(owner_parks(root) == [], f"decided: a park waits for the owner: {owner_parks(root)}")
+    require(root.claims()[-1][:3] == ("released", "owner", "needs-input") and "Use A or B?" in closing["questions"][0]["q"] and "answers" not in closing,
+            f"decided: the repeat did not reach the owner with its question: {closing}")
+    require(owner_parks(root) == [("needs-input", "owner-only")], f"decided: the owner is asked {owner_parks(root)}")
     require("The decision is binding" in Path(f"{world.claude}.prompt-3").read_text() and "Answer: B" in Path(f"{world.claude}.prompt-3").read_text(),
             "decided: the rebuild's prompt lacks the binding decision")
     require(decided["answeredBy"] == "oracle" and decided["answers"] == [{"index": 0, "answer": "B"}], f"decided: the park holds {decided}")
@@ -375,30 +375,29 @@ def prove_decided(scratch):
     require(record["kind"] == "decide" and record["verdict"]["option"] == "B" and f"decide:{record['id']}" in decided["evidence"][0]["cites"], f"decided: the log holds {record}")
     root.require_clean("decided")
     print("PASS k4: a rate-limited Claude consultation falls back to restricted Codex, records both sessions, and logs the one accepted option; "
-          "the rebuild is told it as binding and, asking again, closes the ask before a second decision")
+          "the rebuild is told it as binding and, asking again, waits for the owner before a second decision")
 
 
 def prove_undecided(scratch):
     """k5: a question decided below 0.8 is released as a retry that binds nothing, whatever the session recommended: the next prompt
-    holds no decision block, a second question at the stage closes the ask, and no owner park forms."""
+    holds no decision block, and only a second question at the stage reaches the owner."""
     asked = asking_about("Which credentials should the deploy use?", ["A", "B"], recommendation="A: edit the production deploy credentials")
     world, root = case(scratch, "undecided", [{"commands": [], "output": asked}, deciding("A", 0.5), {"commands": [], "output": asked}])
     lat = root.identifier
     result = root.worker()
     require_exit(result, 0, "undecided")
-    require(result.stdout.splitlines() == [f"advance {lat} plan", f"retry {lat} build", f"closed {lat} build", "idle"], f"undecided: the worker printed {result.stdout!r}")
+    require(result.stdout.splitlines() == [f"advance {lat} plan", f"retry {lat} build", f"park {lat} build", "idle"], f"undecided: the worker printed {result.stdout!r}")
     require(Path(f"{world.claude}.taken").read_text() == "4", "undecided: not scope, build, one decision and the second build")
     rebuild = Path(f"{world.claude}.prompt-3").read_text()
     require("lattice-decision" not in rebuild and "production deploy credentials" not in rebuild and "binding" not in rebuild, "undecided: the next prompt holds a decision block")
-    require(root.claims()[1][1] == "retry" and root.claims()[1][3].startswith("undecided question: ") and owner_parks(root) == [], f"undecided: claims {root.claims()}")
-    require(len(query(root, "SELECT 1 FROM issue_comments WHERE kind = 'closure'")) == 1, "undecided: the ask has no closing reply")
+    require(root.claims()[1][1] == "retry" and root.claims()[1][3].startswith("undecided question: ") and owner_parks(root) == [("needs-input", "owner-only")], f"undecided: claims {root.claims()}")
     root.require_clean("undecided")
-    print("PASS k5: a question decided below 0.8 is a retry with no decision block, a second question at the stage closes the ask, and no owner park forms")
+    print("PASS k5: a question decided below 0.8 is a retry with no decision block, and a second question at the stage waits for the owner")
 
 
 def prove_owner_only(scratch):
-    """k6: a question decide maps to the owner-only option parks once, with oracle verdict owner-only; the owner's answer re-runs the
-    stage, and the resumed session asking for the same thing closes the ask instead of parking a second time."""
+    """k6: a question decide maps to the owner-only option parks with oracle verdict owner-only; the owner's answer re-runs the
+    stage, and the resumed session asking for the same thing is the owner's again, with no second decision."""
     asked = asking_about("The deploy needs the production API key: wait or mock it?", ["wait", "mock it"], recommendation="mock it")
     world, root = case(scratch, "owner-only", [{"commands": [], "output": asked}, deciding(OWNER_ONLY), {"commands": [], "output": asked}])
     lat = root.identifier
@@ -410,12 +409,12 @@ def prove_owner_only(scratch):
     require_exit(root.run("answer", lat, "wait: the key is in the CI secrets, use it there"), 0, "owner-only answer")
     resumed = root.worker()
     require_exit(resumed, 0, "owner-only resumed")
-    require(resumed.stdout == f"closed {lat} build\nidle\n" and Path(f"{world.claude}.taken").read_text() == "4", f"owner-only: the resumed worker printed {resumed.stdout!r}")
+    require(resumed.stdout == f"park {lat} build\nidle\n" and Path(f"{world.claude}.taken").read_text() == "4", f"owner-only: the resumed worker printed {resumed.stdout!r}")
     require("owner-answer" in Path(f"{world.claude}.prompt-3").read_text(), "owner-only: the rebuild was not told the owner's answer")
-    require(owner_parks(root) == [("needs-input", "owner-only")] and root.claims()[-1][:3] == ("released", "owner", "closed"), f"owner-only: claims {root.claims()}")
+    require(owner_parks(root) == [("needs-input", "owner-only")] * 2, f"owner-only: claims {root.claims()}")
     root.require_clean("owner-only")
-    print("PASS k6: the owner-only option parks once with oracle verdict owner-only, the owner's answer re-runs the build, and the same request "
-          "again closes the ask instead of a second park")
+    print("PASS k6: the owner-only option parks with oracle verdict owner-only, the owner's answer re-runs the build, and the same request "
+          "again is the owner's with no second decision")
 
 
 def prove_decision_sees_exclusions(scratch):
@@ -479,7 +478,7 @@ def prove_redirect_reopens_the_ask(scratch):
 
 
 def prove_overridden_decision(scratch):
-    """An owner's override of the decided answer does not make the stage's next question a first one: it closes the ask."""
+    """An owner's override of the decided answer does not make the stage's next question a first one: it is the owner's."""
     asked = asking_about("Use A or B?", ["A", "B"])
     world, root = case(scratch, "overridden", [{"commands": [], "output": asked}, deciding("B"), {"commands": [], "output": asked}])
     lat = root.identifier
@@ -489,30 +488,30 @@ def prove_overridden_decision(scratch):
         answer_park(Context(db, lambda: datetime.now(UTC), "owner"), lat, park, [{"index": 0, "answer": "A"}])
     result = root.worker()
     require_exit(result, 0, "overridden")
-    require(result.stdout == f"closed {lat} build\nidle\n", f"overridden: the worker printed {result.stdout!r}")
+    require(result.stdout == f"park {lat} build\nidle\n", f"overridden: the worker printed {result.stdout!r}")
     require(len((root.state / "team.jsonl").read_text().splitlines()) == 1, "overridden: the question was decided a second time")
     root.require_clean("overridden")
-    print("PASS a decided answer the owner overrode still counts as the stage's asked question: the repeat closes the ask, with one decision logged")
+    print("PASS a decided answer the owner overrode still counts as the stage's asked question: the repeat is the owner's, with one decision logged")
 
 
 def prove_refusals_count_to_the_issue(scratch):
-    # A bundle whose head is not the claim, refused twice in a row, is the issue's own failure: it closes the ask as failed and the slot stays open.
+    # A bundle whose head is not the claim, refused twice in a row, is the issue's own failure: the ask is stuck and the slot stays open.
     other = {"commands": FIRST, "output": {**OPENED, "head": "0" * 40}}
     world, root = case(scratch, "refused", [other] * 2)
     result = root.worker()
     require_exit(result, 0, "two refusals")
     lat = root.identifier
-    require(result.stdout.splitlines() == [f"advance {lat} plan", f"retry {lat} build", f"closed {lat} build", "idle"],
+    require(result.stdout.splitlines() == [f"advance {lat} plan", f"retry {lat} build", f"park {lat} build", "idle"],
             f"the worker printed {result.stdout!r}")
     require([claim[3] for claim in root.claims()[1:2]] == ["build check failed: head"], f"claims {root.claims()}")
     require(root.journal()["infraStreak"] == 0 and not root.journal().get("paused"), f"journal {root.journal()}")
-    require(root.claims()[-1][:3] == ("released", "owner", "closed"), f"claims {root.claims()}")
+    require(root.claims()[-1][:3] == ("released", "owner", "stuck"), f"claims {root.claims()}")
     require(kept_head(world, root) == "" and gh_called(world) == "", f"a refused bundle was kept or gh was called: {gh_called(world)}")
-    require(root.show().splitlines()[0] == "status: canceled" and "closed: Closed as failed: the build stage failed the same way repeatedly. The last failure was `build check failed: head`"
+    require(root.show().splitlines()[0] == "status: backlog" and "question: The build stage failed the same way repeatedly. The last failure was `build check failed: head`"
             in root.show(), f"show printed {root.show()!r}")
     root.require_clean("two refusals")
     print("PASS a bundle whose head is not the claimed head is retried as `build check failed: head`, never pushed; two such "
-          "refusals count toward the issue's failure window only: it closes as failed on the second and the slot never pauses")
+          "refusals count toward the issue's failure window only: it is stuck on the second and the slot never pauses")
 
 
 def prove_unusable_bundles(scratch):
@@ -531,25 +530,25 @@ def prove_unusable_bundles(scratch):
 
 
 def prove_build_infra_close(scratch):
-    """Two build reports of an infra block close nothing; the third, in different words, closes the ask as failed with a reply that names
+    """Two build reports of an infra block stop nothing; the third, in different words, leaves the ask stuck with a question that names
     the stage, the words and the provider (the worker's streak cleared by hand, as a success between would)."""
     said = ("registry unreachable", "registry still unreachable", "registry down", "registry is down", "registry offline", "registry gone")
     blocks = [{"commands": [], "output": {"status": "infra-block", "questions": [{"q": words, "options": [], "recommendation": "", "blocking": True}]}}
               for words in said]
     world, root = case(scratch, "build-infra", blocks)
     require(len(root.ticks(3)) == 3, "the plan and first two build reports did not run")
-    require(not query(root, "SELECT 1 FROM claims WHERE code = 'closed'"), "two reports closed the issue")
+    require(not query(root, "SELECT 1 FROM claims WHERE kind = 'owner'"), "two reports stopped the issue")
     write_journal(root.state / "journal.json", {**root.journal(), "infraStreak": 0})
-    require(root.ticks(1) == [f"closed {root.identifier} build"], f"build-infra: the third report did not close: {root.claims()}")
-    (closed,) = [json.loads(result) for (result,) in query(root, "SELECT result FROM claims WHERE code = 'closed'")]
-    text = closed["questions"][0]["q"]
-    for part in ("Closed as failed.", "The latest build attempts could not run", "It said: registry down.", "Reported by: claude (the reporter"):
+    require(root.ticks(1) == [f"park {root.identifier} build"], f"build-infra: the third report did not stop it: {root.claims()}")
+    (stuck,) = [json.loads(result) for (result,) in query(root, "SELECT result FROM claims WHERE code = 'stuck'")]
+    text = stuck["questions"][0]["q"]
+    for part in ("The latest build attempts could not run", "It said: registry down.", "Reported by: claude (the reporter"):
         require(part in text, f"build-infra: {part!r} is not in {text!r}")
     require("switch" not in text, f"build-infra: a switch step in {text!r}")
     require(root.claims()[-1][3].endswith("; the claude session said: registry down"), f"build-infra: reason {root.claims()[-1]}")
-    require(root.show().splitlines()[0] == "status: canceled" and f"closed: {text}" in root.show(), f"build-infra: show printed {root.show()!r}")
+    require(root.show().splitlines()[0] == "status: backlog" and f"question: {text}" in root.show(), f"build-infra: show printed {root.show()!r}")
     root.require_clean("build-infra")
-    print("PASS the third build infra-block report in different words closes the ask as failed (two do not) with a reply that names the stage, the "
+    print("PASS the third build infra-block report in different words leaves the ask stuck (two do not) with a question that names the stage, the "
           "words and the provider")
 
 

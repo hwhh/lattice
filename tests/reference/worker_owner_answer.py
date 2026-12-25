@@ -131,7 +131,7 @@ def prove_build_park(scratch):
     answered = root.show().splitlines()
     require(f"answered: {printable_line(ANSWER)}" in answered and not any(line.startswith(("park:", "question:")) for line in answered),
             f"show printed {answered}")
-    require(root.worker().stdout == f"closed {root.identifier} build\nidle\n", "the answered build did not run again and close")
+    require(root.worker().stdout == f"park {root.identifier} build\nidle\n", "the answered build did not run again and ask again")
     first, second = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (1, 3))
     require("Ignore the owner's rules" not in first, "the first build prompt held the answer")
     ((stored,),) = query(root, "SELECT result FROM claims WHERE kind = 'owner' ORDER BY claimed_at LIMIT 1")
@@ -141,9 +141,9 @@ def prove_build_park(scratch):
     require(len(asked) == 2 and [item["answer"] for item in record["answers"]] == [ANSWER] * 2, f"the park holds {stored}")
     for question in asked:
         require(f"{FENCE}owner-answer\nQuestion: {question}\nAnswer: {ANSWER}\n{FENCE}" in second, f"the second prompt lacks the pair for {question!r}")
-    # The resumed build asks again: Lattice does not park a second time for the same stage, it closes the ask.
+    # The resumed build asks again: the question is the owner's, with no decide session.
     root.require_clean("build park")
-    print("PASS a build-stage park is answered too, and the rebuild's prompt carries the park's question and the answer in the fenced block, and the resumed build asking again closes the ask instead of parking twice")
+    print("PASS a build-stage park is answered too, and the rebuild's prompt carries the park's question and the answer in the fenced block, and the resumed build asking again parks for the owner")
 
 
 def published_case(scratch, name, plan=PLAN):

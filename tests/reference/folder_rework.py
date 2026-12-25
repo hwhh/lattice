@@ -170,13 +170,16 @@ def prove_behind(scratch):
 
 
 def prove_same_failure(scratch):
-    """The same red check after a fix stops through the ladder with the check in words, and the next press carries on from what the branch holds: the pull request is merged once at the fix."""
-    world, root, folder, branch = one_repo(scratch, "again", SCOPED, BUILD, CHECK, LIVE, PM, state={"check_fields": RED, "bad_count": 99})
+    """The same red check after a fix stops through the ladder with the check in words, and the next press carries on from what the branch holds: the pull request is merged once at the fix.
+    The ask has spent its budget by then, which holds up no fix the owner's press asked for."""
+    world, root, folder, branch = one_repo(scratch, "again", SCOPED, {**BUILD, "usage": {"input_tokens": 1000}}, CHECK, LIVE, PM, state={"check_fields": RED, "bad_count": 99})
+    project = root.path / "repos/lattice.json"
+    project.write_text(json.dumps({**json.loads(project.read_text()), "askTokenBudget": 1000}))
     approved = tip(world, folder, branch)
     api, part = start(world, root, fix("fix.txt"), checked("fix.txt"))
     ran(root, "the worker with a check that stays red")
     head = tip(world, folder, branch)
-    ((reply,),) = query(root, "SELECT body FROM issue_comments c WHERE body LIKE 'Closed as failed%'")
+    ((reply,),) = query(root, "SELECT body FROM issue_comments c WHERE kind = 'closure'")
     require(query(root, f"SELECT status FROM issues WHERE number = {part.split('-')[1]}") == [("canceled",)] and "twice for the same reason" in reply and "ci / gate" in reply and head != approved and not merged(world, GITHUB)[0],
             f"the part ended {parts(root)} with {reply!r}")
     set_state(world, merge={})

@@ -6,9 +6,9 @@ import json
 import sqlite3
 from typing import Any
 
+from .budget import paid_under
 from .events import ISSUES_TOPIC
 from .ownership import LIVE_CHECK_FAILED
-from .workflow import ask_tree
 
 
 def _audit_listed(result: dict) -> tuple[str, ...]:
@@ -17,20 +17,17 @@ def _audit_listed(result: dict) -> tuple[str, ...]:
 
 
 def audit_obligations(runs: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
-    """The audit criteria the parent must prove again after its one repair."""
-    return next((_audit_listed(run.get("result") or {}) for run in runs
-                 if run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED), ())
+    """The audit criteria the parent must prove again, whichever of its repairs the audit asked for."""
+    return next((listed for run in runs if run.get("kind") == "blocked" and run.get("endReason") == LIVE_CHECK_FAILED
+                 and (listed := _audit_listed(run.get("result") or {}))), ())
 
 
-def audit_repair(db: sqlite3.Connection, ask: str) -> tuple[str | None, tuple[str, ...]]:
-    """The repair and its criteria, from the settlement record rather than an editable description."""
-    row = db.execute(
+def repairs(db: sqlite3.Connection, ask: str) -> tuple[list[str], tuple[str, ...]]:
+    """The repairs the ask's failed live checks filed, and the criteria its audit asked for, from the settlement record rather than an editable description."""
+    filed = [(repair, _audit_listed(json.loads(result))) for repair, result in db.execute(
         """SELECT d.target_issue_id, c.result FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id
-           WHERE d.source_issue_id = ? AND c.kind = 'blocked' AND c.end_reason = ?""", (ask, LIVE_CHECK_FAILED),
-    ).fetchone()
-    if row and (listed := _audit_listed(json.loads(row[1]))):
-        return row[0], listed
-    return None, ()
+           WHERE d.source_issue_id = ? AND c.kind = 'blocked' AND c.end_reason = ? ORDER BY c.rowid""", (ask, LIVE_CHECK_FAILED))]
+    return [repair for repair, _ in filed], next((listed for _, listed in filed if listed), ())
 
 
 def part_branch(branch: str, source: str) -> str:
@@ -123,21 +120,22 @@ def deliveries(db: sqlite3.Connection, issues: list[str], parts: list[Part]) -> 
         if landing := landings.get((part.origin, part.source)):
             landing.parts.append(part)
     ordered = list(landings.values())
-    if len(ordered) > 1 and (repair := audit_repair(db, issues[0])[0]):
-        ordered = _fold_repair(ordered, set(ask_tree(db, repair)))
+    if len(ordered) > 1:
+        ordered = _fold_repairs(ordered, {issue for checked in issues for repair in repairs(db, checked)[0] for issue in paid_under(db, repair)})
     return _sequence(ordered)
 
 
-def _fold_repair(landings: list[Landing], repair: set[str]) -> list[Landing]:
-    """Keep the last planned part's identity, advancing its source through a repair that may itself split.
-    A previously filed source keeps its own boundary, including after cancellation or a merge."""
+def _fold_repairs(landings: list[Landing], repair: set[str]) -> list[Landing]:
+    """Keep the identity and place of the last planned part of the repaired folder, advancing its source through the repairs, so no commit that failed
+    its live check is published alone. A previously filed source keeps its own boundary, including after cancellation or a merge."""
     folded: list[Landing] = []
     for landing in landings:
-        if folded and landing.leaf in repair:
-            prior = folded[-1]
-            if not prior.parts and prior.origin == landing.origin and prior.branch == landing.branch:
-                landing.leaf = folded.pop().leaf
-        folded.append(landing)
+        prior = next((one for one in reversed(folded) if (one.origin, one.branch) == (landing.origin, landing.branch)), None)
+        if landing.leaf in repair and prior is not None and not prior.parts:
+            landing.leaf = prior.leaf
+            folded[folded.index(prior)] = landing
+        else:
+            folded.append(landing)
     return folded
 
 

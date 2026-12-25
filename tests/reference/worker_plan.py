@@ -41,7 +41,7 @@ from lattice.stages.critic import _Finding, _passages, critic_prompt, open_quest
 from lattice.stages.plan import _rendered
 from lattice.stages.publication import published
 from lattice.worker.scope import parent_scope
-from lattice.stages.results import displayed
+from lattice.stages.results import displayed, owner_park
 from lattice.state.executors import write_quota_cache
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
@@ -630,6 +630,62 @@ async def build_admission(database):
           "Other asks run, leases expire and partial reports count without forecasting.")
 
 
+def prove_one_budget_question(scratch):
+    asyncio.run(one_budget_question(scratch / "question.sqlite"))
+
+
+async def one_budget_question(database):
+    """Two slots overspend one ask together. The second stop arrives before or after the owner's answer, and never asks again."""
+    queue = LocalQueue(database, DispatchConfig(capacity_for(4), {"LAT": "lattice"}, file_rule=True), QueueScope(LOCAL_AGENT, "lattice"), 99)
+    queue.ensure_project("Question", "LAT")
+    root = queue.file("LAT", stage="plan", title="Budget", description="Independent leaves")
+    keys = iter(range(99))
+
+    async def claim(stage):
+        return await queue.claim(stage, LOCAL_AGENT, 300, f"claim-{next(keys)}")
+
+    async def over(run):
+        stop = owner_park("over-budget", "This ask is over its budget. How should it proceed?")
+        await queue.release(run.job.issue.id, run.claim.token, {"kind": "owner", "code": stop.code, "reason": stop.reason, "questions": list(stop.questions)})
+
+    def asked():
+        with closing(sqlite3.connect(database)) as db:
+            return [code for code, in db.execute("SELECT code FROM claims WHERE kind = 'owner'")]
+
+    candidate = plan(*(chunk(name, [f"{name}.py"]) for name in ("one", "two", "three", "four", "five")))["plan"]
+    start = await claim("plan")
+    await queue.complete(start.job.issue.id, start.claim.token, "advanced", "planned", candidate, next_stage="close",
+                         publication=published(candidate, "planned").publication)
+    first, second, third, needs = [await claim("build") for _ in range(4)]
+    await queue.release(needs.job.issue.id, needs.claim.token, {"kind": "blocked", "reason": "blocked on a prerequisite", "blocked": {"result": {}, "discovered": [{
+        "kind": "blocker", "title": "Serve a port", "done_when": "The port answers.", "evidence": [{"kind": "command", "command": "nc -z localhost 1", "result": "refused"}]}]}})
+    prerequisite = await claim("plan")
+    require(prerequisite.job.issue.title == "Serve a port", f"claimed {prerequisite.job.issue}")
+    await queue.telemetry(prerequisite.job.issue.id, prerequisite.claim.token, {"spans": [
+        {"spanId": "run", "kind": "run", "name": "plan", "startMs": 0, "status": "open"},
+        {"spanId": "agent", "parentId": "run", "kind": "phase", "name": "agent", "startMs": 0, "status": "open"},
+        {"spanId": "s", "parentId": "agent", "kind": "session", "name": "worker", "startMs": 0, "endMs": 1, "status": "ok",
+         "attrs": {"model": "gpt-6.1-sol"}, "inputTokens": 30, "outputTokens": 5, "cacheReadTokens": 10, "cacheCreationTokens": 0}]})
+    require(await queue.ask_spend(root) == (25, 0), "what the prerequisite spent was not the ask's")
+
+    await over(first)
+    await over(second)
+    require(asked() == ["over-budget"], f"two parts asked {asked()}")
+    require((await claim("build")).job is None, "a part was built while the ask's budget question was open")
+    free = queue.file("LAT", stage="build", title="Unrelated", description=json.dumps({"files": ["two.py"]}))  # a file of a part that waits for the answer
+    other = await claim("build")
+    require(other.job is not None and other.job.issue.identifier == free, "the question held another ask off")
+    await queue.release(other.job.issue.id, other.claim.token, {"kind": "retry", "reason": "stopped"})
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE issues SET status = 'canceled' WHERE id = ?", (other.job.issue.id,))
+    queue.answer(first.job.issue.identifier, "Go on")
+    await over(third)
+    require(asked() == ["over-budget"] and (await queue.ask_spend(root))[1] == 1, f"a stop that arrived after the answer asked again: {asked()}")
+    resumed = {(await claim("build")).job.issue.identifier for _ in range(3)}
+    require(resumed == {run.job.issue.identifier for run in (first, second, third)}, f"the answer freed only {resumed}")
+    print("PASS an ask over its budget asks once however many slots stop together, holds its other parts until the answer, and pays for the prerequisites its parts file")
+
+
 def prove_split_cap(scratch):
     world, root = world_and_root(scratch, "split-over-cap")
     split = independent_api()
@@ -738,17 +794,17 @@ def prove_decide_sees_active_scope(scratch):
 
 
 def prove_same_rule_closes(scratch):
-    """Plan-check refusals for the same rule on other files are one failure: the second closes the ask as failed, and each next planner is
+    """Plan-check refusals for the same rule on other files are one failure: the second leaves the ask stuck, and each next planner is
     still told the full reasons. A second refusal that adds a rule, its reason past the stored clip, is another failure."""
     world, root = world_and_root(scratch, "same-rule")
     claims = [(scope(), planning(shared([f"a{n}.py"])), planning(shared([f"b{n}.py"]))) for n in range(2)]
     scripted(world, *(session for claim in claims for session in claim))
     result = root.worker()
     require_exit(result, 0, "same-rule")
-    require(result.stdout == "retry LAT-1 plan\nclosed LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
+    require(result.stdout == "retry LAT-1 plan\npark LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
     require(taken(world) == 6, f"{taken(world)} sessions were taken, not two scope, planner and fix sessions")
     first, park = root.claims()
-    require(park[:3] == ("released", "owner", "closed") and "shared-file" in park[3], f"claims {root.claims()}")
+    require(park[:3] == ("released", "owner", "stuck") and "shared-file" in park[3], f"claims {root.claims()}")
     require("b0.py" in first[3] and json.dumps(first[3]) in prompt(world, 4), f"the next planner was not told {first[3]!r}")
     root.require_clean("same-rule")
 
@@ -761,7 +817,7 @@ def prove_same_rule_closes(scratch):
     require(root.claims()[-1][3].startswith("plan-check: rules [shared-file,unused-criterion]; plan-check: shared-file:"),
             f"the second reason is {root.claims()[-1][3]!r}")
     root.require_clean("same-rule-added")
-    print("PASS two plan-check refusals for one rule on other files close the ask as failed on the second, each next planner told the full "
+    print("PASS two plan-check refusals for one rule on other files leave the ask stuck on the second, each next planner told the full "
           "reasons; a second that adds a rule past the stored clip is a retry")
 
 
@@ -1361,24 +1417,23 @@ def deciding(option, confidence):
 
 def prove_asked(scratch):
     """A planner's questions go to decide() first; a verdict it is not sure of is a retry that binds nothing and parks nothing, and
-    a second question at the stage closes the ask with no second decision; a token in a question is in no stored byte, in the
-    decide prompt or in the closing reply."""
+    a second question at the stage is the owner's with no second decision; a token in a question is in no stored byte, in the
+    decide prompt or in what the owner is asked."""
     token = "gh" + "p_" + "A1b2" * 9
     world, root = world_and_root(scratch, "asked")
     scripted(world, scope(), planning(asking(f" {token}")), deciding("web", 0.5), scope(), planning(asking(f" {token}")))
     result = root.worker()
     require_exit(result, 0, "asked")
-    require(result.stdout == "retry LAT-1 plan\nclosed LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
+    require(result.stdout == "retry LAT-1 plan\npark LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
     require(taken(world) == 5, f"the questions took {taken(world)} sessions, not two scopes, two planners and one decision")
     require(root.claims()[0][:3] == ("released", "retry", None) and root.claims()[0][3].startswith("undecided question: "), f"claims {root.claims()}")
-    require(not rows(root, "SELECT 1 FROM claims WHERE kind = 'owner' AND code != 'closed'"), f"a question parked for the owner: {root.claims()}")
-    ((reply,),) = rows(root, "SELECT body FROM issue_comments WHERE kind = 'closure'")
-    require("plan" in reply and "which platform first" in reply, f"the closing reply is {reply!r}")
+    ((code, asked),) = rows(root, "SELECT code, json_extract(result, '$.questions[0].q') FROM claims WHERE kind = 'owner'")
+    require(code == "needs-input" and "which platform first" in asked, f"the owner is asked {code} {asked!r}")
     require_hidden(root, token, "undecided question")
     require(token[:30] not in prompt(world, 2), "the decide prompt holds the token")
     root.require_clean("asked")
-    print("PASS a planner's question decide() is not sure of is retried with nothing decided, a second question closes the ask with no second "
-          "decision and no owner park, a token hidden from the store, the decide prompt and the reply")
+    print("PASS a planner's question decide() is not sure of is retried with nothing decided, a second question is the owner's with no second "
+          "decision, a token hidden from the store, the decide prompt and the reply")
 
 
 def prove_asked_decided(scratch):
@@ -1768,7 +1823,7 @@ def prove_redirect_fresh(scratch):
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_planned_folder, prove_open_must_fix, prove_leaf_revision, prove_child_question_limit, prove_mixed_revision, prove_split, prove_split_deep, prove_parallel,
-                 prove_build_admission, prove_split_cap, prove_split_capped, prove_refused, prove_repair_fixed, prove_anchors,
+                 prove_build_admission, prove_one_budget_question, prove_split_cap, prove_split_capped, prove_refused, prove_repair_fixed, prove_anchors,
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,
                  prove_cuts, prove_asked, prove_asked_decided, prove_decide_sees_active_scope,

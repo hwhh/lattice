@@ -9,7 +9,7 @@ from folder_projects import commit, held, started
 from http_oracle import require
 from parent_verify import block, edit
 from support.published import PLAN, two
-from support.worker_world import git
+from support.worker_world import git, require_exit
 from worker_build import BASE, BUNDLE, OPENED, clone_of
 from worker_verify import report
 
@@ -79,10 +79,11 @@ def prove_refresh(scratch):
         worker.wait(timeout=10)
     edit(root, "DROP TRIGGER no_build")
     # A deleted or owner-moved branch between the handoff and build cannot supply a new base.
-    for change in (("branch", "-D", branch), ("branch", branch, "HEAD~1")):
+    for change, words in ((("branch", "-D", branch), ["recovered"]), (("branch", branch, "HEAD~1"), [])):
         git(world.home, folder, *change)
         said = root.worker()
-        require([line for line in said.stdout.splitlines() if line != "recovered"] == ["park LAT-3 build", "idle"], f"built on a foreign base: {said.stdout!r} {said.stderr!r}")
+        require_exit(said, 0, "a foreign base")
+        require(said.stdout.splitlines() in (["park LAT-3 build", "idle"], [*words, "park LAT-3 build", "idle"]), f"built on a foreign base: {said.stdout!r} {said.stderr!r}")
         require_parked_last(root, "LAT-3", two_head)
         answer(root, "LAT-3")
     git(world.home, folder, "branch", "-f", branch, two_head)

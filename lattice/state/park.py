@@ -30,6 +30,7 @@ PARK_RECURRING_HINTS = {
     "depth-cap": f"Its plan is as deep as plans may go. {_STUCK_AGAIN}",
 }
 CLOSED = "closed"  # the release that closes an ask as failed: it never waits for an owner
+STUCK = "stuck"  # recovery is spent: this part waits, the rest of the ask runs on
 REDIRECTED = "redirected"  # the owner's redirect of work that was not parked: a record of direction, never a question
 ANSWER_CHARS = 2000  # an owner answer's length, and a redirect's
 
@@ -47,6 +48,7 @@ PARKS = {
     "needs-input": ParkKind("owner", "agent has a question", ANSWER, "P1"),
     "blocked": ParkKind("owner", "blocked with no evidenced prerequisite", ANSWER, "P1"),
     "over-budget": ParkKind("owner", "ask is over its token budget", ANSWER, "P1"),
+    STUCK: ParkKind("owner", "could not finish this part", ANSWER, "P1"),
     CLOSED: ParkKind("closed", "closed as failed", "Follow up", "P1"),
     "approve-merge": ParkKind("owner", "Approve merge", "Review PR", "P0"),
     PUBLISH_CHECKS: ParkKind("cause-clears", "Waiting for the pull request's checks", "Check CI", "P3"),

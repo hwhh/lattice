@@ -5,7 +5,7 @@ from lattice.state.park import PARKS, park_kind
 from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.worker.ladder import (
     BACKSTOP_CAP, OVER_BUDGET, SAME_CAP, UNDECIDED, FailureOutcome, asked_before,
-    BUILD_INFRA_BLOCK, VERIFY_INFRA_BLOCK, criteria_signature, failure_outcome, failure_signature, failure_window, infra_question,
+    BUILD_INFRA_BLOCK, VERIFY_INFRA_BLOCK, criteria_signature, failure_outcome, failure_signature, failure_window, infra_stop,
     infra_reporters, infra_said, is_replan, signature, spent, stalled_send_back, turn_limit_hit,
 )
 
@@ -89,8 +89,8 @@ OTHER_TOOL = "infra-block@sandbox:test_login failed"
 OTHER_KIND = "needs-input:test_login failed"
 
 
-def question(providers, stage="verify", said="no net"):
-    return infra_question(stage, said, providers, lambda *words: " ".join(["lattice", *words]))
+def stopped(providers, stage="verify", said="no net"):
+    return infra_stop(stage, said, providers, lambda *words: " ".join(["lattice", *words]))
 
 
 def infra(provider, words="", block=VERIFY_INFRA_BLOCK, stage="verify"):
@@ -303,16 +303,16 @@ ROWS = [
                        failure_signature("verify", VERIFY_INFRA_BLOCK)),
               reported(history(retry(), retry(OTHER_KIND, "verify"), retry(GATE, "verify"), retry(OTHER_TOOL), infra("codex"), infra("codex")))),
      ("backstop", {"codex"})),
-    # The park's question offers the provider switch only when every report came from one non-Claude provider.
+    # The stop offers the provider switch only when every report came from one non-Claude provider.
     ("one Codex reporter may be switched off",
-     lambda: "To switch provider, run `lattice provider claude on` then `lattice provider codex off`, then follow up to try again."
-     in question({"codex"})["q"], True),
-    ("a Claude reporter is not offered a switch", lambda: "switch" in question({"claude"})["q"], False),
-    ("two providers are not offered a switch", lambda: "switch" in question({"claude", "codex"})["q"], False),
-    ("an unknown reporter is not offered a switch", lambda: "switch" in question({"codex", ""})["q"], False),
-    ("the question names the words and the stage",
-     lambda: [part in question({"claude"}, stage="build")["q"] for part in ("build attempts could not run", "It said: no net")], [True] * 2),
-    ("the question offers no dismiss command", lambda: "dismiss" in question({"claude"})["q"], False),
+     lambda: "To switch provider, run `lattice provider claude on` then `lattice provider codex off`, then try again."
+     in stopped({"codex"}), True),
+    ("a Claude reporter is not offered a switch", lambda: "switch" in stopped({"claude"}), False),
+    ("two providers are not offered a switch", lambda: "switch" in stopped({"claude", "codex"}), False),
+    ("an unknown reporter is not offered a switch", lambda: "switch" in stopped({"codex", ""}), False),
+    ("the stop names the words and the stage",
+     lambda: [part in stopped({"claude"}, stage="build") for part in ("build attempts could not run", "It said: no net")], [True] * 2),
+    ("the stop offers no dismiss command", lambda: "dismiss" in stopped({"claude"}), False),
     # Infrastructure streak: the failure that trips the breaker pauses instead of parking.
     ("streak below the breaker retries", lambda: failure_outcome(False, 0), FailureOutcome(False, False, 1)),
     ("spent window below the breaker parks", lambda: failure_outcome(True, 0), FailureOutcome(True, False, 1)),

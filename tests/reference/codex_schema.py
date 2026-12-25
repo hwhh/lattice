@@ -224,7 +224,7 @@ def prove_cache_write_budget():
         require(spend == (7, 0), f"the ask's spend is {spend}, not 7 (9 input - 4 cached + 2 output, the malformed cache write 0)")
         for budget, parks in ((8, False), (6, True)):
             queue.ask_token_budget = budget
-            parked = asyncio.run(_over_budget(queue, _Stage(), {"issueId": claimed.job.issue.id}))
+            parked = asyncio.run(_over_budget(queue, _Stage(), claimed.job))
             require((parked is not None) == parks, f"at a budget of {budget} the dispatcher's check gave {parked}, wanted park={parks}")
     print("PASS a malformed Codex cache write counts the session's uncached input and output toward the ask's spend")
 

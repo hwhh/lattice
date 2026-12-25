@@ -1,6 +1,6 @@
 """A leaf bound to member b is built, verified and delivered on b with b's profile, never a's: as the ask's branch in b's folder alone with no gh call
 (a leaf rebound to the folder that lacks its commit, or whose branch the owner holds in its folder, parks naming that folder and delivers nothing; a removed or
-repointed member closes the ask naming its folder).
+repointed member is stuck naming its folder).
 Through the real LocalQueue, dispatcher step, member router, BuildStage, VerifyStage and BranchMergeStage over a project of members a
 and b whose plans bound the leaves, with the claude stand-in building and verifying (the worker and the CLI still refuse a project of several,
 so the routers are built here as the worker will build them). Leaf alpha (a) is built in a alone; leaf beta (b) in b alone. A leaf whose bound folder was
@@ -93,17 +93,16 @@ class Routed(Trio):
         return issue["park"]["code"] if issue.get("park") else None
 
 
-def refused(fixture, identifier, reason):
-    """The leaf's last claim closed the ask, whose stored reply holds `reason`."""
-    state, kind, code, _ = fixture.claims(identifier)[-1]
+def refused(fixture, identifier, reason, code="stuck"):
+    """The leaf's last claim ended under `code`, a part of an ask as stuck, and what the owner is told holds `reason`."""
+    state, kind, ended, _ = fixture.claims(identifier)[-1]
     result = fixture.sql("SELECT result FROM claims WHERE issue_id = ? ORDER BY claimed_at, rowid", fixture.queue.show(identifier)["id"])[-1][0]
-    require((state, kind, code) == ("released", "owner", "closed") and reason in result, f"{identifier}: ended as {state} {kind} {code}: {result}")
+    require((state, kind, ended) == ("released", "owner", code) and reason in result, f"{identifier}: ended as {state} {kind} {ended}: {result}")
 
 
 def setup(fixture):
     """Four asks planned into leaves bound by chunk (alpha to a, beta and gamma to b; delta, epsilon and zeta, each in its own ask, to b), and one leaf
     with no member bound, filed directly. Returns each leaf's identifier by name."""
-    # Each ask that a later case closes is its own, since closing an ask cancels all its leaves.
     asks = [[("alpha", "a"), ("beta", "b"), ("gamma", "b")], [("delta", "b")], [("epsilon", "b")], [("zeta", "b")]]
     for chunks in ([(name, repo, [f"lattice/{name}.py"]) for name, repo in ask] for ask in asks):
         identifier = fixture.ask()
@@ -126,19 +125,19 @@ def prove_build_folders(fixture, leaf, routers):
 
 
 def prove_build_refused(fixture, leaf, routers):
-    """A leaf bound to an origin the project no longer has, or bound to none in a project of several, closes the ask before any call.
+    """A leaf bound to an origin the project no longer has is stuck, and one bound to none in a project of several closes its ask, before any call.
     The others are built in b's folder and no gh call is made."""
     named = Path(fixture.other).name
     word, calls, started = fixture.without_b(lambda gone: fixture.run(gone["build"]))
-    require(word == "closed" and not calls and not started, f"delta, bound to a removed member: {word} {calls} {started}")
+    require(word == "park" and not calls and not started, f"delta, bound to a removed member: {word} {calls} {started}")
     refused(fixture, leaf["delta"], named)
     for name in ("epsilon", "zeta"):
         word, calls, started = fixture.run(routers["build"], fixture.build(leaf[name]))
         require(word == "advance" and not calls, f"{name} was not built on b: {word} {calls}")
     word, calls, started = fixture.run(routers["build"])
     require(word == "closed" and not calls and not started, f"loose, with no member bound: {word} {calls} {started}")
-    refused(fixture, leaf["loose"], "no member repo bound")
-    print("PASS a leaf bound to a removed member closes the ask naming it, and a leaf bound to none in a project of several closes it saying so, each before any gh call or session")
+    refused(fixture, leaf["loose"], "no member repo bound", "closed")
+    print("PASS a leaf bound to a removed member is stuck and names it, and a leaf bound to none in a project of several closes it saying so, each before any gh call or session")
 
 
 def asked_in(fixture, folder):
@@ -149,16 +148,16 @@ def asked_in(fixture, folder):
 
 def prove_verify_folders(fixture, leaf, routers):
     """Verify runs on the leaf's own folder (alpha a's, beta and gamma b's) with no gh call, and a member whose key now names another
-    folder closes the ask naming the folder it was bound to, before any session."""
+    folder leaves the leaf stuck, naming the folder it was bound to, before any session."""
     for name in ("alpha", "beta", "gamma"):
         word, calls, started = fixture.run(routers["verify"], HONEST)
         require(word == "advance" and started == 1 and not calls, f"{name} was not verified: {word} {started} {calls}")
     moved = fixture.scratch / "moved"
     git(fixture.world.home, fixture.scratch, "clone", "-q", fixture.other, str(moved))
     word, calls, started = fixture.run(fixture.routers({"a": fixture.primary, "b": str(moved)})["verify"], HONEST)
-    require(word == "closed" and not calls and not started, f"epsilon, bound to a member whose key now names another folder: {word} {calls} {started}")
+    require(word == "park" and not calls and not started, f"epsilon, bound to a member whose key now names another folder: {word} {calls} {started}")
     refused(fixture, leaf["epsilon"], Path(fixture.other).name)
-    print("PASS verify runs on the leaf's own folder with no gh call, and a member whose key now names another folder closes the ask naming the folder it was bound to before any session")
+    print("PASS verify runs on the leaf's own folder with no gh call, and a member whose key now names another folder leaves the leaf stuck naming the folder it was bound to before any session")
 
 
 def said(fixture, identifier):
@@ -198,7 +197,7 @@ def prove_merge_folders(fixture, leaf, routers):
 
 
 def prove_merge_folders_removed(fixture):
-    """A leaf verified on b whose member is then removed closes the ask naming b's folder before any delivery."""
+    """A leaf verified on b whose member is then removed is stuck and names b's folder before any delivery."""
     identifier = fixture.ask("Gone page")
     require(settle(fixture, member_plan(("theta", "b", ["lattice/theta.py"]), repos=("a", "b")), review("pass")) == "advance", f"the plan of theta was not accepted: {fixture.claims(identifier)}")
     (theta,) = [issue["identifier"] for issue in fixture.queue.open_issues() if issue["title"] == "Block theta"]
@@ -208,9 +207,9 @@ def prove_merge_folders_removed(fixture):
         require(word == "advance", f"theta {stage}: {word}")
     before = asked_in(fixture, fixture.other)
     word, calls, started = fixture.without_b(lambda gone: fixture.run(gone["merge"]))
-    require(word == "closed" and not calls and not started and asked_in(fixture, fixture.other) == before, f"theta, bound to a removed member: {word} {calls} {started}")
+    require(word == "park" and not calls and not started and asked_in(fixture, fixture.other) == before, f"theta, bound to a removed member: {word} {calls} {started}")
     refused(fixture, theta, Path(fixture.other).name)
-    print("PASS a verified leaf whose member is then removed closes the ask naming its folder, before any delivery")
+    print("PASS a verified leaf whose member is then removed is stuck and names its folder, before any delivery")
 
 
 def prove_no_member(fixture):
@@ -218,7 +217,7 @@ def prove_no_member(fixture):
     bare = fixture.queue.file("LAT", stage="build", title="Block bare", description="A leaf in a project nothing can deliver to")
     word, calls, started = fixture.run(MemberRouter("build", {}, {}, False, "LAT", fixture.root.path, fixture.root.runs, agent_in(fixture.root.path)))
     require(word == "closed" and not calls and not started, f"bare, in a project with no member to deliver: {word} {calls} {started}")
-    refused(fixture, bare, "no member repo bound")
+    refused(fixture, bare, "no member repo bound", "closed")
     print("PASS an unbound leaf of a project with no member that can deliver closes the ask before any gh call or session")
 
 

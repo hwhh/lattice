@@ -12,7 +12,7 @@ from lattice.domain.graph import WorkGraph
 from lattice.domain.scrub import named
 from lattice.worker.project import folder_hash
 
-from .deliveries import Landing, Part, audit_repair, created, deliveries, part_branch, publications
+from .deliveries import Landing, Part, created, deliveries, part_branch, publications, repairs
 from .errors import conflict
 from .issues import insert_issue
 from .dependencies import insert_dependency
@@ -33,7 +33,7 @@ def ask_scope(db: sqlite3.Connection, ask: str) -> dict | None:
     if scope is None:
         return None
     wire = scope.as_wire()
-    wire["done_when"].extend(audit_repair(db, ask)[1])
+    wire["done_when"].extend(repairs(db, ask)[1])
     return wire
 
 

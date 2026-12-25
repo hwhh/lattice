@@ -514,14 +514,14 @@ def prove_full_disk(scratch):
     hook.chmod(0o755)
     config.write_text(f'{as_it_was}[hook "full"]\n\tevent = reference-transaction\n\tcommand = {hook}\n')
     result = root.run("worker", "--repo", "full", "--until-idle")
-    require(f"retry {issue} answer" in result.stdout and "park " not in result.stdout, f"{result.returncode} {result.stdout!r} {result.stderr!r}")
-    require("failed: No space left on device" in json.dumps(query(root, "SELECT result FROM claims")), "the ask that closed does not say why")
+    require(f"retry {issue} answer" in result.stdout and f"park {issue} answer" in result.stdout, f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    require("failed: No space left on device" in str(query(root, "SELECT result FROM claims WHERE code = 'stuck'")), "the ask that stopped does not say why")
     config.write_text(as_it_was)
     question, issue = ask(root, "full")
     script(world, (question, cited, {}))
     result = root.run("worker", "--repo", "full", "--until-idle")
     require(result.stdout == f"done {issue} answer\nidle\n", f"{result.returncode} {result.stdout!r} {result.stderr!r}")
-    print("PASS a place of the controller's that takes no files pauses the worker until it does, and parks no ask of a folder; nor does one that filled up while git wrote, which the ask is told")
+    print("PASS a place of the controller's that takes no files pauses the worker until it does, and parks no ask of a folder; one that filled up while git wrote stops the ask in the end, which says why")
 
 
 def prove_rollback(scratch):

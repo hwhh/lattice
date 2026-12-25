@@ -10,7 +10,8 @@ from ..domain.planning import MAX_PLAN_DEPTH, plan_depth
 from ..domain.scrub import named
 from ..domain.timeline import assess_plan_timeline
 from .assignments import NativeCompletion, published_origin, record_assignment, record_provenance
-from .closure import close_failed
+from .budget import OVER_BUDGET, budget_asked
+from .closure import close_failed, giving_up
 from .comments import insert_comment, notify_backlog_overlap_in_tx
 from .dependencies import insert_dependency
 from .discovery import DiscoveryItem, file_blockers, file_discoveries, file_repair
@@ -18,7 +19,7 @@ from .errors import conflict, invalid_field
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp, sqlite_text
 from .file_rule import built_snapshot
 from .issues import assert_acyclic, insert_issue
-from .park import CLOSED, tabled
+from .park import CLOSED, STUCK, tabled
 from .publish import unpublished_note
 from .queue import (
     DispatchConfig, QueueScope, _assert_scoped_live, _claim_unknown, assert_live, find_claim, find_scoped_claim, landed,
@@ -510,7 +511,7 @@ def _blocked_release(tx: Context, claim: sqlite3.Row, blocked: BlockedDiscovery)
 
 
 def _repair_release(tx: Context, claim: sqlite3.Row, repair: dict[str, JSONValue]) -> Literal["blocked"]:
-    """A failed live check's release: file its one repair, make the ask wait on it and keep the record, which stays at verify.
+    """A failed live check's release: file its repair, make the ask wait on it and keep the record, which stays at verify.
     Only a live check (a published parent's verify, or the verify of a merged change) may release one."""
     issue_id = claim["issue_id"]
     if claim["stage"] != "verify" or not (_is_published_parent(tx, issue_id) or landed(tx.db, issue_id)):
@@ -559,9 +560,14 @@ def release_stage_job(
             kind, code = _blocked_release(tx, claim, request["blocked"]), tabled("blocked")
         elif request["kind"] == "repair":
             kind = _repair_release(tx, claim, request["repair"])
+        elif code == OVER_BUDGET and budget_asked(tx.db, issue_id, claim["claimed_at"]):
+            kind = "wait"  # another slot's part asked first: one question an ask, and one answer buys one allowance
+        elif code in (CLOSED, STUCK):
+            code = giving_up(tx, issue_id, code)
+            reason = f"{code}:{reason.partition(':')[2]}"
         end_claim(tx, claim_id, "released", sqlite_text(reason))
-        questions = request.get("questions") if request["kind"] == "owner" else None
-        oracle = request.get("oracle") if request["kind"] == "owner" else None
+        questions = request.get("questions") if kind == "owner" else None
+        oracle = request.get("oracle") if kind == "owner" else None
         tx.db.execute(
             "UPDATE claims SET kind = ?, code = ?, oracle_verdict = ? WHERE id = ?",
             (kind, code, oracle["verdict"] if oracle else None, claim_id),

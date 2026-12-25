@@ -284,7 +284,8 @@ def prove_rework(scratch):
 
 
 def prove_audit_repair(scratch):
-    """Invalid evidence cannot trigger a change, a partial recheck cannot pass, and a second failure cannot recurse."""
+    """Invalid evidence cannot trigger a change and a partial recheck cannot pass. A failed recheck files the next repair, told of the last one,
+    and the audit's findings stay obligations through it; after three repairs the ask is stuck."""
     defect = {"claim": "Missing check", "part": "black-box", "correctness": True, "evidence": [{"path": "api.txt", "line": 1}]}
     bad = {**defect, "evidence": [{"path": "../api.txt"}]}
     other = {**defect, "part": "engineering", "correctness": False, "claim": "Missing regression test"}
@@ -294,7 +295,7 @@ def prove_audit_repair(scratch):
     world, root = prepared(scratch, "audit-repair", [
         *api_block(), parent("verified"), {**AUDIT, "output": {"findings": [defect, bad]}},
         parent("verified"), {**AUDIT, "output": {"findings": [defect, other]}}, {**AUDIT, "output": SCOPE},
-        incomplete, parent("rework", findings=[FINDING]),
+        incomplete, *[parent("rework", findings=[FINDING])] * 3,
     ], plan=plan)
     said = root.ticks(len(CHILDREN) + 3)
     require(said[-3:] == ["retry LAT-1 verify", "repair LAT-1 verify", "advance LAT-4 plan"], f"audit: {said}")
@@ -306,14 +307,19 @@ def prove_audit_repair(scratch):
     require(all(item in repair for item in [*bounds, defect["claim"], other["claim"]]), "the repair lost the parent scope or a finding")
     require(rows(root, "SELECT number FROM issues ORDER BY number") == [(1,), (2,), (3,), (4,)], "audit filed another issue")
     edit(root, "UPDATE issues SET status = 'done' WHERE number = 4")
+    require(root.ticks(2) == ["retry LAT-1 verify", "repair LAT-1 verify"], f"audit recheck: {root.claims()}")
+    edit(root, "UPDATE issues SET status = 'done' WHERE number = 5")
+    require(root.ticks(1) == ["repair LAT-1 verify"], f"the second repair was the last: {root.claims()}")
+    edit(root, "UPDATE issues SET status = 'done' WHERE number = 6")
     result = root.worker()
     require_exit(result, 0, "audit recheck")
-    require(result.stdout.splitlines() == ["retry LAT-1 verify", "closed LAT-1 verify", "idle"], f"audit recheck: {result.stdout!r}")
-    check = Path(f"{world.claude}.prompt-9").read_text()
-    require(all(item["claim"] in check for item in (defect, other)), "the recheck lost a finding")
-    require(rows(root, "SELECT count(*) FROM issues") == [(4,)], "a failed recheck filed a second repair")
+    require(result.stdout.splitlines() == ["park LAT-1 verify", "idle"] and rows(root, PARENT.format("c.code"))[-1] == ("stuck",), f"after three repairs: {result.stdout!r}")
+    for number in (9, 12):
+        check = Path(f"{world.claude}.prompt-{number}").read_text()
+        require(all(item["claim"] in check for item in (defect, other)), f"check {number} lost an audit finding")
+    require(rows(root, "SELECT count(*) FROM issues") == [(6,)], "a fourth repair was filed")
     root.require_clean("audit recheck")
-    print("PASS a bad citation prevents repair, the audit and repair keep the parent scope, both obligations must pass and a second failure closes the ask")
+    print("PASS a bad citation prevents repair, the audit and repair keep the parent scope, both obligations hold through three repairs, after which the ask is stuck")
 
 
 def prove_audit_admission(scratch):

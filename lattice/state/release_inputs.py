@@ -5,7 +5,7 @@ from typing import cast
 
 from ..domain.summary import tidied_result
 from .result_json import MAX_RESULT_BYTES
-from .park import CLOSED, REDIRECTED, read_pull
+from .park import CLOSED, REDIRECTED, STUCK, read_pull
 from .ownership import LIVE_CHECK_FAILED
 from .settlement import BlockedDiscovery, OracleAnswer, ReleaseQuestion, StageReleaseRequest, _answered_record
 from .completion_inputs import _result_size
@@ -129,12 +129,13 @@ def _code(value: object) -> str:
 
 
 def _controller_only(result: dict) -> None:
-    """The two releases only the controller makes. One that closes an ask as failed is an owner release of one question, the reply,
-    and a reason beginning `closed:`; a repair, which files the change a failed live check needs, has that check's own reason."""
-    if result.get("code") == CLOSED and (
+    """The releases only the controller makes. One that closes an ask or leaves it stuck is an owner release of one question and a reason
+    beginning with its code; a repair, which files the change a failed live check needs, has that check's own reason."""
+    code = result.get("code")
+    if code in (CLOSED, STUCK) and (
             result["kind"] != "owner" or len(result.get("questions", ())) != 1 or "oracle" in result or "record" in result
-            or not result["reason"].startswith(f"{CLOSED}:")):
-        raise refuse("code", "closed is an owner release of one question, the reply, with a reason beginning closed:")
+            or not result["reason"].startswith(f"{code}:")):
+        raise refuse("code", f"{code} is an owner release of one question with a reason beginning {code}:")
     if result["kind"] == "repair" and result["reason"] != LIVE_CHECK_FAILED:
         raise refuse("reason", "a repair is released only for a failed live check")
 

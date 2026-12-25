@@ -208,7 +208,7 @@ def launched(fixture):
 def closed_of(fixture, identifier):
     """What `show` says of an issue of one member closed for the owner: why it takes no change, the remedy before the member."""
     shown = fixture.root.run("show", identifier).stdout
-    require("status: canceled" in shown and "closed: Closed as failed" in shown and f"a: {MISSING}" in shown, f"show printed {shown!r}")
+    require("status: canceled" in shown and "closed: This asks for a change" in shown and f"a: {MISSING}" in shown, f"show printed {shown!r}")
     require(shown.index("Put right what stands") < shown.index("Repository:"), f"the reply lists the member before the remedy: {shown!r}")
 
 

@@ -462,7 +462,7 @@ def prove_summary(api, project):
 
 def prove_park_priority():
     # A per-case code is a deliberate change here; a general mechanism parks under an existing one.
-    require(set(PARKS) == {"needs-input", "blocked", "over-budget", "closed", "approve-merge", "full-ci-not-green", "publish-checks"},
+    require(set(PARKS) == {"needs-input", "blocked", "over-budget", "stuck", "closed", "approve-merge", "full-ci-not-green", "publish-checks"},
             f"the park codes changed: {sorted(PARKS)}")
     require(all(park_priority(code, "build") in ("P0", "P1", "P3") for code in PARKS), "a park code has no priority")
     require(park_priority("stale-base", "build") == "P0" and park_priority(None, None) == "P0", "an unknown code is not P0")

@@ -367,8 +367,10 @@ def prove_discovery(world):
 
 def prove_ask_token_budget(world):
     """`askTokenBudget` stands at the top of the file: it passes `init`, reaches the served member's profile, and is refused as a
-    member's key; a bad value is refused naming it and the file."""
+    member's key; a bad value is refused naming it and the file. Absent, an ask is allowed 20 million tokens."""
     root = Root(world, "budget", kind=None)
+    write(root, "lattice", project_file())
+    require(project_named("lattice", root.path / "repos").ask_token_budget == 20_000_000, "a file that names no budget left the ask without one")
     path = write(root, "lattice", {**project_file(), "askTokenBudget": 5000})
     require_exit(root.run("init", "--repo", "lattice"), 0, "init with a top-level askTokenBudget")
     require(project_named("lattice", root.path / "repos").profile.ask_token_budget == 5000, "the budget did not reach the profile")

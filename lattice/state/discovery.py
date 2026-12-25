@@ -4,7 +4,7 @@ import re
 import sqlite3
 from typing import Literal, TypedDict
 
-from ..domain.scrub import named, scrub_all
+from ..domain.scrub import named, one_line, scrub_all
 from ..worker.profile import _JS_SPACE
 from .dependencies import insert_dependency
 from .errors import conflict
@@ -148,13 +148,19 @@ def file_blockers(tx: Context, source: dict, claim_id: str, items: list[Discover
 
 
 def file_repair(tx: Context, source: dict, claim_id: str, repair: dict) -> list[dict]:
-    """File the one `change` that repairs a failed live check, as `lattice change` files one, at the source's own discovery depth
+    """File a `change` that repairs a failed live check, as `lattice change` files one, at the source's own discovery depth
     (so a chain of blockers and repairs ends at the depth cap), and make the source wait on it: a done repair, by any route, sends
-    the source back to its live check. `repair` holds the admitted findings (`listed`) and how many did not fit (`omitted`)."""
+    the source back to its live check. `repair` holds the admitted findings (`listed`) and how many did not fit (`omitted`). It is told why
+    the repairs before it were given up."""
     name = named(source["title"])
     listed = "\n".join(f"{number}) {text}" for number, text in enumerate(repair["listed"], 1))
     omitted = f"\n\n{repair['omitted']} more finding(s) did not fit here: read them on the live check of {name}." if repair["omitted"] else ""
     text = f"Fix forward {name}: its live check found defects\n\n{listed}{omitted}"
+    if given_up := tx.db.execute(
+            """SELECT m.body FROM discovery_reports d JOIN claims c ON c.id = d.source_claim_id JOIN issue_comments m ON m.issue_id = d.target_issue_id
+               WHERE d.source_issue_id = ? AND c.kind = 'blocked' AND c.end_reason = ? AND m.kind = 'closure' ORDER BY m.rowid""",
+            (source["id"], LIVE_CHECK_FAILED)).fetchall():
+        text += "\n\nEarlier repairs of it were given up. Do not repeat them:\n" + "\n".join(f"- {one_line(body, 600)}" for body, in given_up)
     if scope := ask_scope(tx.db, source["id"]):
         bounds = {key: scope[key] for key in ("scope", "done_when", "out_of_scope")}
         text += f"\n\nStay within the original scope and preserve its criteria and exclusions. {_json(bounds)}"
