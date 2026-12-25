@@ -34,7 +34,8 @@ from .snapshot import SnapshotError, copy_folder, identities, within
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
 _REPOSITORY = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)")
-_GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+# A transfer that stands still ends by itself: a killed worker's git holds the lock on the clones until it ends.
+_GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60")
 _GIT_DEADLINE_MS = 120_000
 _GIT_OUTPUT_BYTES = 1024 * 1024
 _POINTER_BYTES = 4096  # four times the longest path macOS opens
@@ -1079,12 +1080,13 @@ def sweep_unfinished(root: Path) -> None:
     once it is too old for one that lives."""
     for pattern in _UNFINISHED:
         for left in root.glob(pattern):
-            if "@" in left.name or left.lstat().st_mtime >= time() - _CAPTURE_KEPT_S:
-                continue
-            if left.is_dir(follow_symlinks=False):
-                shutil.rmtree(left, ignore_errors=True)
-            else:
-                left.unlink(missing_ok=True)
+            with suppress(FileNotFoundError):  # another process of Lattice's finished with it meanwhile
+                if "@" in left.name or left.lstat().st_mtime >= time() - _CAPTURE_KEPT_S:
+                    continue
+                if left.is_dir(follow_symlinks=False):
+                    shutil.rmtree(left, ignore_errors=True)
+                else:
+                    left.unlink()
 
 
 async def sweep_pm(root: Path, runs: Path, agent: AgentUser, state_dir: Path) -> None:
