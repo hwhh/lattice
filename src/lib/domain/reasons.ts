@@ -119,7 +119,10 @@ function classifyRun(run: RunInput): RunView {
   if (run.state === "revoked") return view("interrupted", `Revoked · ${clean(run.endReason ?? "") || "no reason"}`);
   if (run.state === "completed") return completed(run);
   if (run.kind === "owner") return owner(run);
-  if (run.kind === "usage") return view("usage-hold", "Usage hold");
+  if (run.kind === "usage") {
+    const reason = clean(run.endReason ?? "");
+    return view("usage-hold", !reason || reason.startsWith("usage") ? "Usage hold" : `Waiting · ${reason}`);
+  }
   if (run.kind === "blocked") return view("progress", "Blocked · waiting on a prerequisite");
   if (run.kind === "wait") return view("progress", `Waiting · ${run.code ?? "unknown"}`);
   return view("infra", run.endReason ?? "");

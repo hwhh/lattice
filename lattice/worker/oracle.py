@@ -20,6 +20,7 @@ from pydantic import Field
 from lattice.domain.scrub import scrub
 from lattice.domain.summary import SUMMARY_RULE, summary_of
 from lattice.state.result_json import MAX_RESULT_BYTES
+from lattice.worker.fault import SessionFault
 from lattice.worker.profile import NAME_RULE
 from lattice.worker.queue_models import Nonempty, StrictProjection, WireInteger
 from lattice.worker.skills import SKILLS, playbook
@@ -177,10 +178,8 @@ class AnswerDecision:
     followup: str | None = None
 
 
-class OracleProtocolError(ValueError):
+class OracleProtocolError(SessionFault, ValueError):
     """An unusable oracle launch specification or stream."""
-
-    provider: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,15 +211,19 @@ class NativeContinuation(Continuation):
 class InvalidOracleOutput(OracleProtocolError):
     """Structured output that breaks its schema and should be retried by the stage."""
 
+    whose = "work"
+
 
 class UnsupportedOracleEvent(OracleProtocolError):
     """The installed CLI speaks a protocol the adapter cannot read. Repeating the job won't repair it."""
 
-    repair = "Restore a compatible CLI version. With the worker stopped, run `lattice --root <root> provider check codex` (uses model sessions)"
+    whose = "owner"
 
 
 class OracleSessionFailed(OracleProtocolError):
     """An initialized session failed to deliver a usable result after satisfying stream policy."""
+
+    whose = "work"
 
 
 MAX_ORACLE_LINE_BYTES = 1024 * 1024
@@ -230,10 +233,13 @@ MAX_ORACLE_STREAM_BYTES = 32 * 1024 * 1024
 class OracleTurnLimit(OracleProtocolError):
     """The session stopped at its --max-turns."""
 
+    whose = "work"
+
 
 class OracleUsageLimit(OracleProtocolError):
     """The native CLI reported exhaustion, with an optional epoch-seconds reset."""
 
+    whose = "usage"
     before_work: bool = False
 
     def __init__(self, resets_at: float | None = None) -> None:
@@ -300,13 +306,23 @@ class LineStream:
 
     def __init__(self) -> None:
         self.last_event: float | None = None
-        self.terminal = False
+        self.terminal = False  # the last result is in and nothing is left to run: the process should exit now
+        self.worked = False  # the model has said or done something, so the provider answered
+        self._output: bytes | None = None  # the session's result, once read
         self._pending = bytearray()
         self._size = 0
         self._closed = False
         self.usage: SessionUsage | None = None
         self.model: str | None = None  # what the CLI reported at init, known before the result
         self.rows: list[dict] = []  # what the session has said so far, for session_transcript; Codex keeps none
+
+    @property
+    def answered(self) -> bool:
+        return self._output is not None
+
+    def cut(self) -> None:
+        """Forget a line that was still being written: its process is ended here."""
+        self._pending.clear()
 
     def feed(self, chunk: bytes, *, observed_at: datetime) -> None:
         if self._closed:
@@ -317,13 +333,13 @@ class LineStream:
         self._size += len(chunk)
         try:
             if self._size > MAX_ORACLE_STREAM_BYTES:
-                raise OracleProtocolError("Oracle stream exceeded the byte limit")
+                raise OracleProtocolError("Oracle stream exceeded the byte limit", whose="work")
             start = 0
             while start < len(chunk):
                 end = chunk.find(b"\n", start)
                 stop = len(chunk) if end < 0 else end
                 if len(self._pending) + stop - start > MAX_ORACLE_LINE_BYTES:
-                    raise OracleProtocolError("Oracle stream line exceeded the byte limit")
+                    raise OracleProtocolError("Oracle stream line exceeded the byte limit", whose="work")
                 self._pending.extend(chunk[start:stop])
                 if end < 0:
                     return

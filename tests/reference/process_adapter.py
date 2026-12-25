@@ -116,13 +116,9 @@ async def prove_deadline(root):
 
 async def prove_held_terminal(root):
     began = monotonic()
-    try:
-        await run_readonly_process(root, "terminal", argv=fake("terminal", root, "terminal"), cwd=root, env=ENV,
-                                   prompt="prompt", deadline_ms=20_000, stream=CodexStream("m", {"type": "object"}))
-    except OracleProcessError:
-        require(monotonic() - began < 15, "a completed turn held its full deadline")
-    else:
-        raise AssertionError("a turn without clean exit returned a result")
+    artifact = await run_readonly_process(root, "terminal", argv=fake("terminal", root, "terminal"), cwd=root, env=ENV,
+                                          prompt="prompt", deadline_ms=20_000, stream=CodexStream("m", {"type": "object"}))
+    require(artifact.output == b"{}" and monotonic() - began < 15, "a completed turn held its full deadline, or lost its result")
     await assert_clean(root, "terminal", "a completed Codex turn that emits blanks and hangs")
 
 
@@ -220,7 +216,7 @@ async def prove_killed_guardian(root):
     try:
         await task
     except OracleProcessError as error:
-        require(type(error) is OracleProcessError, f"guardian: cleanup failed with {error}")
+        require(not isinstance(error, OracleCleanupError), f"guardian: cleanup failed with {error}")
     else:
         raise AssertionError("guardian: a run whose guardian was killed returned")
     await assert_clean(root, "guardian", "a killed guardian")

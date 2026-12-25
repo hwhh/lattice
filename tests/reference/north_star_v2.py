@@ -29,6 +29,7 @@ from support.api_server import OWNER
 from support.plan_world import chunk, plan, review
 from support.project_http import install_wheel
 from support.worker_world import Root, World, require_exit
+from folder_projects import receiver
 from worker_answer import REAL
 from worker_build import blocked, case as build_case
 from worker_plan import building, deciding, local_queue, planning, scope, scripted
@@ -271,9 +272,11 @@ def prove_worker_groom_and_wake(scratch: Path) -> None:
 # The installed worker with its waits shortened: what it does after each wait is the code under proof.
 QUICK_WORKER = """
 from lattice.cli import main, worker
+from lattice.dispatch import fault
 from lattice.runner import service
-worker.WAIT_SECONDS.update(idle=0.2, usage=1, retry=0, paused=0.2, cooling=0.2)
+worker.WAIT_SECONDS.update(idle=0.2, usage=1, retry=0, paused=0.2, longest=0.4, told=1)
 service.COOLDOWN_SECONDS = {cooldown}
+fault.ANSWERED_HOLDS = {answered}
 main.main()
 """
 # Before it: a startup sweep slow enough for a reply that does not wait for it to start first.
@@ -300,8 +303,8 @@ def reply_script(world: World, *entries: dict) -> None:
     Path(f"{world.claude}.json").write_text(json.dumps({"sessions": entries}))
 
 
-def quick_worker(root: Root, *flags: str, first: str = "", cooldown: float = 0.5) -> subprocess.Popen:
-    return subprocess.Popen([sys.executable, "-I", "-B", "-c", first + QUICK_WORKER.format(cooldown=cooldown), "--root", str(root.path), "worker", "--repo", "lattice", *flags],
+def quick_worker(root: Root, *flags: str, first: str = "", cooldown: float = 0.5, answered: int = 20) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-I", "-B", "-c", first + QUICK_WORKER.format(cooldown=cooldown, answered=answered), "--root", str(root.path), "worker", "--repo", "lattice", *flags],
                             cwd=root.world.scratch, env=root.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 
@@ -420,19 +423,98 @@ def prove_reply_cooldown(scratch: Path) -> None:
     wait_for(lambda: len(replies(root)) == 2, "the second message was not answered")
     require_exit(root.run("pause"), 0, "pause")
     out = ended_with(worker, 3, "a cooldown")
-    require(f"reply {ask} cooling down" in out.partition(f"reply {ask} answered")[0], f"the second message never met the cooldown: {out}")
+    require(f"reply {ask} held by claude" in out.partition(f"reply {ask} answered")[0], f"the second message never met the cooldown: {out}")
     require(replies(root) == [("first", "system", GAVE_UP), ("second", "pm", "After the wait.")] and tries(root)[1] == ("second", 1),
             f"after the cooldown the replies are {replies(root)}, the tries {tries(root)}")
     require_exit(root.run("resume"), 0, "resume")
 
-    reply_script(world, *dead, replying("By the next worker."))
+    lost = replying("", api_error="API Error: Connection error.")
+    reply_script(world, lost, replying("After a blip."), *[lost] * 6)
     asyncio.run(post_messages(root, ask, "third", "fourth"))
-    ended_with(quick_worker(root, "--until-idle", cooldown=60), 4, "a cooldown under --until-idle")
-    require(replies(root)[2:] == [("third", "system", GAVE_UP)] and tries(root)[3] == ("fourth", 0), f"the replies are {replies(root)}, the tries {tries(root)}")
+    ended_with(quick_worker(root, "--until-idle", cooldown=60), 4, "a lost connection under --until-idle")
+    require(replies(root)[2:] == [("third", "pm", "After a blip.")] and tries(root)[3] == ("fourth", 0), f"the replies are {replies(root)}, the tries {tries(root)}")
+    reply_script(world, replying("By the next worker."))
     ended_with(quick_worker(root, "--until-idle"), 0, "the next worker")
     require(replies(root)[3:] == [("fourth", "pm", "By the next worker.")], f"the next worker left {replies(root)}")
     root.require_clean("reply-cooldown")
-    print("PASS replies: the runner's cooldown spends no try: a worker waits it out, and --until-idle exits 4 with the reply owed")
+    print("PASS replies: the runner's cooldown spends no try: a worker waits it out, and --until-idle waits out a blip and exits 4, the reply owed, on a fault that lasts")
+
+
+def prove_outage(scratch: Path) -> None:
+    """However long the provider answers with its own error, a stage, the PM's decision and a reply wait with nothing counted, the worker goes
+    on by itself and the owner hears once; a login only the owner can renew is told at once. A session that always dies still ends its ask."""
+    world, root = build_case(scratch, "outage", [])
+    (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
+    scoped = {"match": "You scope one ticket", **scoped}
+    build = {"match": "git bundle create", **building({"output": blocked(1)})}
+    decide = {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)}
+    down = {"api_error": "API Error: 529 overloaded_error"}
+    dropped = {"api_error": "API Error: Connection dropped (ECONNRESET)", "error": "server_error"}
+    host = root.path / "host.json"
+    with receiver() as (url, pushed):
+        host.write_text(json.dumps({**json.loads(host.read_text()), "providerProbe": True, "pushUrl": url}))
+        reply_script(world, *[{**scoped, **down}] * 8, scoped, build, {**decide, **dropped}, build, decide,
+                     *[replying("", **down)] * 5, replying("After the outage."))
+        worker = quick_worker(root)
+        wait_for(lambda: worker.poll() is not None or [claim[1] for claim in root.claims()][-1:] == ["owner"], "the ask did not get past the outage")
+        require(worker.poll() is None, "the outage ended the worker")
+        kinds = [claim[1] for claim in root.claims()]
+        require(set(kinds) == {"usage", None, "owner"} and kinds.count(None) == 1 and root.claims()[-1][2] == "blocked", f"the claims are {root.claims()}")
+        require("529 overloaded_error" in root.claims()[0][3], f"the hold does not say what the provider said: {root.claims()[0]}")
+        require(sum("529 overloaded_error" in body for body in pushed) == 1, f"a long outage pushed {pushed}")
+        asyncio.run(post_messages(root, "LAT-1", "Where is it?"))
+        wait_for(lambda: worker.poll() is not None or replies(root), "the message was not answered")
+        require(replies(root) == [("Where is it?", "pm", "After the outage.")] and tries(root) == [("Where is it?", 1)], f"{replies(root)} {tries(root)}")
+        require_exit(root.run("pause"), 0, "pause")
+        ended_with(worker, 3, "outage")
+
+        pushed.clear()
+        before = len(root.claims())
+        require_exit(root.run("resume"), 0, "resume")
+        reply_script(world, {**scoped, "api_error": "API Error: 401 OAuth token has been revoked. Please run /login"}, *[{**scoped, "die": True}] * 5)
+        root.run("change", "--repo", "lattice", "Rename another helper.")
+        worker = quick_worker(root)
+        wait_for(lambda: worker.poll() is not None or root.claims()[-1][2] == "stuck", "a session that always dies never ended its ask")
+        require_exit(root.run("pause"), 0, "pause")
+        ended_with(worker, 3, "a revoked login, then a dying session")
+    kinds = [claim[1] for claim in root.claims()][before:]
+    require(kinds[0] == "usage" and kinds.count("retry") == 3 and kinds[-1] == "owner", f"the claims are {root.claims()[before:]}")
+    require(sum("/login" in body for body in pushed) == 1, f"the revoked login pushed {pushed}")
+
+    before = len(root.claims())
+    root.run("resume")
+    reply_script(world, {**scoped, **dropped}, scoped, build, decide)
+    root.run("change", "--repo", "lattice", "Rename a third helper.")
+    ended_with(quick_worker(root, "--until-idle"), 0, "a blip under --until-idle")
+    require(root.claims()[-1][2] == "blocked", f"after a blip the claims are {root.claims()[before:]}")
+    root.require_clean("outage")
+    print("PASS an outage of any length holds a stage, the PM's decision and a reply with nothing counted, and pushes once; a revoked login is "
+          "pushed at once; a session that dies while the provider answers still ends its ask; --until-idle waits out a blip")
+
+
+def prove_ask_that_always_errors(scratch: Path) -> None:
+    """An ask the provider always answers with HTTP 500, though it answers everything else, waits alone: the ask filed after it is worked
+    on meanwhile, and the bad one ends once its provider has answered the probe often enough."""
+    world, root = build_case(scratch, "always-500", [])
+    (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
+    host = root.path / "host.json"
+    host.write_text(json.dumps({**json.loads(host.read_text()), "providerProbe": True}))
+    root.run("change", "--repo", "lattice", "The good helper.")
+    reply_script(world, {**scoped, "match": "The good helper."}, {"match": "git bundle create", **building({"output": blocked(1)})},
+                 {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)},
+                 *[{**scoped, "match": "You scope one ticket", "api_error": "API Error: 500 Internal server error"}] * 12)
+    worker = quick_worker(root, answered=3)
+
+    def parked(number: int) -> list[tuple]:
+        return query(root, f"SELECT c.code, c.rowid FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = {number} AND c.kind = 'owner'")
+
+    wait_for(lambda: worker.poll() is not None or parked(1) and parked(2), "the two asks did not both end")
+    require(worker.poll() is None and parked(1)[0][0] == "stuck" and parked(2)[0][0] == "blocked", f"the asks ended as {parked(1)} and {parked(2)}")
+    require(parked(2)[0][1] < parked(1)[0][1], "the good ask waited for the bad one to end")
+    require_exit(root.run("pause"), 0, "pause")
+    ended_with(worker, 3, "always 500")
+    root.require_clean("always-500")
+    print("PASS an ask that always gets HTTP 500 waits alone, the ask after it is worked on meanwhile, and it ends as stuck while the provider answers")
 
 
 def prove_reply_holds(scratch: Path) -> None:
@@ -1729,7 +1811,7 @@ def _installed(scratch: Path) -> None:
     require_pinned_skills()
     asyncio.run(_run_pillar2(scratch))
     prove_worker_groom_and_wake(scratch)
-    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_cooldown, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
+    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_cooldown, prove_outage, prove_ask_that_always_errors, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
                   prove_reply_about_an_answer, prove_reply_offers_a_change):
         prove(scratch)
     prove_pillar3_scope_and_timeline(scratch)

@@ -9,7 +9,7 @@ from ..domain.merged import is_merge
 from ..domain.waits import milliseconds, run_interval
 from ..worker.scope import carried_scope
 from ..worker.scope_playback import _playback_body, played_back
-from .board import _clean, _park_reason
+from .board import _clean, _park_reason, hold_label
 from .park import _TRIM, CLOSED, REDIRECTED, is_park, park_kind, park_priority, parse_park_record
 from .ownership import LIVE_CHECK_FAILED
 from .result_json import iter_result_json
@@ -150,7 +150,7 @@ def classify_run(run: dict) -> dict:
     elif run["kind"] == "owner":
         return _park_reason({"code": run["code"], "result": _stored_result(run), "end_reason": reason})
     elif run["kind"] == "usage":
-        cls, label = "usage-hold", "Usage hold"
+        cls, label = "usage-hold", hold_label(reason)
     elif run["kind"] == "blocked":
         label = "Live check failed · waiting on its repair" if reason == LIVE_CHECK_FAILED else "Blocked · waiting on a prerequisite"
     elif run["kind"] == "wait":

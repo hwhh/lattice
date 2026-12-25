@@ -15,9 +15,10 @@ from lattice.domain.summary import tidied
 from lattice.state.model_tiers import reports
 from lattice.state.telemetry import PROGRAMS, detail_allowed
 
+from lattice.worker.fault import cli_error
 from lattice.worker.oracle import (
     BLANK, ORACLE_TOOLS, Continuation, LineStream, OracleArtifact, OracleProtocolError, OracleSessionFailed, OracleTurnLimit,
-    OracleUsageLimit, ResearchReceipt, SessionUsage,
+    OracleUsageLimit, ResearchReceipt, SessionUsage, UnsupportedOracleEvent,
 )
 from lattice.worker.routing import Route
 from lattice.worker.telemetry_models import TRANSCRIPT_CHARS, TRANSCRIPT_ROWS, TRANSCRIPT_TEXT
@@ -132,6 +133,17 @@ def _usage_limit(event: dict) -> OracleUsageLimit | None:
             and (event.get("api_error_status") == 429 or event.get("terminal_reason") == "blocking_limit")):
         return OracleUsageLimit()
     return None
+
+
+def _api_error(event: dict, text: str, synthetic: str | None, code: str | None) -> OracleProtocolError | None:
+    """The API's own error, which the CLI ends a session with as a `success` that is an error, or in place of an answer as `synthetic`,
+    the text of a message it wrote itself, with its `code` for the error. Any other text is the model's, whatever it says."""
+    failed = event.get("is_error") is True and event.get("subtype") == "success"
+    if not failed and (event.get("structured_output") is not None or not text or text != synthetic):
+        return None
+    status = event.get("api_error_status")
+    named = f" (status {status})" if type(status) is int and str(status) not in text else ""
+    return OracleProtocolError((text or "Oracle CLI reported a failed result (success)") + named, whose=cli_error(text, status, code))
 
 
 _SESSION_WINDOWS = {"five_hour": "five_hour", "seven_day": "weekly"}
@@ -308,7 +320,9 @@ class OracleStream(LineStream):
         self._routed, self._resumed = model, resumed
         self._native_tools = frozenset((*tools, "StructuredOutput"))
         self._reported_tools = frozenset(_REPORTED.get(tool, tool) for tool in self._native_tools)
-        self._output: bytes | None = None
+        self._background = False  # a helper or a command may outlive its turn and wake the session for another
+        self._synthetic: str | None = None  # the last message's text, when the CLI wrote it and not the model
+        self._code: str | None = None  # and the CLI's code for the error it tells
         self._session: str | None = None
         self._limit: OracleUsageLimit | None = None
         self._limit_session: str | None = None
@@ -329,13 +343,13 @@ class OracleStream(LineStream):
         if self._limit is not None and (not clean_exit or self._output is None):
             raise self._limit
         if self.model is not None and type(exit_code) is int and exit_code > 0:
-            raise OracleSessionFailed(f"Oracle CLI did not exit successfully (exit {exit_code})")
+            raise OracleSessionFailed(f"Oracle CLI did not exit successfully (exit {exit_code})", whose="unclear")
         if not clean_exit:
             raise OracleProtocolError(f"Oracle CLI did not exit successfully (exit {exit_code})")
         if self.model is None:
             raise OracleProtocolError("Oracle CLI did not provide init")
         if self._output is None:
-            raise OracleSessionFailed("Oracle CLI did not provide a structured result")
+            raise OracleSessionFailed("Oracle CLI did not provide a structured result", whose="unclear")
         return OracleArtifact(self._output, tuple(self._research.receipts.values()), self.model, self._session)
 
     def _line(self) -> None:
@@ -385,8 +399,9 @@ class OracleStream(LineStream):
         elif kind == "tool_progress":
             self._require_tool(event.get("tool_name"))
         elif kind not in ("system", "tool_use_summary"):
-            # Only init among system events carries anything the runner uses.
-            raise OracleProtocolError("Unexpected oracle stream event")
+            raise UnsupportedOracleEvent("Unsupported Claude stream event")
+        elif str(event.get("subtype")).startswith("task_"):
+            self._background = True
 
     def _init(self, event: dict) -> None:
         # Work left in the background (a helper, a command) wakes the session for another turn, each with its own init and
@@ -397,14 +412,14 @@ class OracleStream(LineStream):
         if (event.get("mcp_servers") != [] or event.get("permissionMode", self._default_reported_permission) != "dontAsk"
                 or not isinstance(tools, list) or len(tools) != len(self._reported_tools)
                 or any(not isinstance(tool, str) for tool in tools) or set(tools) != self._reported_tools):
-            raise OracleProtocolError("Oracle init reported unexpected tools or permissions")
+            raise UnsupportedOracleEvent("Oracle init reported unexpected tools or permissions")
         session = event.get("session_id")
         if "session_id" in event and (not isinstance(session, str) or not session):
             raise OracleProtocolError("Oracle init reported an invalid session")
         known = self._session or self._limit_session
         if known is not None and session is not None and known != session:
             raise OracleProtocolError("Oracle stream changed session")
-        self.model, self._session = model, session
+        self.model, self._session, self.terminal = model, session, False
 
     def _spent(self, event: dict, before: SessionUsage | None) -> list[int | None]:
         """Input, output, cache read and cache written tokens. `modelUsage` is the running total with the session's helpers in it, but a
@@ -432,29 +447,38 @@ class OracleStream(LineStream):
         )
         if event.get("subtype") == "error_max_turns":
             raise OracleTurnLimit("Oracle CLI stopped at its turn limit")
+        text = event["result"] if isinstance(event.get("result"), str) else ""
         if event.get("subtype") == "error_max_structured_output_retries":
-            raise OracleSessionFailed("Oracle CLI did not produce schema-valid output")
+            raise OracleSessionFailed("Oracle CLI did not produce schema-valid output", said=text)
+        if (failure := _api_error(event, text, self._synthetic, self._code)) is not None:
+            raise failure
         if not ok:
-            # The subtype is the CLI's own short kind of failure; the result's text is the model's and stays out.
+            # The subtype is the CLI's own short kind of failure.
             subtype = event.get("subtype")
             kind = subtype if isinstance(subtype, str) else "no subtype"
             raise OracleProtocolError(f"Oracle CLI reported a failed result ({kind})")
         if self._refusals_due:
-            raise OracleProtocolError(_unexpected(next(iter(self._refusals_due.values()))))
+            raise OracleProtocolError(_unexpected(next(iter(self._refusals_due.values()))), whose="work")
         native = as_object(event.get("structured_output"))
         if not native and self._output is not None:
             return  # a later turn that only noted a finished background task: the result already given stands
         if native.keys() != {"output"} or not isinstance(native["output"], dict):
-            raise OracleSessionFailed("Oracle CLI omitted the native structured result")
+            raise OracleSessionFailed("Oracle CLI omitted the native structured result", said=text)
         try:
             output = compact_json(tidied(native["output"]))
         except (ValueError, RecursionError):
             raise OracleSessionFailed("Oracle CLI structured result was malformed or oversized") from None
-        self._output = output
+        self._output, self.terminal = output, not self._background
 
     def _message(self, event: dict, kind: str) -> None:
         message = as_object(event.get("message"))
+        self.terminal = False
         content = message.get("content")
+        if kind == "assistant":
+            own = message.get("model") == "<synthetic>"
+            self.worked = self.worked or not own
+            self._synthetic = "".join(str(as_object(item).get("text", "")) for item in content) if own and isinstance(content, list) else None
+            self._code = event["error"] if own and isinstance(event.get("error"), str) else None
         if not isinstance(content, list):
             return
         for item in content:
@@ -478,10 +502,12 @@ class OracleStream(LineStream):
         """A model can name a tool it was not given. The CLI runs nothing and tells it so, and the session goes on; only that
         answer clears the call (`_tool_answer`), so one the CLI ran, or left unanswered by the result, still fails the session."""
         name, identifier = block.get("name"), block.get("id")
+        if name == "Agent" or as_object(block.get("input")).get("run_in_background") is True:
+            self._background = True
         if isinstance(name, str) and name in self._native_tools:
             return
         if not isinstance(name, str) or not isinstance(identifier, str):
-            raise OracleProtocolError(_unexpected(name))
+            raise OracleProtocolError(_unexpected(name), whose="work")
         self._refusals_due[identifier] = name
 
     def _tool_answer(self, block: dict) -> None:
@@ -490,8 +516,8 @@ class OracleStream(LineStream):
             return
         name = self._refusals_due.pop(identifier)
         if block.get("is_error") is not True or not isinstance(text, str) or not text.startswith(_NO_SUCH_TOOL):
-            raise OracleProtocolError(_unexpected(name))
+            raise OracleProtocolError(_unexpected(name), whose="work")
 
     def _require_tool(self, name: object) -> None:
         if not isinstance(name, str) or name not in self._native_tools:
-            raise OracleProtocolError(_unexpected(name))
+            raise OracleProtocolError(_unexpected(name), whose="work")

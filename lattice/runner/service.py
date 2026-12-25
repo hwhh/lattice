@@ -9,9 +9,10 @@ from pathlib import Path
 from time import monotonic
 
 from lattice.state.executors import read_executor_tiers
+from lattice.worker.fault import SessionFault
 from lattice.worker.oracle import (
     Continuation, InvalidOracleOutput, NativeContinuation, OracleArtifact, OracleProtocolError, OracleTurnLimit, OracleUsageLimit,
-    RoutingDecision, Session, UnsupportedOracleEvent,
+    RoutingDecision, Session,
 )
 from lattice.worker.oracle_process import OracleCleanupError, OracleExecutableStartError, OracleProcessError
 from lattice.worker.quota_refresh import collect_quota
@@ -30,6 +31,7 @@ from .rundir import Run
 # Every tool name Lattice passes a session; a call naming another is a mistake, not a request.
 KNOWN_TOOLS = frozenset((*BUILD_TOOLS, *ORACLE_TOOLS, *SCOPE_TOOLS))
 COOLDOWN_SECONDS = 120.0
+SET_ASIDE_SECONDS = 1800.0  # how long a provider only the owner can put right is left alone before a session tries it again
 FAILURE_THRESHOLD = 3
 LAUNCH_FLOOR_MS = 1000
 type _RoutedAttempt = tuple[Route, bool, dict[str, str]]
@@ -42,7 +44,7 @@ class NoConfiguredExecutor(OracleProtocolError):
 
 
 class ExecutorsCoolingDown(OracleProcessError):
-    """Every eligible executor waits out its process failures; no session was started."""
+    """Every eligible executor waits out its failures, the last of which this carries; no session was started."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +91,9 @@ class AgentCall:
 class _Health:
     cooldown_until: float = 0.0
     consecutive_failures: int = 0
+    failure: SessionFault | None = None  # the last failure since a success or a usage limit
+    failed: float = 0.0  # when that was
+    succeeded: float = 0.0
 
 
 @dataclass
@@ -171,8 +176,8 @@ class AgentService:
             if not remaining:
                 return
             available = self._healthy(remaining) if admit else remaining
-            if not available and all(self._states()[name].consecutive_failures >= FAILURE_THRESHOLD for name in remaining):
-                raise ExecutorsCoolingDown("All eligible executors are cooling down after process failures")
+            if not available and all(self._states()[name].failure is not None for name in remaining):
+                raise self._cooling(remaining)
             selected = route(call.role, call.difficulty, request_id, self.runner.root, available,
                              writer=call.writer, preferred=call.preferred_provider, admit=admit,
                              fallback_policy=self.runner.ollama_routing if admit else None)
@@ -181,6 +186,15 @@ class AgentService:
             routed, fallback = selected
             tried.add(routed.provider)
             yield routed, fallback, refused
+
+    def _cooling(self, names: tuple[str, ...]) -> ExecutorsCoolingDown:
+        """The hold of the first of `names` to be tried again, in the words of its failure."""
+        name = min(names, key=lambda name: self._states()[name].cooldown_until)
+        failure = self._states()[name].failure
+        assert failure is not None
+        cooling = ExecutorsCoolingDown(str(failure), whose="owner" if failure.whose == "owner" else "provider")
+        cooling.provider, cooling.difficulty = name, failure.difficulty
+        return cooling
 
     def resolve_route(self, call: AgentCall) -> tuple[Route, bool]:
         routed, fallback, _ = next(self._routes(call, self._bound(call)[0]))
@@ -214,24 +228,35 @@ class AgentService:
         raise last_refusal
 
     def note_success(self, provider: str) -> None:
-        self._states()[provider] = _Health()
+        self._states()[provider] = _Health(succeeded=monotonic())
 
     def note_usage_limit(self, provider: str) -> None:
         state = self._states().setdefault(provider, _Health())
-        state.cooldown_until = monotonic() + COOLDOWN_SECONDS
+        state.cooldown_until, state.failure = monotonic() + COOLDOWN_SECONDS, None
 
-    def note_failure(self, provider: str) -> None:
+    def note_failure(self, provider: str, failure: SessionFault) -> None:
+        """A provider's own fault rests it at once, one only the owner can put right for longer, one with no known cause after
+        FAILURE_THRESHOLD in a row. The work's own says nothing of the provider."""
+        if failure.whose == "work":
+            return
         state = self._states().setdefault(provider, _Health())
         state.consecutive_failures += 1
-        if state.consecutive_failures >= FAILURE_THRESHOLD:
+        state.failure, state.failed = failure, monotonic()
+        if failure.whose == "owner":
+            state.cooldown_until = monotonic() + SET_ASIDE_SECONDS
+        elif failure.whose == "provider" or state.consecutive_failures >= FAILURE_THRESHOLD:
             state.cooldown_until = monotonic() + COOLDOWN_SECONDS
 
-    def _retry_failure(self, access: Access, provider: str, failure: OracleProtocolError | OracleProcessError) -> bool:
-        failure.provider = provider
-        if isinstance(failure, (OracleTurnLimit, InvalidOracleOutput, UnsupportedOracleEvent, OracleCleanupError)):
+    def _retry_failure(self, call: AgentCall, bound: NativeContinuation | None, provider: str, failure: SessionFault) -> bool:
+        failure.provider, failure.difficulty = provider, call.difficulty
+        if isinstance(failure, (OracleTurnLimit, InvalidOracleOutput, OracleCleanupError)):
             return False
-        self.note_failure(provider)
-        return access == "read" or isinstance(failure, OracleExecutableStartError)
+        self.note_failure(provider, failure)
+        if call.access == "read" or isinstance(failure, OracleExecutableStartError):
+            return True
+        others = tuple(name for name in self._call_candidates(call, bound)[0] if name != provider)
+        failure.elsewhere = bool(self._healthy(others))
+        return False
 
     @staticmethod
     def _next_route(routes: Iterator[_RoutedAttempt], ended: Exception | None) -> _RoutedAttempt | None:
@@ -310,7 +335,7 @@ class AgentService:
                 last_error = limit
                 continue
             except (OracleProtocolError, OracleProcessError) as failure:
-                if not self._retry_failure(call.access, provider, failure):
+                if not self._retry_failure(call, bound, provider, failure):
                     raise
                 last_error = failed = failure
                 continue

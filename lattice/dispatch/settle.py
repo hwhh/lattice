@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import fields, replace
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, assert_never
@@ -14,14 +15,16 @@ from lattice.stages.outcome import Advance, Blocked, Closed, Done, Held, Outcome
 from lattice.stages.results import question, stuck
 from lattice.state.completion_inputs import completion_input
 from lattice.state.errors import DomainError
+from lattice.state.events import iso_timestamp
 from lattice.state.park import CLOSED, STUCK
 from lattice.state.release_inputs import release_input
 from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.worker.journal import RunRecord, read_journal, recovery_for, update
-from lattice.worker.ladder import BACKSTOP_CAP, INFRA_BLOCKS, Evidence, FailureOutcome, failure_evidence, failure_outcome, failure_signature, infra_stop, infra_reporters, infra_said, signature_text, spent
+from lattice.worker.ladder import BACKSTOP_CAP, INFRA_BLOCKS, INTERRUPTED, Evidence, FailureOutcome, failure_evidence, failure_outcome, failure_signature, infra_stop, infra_reporters, infra_said, signature_text, spent
 from lattice.worker.queue_models import SettlementResponse
 from lattice.worker.wire import HttpStatusError, Refused
 
+from .fault import counted
 from .worker import Worker, command
 
 _PUBLICATION = ("children", "edges", "change", "assumption", "start")
@@ -161,9 +164,19 @@ async def _settled(queue: LocalQueue, issue: str, token: str, outcome: Advance |
         return Retry(f"the queue refused this outcome: {error}")
 
 
+def _reset_time(until: float | None) -> str | None:
+    """When the CLI says its window opens again, as a dispatcher report holds it; None when it said nothing usable."""
+    try:
+        return None if until is None else iso_timestamp(datetime.fromtimestamp(until, UTC))
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 async def settle(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, outcome: Outcome) -> str:
     """Complete or release the claim (`outcome` already `admitted`), then end the run journaled at `path`. A settlement the queue refuses is a failed run, with the queue's reason."""
     issue, token = run["issueId"], run["token"]
+    if not isinstance(outcome, Held | Retry):
+        worker.held.pop(issue, None)
     match outcome:
         case Held():
             # The release and the pause under one `settling`, so no claim lands between them, and never over a pause already on
@@ -171,12 +184,14 @@ async def settle(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, 
             async with worker.settling:
                 await queue.release(issue, token, {"kind": "usage", "reason": outcome.reason})
                 pause = outcome.pause and not read_journal(worker.journal).get("paused")
+                worker.pauses += bool(pause)
                 commit_run(worker, path, {"paused": True, "pauseReason": outcome.pause} if pause else {})
         case Usage():
             # Closed once the release is accepted, under `settling`: a peer's claim sees the issue taken or the stop, never the freed issue and no stop.
             async with worker.settling:
                 await queue.release(issue, token, {"kind": "usage", "reason": "usage held"})
                 worker.admitting = False
+                worker.hold_until = _reset_time(outcome.until) or worker.hold_until
                 commit_run(worker, path, {})
         case Retry():
             return await _retry(queue, worker, path, run, outcome)
@@ -188,7 +203,10 @@ async def settle(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, 
             # A completion is a success, which ends the infra streak; a park or a filed blocker leaves it as it was. Under
             # `settling`, so a failure that read the streak before this success cannot write its stale count over the reset.
             async with worker.settling:
-                commit_run(worker, path, {"infraStreak": 0} if isinstance(outcome, Advance | Done) else {})
+                succeeded = isinstance(outcome, Advance | Done)
+                commit_run(worker, path, {"infraStreak": 0} if succeeded else {})
+                if succeeded:
+                    worker.pauses, worker.hold_until = 0, None
             return ended
         case _:
             assert_never(outcome)
@@ -206,7 +224,7 @@ async def failed_run(
     The streak is read here, so the caller holds `worker.settling` until it has committed the changes."""
     failure = failure_signature(run["stage"], reason)
     runs = await queue.runs(run["issueId"])
-    window = spent(runs, run["claimId"], failure, pause is not None)
+    window = spent(runs, run["claimId"], failure, pause is not None or reason == INTERRUPTED)
     changes, park = {}, window is not None
     if pause is not None:
         journal = read_journal(worker.journal)
@@ -235,4 +253,7 @@ async def _retry(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, 
         changes, release = await failed_run(queue, worker, run, outcome.reason, outcome.pause, outcome.detail, outcome.provider, outcome.record)
         receipt = await queue.release(run["issueId"], run["token"], release)
         commit_run(worker, path, changes)
+    # A failure that counts because its provider answers leaves the wait as it is, so the next one counts too.
+    if release["kind"] == "owner" or not counted(worker, run["issueId"]):
+        worker.held.pop(run["issueId"], None)
     return _ended(receipt, "park") if release["kind"] == "owner" else "retry"

@@ -15,6 +15,7 @@ from lattice.worker.oracle import (
     OracleUsageLimit, SessionUsage, UnsupportedOracleEvent,
 )
 from lattice.runner.claude import absolute_path, as_object, compact_json
+from lattice.worker.fault import cli_error
 from lattice.worker.routing import Route
 
 from .policy import CODEX, Policy
@@ -255,7 +256,6 @@ class CodexStream(LineStream):
         self._thread_id: str | None = None
         self._ended = False
         self._message: str | None = None
-        self._output: bytes | None = None
         self._limit: OracleUsageLimit | None = None
         self._error: str | None = None
         self._turn_error: str | None = None
@@ -271,15 +271,16 @@ class CodexStream(LineStream):
             raise self._limit
         failure = self._turn_error or self._error
         detail = f": {failure}" if failure else ""
+        whose = cli_error(failure or "")
         if not clean_exit:
             if self._begun and not self._error and type(exit_code) is int and exit_code > 0:
-                raise OracleSessionFailed(f"Codex did not exit successfully{detail}")
-            raise OracleProtocolError(f"Codex did not exit successfully{detail}")
+                raise OracleSessionFailed(f"Codex did not exit successfully{detail}", whose=whose)
+            raise OracleProtocolError(f"Codex did not exit successfully{detail}", whose=whose)
         if self._output is not None:
             return OracleArtifact(self._output, (), self._model, native_session_id=self._thread_id)
         if self._begun and not self._ended and not self._error:
-            raise OracleSessionFailed("Codex did not provide a completed turn with structured output")
-        raise OracleProtocolError(f"Codex did not complete its turn{detail}")
+            raise OracleSessionFailed("Codex did not provide a completed turn with structured output", whose="unclear")
+        raise OracleProtocolError(f"Codex did not complete its turn{detail}", whose=whose)
 
     def _error_message(self, raw: object) -> str | None:
         return _bounded_error(raw) if isinstance(raw, str) and raw.strip() else None
@@ -334,7 +335,8 @@ class CodexStream(LineStream):
         if not isinstance(name, str) or name not in _ITEMS:
             raise UnsupportedOracleEvent("Unsupported Codex item type")
         if self._empty and name not in ("agent_message", "reasoning", "error"):
-            raise OracleProtocolError("A Codex decision reported a tool call")
+            raise OracleProtocolError("A Codex decision reported a tool call", whose="work")
+        self.worked = self.worked or name != "error"
         if kind == "item.completed" and name == "agent_message":
             self._message = item.get("text") if isinstance(item.get("text"), str) else None
 
@@ -352,7 +354,7 @@ class CodexStream(LineStream):
         except (ValueError, RecursionError):
             answer = None
         if answer is None:
-            raise OracleSessionFailed("Codex's last message is not a JSON object")
+            raise OracleSessionFailed("Codex's last message is not a JSON object", said=self._message or "")
         broken = best_match(self._validator.iter_errors(answer))
         if broken is not None:
             # The validator's message and instance path can include arbitrary model output.

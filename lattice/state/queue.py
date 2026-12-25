@@ -1,6 +1,6 @@
 """Queue readiness, claim acquisition, replay and heartbeat on the SQLite workflow."""
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, timedelta
 import json
@@ -301,7 +301,7 @@ def _tight_siblings(db: sqlite3.Connection, active: set[str], budget: int) -> se
 
 def _select(
     tx: Context, config: DispatchConfig, scope: QueueScope, project_repos: Mapping[str, str],
-    stage: str, project: str | None, budget: int | None,
+    stage: str, project: str | None, budget: int | None, over: Collection[str],
 ) -> tuple[WorkGraph, list[sqlite3.Row], sqlite3.Row | None, frozenset[str]]:
     db = tx.db
     graph, issues = load_graph(db)
@@ -318,7 +318,9 @@ def _select(
     changed = frozenset[str]()
     if available:
         held = _held_files(tx, graph, project_repos, scope) if config.file_rule and stage in RULED_STAGES else {}
-        blocked = _tight_siblings(db, active, budget) if stage == "build" and budget is not None else set()
+        blocked = set(over)
+        if stage == "build" and budget is not None:
+            blocked |= _tight_siblings(db, active, budget)
         if stage != "merge":  # a merge launches no session, so finished work still lands
             blocked |= awaiting_budget(db)
         selected = min(
@@ -410,9 +412,9 @@ def _clashes(db: sqlite3.Connection, issue_id: str, held: Mapping[str, _Hold]) -
 
 def claim_next(
     ctx: Context, config: DispatchConfig, scope: QueueScope, *, stage: str, project_id: str | None = None,
-    lease_seconds: int | None = None, request_id: str | None = None, budget: int | None = None,
+    lease_seconds: int | None = None, request_id: str | None = None, budget: int | None = None, over: Collection[str] = (),
 ) -> dict:
-    """Claim using trusted scope and contract-validated dispatch inputs."""
+    """Claim using trusted scope and contract-validated dispatch inputs, passing `over` the issues that wait for a provider."""
     if scope.repo != config.default_repo and scope.repo not in config.repos.values():
         raise invalid_request("unknown repo")
 
@@ -436,7 +438,7 @@ def claim_next(
 
         sweep_expired_claims(tx)
         _retry_stuck(tx, scope, project_repos)  # ty: ignore[invalid-argument-type]
-        graph, matching, selected, changed = _select(tx, config, scope, project_repos, stage, project, budget)  # ty: ignore[invalid-argument-type]
+        graph, matching, selected, changed = _select(tx, config, scope, project_repos, stage, project, budget, over)  # ty: ignore[invalid-argument-type]
 
         # The current selection and summary use the graph from before own waits are consumed.
         _requeue_waits(tx, graph, scope, project_repos)  # ty: ignore[invalid-argument-type]

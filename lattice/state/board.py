@@ -54,6 +54,21 @@ def _status(label: str) -> dict:
     return {"class": "status", "label": label, "action": None}
 
 
+def hold_label(reason: str | None) -> str:
+    """A usage limit, or what else held the claim: the reason says which."""
+    return "Usage hold" if not reason or reason.startswith("usage") else f"Waiting · {reason}"
+
+
+def _queued(issue, latest, positions) -> dict:
+    """Why no worker has taken an issue that is ready: what held its last claim, but for a usage limit, which the team's own state says, or its place in line."""
+    stage = issue["stage"]
+    if latest is not None and latest["kind"] == "usage" and (held := hold_label(latest["end_reason"])) != "Usage hold":
+        return {"class": "usage-hold", "label": _clean(held), "action": None}
+    if stage and issue["id"] in positions:
+        return _status(f"Queued · {_ordinal(positions[issue['id']])} for {stage}")
+    return _status("Queued" if stage else "Queued · not staged")
+
+
 def _leaf_state(issue, graph, readiness, history, parked, live, paused, positions):
     stage = issue["stage"]
     latest = history[0] if history else None
@@ -76,9 +91,7 @@ def _leaf_state(issue, graph, readiness, history, parked, live, paused, position
         return "blocked", _status(f"Blocked by {', '.join(map(graph.label, readiness.blocker_ids))}")
     if stage in paused:
         return "paused", _status(f"{stage.capitalize()} stage paused")
-    if stage and issue["id"] in positions:
-        return "queued", _status(f"Queued · {_ordinal(positions[issue['id']])} for {stage}")
-    return "queued", _status("Queued" if stage else "Queued · not staged")
+    return "queued", _queued(issue, latest, positions)
 
 
 def result_object(stored: str | None) -> dict:

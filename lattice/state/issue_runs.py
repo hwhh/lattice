@@ -138,6 +138,8 @@ def _result(row: sqlite3.Row) -> object:
         )
         if row["state"] == "released" and isinstance(result, dict) and isinstance(result.get("redirect"), str):
             result = {key: result[key] for key in result.keys() & _RELEASE_RESULT_FIELDS}  # a redirected wait's receipt is not shown
+        if row["state"] == "released" and result == {"kept": True}:
+            return result  # an interrupted run, which the failure ladder counts apart
         # Release may replace an old checkpoint code without replacing its result.
         if row["state"] == "released" and (
             not isinstance(result, dict) or result.keys() - _RELEASE_RESULT_FIELDS

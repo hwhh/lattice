@@ -1,6 +1,6 @@
 """One tick for every stage: sweep, recover, pause, claim, run under the lease, settle."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
@@ -8,20 +8,20 @@ from typing import NamedTuple
 
 from lattice.domain.scrub import one_line
 from lattice.localqueue.queue import LocalQueue
-from lattice.runner.kept import drop, is_kept, records
+from lattice.runner.kept import drop, records
 from lattice.runner.rundir import FolderError, RunDirError, rename_paths, sweep
 from lattice.runner.service import NoConfiguredExecutor
+from lattice.worker.fault import SessionFault
 from lattice.stages.outcome import INFRA_STREAK, Advance, Attempt, Audit, Held, Outcome, Park, Retry, Stage, TurnLimit, Usage
 from lattice.stages.replan import TURN_LIMIT, exhausted, replan
 from lattice.state.assignments import NativeCompletion
 from lattice.state.budget import allowance
 from lattice.stages.results import folder_park, owner_park, turn_limit
-from lattice.worker.oracle import OracleProtocolError, OracleUsageLimit, UnsupportedOracleEvent
 from lattice.worker.control import require_current
 from lattice.worker.journal import Journal, RunRecord, read_journal, take_pause_request, update
 from lattice.worker.ladder import INTERRUPTED, KEPT, OVER_BUDGET, carries_on
 from lattice.worker.lease import WorkerLeaseError, claim_stage, recover_stage, run_with_lease
-from lattice.worker.oracle import InvalidOracleOutput
+from lattice.worker.oracle import InvalidOracleOutput, OracleUsageLimit
 from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError
 from lattice.worker.queue_models import Job
 from lattice.worker.wire import Fenced, HttpStatusError
@@ -29,7 +29,7 @@ from lattice.worker.scope import Scope
 
 from .awake import keep_awake
 from .budget import over
-from .probe import whose
+from .fault import MACHINE_PAUSE, judged, machine_trouble, said, wait
 from .settle import admitted, commit_run, failed_run, settle
 from .telemetry import _spans, record_sessions, with_live_telemetry
 from .worker import Worker
@@ -88,10 +88,11 @@ async def step(
         async with worker.settling:  # the check and the claim as one unit: no claim lands between a stopping settle's release and its stop
             if not may_claim(worker):
                 return Tick("paused" if worker.admitting else "idle")
-            claimed = await claim_stage(path, queue, stage=stage.stage, agent=agent, repo=repo, slot=slot)
+            claimed = await claim_stage(path, queue, stage=stage.stage, agent=agent, repo=repo, slot=slot,
+                                        over=[issue for issue, hold in worker.held.items() if hold.before > monotonic()])
         if claimed is not None:
             with keep_awake():
-                return await _run(worker, path, queue, stage, claimed, state, audit)
+                return await _marked(path, _run(worker, path, queue, stage, claimed, state, audit))
     return Tick("idle")
 
 
@@ -115,10 +116,11 @@ async def _recover(
         release: dict[str, object] = {"kind": "retry", "reason": INTERRUPTED}
         if "token" in run:
             try:
-                if is_kept(worker.root, run["requestId"]) and carries_on(await queue.runs(run["issueId"])):
+                # Interrupted by its worker or the Mac stopping, which is no failure of the ask. One that ended the worker itself is.
+                if not run.get("crashed") and carries_on(await queue.runs(run["issueId"])):
                     release["record"] = {KEPT: True}
                 else:
-                    changes, release = await failed_run(queue, worker, run, INTERRUPTED, INFRA_STREAK)
+                    changes, release = await failed_run(queue, worker, run, INTERRUPTED, None)
             except HttpStatusError as error:
                 if error.status != 404:
                     raise
@@ -128,6 +130,16 @@ async def _recover(
         # A fenced claim counts nothing.
         commit_run(worker, path, changes if released else {})
     return Tick("recovered", run)
+
+
+async def _marked(path: Path, ran: Awaitable[Tick]) -> Tick:
+    """The run's tick. An error that ends the worker is journaled as the run's own, unless it is the machine's: recovery then counts it."""
+    try:
+        return await ran
+    except Exception as error:
+        if machine_trouble(error) is None and (left := read_journal(path).get("run")) is not None:
+            update(path, run={**left, "crashed": True})
+        raise
 
 
 async def _run(worker: Worker, path: Path, queue: LocalQueue, stage: Stage, claimed: tuple[RunRecord, Job], state: Path, audit: Audit | None) -> Tick:
@@ -197,20 +209,17 @@ async def _over_budget(queue: LocalQueue, stage: Stage, job: Job) -> Park | str 
 
 
 async def _work(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
-    """A defect anywhere in the stage or in mapping its exception pauses the worker."""
+    """Passing trouble of the machine holds the claim until it is over. Any other exception from the stage or from mapping its own is a
+    defect, which pauses the worker."""
     try:
         return await _outcome(stage, attempt, worker)
     except (Fenced, OracleCleanupError):
         raise
-    except Exception:
+    except Exception as error:
+        if (trouble := machine_trouble(error)) is not None:
+            return Held(f"held by this machine: {trouble}", f"{MACHINE_PAUSE}: {trouble}")
         update(worker.journal, paused=True, pauseReason=WORKER_DEFECT)
         raise
-
-
-def _line(error: Exception) -> str:
-    """One line, cut well under the queue's 1000-character reason limit. The message is the same for every run of one
-    cause, so the ladder still keys three of them as one failure."""
-    return one_line(str(error), 300)
 
 
 def _git_failed(error: RunDirError, worker: Worker) -> Outcome:
@@ -222,6 +231,20 @@ def _git_failed(error: RunDirError, worker: Worker) -> Outcome:
     return Retry(f"controller git failed: {one_line(told, 300)}", INFRA_STREAK)
 
 
+def _failed_session(error: SessionFault, worker: Worker, issue: str) -> Outcome:
+    """What a failed session process of `issue` becomes, by whose fault it is."""
+    if isinstance(error, OracleUsageLimit):
+        return Usage(error.resets_at)
+    if error.whose in ("provider", "owner") and wait(worker, issue, error):
+        needs = ", which needs you" if error.whose == "owner" else ""
+        return Held(f"held by {error.provider or 'the provider'}{needs}: {said(error)}")
+    if isinstance(error, OracleProcessError):
+        return Retry("oracle process failed", INFRA_STREAK)
+    if error.whose == "work":
+        return Retry(f"oracle protocol error: {said(error)}", detail=error.said, provider=error.provider or "")
+    return Retry(f"oracle protocol error: {said(error)}", INFRA_STREAK)
+
+
 async def _outcome(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
     """The same exception means the same outcome for every stage."""
     try:
@@ -231,18 +254,16 @@ async def _outcome(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
         return outcome
     except OracleCleanupError:
         raise
-    except OracleUsageLimit:
-        return Usage()
     except TurnLimit as hit:
         stopped = turn_limit(attempt.runs, attempt.claim_id, stage.stage, hit.limit)
         return replan(attempt, stopped, TURN_LIMIT) if isinstance(stopped, Park) else stopped
-    except (NoConfiguredExecutor, UnsupportedOracleEvent) as error:
+    except NoConfiguredExecutor as error:
         return owner_park("needs-input", f"{error}. {error.repair}, then resume this issue.")
     except InvalidOracleOutput:
         return Retry("invalid oracle output")
-    except OracleProtocolError as error:
-        return await whose(worker.provider, attempt, Retry(f"oracle protocol error: {_line(error)}", INFRA_STREAK), error.provider)
-    except OracleProcessError as error:
-        return await whose(worker.provider, attempt, Retry("oracle process failed", INFRA_STREAK), error.provider)
-    except RunDirError as error:
-        return _git_failed(error, worker)
+    except (SessionFault, RunDirError) as error:
+        if machine_trouble(error) is not None:
+            raise
+        if isinstance(error, RunDirError):
+            return _git_failed(error, worker)
+        return _failed_session(await judged(worker, worker.health, attempt.state, f"{attempt.request_id}-p", error), worker, attempt.job.issue.id)

@@ -10,6 +10,7 @@ recording. Each case has its own private root, database and issue.
 """
 
 from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,10 @@ from support.project_http import install_wheel
 from support.worker_world import EXIT_USAGE, QUESTION, Root, World, git, require_exit
 
 from lattice.cli import worker as cli_worker
+from lattice.state.database import open_db
 from lattice.state.executors import write_quota_cache
+from lattice.state.trace import get_trace
+from lattice.state.workflow import Context
 
 SCRIPT = Path(__file__).resolve()
 FIXTURES = SCRIPT.parent / "fixtures"
@@ -108,9 +112,9 @@ def prove_silent_session(world):
     print("PASS a clean silent EOF settles for retry and records the ended session and its parents with unknown usage")
 
 
-def prove_codex_only_answer(world):
-    root = Root(world, "codex-only")
-    codex = world.host / "codex-answer"
+def codex_answering(world, root):
+    """Give the root a Codex that answers every question, and return the place it cites."""
+    codex = world.host / f"codex-{root.path.name}"
     cite = f"lattice/state/database.py:15@{world.head}"
     answer = {"verdict": "answered", "answers": [{"index": 0, "answer": "open_db", "evidence": [cite]}], "findings": [], "followup": "Rename open_db."}
     events = [{"type": "thread.started"},
@@ -121,6 +125,12 @@ def prove_codex_only_answer(world):
     codex.chmod(0o700)
     host_file = root.path / "host.json"
     host_file.write_text(json.dumps({**json.loads(host_file.read_text()), "codexBin": str(codex)}))
+    return cite
+
+
+def prove_codex_only_answer(world):
+    root = Root(world, "codex-only")
+    cite = codex_answering(world, root)
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE executor_tiers SET enabled = 0 WHERE provider = 'claude'")
     seen = world.stand_in(REAL)
@@ -300,6 +310,63 @@ def prove_failed_result(world):
           "straddling that cut is hidden")
 
 
+def ending(scratch, name, text, **result):
+    """The recorded session with this text, and these fields, as its result in place of an answer."""
+    *whole, last = REAL.read_bytes().splitlines(True)
+    event = {**json.loads(last), "result": text, **result}
+    del event["structured_output"]
+    path = scratch / f"answer-{name}.jsonl"
+    path.write_bytes(b"".join(whole) + json.dumps(event).encode() + b"\n")
+    return path
+
+
+def prove_refused_asks(world):
+    """An ask that the model refuses, or that does not fit it, ends by itself, quoting it, and never waits as for an outage or strikes the
+    worker, whether the model says so or the CLI does under its `API Error:`. A model's own words are never read as the CLI's."""
+    for name, text, failed in (
+        ("said", "I can't help with this request.", False),
+        ("refusal", "API Error: Claude can't help with this. Start a new session to continue.", True),
+        ("output-limit", "API Error: Claude's response exceeded the 32000 output token maximum.", True),
+        ("model-words", "API Error: 500 is what the log shows.", False),
+    ):
+        root = Root(world, f"refused-{name}")
+        seen = world.stand_in(ending(world.scratch, f"refused-{name}", text, is_error=failed))
+        result = root.worker()
+        require_exit(result, 0, name)
+        require("paused" not in result.stdout and root.journal() == {"infraStreak": 0}, f"{name} struck the worker: {result.stdout!r} {root.journal()}")
+        require("held" not in result.stdout and text in root.show(), f"{name}: {result.stdout!r} {root.show()}")
+        root.require_clean(name, seen)
+    print("PASS an ask the model refuses, or that is too large for it, ends in its words, with no wait and no strike of the worker")
+
+
+def prove_other_work_goes_on(world):
+    """Claude's login is gone and one ask may use only Claude: it waits, and the ask that Codex can take is answered."""
+    root = Root(world, "elsewhere")
+    other = world.scratch / "elsewhere-folder"
+    git(world.home, world.scratch, "clone", "-q", str(world.folder), str(other))
+    git(world.home, other, "remote", "remove", "origin")
+    (other / ".codex").mkdir()  # its own Codex settings: Lattice does not run Codex there
+    (other / ".codex/config.toml").write_text("model = 'x'\n")
+    git(world.home, other, "add", "-A")
+    git(world.home, other, "commit", "-qm", "codex settings")
+    profile = root.path / "repos/other.json"
+    profile.write_text(json.dumps({"project": "OTH", "branchPrefix": "work/", "members": {"other": {"local": str(other)}}}))
+    profile.chmod(0o600)
+    require_exit(root.run("init", "--repo", "other"), 0, "init other")
+    pinned = root.run("question", "--repo", "other", QUESTION).stdout.strip()
+    codex_answering(world, root)
+    world.stand_in(ending(world.scratch, "login", "API Error: 401 OAuth token has been revoked.", is_error=True, api_error_status=401))
+    result = root.run("worker", "--until-idle")
+    require_exit(result, 3, "elsewhere")
+    lines = result.stdout.splitlines()
+    require(f"done {root.identifier} answer" in lines and f"held {pinned} answer" in lines, f"other work did not go on: {result.stdout!r} {root.claims()}")
+    require("paused" not in lines and root.journal() == {"infraStreak": 0} and result.stdout.count("claude needs you") == 1, f"{result.stdout!r} {root.journal()}")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        leaf = get_trace(Context(db, lambda: datetime.now(UTC), "owner"), pinned)["leaf"]
+    require(leaf["reason"]["class"] == "usage-hold" and "needs you" in leaf["reason"]["label"] and "revoked" in leaf["reason"]["label"], f"the ask that waits says only {leaf}")
+    print("PASS with Claude's login gone, the ask that needs Claude waits and says why, Codex answers the other, the owner is told once and --until-idle exits 3")
+
+
 def citing(scratch, name, *evidence):
     """The real recording whose answer cites exactly this evidence."""
     event = json.loads(REAL.read_bytes().splitlines()[-1])
@@ -439,19 +506,17 @@ def killed_mid_session(world, root):
 
 
 def prove_probe_down(world):
-    """A session process that fails while the probe gets no answer means the provider is down: the claim is held with no strike,
-    and the worker pauses `infra-streak:provider`."""
+    """A session process that fails while the probe gets no answer means the provider is down: the claim is held with no strike and the
+    worker does not pause."""
     root = Root(world, "probe-down")
     set_probe(root, True)
     seen = world.stand_in(broken(world.scratch, "probe-down", lambda size: size // 2), probe="down")
     words = root.ticks(1)
     claims = root.claims()
     require(len(claims) == 1 and claims[0][:2] == ("released", "usage"), f"the failed claim was {claims}, words {words}")
-    require(root.journal().get("pauseReason") == "infra-streak:provider" and not root.journal().get("infraStreak"),
-            f"the journal holds {root.journal()}")
+    require("held by claude" in claims[0][3] and root.journal() == {"infraStreak": 0}, f"claims {claims}, the journal holds {root.journal()}")
     root.require_clean("probe-down", seen)
-    print("PASS a failed session process whose probe gets no answer is held as a usage hold with no strike, and the worker pauses "
-          "infra-streak:provider")
+    print("PASS a failed session process whose probe gets no answer is held with no strike and no pause of the worker")
 
 
 def prove_probe_pinned(world, *, tool_call=False):
@@ -495,9 +560,8 @@ def prove_probe_pinned(world, *, tool_call=False):
     require(Path(f"{codex}.calls").read_text().splitlines() == ["answer", "probe"]
             and seen.is_file() and not claude_probe.exists(), f"{name}: the failed Codex was not diagnosed on Codex")
     if tool_call:
-        require(root.journal().get("pauseReason") == "infra-streak:provider", f"{name}: accepted a tool-bearing probe")
-    else:
-        require(root.journal() == {"infraStreak": 0}, f"{name}: the probe did not retain its usage hold")
+        require("held by codex" in root.claims()[0][3], f"{name}: accepted a tool-bearing probe")
+    require(root.journal() == {"infraStreak": 0}, f"{name}: the journal holds {root.journal()}")
     root.require_clean(name, seen)
     print(f"PASS {name}: a failed Codex is diagnosed on Codex while Claude is healthy")
 
@@ -613,6 +677,9 @@ def prove_usage_hold(world):
     require(result.stdout == f"usage {root.identifier} answer\n", f"the worker printed {result.stdout!r}")
     require([claim[:3] for claim in root.claims()] == [("released", "usage", None)], f"claims {root.claims()}")
     require(root.journal() == {"infraStreak": 0}, f"a usage limit left {root.journal()}")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db:
+        ((until,),) = db.execute("SELECT hold_until FROM dispatcher_status WHERE state = 'usage-hold'").fetchall()
+    require(until == "2030-03-17T17:46:40.000Z", f"the hold does not say when the limit ends: {until!r}")
     root.require_clean("usage", seen)
     print("PASS a rate-limited session releases a usage hold: no strike, no pause, the worker exits 4 for the window")
 
@@ -639,7 +706,7 @@ def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     require(shutil.which("node", path=str(Path(sys.executable).parent)) is None, "a Node tool is on PATH")
     world = World(scratch)
-    for case in (prove_answer, prove_silent_session, prove_codex_only_answer, prove_uncited, prove_refused_stop_keeps_words, prove_refusal_retried, prove_session_unknown, prove_broken_stream, prove_failed_result, prove_probe_down, prove_probe_pinned, prove_killed_worker, prove_plain_show, prove_unusable_session_paths, prove_one_worker_per_slot, prove_usage_hold):
+    for case in (prove_answer, prove_silent_session, prove_codex_only_answer, prove_uncited, prove_refused_stop_keeps_words, prove_refusal_retried, prove_session_unknown, prove_broken_stream, prove_failed_result, prove_refused_asks, prove_other_work_goes_on, prove_probe_down, prove_probe_pinned, prove_killed_worker, prove_plain_show, prove_unusable_session_paths, prove_one_worker_per_slot, prove_usage_hold):
         case(world)
     prove_probe_pinned(world, tool_call=True)
     side_root, side = side_world(scratch / "commits")

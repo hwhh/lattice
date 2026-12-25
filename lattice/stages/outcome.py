@@ -56,11 +56,14 @@ class Retry:
 
 @dataclass(frozen=True, slots=True)
 class Usage:
-    """The provider's usage window is spent: the claim is released with no strike and the issue returns to todo."""
+    """The provider's usage window is spent, until `until` (epoch seconds) when the CLI said so: the claim is released with no strike and
+    the issue returns to todo."""
+
+    until: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class Held(Usage):
+class Held:
     """Release without a strike or a usage cooldown. Keep the existing stop unless a new pause is requested."""
 
     reason: str
@@ -122,7 +125,7 @@ class TurnLimit(Exception):
         self.limit = limit
 
 
-type Outcome = Advance | Done | Retry | Usage | Park | Blocked | Closed | Repair
+type Outcome = Advance | Done | Retry | Usage | Held | Park | Blocked | Closed | Repair
 
 type Audit = Callable[[Attempt, str, Scope], Awaitable[list[str] | Retry | Park | Held]]
 

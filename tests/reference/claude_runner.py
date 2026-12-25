@@ -3,6 +3,8 @@
 import asyncio
 from contextlib import closing, redirect_stderr
 from datetime import UTC, datetime
+import errno
+from functools import partial
 from io import StringIO
 import json
 import os
@@ -12,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from http_oracle import require
 from support.agent_host import agent_in
@@ -29,14 +32,17 @@ from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.workflow import Context
 from lattice.worker.oracle import OracleProtocolError, OracleTurnLimit, OracleUsageLimit
 from lattice.runner.claude import OracleStream
+from lattice.runner.rundir import Controller, require_git
 from lattice.dispatch.worker import Worker
 from lattice.worker.control import locked_state
-from lattice.worker.journal import read_journal, write_journal
+from lattice.worker.fault import cli_error
+from lattice.worker.journal import read_journal, recovery_for, write_journal
+from lattice.worker.ladder import KEPT_CAP
 from lattice.worker.lease import WorkerCleanupError
 from lattice.worker.oracle import Checkout, Records
 from lattice.worker import oracle_process
-from lattice.worker.oracle_process import cleanup_oracle_process, run_readonly_process
-from lattice.worker.wire import QueueTransportError
+from lattice.worker.oracle_process import OracleProcessError, cleanup_oracle_process, run_readonly_process
+from lattice.worker.wire import QueueBusy, QueueTransportError
 
 SCRIPT = Path(__file__).resolve()
 RECORDINGS = SCRIPT.parent / "fixtures/providers"
@@ -164,7 +170,9 @@ async def prove_background_work():
         stream.feed(b"".join(json.dumps(event).encode() + b"\n" for event in events), observed_at=datetime.now(UTC))
         return json.loads(stream.finish(code).output)["said"], stream.usage
 
-    turns = (init, result("waiting"), init, result("done"))
+    helper = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "h1", "name": "Agent", "input": {}}]}}
+    turns = (init, helper, result("waiting"), init, result("done"))
+    await prove_missing_exit((init, result("whole")), tools)
     await quiet_helper(turns, tools)
     said, usage = read(turns)
     require((said, usage.output_tokens, usage.cache_creation_tokens, usage.turns) == ("done", 900, 7, 8), f"two turns read as {said}, {usage}")
@@ -183,6 +191,54 @@ async def prove_background_work():
             continue
         raise AssertionError(f"a second turn with {name} yielded a result")
     print("PASS a session woken by its background work ends on its last result with its helpers' tokens; a turn on other terms or an unclean end is refused")
+
+
+async def prove_missing_exit(turns, tools):
+    """A process that gives its whole result and stays is ended soon after, its result used; one that says nothing is
+    the provider's fault, one that worked and fell silent is not. A line cut short by that end is no part of the result."""
+    script = "import sys, time; print(sys.stdin.read(), end='', flush=True); time.sleep(60)"
+    working = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "On it."}]}}
+    limits = oracle_process._EXIT_SECONDS, oracle_process._SILENT_SECONDS
+    oracle_process._EXIT_SECONDS, oracle_process._SILENT_SECONDS = 0.5, 2
+    try:
+        with TemporaryDirectory() as directory:
+            for name, events, rest in (("whole", turns, '{"type": "sys'), ("silent", turns[:1], ""), ("worked", (turns[0], working), "")):
+                try:
+                    artifact = await run_readonly_process(
+                        Path(directory).resolve(), name, argv=(sys.executable, "-I", "-B", "-c", script), cwd=directory, env={"PATH": os.defpath},
+                        prompt="".join(json.dumps(event) + "\n" for event in events) + rest, deadline_ms=20_000, stream=OracleStream(turns[0]["model"], tools),
+                    )
+                    require(name == "whole" and json.loads(artifact.output)["said"] == "whole", f"{name}: a session with no result gave one")
+                except OracleProcessError as error:
+                    require(error.whose == {"silent": "provider", "worked": "unclear"}.get(name), f"{name}: ended as {error} ({error.whose})")
+    finally:
+        oracle_process._EXIT_SECONDS, oracle_process._SILENT_SECONDS = limits
+    print("PASS a whole result is used though its process never exits, and a session gone silent is ended as the provider's fault")
+
+
+def prove_error_texts():
+    """Whose fault the CLIs' own errors are: as Claude's real sessions ended, then by the text alone."""
+    init = json.loads((RECORDINGS / "claude-build-tools.jsonl").read_bytes().splitlines()[0])
+    for case in map(json.loads, (RECORDINGS / "session-errors.jsonl").read_bytes().splitlines()):
+        stream = RecordedStream(RECORDINGS / "claude-build-tools.jsonl")
+        try:
+            for event in (init, *({**event, "session_id": init["session_id"]} for event in case["events"])):
+                stream.feed(json.dumps(event).encode() + b"\n", observed_at=datetime.now(UTC))
+            stream.finish(1)
+        except OracleProtocolError as error:
+            require(error.whose == case["whose"], f"{case['case']}: {error} is {error.whose}, not {case['whose']}")
+            continue
+        raise AssertionError(f"{case['case']}: a failed session yielded a result")
+    for text, whose in (("API Error: Connection error.", "provider"), ("API Error: Unable to connect to API (ECONNREFUSED)", "provider"),
+                        ("exceeded retry limit, last status: 429 Too Many Requests", "provider"), ("API Error: 529 Overloaded", "provider"),
+                        ("stream disconnected before completion: Your input exceeds the context window of this model.", "work"),
+                        ("API Error: The model has reached its context window limit.", "work"), ("Invalid API key · Please run /login", "owner"),
+                        ("API Error: something new", "unclear")):
+        require(cli_error(text) == whose, f"{text!r} is {cli_error(text)}, not {whose}")
+    for text, status, whose in (("API Error: Request blocked before it reached Anthropic's API (HTTP 403)", 403, "owner"),
+                                ("Failed to refresh OAuth token: the disk that holds the config directory, or your disk quota on it, is full.", None, "provider")):
+        require(cli_error(text, status, "invalid_request") == whose, f"{text!r} is not {whose} under a refusal's code")
+    print("PASS a CLI's own error text is the provider's, the owner's or the work's, or says nothing")
 
 
 async def quiet_helper(turns, tools):
@@ -229,6 +285,7 @@ async def prove_recordings(scratch):
     print(f"PASS {path.name} parses through the real process entry point")
     await prove_preinit_events()
     await prove_missing_tool_call()
+    prove_error_texts()
     await prove_background_work()
 
 
@@ -348,6 +405,21 @@ class Slot:
         require("run" not in self.journal(), f"a tick that returned {word} left its run in the journal")
         return word
 
+    async def stop(self, title):
+        """A tick whose worker is stopped, as a restart does, while the issue's session runs."""
+        running = asyncio.Event()
+
+        async def session(state, request_id):
+            running.set()
+            await asyncio.sleep(60)
+
+        self.scripts[title] = session
+        tick = asyncio.create_task(self.tick())
+        await running.wait()
+        tick.cancel()
+        await asyncio.gather(tick, return_exceptions=True)
+        require("token" in self.journal()["run"], "the stopped tick left no claimed run")
+
     async def crash(self):
         """A tick that dies on a queue error, leaving whatever it had journaled."""
         try:
@@ -403,8 +475,7 @@ async def prove_ladder(scratch):
 
 
 async def prove_crash_loop_parks(scratch, repo, head, cut):
-    """Issue A's run kills the worker, and each recovery is an infra strike: two identical recoveries do not park, B answered between
-    ends the streak, and the third parks A."""
+    """Issue A's run kills the worker by its own error: the third such run parks A, and none strikes the worker."""
     slot = Slot(scratch, "crash cap", {"A": cut, "B": citing(repo, head, 1)})
     first = slot.file("A")
 
@@ -428,7 +499,8 @@ async def prove_crash_loop_parks(scratch, repo, head, cut):
 
 
 async def prove_recovery_counts_strikes(scratch):
-    """A run left journaled with a claim is a failed run when recovered, once; one with no claim is not."""
+    """A run whose own error ended the worker is a failure of its issue when recovered, never a strike of the worker. One that a stopped
+    worker left is neither, however often, until the issue's cap."""
     repo, head = make_repo(scratch / "recovery")
     cut = recording(truncated_recording(scratch))
     slot = Slot(scratch, "crash loop", {"A": cut})
@@ -440,11 +512,19 @@ async def prove_recovery_counts_strikes(scratch):
             require("token" in (await slot.crash())["run"], "recovery without the run history lost the claim")
         slot.broken.fail = set()
         require(await slot.tick() == "recovered", "the journaled run was not recovered")
-        require(slot.journal()["infraStreak"] == strikes, f"recovery {strikes} counted {slot.journal()}")
+        require(slot.journal() == {"infraStreak": 0}, f"recovery {strikes} counted {slot.journal()}")
         slot.broken.fail = {"runs"}
-    require(slot.journal().get("pauseReason") == "infra-streak" and await slot.tick() == "paused",
-            "three recovered crashes did not pause the slot")
-    print("PASS three ticks each left a claimed run journaled and recovered: one strike each, then infra-streak")
+    print("PASS three ticks each left a claimed run journaled and recovered, with no strike of the worker")
+
+    slot = Slot(scratch, "stopped", {})
+    stopped = slot.file("A")
+    for _ in range(KEPT_CAP + 2):
+        await slot.stop("A")
+        require(await slot.tick() == "recovered" and slot.journal() == {"infraStreak": 0}, f"a stopped worker counted {slot.journal()}")
+        require(slot.issue(stopped) == ("todo", "answer"), f"a stopped worker ended its ask: {slot.claims(stopped)}")
+    await slot.stop("A")
+    require(await slot.tick() == "recovered" and slot.issue(stopped) == ("backlog", "answer"), f"an ask that keeps ending its worker never ended: {slot.claims(stopped)}")
+    print("PASS a worker stopped mid-run costs its ask and itself nothing, and an ask under which it always stops still ends")
 
     await prove_crash_loop_parks(scratch, repo, head, cut)
 
@@ -462,8 +542,8 @@ async def prove_recovery_counts_strikes(scratch):
     slot.broken.fail = {"release"}
     require("token" in (await slot.crash())["run"], "the crash did not leave a claimed run")
     slot.broken.fail = set()
-    require(await slot.tick() == "recovered" and slot.journal()["infraStreak"] == 1, f"journal {slot.journal()}")
-    print("PASS a crash between a failed run's decision and its release adds exactly one strike")
+    require(await slot.tick() == "recovered" and slot.journal()["infraStreak"] == 0, f"journal {slot.journal()}")
+    print("PASS a crash between a failed run's decision and its release adds no strike")
 
     slot = Slot(scratch, "lost journal", {"A": cut})
     identifier = slot.file("A")
@@ -517,6 +597,28 @@ class NoOutcomeStage(AnswerStage):
         return None
 
 
+async def prove_machine_trouble(scratch):
+    """A full disk, a busy database or too many open files, met inside a stage or as it starts git, holds the claim with no strike and
+    pauses until it is over."""
+    def no_git():
+        with patch("subprocess.Popen", side_effect=OSError(errno.EMFILE, "Too many open files")):
+            require_git(scratch, Controller(scratch, scratch / "gh", scratch, scratch, agent_in(scratch)))
+
+    def raising(trouble):
+        raise trouble
+
+    for name, meet in (("full disk", partial(raising, OSError(errno.ENOSPC, "No space left on device"))), ("busy", partial(raising, QueueBusy("busy"))),
+                       ("open files", no_git)):
+        async def session(state, request_id, meet=meet):
+            meet()
+
+        slot = Slot(scratch, name, {"A": session})
+        identifier = slot.file("A")
+        require(await slot.tick() == "held" and slot.claims(identifier)[-1][:2] == ("released", "usage"), f"{name}: {slot.claims(identifier)}")
+        require(recovery_for(slot.journal().get("pauseReason")) == "infra" and slot.journal()["infraStreak"] == 0, f"{name}: {slot.journal()}")
+    print("PASS a full disk and a busy database inside a stage are waited out, not taken for a defect")
+
+
 async def prove_defect_pauses(scratch):
     slot = Slot(scratch, "defect", {})
     identifier = slot.file("A")
@@ -541,6 +643,7 @@ def installed(scratch):
     (scratch / "recovery").mkdir()
     asyncio.run(prove_recovery_counts_strikes(scratch))
     asyncio.run(prove_defect_pauses(scratch))
+    asyncio.run(prove_machine_trouble(scratch))
     asyncio.run(prove_memberless_router_keeps_run(scratch))
 
 

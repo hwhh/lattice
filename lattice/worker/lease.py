@@ -1,7 +1,7 @@
 """Durable stage claims and lease fencing for worker attempts."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from pathlib import Path
 from time import monotonic
 
@@ -25,9 +25,9 @@ class WorkerCleanupError(WorkerLeaseError):
 
 
 async def _claim(
-    path: Path, queue: LocalQueue, run: RunRecord, *, stage: Stage, agent: str, repo: str,
+    path: Path, queue: LocalQueue, run: RunRecord, *, stage: Stage, agent: str, repo: str, over: Collection[str] = (),
 ) -> tuple[RunRecord, Job] | None:
-    response = await queue.claim(stage, agent, LEASE_SECONDS, run["requestId"], repo=repo)
+    response = await queue.claim(stage, agent, LEASE_SECONDS, run["requestId"], repo=repo, over=over)
     job, claim = response.job, response.claim
     if job is None and claim is None:
         return None
@@ -42,14 +42,14 @@ async def _claim(
 
 
 async def claim_stage(
-    path: Path, queue: LocalQueue, *, stage: Stage, agent: str, repo: str, slot: int,
+    path: Path, queue: LocalQueue, *, stage: Stage, agent: str, repo: str, slot: int, over: Collection[str] = (),
 ) -> tuple[RunRecord, Job] | None:
-    """Persist the request before its first claim. The caller holds the slot lock."""
+    """Persist the request before its first claim, which passes `over` those issues. The caller holds the slot lock."""
     if "run" in read_journal(path):
         raise WorkerLeaseError("Recover the recorded run before claiming")
     run: RunRecord = {"requestId": new_request_id(slot), "stage": stage, "repo": repo}
     update(path, run=run)
-    claimed = await _claim(path, queue, run, stage=stage, agent=agent, repo=repo)
+    claimed = await _claim(path, queue, run, stage=stage, agent=agent, repo=repo, over=over)
     if claimed is None:
         update(path, run=None)
     return claimed

@@ -94,7 +94,7 @@ class _Run:
         before = queue.parents().keys()  # first: what is filed before this is caught below, what is filed after it, after the run
         if loose := _unparked(queue):
             return Result(f"no evidence ({loose}: it could be claimed during this ask)", stop=FAILED_EXIT)
-        stages = _stages(self.root, self.host, load_project(self.root, profile.name), self.controller)
+        stages = _stages(self.root, self.host, load_project(self.root, profile.name), self.controller, health := {})
         try:
             fixture_commit, dirty = reset(self.root, self.controller, profile)
         except RunDirError as error:
@@ -107,7 +107,7 @@ class _Run:
             return Result(f"no evidence (not filed: {' '.join(error.args)})", fixture_commit=fixture_commit)
         try:
             served = [Served(profile.name, queue, stages)]
-            stop = drive(self.root, self.state, self.controller, served, True, None, False)  # no push: eval is a measurement
+            stop = drive(self.root, self.state, self.controller, served, True, None, False, health=health)  # no push: eval is a measurement
         except STOPPED as error:
             stop = stopped(error)
         runs = asyncio.run(queue.runs(identifier))

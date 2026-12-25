@@ -26,6 +26,7 @@ class RunRecord(TypedDict):
     token: NotRequired[str]
     unlaunched: NotRequired[Literal[True]]
     mergeArmed: NotRequired[Literal[True]]
+    crashed: NotRequired[Literal[True]]  # this run's own error ended the worker, which a stopped worker or Mac leaves unsaid
 
 
 class Journal(TypedDict):
@@ -48,7 +49,7 @@ REQUEST_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,69}")
 _SLOT_PREFIX = re.compile(r"s([1-3])-")
 _STAGES = get_args(Stage.__value__)
 _CLAIM_KEYS = {"issueId", "claimId", "token"}
-_RUN_KEYS = _CLAIM_KEYS | {"requestId", "stage", "repo", "identifier", "unlaunched", "mergeArmed"}
+_RUN_KEYS = _CLAIM_KEYS | {"requestId", "stage", "repo", "identifier", "unlaunched", "mergeArmed", "crashed"}
 _RECOVERY: dict[str, Recovery] = {"infra-streak": "infra", "main-red": "main", "main-unproven": "main"}
 _RANK = {"infra": 0, "main": 1, "manual": 2}
 # A reason outside _RECOVERY is manual: nothing clears it but `resume`, so the owner's pause needs no entry of its own.
@@ -82,7 +83,7 @@ def _valid_run(run: object) -> bool:
         "stage" in run
         and all(isinstance(run.get(key), str) and run[key] for key in _CLAIM_KEYS)
         and ("identifier" not in run or isinstance(run["identifier"], str))
-        and all(key not in run or run[key] is True for key in ("unlaunched", "mergeArmed"))
+        and all(key not in run or run[key] is True for key in ("unlaunched", "mergeArmed", "crashed"))
     )
 
 
