@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 import errno
@@ -44,6 +45,7 @@ _STAGING = "staging"  # beside them: what is being copied
 _LEFT_OUT_SHOWN = 20  # paths a capture's message names
 _CAPTURE_KEPT_S = 24 * 60 * 60  # longer than any run, so no session still reads a capture deleted after it
 PM_PREFIX = "pm-"  # the PM names its run directory this; no slot owns one
+_CLONES_LOCK = ContextVar[tuple[int, ...]]("clones lock", default=())  # the descriptor of the lock this code holds on the clones
 _REGULAR = {"100644", "100755"}
 _EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 
@@ -202,7 +204,7 @@ def _git(
     where += () if work_tree is None else (f"--work-tree={work_tree}",)
     try:
         result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env={**controller_env(controller, login=login), **(env or {})},
-                             deadline_ms=deadline_ms, max_output_bytes=_GIT_OUTPUT_BYTES)
+                             deadline_ms=deadline_ms, max_output_bytes=_GIT_OUTPUT_BYTES, pass_fds=_CLONES_LOCK.get())
     except AppTokenError as error:
         raise GitLoginError(f"git {verb} could not run: {error}") from error
     except ProcessSpawnError as error:
@@ -262,12 +264,17 @@ def clone_path(root: Path, origin: str) -> Path:
 @contextmanager
 def _clones_locked(folder: Path) -> Generator[None]:
     """A lock on the `clones` folder itself, so nothing is left on disk: slots share the controller clones, and a fetch
-    (a refresh or a session's bundle) must not run beside another fetch or a clone from it. One lock serves every repo."""
+    (a refresh or a session's bundle) must not run beside another fetch or a clone from it. One lock serves every repo. Git
+    started under it inherits it, so the git of a killed worker holds it until that git ends too."""
     folder.mkdir(mode=0o700, exist_ok=True)
     descriptor = os.open(folder, os.O_RDONLY)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        yield
+        held = _CLONES_LOCK.set((descriptor,))
+        try:
+            yield
+        finally:
+            _CLONES_LOCK.reset(held)
     finally:
         os.close(descriptor)
 
@@ -432,12 +439,21 @@ def is_capture(clone: Path) -> bool:
     return _COMMIT.fullmatch(clone.name) is not None  # no clone of a repo or a git folder has such a name (clone_name)
 
 
+def _clear_locks(clone: Path) -> None:
+    """Delete the lock files a killed git left in the controller's clone, which git never does. The caller holds the clones' lock, and so
+    does every git that writes there, so none of them is still in use."""
+    for lock in clone.rglob("*.lock"):
+        lock.unlink()
+
+
 def _fetch(controller: Controller, url: str, clone: Path) -> None:
+    """The caller holds the clones' lock."""
     if not clone.exists():
         # Quiet, so the first line of a failure is its reason. A folder is read as a remote is: linking its objects takes what was never committed
         # too, and fails on one the folder's own maintenance packs away meanwhile, as it does after a large commit.
         _git(controller, clone.parent, "clone", "--quiet", "--bare", "--no-local", url, clone.name, login=not is_folder(url))
         return
+    _clear_locks(clone)
     remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
     if remote != url and (is_folder(url) or remote.lower() != url.lower()):
         raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
@@ -704,7 +720,8 @@ def push_branch(controller: Controller, clone: Path, branch: str, head: str, exp
     command, env = ("git-receive-pack", None) if receive is None else receive
     argv = (*_GIT, f"--git-dir={clone}", "push", "--porcelain", f"--receive-pack={command}", f"--force-with-lease={ref}:{expected}", "origin", f"{head}:{ref}")
     try:
-        result = run_bounded(argv, cwd=clone, env=env or controller_env(controller, login=receive is None), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
+        result = run_bounded(argv, cwd=clone, env=env or controller_env(controller, login=receive is None), deadline_ms=_GIT_DEADLINE_MS,
+                             max_output_bytes=_GIT_OUTPUT_BYTES, pass_fds=_CLONES_LOCK.get())
     except (ProcessError, AppTokenError) as error:
         raise RunDirError(f"git push could not run: {error}") from error
     # Porcelain reports `<flag>\t<from>:<to>\t<summary>` for each ref. `=` succeeds even if the lease's old head differs.

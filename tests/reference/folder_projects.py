@@ -1,11 +1,13 @@
 """Prove that a local folder is opened and served by its path alone and that a lost folder harms only its own asks, through the real
 worker and API with the stand-in model CLI. Every folder here is named `app`, so their clones are also told apart by path."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -524,6 +526,53 @@ def prove_full_disk(scratch):
     print("PASS a place of the controller's that takes no files pauses the worker until it does, and parks no ask of a folder; one that filled up while git wrote stops the ask in the end, which says why")
 
 
+def prove_cut_fetch(scratch):
+    """A worker killed while its git moves a branch of the controller's clone: the next one leaves that git's lock while it lives, and when it is
+    killed too, as by a power cut, clears it and answers. A lock in the folder is the owner's, and stays."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder = repository(world, "cut")
+    commit(world, folder, "first")
+    opened(root, "cut", folder)
+    refresh = (root.path, Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=()), str(folder))
+    lock = rundir.refresh_clone(*refresh) / "refs/heads/main.lock"
+    cited = commit(world, folder, "second")
+    owners = folder / ".git/refs/heads/theirs.lock"
+    owners.touch()
+    question, issue = ask(root, "cut")
+    script(world, (question, cited, {}))
+    config, mark = root.state / "controller-home/.gitconfig", world.scratch / "moving"
+    as_it_was = config.read_text() if config.exists() else ""
+    hook = world.scratch / "hold.sh"  # git runs it once it holds the lock
+    hook.write_text(f"#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\necho $PPID > '{mark}.new'\nmv '{mark}.new' '{mark}'\nexec sleep 120\n")
+    hook.chmod(0o755)
+    config.write_text(f'{as_it_was}[hook "hold"]\n\tevent = reference-transaction\n\tcommand = {hook}\n')
+    worker = started(root, "--repo", "cut", "--until-idle")
+    try:
+        held(worker, mark)
+        worker.kill()
+        worker.communicate()
+        config.write_text(as_it_was)
+        require(lock.exists(), "git moved the branch without its lock, so this proves nothing")
+        worker = started(root, "--repo", "cut", "--until-idle")
+        try:
+            worker.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        require(worker.poll() is None and lock.exists(), "the lock of a git that lives was taken from it")
+        os.killpg(os.getpgid(int(mark.read_text())), signal.SIGKILL)
+        out, err = worker.communicate(timeout=60)
+    finally:
+        worker.kill()
+        worker.wait()
+        if mark.exists():
+            with suppress(ProcessLookupError):
+                os.killpg(os.getpgid(int(mark.read_text())), signal.SIGKILL)
+    require(worker.returncode == 0 and f"done {issue} answer" in out and "park" not in out, f"{worker.returncode} {out!r} {err!r}")
+    require(not lock.exists() and owners.exists(), "the clone's lock was left, or the owner's own was deleted")
+    print("PASS the lock of a git killed with its worker is cleared once no git holds it, the ask is answered, and a lock in the folder is left alone")
+
+
 def prove_rollback(scratch):
     """The operator page's way back to a build that names a clone by its folder's name alone, with two such folders, and forward again."""
     world = session_world(scratch)
@@ -626,6 +675,7 @@ def main():
         prove_removed_mid_run(scratch / "removed")
         prove_login_outage(scratch / "outage")
         prove_full_disk(scratch / "full")
+        prove_cut_fetch(scratch / "cut")
         prove_rollback(scratch / "rollback")
         prove_committed_only(scratch / "committed")
 
