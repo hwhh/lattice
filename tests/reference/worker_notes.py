@@ -53,13 +53,14 @@ def prove_notes(scratch):
     require(len([text for text, issue in stored if issue is None]) == len(stored) >= 1 and (f"{root.identifier}: {LEARNED['text']}", None) in stored,
             f"the store holds {stored} after {root.claims()}")
     require(TOKEN not in repr(stored) and "wrong id" not in repr(stored), f"a note that replaces nothing, or a token, was stored: {stored}")
-    require(PROJECT not in prompt(1) and LEARNED["text"] not in prompt(2), "the build's own checker was shown its note")
+    require(PROJECT not in prompt(1) and LEARNED["text"] not in prompt(2) + prompt(3), "the build's own checker, or its live check, was shown its note")
     ((note,),) = query(root, f"SELECT id FROM context_entries WHERE text LIKE '%{LEARNED['text']}'")
     sidecar = Path(f"{world.claude}.json")
     sidecar.write_text(sidecar.read_text().replace("@NOTE", note))
     next_ask(root, "Double it again.")
     require_exit(root.worker(), 0, "second")
     require(all(PROJECT in prompt(index) and LEARNED["text"] in prompt(index) for index in (4, 5, 6)), "the next ask did not start from the note")
+    require(LEARNED["text"] in prompt(6) and CORRECTED not in prompt(6), "the live check of the ask that corrected a note was not shown it as it stood before")
     next_ask(root, "And again.")
     root.ticks(1)
     require(CORRECTED in prompt(8) and LEARNED["text"] not in prompt(8), "the corrected note is still shown")
@@ -85,8 +86,7 @@ def prove_selection():
     cited = {**note(53), "evidence": [{"kind": "file", "path": "calc.py", "line": 2, "observation": "x" * 700}]}
     other = [{**note(i), "text": f"LAT-{i}: " + "x" * 400, "evidence": [{"kind": "command", "command": f"check extra{i}.py", "result": "ok"}]}
              for i in range(54, 155)]
-    # Escaping alone puts this row beyond the budget.
-    huge = {**note(155, result="\u2603" * 1000), "text": "\u2603" * 2000}
+    huge = {**note(155, result="\u2603" * 5000), "text": "\u2603" * 2000}
     huge["evidence"] *= 4
     shown = next(line for line in prompt([cited, note(0, result="x" * 700), *other, huge]).splitlines() if line.startswith(PROJECT))
     body = json.loads(shown.split(": ", 1)[1])

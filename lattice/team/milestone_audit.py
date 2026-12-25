@@ -7,7 +7,7 @@ from lattice.domain.scrub import cut
 from lattice.runner.rundir import clone_path
 from lattice.stages.outcome import Attempt, Retry
 from lattice.stages.readonly import MemberBase, ReadOnlyBase, ReadOnlySession
-from lattice.worker.scope import whole_scope
+from lattice.worker.scope import Scope
 
 from .audit import AuditRefused, Finding, audit_prompt, findings, refusal
 
@@ -26,12 +26,9 @@ def _listed(found: list[Finding], session: ReadOnlySession, base: ReadOnlyBase) 
     return listed
 
 
-async def milestone_audit(session: ReadOnlySession, attempt: Attempt, head: str) -> list[str] | Retry:
-    """The verify checkout goes away first. The dispatcher owns cleanup of the replacement, even on a crash."""
+async def milestone_audit(session: ReadOnlySession, attempt: Attempt, head: str, scope: Scope) -> list[str] | Retry:
+    """The verify checkout goes away first. The dispatcher owns cleanup of the replacement, even on a crash. `scope` is what the live check judged the ask by."""
     await session.cleanup(attempt.state, attempt.request_id)
-    scope = whole_scope(attempt.runs)
-    if scope is None:
-        return Retry("missing milestone scope")
     target, = session.targets
     clone = clone_path(session.root, target.origin)
     base = ReadOnlyBase((MemberBase(target, clone, head, False),))

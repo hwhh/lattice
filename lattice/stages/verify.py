@@ -21,7 +21,7 @@ from lattice.state.release_inputs import MAX_LISTED_FINDINGS
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.difficulty import DIFFICULTIES, Choice, at_least, choice_for
 from lattice.worker.ladder import UNKNOWN, VERIFY_INFRA_BLOCK, criteria_signature, repairs_filed
-from lattice.worker.profile import RepoProfile, branch_for
+from lattice.worker.profile import RepoProfile, accepted_name
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope, parent_scope
 
@@ -302,7 +302,7 @@ class VerifyStage(GuardedStage):
         found = await asyncio.to_thread(holding, self.root, self.controller, profile.origin, profile.base_branch, ())
         if not found.tip or found.tip != found.ours or await asyncio.to_thread(in_history, clone, self.controller, head, found.tip):
             return None
-        joined = await asyncio.to_thread(join, self.controller, clone, head, found.tip, branch_for(profile, attempt.job.issue.identifier))
+        joined = await asyncio.to_thread(join, self.controller, clone, head, found.tip, accepted_name(profile, attempt.job.issue.identifier, attempt.job.issue.id))
         if joined is None:
             return Advance("build", f"rework@{head}:integrate {found.tip}", {"head": head, "integrate": found.tip})
         return Advance("verify", f"merged@{joined}", {"head": joined, "base": found.tip})
@@ -414,7 +414,7 @@ class VerifyStage(GuardedStage):
         if (reason := _unproven(claim, head, [row["id"] for row in checked_criteria])) is not None:
             return Retry(f"verify result not proven: {reason}")
         if attempt.audit and attempt.job.children and not attempt.job.ancestors and not audit_obligations(attempt.runs):
-            audit = await attempt.audit(attempt, head)
+            audit = await attempt.audit(attempt, head, scope)
             if not isinstance(audit, list):
                 return audit
             if audit:

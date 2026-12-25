@@ -11,10 +11,11 @@ from lattice.domain.graph import RESOLVED_STATUSES, WorkGraph
 from lattice.domain.scrub import scrub
 
 from .board import history_by_issue, parked_at
-from .errors import DomainError, invalid_request
+from .errors import DomainError, conflict, invalid_request
 from .events import ISSUES_TOPIC, emit, iso_timestamp, sqlite_text
 from .input_text import TRIM
 from .issues import update_issue_in_transaction
+from .park import current_park
 from .planner import redirect, redirectable, too_late
 from .rows import get_issue, load_graph
 from .workflow import Context, write
@@ -271,6 +272,29 @@ def claim_backlog_for_pm(
     return write(ctx, mutate)
 
 
+def _refuse_owner(tx: Context, issue: dict, action: str, author_role: str) -> None:
+    """The owner's triage is done or refused, never reported as `stale`: nothing on a paused ask, and only what waits in the
+    backlog is promoted or deferred."""
+    if author_role != "owner":
+        return
+    graph, _ = load_graph(tx.db)
+    if graph.readiness(issue["id"]).state == "paused":
+        ask = graph.label(graph.paused_by(issue["id"]))  # ty: ignore[invalid-argument-type]
+        raise conflict("issue_paused", f"{issue['identifier']} is paused, so nothing was done; resume {ask} on its page, then triage it again")
+    if action not in ("promote", "defer"):
+        return
+    status = issue["status"]
+    if current_park(tx, issue):
+        status, instead = "parked", "use answer, redirect or dismiss"
+    elif status == "backlog":
+        return
+    elif status in RESOLVED_STATUSES:
+        instead = "use followup, or file a new ask"
+    else:
+        instead = "it is already in the queue: use redirect to change it, or triage --action close to cancel it"
+    raise conflict("not_backlog", f"{issue['identifier']} is {status}, so there is nothing to {action}; {instead}")
+
+
 def apply_triage(
     ctx: Context, ref: str, *, action: Literal["promote", "comment", "defer", "close"], reason: str,
     author: str = "pm", author_role: str = "pm", priority: int | None = None,
@@ -284,8 +308,10 @@ def apply_triage(
 
     def mutate(tx: Context) -> dict:
         issue = get_issue(tx.db, ref)
+        _refuse_owner(tx, issue, action, author_role)
         stale = {"issue": issue, "action": "stale", "comment": None, "promoted": False}
-        if load_graph(tx.db)[0].readiness(issue["id"]).state == "paused":  # paused itself or by an ancestor ask, possibly mid-grooming
+        # Paused, itself or by an ancestor ask, possibly mid-grooming; or parked, whose question is the owner's: sent back without an answer it would ask again.
+        if load_graph(tx.db)[0].readiness(issue["id"]).state == "paused" or action == "promote" and current_park(tx, issue):
             return stale
         if expected_updated_at is not None and (issue["status"] != "backlog" or issue["updatedAt"] != expected_updated_at):
             return stale

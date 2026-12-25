@@ -30,6 +30,7 @@ PARK_RECURRING_HINTS = {
     "depth-cap": f"Its plan is as deep as plans may go. {_STUCK_AGAIN}",
 }
 CLOSED = "closed"  # the release that closes an ask as failed: it never waits for an owner
+TRY_AGAIN = "Try again"  # the option that sends a stopped part back as it is
 STUCK = "stuck"  # recovery is spent: this part waits, the rest of the ask runs on
 REDIRECTED = "redirected"  # the owner's redirect of work that was not parked: a record of direction, never a question
 ANSWER_CHARS = 2000  # an owner answer's length, and a redirect's
@@ -147,7 +148,7 @@ def _answers(value: object, path: str = "answers") -> list[dict]:
         index = _index(row["index"], f"{path}.{at}.index")
         if any(index == answer["index"] for answer in answers):
             raise _field(f"{path}.{at}.index", "must be unique")
-        answers.append({"index": index, "answer": _text(row["answer"], ANSWER_CHARS, path=f"{path}.{at}.answer")})
+        answers.append({"index": index, "answer": scrub(_text(row["answer"], ANSWER_CHARS, path=f"{path}.{at}.answer"))})
     return answers
 
 

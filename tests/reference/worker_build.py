@@ -10,9 +10,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Timer
+from time import sleep
 
 from http_oracle import require
 from support import stand_in_session
@@ -27,6 +30,7 @@ from lattice.stages.consult import OWNER_ONLY, PROCEED
 from lattice.state.database import open_db
 from lattice.state.executors import write_quota_cache
 from lattice.state.issues import create_issue, update_issue
+from lattice.state.migrations import MIGRATIONS
 from lattice.state.park import answer_park
 from lattice.state.queue import DispatchConfig, QueueScope, claim_next
 from lattice.state.settlement import complete_stage_job
@@ -73,8 +77,8 @@ def branch_head(world):
 
 
 def kept_head(world, root):
-    """The commit of a folder build's branch in the controller's clone, "" when it has none."""
-    return git(world.home, clone_of(root), "for-each-ref", "--format=%(objectname)", f"refs/lattice/{BRANCH}")
+    """The commit of a folder build's accepted work in the controller's clone, "" when it has none."""
+    return git(world.home, clone_of(root), "for-each-ref", "--format=%(objectname)", f"refs/lattice/{BRANCH}-*")
 
 
 def gh_called(world):
@@ -244,19 +248,19 @@ def prove_local_contradictory_answer(scratch):
           "and the honest answer after it reaches verify")
 
 
-def prove_stripped_cache_fails_the_session(scratch):
-    """A session that strips the permissions of its run's cache folder (an agent may) makes the next session's arming in that run
-    that run's failure, never a Lattice defect: the worker is not paused and no Traceback appears."""
+def prove_stripped_cache_starts_fresh(scratch):
+    """A session that strips the permissions of its run's cache folder (an agent may) leaves a run no other session can be armed in: the next
+    build starts in a fresh one. It is never a Lattice defect: the worker is not paused and no Traceback appears."""
     world, root = case(scratch, "stripped-cache", [{"usage_limit": True, "observe": "chmod 000 ../cache"}, {"commands": FIRST, "output": OPENED}])
     try:
         require(root.ticks(2) == [f"advance {root.identifier} plan", f"usage {root.identifier} build"], f"the limit was not a hold: {root.claims()}")
         ticks = root.ticks(1)
-        require(ticks == [f"retry {root.identifier} build"], f"the stripped cache folder did not make a plain retry: {ticks}, {root.claims()}")
+        require(ticks == [f"advance {root.identifier} build"], f"the stripped cache folder stopped the next build: {ticks}, {root.claims()}")
         require(not root.journal().get("paused"), f"the journal holds a pause: {root.journal()}")
     finally:
         for cache in root.runs.glob("*/cache"):
             cache.chmod(0o700)
-    print("PASS a cache folder a session stripped of permissions fails the next session in that run, and the worker is not paused")
+    print("PASS a cache folder a session stripped of permissions does not stop the next build, and the worker is not paused")
 
 
 def prove_init_refusals(scratch):
@@ -555,10 +559,38 @@ def prove_build_infra_close(scratch):
           "words and the provider")
 
 
+def prove_newer_schema(scratch):
+    """A deployed build's command can upgrade the database while a session runs: the worker that was already running still settles it,
+    and a process started after refuses the newer schema."""
+    world, root = case(scratch, "newer-schema", [{"commands": FIRST, "output": OPENED, "effort": "medium", "hold": True}])
+    worker = subprocess.Popen(root.command("worker", "--repo", "lattice"), cwd=world.scratch, env=root.env(),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    guard = Timer(120, worker.kill)
+    guard.start()
+    try:
+        require(worker.stdout.readline().strip() == f"advance {root.identifier} plan", "the scope did not run")
+        while not (held := list(world.claude.parent.glob(f"{world.claude.name}.held-*"))):
+            require(worker.poll() is None, "the build session never held")
+            sleep(0.05)
+        with closing(sqlite3.connect(root.path / "db/lattice.sqlite", autocommit=True)) as db:
+            db.execute("ALTER TABLE issues ADD COLUMN next_release TEXT")
+            db.execute(f"PRAGMA user_version = {len(MIGRATIONS) + 1}")
+        held[0].with_name(held[0].name.replace(".held-", ".release-")).touch()
+        require(worker.stdout.readline().strip() == f"advance {root.identifier} build", f"the finished build was lost: {root.claims()}")
+    finally:
+        guard.cancel()
+        worker.kill()
+        worker.wait()
+        worker.stdout.close()
+    listed = root.run("list")
+    require(listed.returncode == 2 and str(len(MIGRATIONS) + 1) in listed.stderr, f"a new process read the newer schema: {listed}")
+    print("PASS a worker already running settles its session after a newer build upgrades the database, and a new process refuses that schema")
+
+
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     prove_changed_files(scratch)
-    for prove in (prove_built, prove_local_quota_fallback, prove_local_contradictory_answer, prove_stripped_cache_fails_the_session, prove_init_refusals, prove_blocked, prove_pm_carries_decisions, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_unusable_bundles, prove_build_infra_close):
+    for prove in (prove_built, prove_local_quota_fallback, prove_local_contradictory_answer, prove_stripped_cache_starts_fresh, prove_init_refusals, prove_blocked, prove_pm_carries_decisions, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_unusable_bundles, prove_build_infra_close, prove_newer_schema):
         prove(scratch)
 
 
