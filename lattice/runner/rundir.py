@@ -36,6 +36,7 @@ _REPOSITORY = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._
 _GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 _GIT_DEADLINE_MS = 120_000
 _GIT_OUTPUT_BYTES = 1024 * 1024
+_NAMES_BYTES = 64 * 1024 * 1024  # a list of paths, which grows with the repository: a change may touch every file of a large one
 _POINTER_BYTES = 4096  # four times the longest path macOS opens
 _BUNDLE_BYTES = 64 * 1024 * 1024
 _CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a folder has checked out
@@ -215,6 +216,7 @@ def github_url(github: str) -> str:
 def _git(
     controller: Controller, cwd: Path, verb: str, *args: str, git_dir: Path | None = None, work_tree: Path | None = None,
     config: Sequence[str] = (), env: Mapping[str, str] | None = None, strip: bool = True, deadline_ms: int = _GIT_DEADLINE_MS, login: bool = False,
+    max_bytes: int = _GIT_OUTPUT_BYTES,
 ) -> str:
     """Controller git with its own fixed environment. Given a repository, git is told which and never searches for one.
     `strip` False keeps the output byte for byte. `login` is for the call that really goes to GitHub: only it asks for the controller's token,
@@ -224,7 +226,7 @@ def _git(
     where += () if work_tree is None else (f"--work-tree={work_tree}",)
     try:
         result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env={**controller_env(controller, login=login), **(env or {})},
-                             deadline_ms=deadline_ms, max_output_bytes=_GIT_OUTPUT_BYTES)
+                             deadline_ms=deadline_ms, max_output_bytes=max_bytes)
     except AppTokenError as error:
         raise GitLoginError(f"git {verb} could not run: {error}") from error
     except ProcessSpawnError as error:
@@ -563,7 +565,7 @@ def ui_changes(
     `limit` bytes or not UTF-8 text (at the head, or at the merge-base when it had a regular file there), or one past `max_files`. A pure rename (the same blob) is no change."""
     fork = _git(controller, clone, "merge-base", base, head, git_dir=clone)
     raw = _git(controller, clone, "diff", "--raw", "-z", "-M", "--no-abbrev", "--diff-filter=AMRT", "--no-ext-diff", "--no-textconv",
-               fork, head, "--", *(f"*{suffix}" for suffix in suffixes), git_dir=clone, strip=False)
+               fork, head, "--", *(f"*{suffix}" for suffix in suffixes), git_dir=clone, strip=False, max_bytes=_NAMES_BYTES)
     tokens = raw.split("\0")
     files, skipped = [], []
     at = 0
@@ -695,8 +697,9 @@ def prepare_branch(
 
 def _tip(controller: Controller, clone: Path, ref: str) -> str:
     """The commit `ref` names in the clone, or "" when it has none."""
-    # for-each-ref matches a pattern by path prefix; the `if:equals` keeps only the ref named exactly.
-    return _git(controller, clone, "for-each-ref", f"--format=%(if:equals={ref})%(refname)%(then)%(objectname)%(end)", ref, git_dir=clone)
+    # for-each-ref matches a pattern by path prefix and lists the ref named exactly first. The name is compared here: a format cannot hold every name git takes.
+    commit, _, name = _git(controller, clone, "for-each-ref", "--count=1", "--format=%(objectname) %(refname)", ref, git_dir=clone).partition(" ")
+    return commit if name == ref else ""
 
 
 def accepted_tip(controller: Controller, clone: Path, accepted: str) -> str:
@@ -705,7 +708,7 @@ def accepted_tip(controller: Controller, clone: Path, accepted: str) -> str:
 
 
 def branch_tip(controller: Controller, clone: Path, branch: str) -> str:
-    """The GitHub branch's commit as the clone's last fetch saw it, or "" when GitHub had no such branch."""
+    """The commit of a branch Lattice names, as the clone's last fetch saw it, or "" when there was no such branch."""
     if not _BRANCH.fullmatch(branch):
         raise RunDirError("branch is not valid")
     return _tip(controller, clone, f"refs/heads/{branch}")
@@ -747,10 +750,8 @@ def push_branch(controller: Controller, clone: Path, branch: str, head: str, exp
 
 
 def fetch_main(root: Path, controller: Controller, folder: str, github: str, base: str) -> str:
-    """GitHub's `base` branch fetched into the folder's controller clone, as `refs/lattice-main/<base>` (no branch of the folder's, so nothing is
+    """GitHub's default branch `base`, whatever git lets it be called, fetched into the folder's controller clone, as `refs/lattice-main/<base>` (no branch of the folder's, so nothing is
     delivered by it), and its commit: what a rework merges where the pull request conflicts with main or must be up to date."""
-    if not _BRANCH.fullmatch(base):
-        raise RunDirError("branch is not valid")
     clone, ref = clone_path(root, folder), f"refs/lattice-main/{base}"
     with _clones_locked(clone.parent):
         _git(controller, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", github_url(github), f"+refs/heads/{base}:{ref}", git_dir=clone, login=True)
@@ -759,7 +760,7 @@ def fetch_main(root: Path, controller: Controller, folder: str, github: str, bas
 
 def files_between(controller: Controller, clone: Path, old: str, new: str) -> list[str]:
     """The paths that differ between two commits of the clone, a rename as a delete and an add."""
-    listed = _git(controller, clone, "diff", "--name-only", "--no-renames", "-z", old, new, git_dir=clone, strip=False)
+    listed = _git(controller, clone, "diff", "--name-only", "--no-renames", "-z", old, new, git_dir=clone, strip=False, max_bytes=_NAMES_BYTES)
     return [path for path in listed.split("\0") if path]
 
 
@@ -832,8 +833,16 @@ def _publish(controller: Controller, clone: Path, bundle: str, incoming: str, ac
     return None
 
 
+def _staged(controller: Controller, check: Path, cwd: Path, tree: Path, head: str) -> str:
+    """The tree git makes of the files in a work tree, staged through `check` with its index starting as `head`'s."""
+    _git(controller, cwd, "read-tree", head, git_dir=check)
+    # The work tree may belong to another user: git is told this one path is safe, and no other. Without `safecrlf` it warns of every file it converts.
+    _git(controller, cwd, "add", "-A", git_dir=check, work_tree=tree, config=(f"safe.directory={tree}", "core.safecrlf=false"))
+    return _git(controller, cwd, "write-tree", git_dir=check)
+
+
 def tree_changes(controller: Controller, clone: Path, run: Run, head: str, key: str | None = None) -> list[str]:
-    """The paths whose mode or content in the run's work tree differ from the commit `head` of the controller's clone.
+    """The paths whose mode or content in the run's work tree differ from the commit `head` of the controller's clone as git checks it out.
 
     The session's own `.git` (index, `info/exclude`, `info/attributes`, config, hooks) is never read: the work tree is
     staged through a fresh bare git directory the controller makes now, whose index starts as `head`'s tree (its objects
@@ -842,8 +851,10 @@ def tree_changes(controller: Controller, clone: Path, run: Run, head: str, key: 
     private HOME for config, runs no hook and no fsmonitor, and defines no filter. It lives in the controller's own `clones`
     folder, never in the run, where every new entry is open to an agent and a concurrent session could write its config
     (a filter command would run as the controller). Git reaches the work tree by path, so a swapped `run.repo` link can
-    make it list path names elsewhere, names only. `diff-index --name-status` with `--no-ext-diff --no-textconv` only names
-    paths: it never opens a diff driver, and `--no-renames` lists a moved file as both paths. A member of a project of
+    make it list path names elsewhere, names only. The two trees are compared by name alone, which opens no diff driver, and a moved
+    file is listed as both paths. Git shows some files as changed the moment it checks them out (a CRLF file committed before its `text`
+    attribute, a name in decomposed Unicode), so where there is a difference the controller checks the commit out beside the run, by the commit's
+    own attributes, and keeps the paths whose bytes, with every conversion off, are not those of that fresh checkout. A member of a project of
     several (`key`) is the clone at run.repo/<key>, checked through its own fresh git directory, and its paths are named `<key>/path`."""
     tree = run.repo if key is None else run.repo / key
     _open_work_tree(run, tree, controller.agent)
@@ -851,12 +862,16 @@ def tree_changes(controller: Controller, clone: Path, run: Run, head: str, key: 
         check = Path(scratch) / "check.git"
         _git(controller, clone.parent, "init", "--bare", "--quiet", str(check))
         (check / "objects/info/alternates").write_text(f"{clone / 'objects'}\n")
-        _git(controller, run.path, "read-tree", head, git_dir=check)
-        # The tree may belong to another user: git is told this one path is safe, and no other.
-        _git(controller, run.path, "add", "-A", git_dir=check, work_tree=tree, config=(f"safe.directory={tree}",))
-        changed = _git(controller, run.path, "diff-index", "--cached", "--name-status", "--no-renames", "--no-ext-diff",
-                       "--no-textconv", "-z", head, git_dir=check)
-    return sorted(path if key is None else f"{key}/{path}" for path in changed.split("\0")[1::2])
+        changed = files_between(controller, check, head, _staged(controller, check, run.path, tree, head))
+        if changed:
+            fresh = Path(scratch) / "fresh"
+            fresh.mkdir()
+            _git(controller, run.path, "checkout", "--quiet", "--force", "--detach", head, git_dir=check, work_tree=fresh)
+            (check / "info").mkdir(exist_ok=True)
+            (check / "info/attributes").write_text("* -text !eol !ident !filter !working-tree-encoding\n")  # outranks every .gitattributes
+            edited = files_between(controller, check, *(_staged(controller, check, run.path, at, head) for at in (fresh, tree)))
+            changed = set(changed).intersection(edited)
+    return sorted(path if key is None else f"{key}/{path}" for path in changed)
 
 
 def _past_agent(run: Run, agent: AgentUser, act: Callable[[], None]) -> None:

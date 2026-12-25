@@ -16,7 +16,7 @@ from typing import Any, overload
 from lattice.domain.scrub import one_line, unpathed
 from lattice.runner.askbranch import deliver, holding
 from lattice.runner.github import (
-    CheckRun, GithubError, PublishedPull, SignedOut, branch_pulls, changed_files, check_detail, check_head, check_job, check_runs, create_pull, default_branch, evidence_comment,
+    CheckRun, GithubError, PublishedPull, SignedOut, Unanswered, branch_pulls, changed_files, check_detail, check_head, check_job, check_runs, create_pull, default_branch, evidence_comment,
     evidence_description, evidenced, has_workflows, merge, open_threads, post_comment, post_status, published_pull, push_run, resolve_thread, verdict_comment, why_closed, workflow_texts,
 )
 from lattice.runner.replay import replay
@@ -28,10 +28,11 @@ from lattice.stages.outcome import Advance, Attempt, Done, Outcome, Park, Retry
 from lattice.stages.results import owner_park, question
 from lattice.state.deliveries import part_branch
 from lattice.state.park import OVERDUE, PUBLISH_CHECKS
+from lattice.worker.ladder import UNREACHED
 from lattice.worker.queue_models import EvidenceRow, Issue
 from lattice.worker.profile import RepoProfile
 
-from .rework import CHECKS_SHOWN, sent_back, sent_heads, sent_threads, thread_note, unmoved, verified_head, verified_rows
+from .rework import CHECKS_SHOWN, merge_note, sent_back, sent_heads, sent_threads, thread_note, unmoved, verified_head, verified_rows
 from .triggers import on_push
 
 CHECKS = PUBLISH_CHECKS  # the code of the passive wait: its cause clears by itself, and the worker's probe requeues the part when it has
@@ -43,7 +44,6 @@ _PUSH_WORKFLOW = re.compile(r"refusing to allow .* to create or update workflow 
 REGISTER_SECONDS = 600  # how long a repo with workflow files may show no check at all before that is taken for a workflow that will not run
 TRIES = 3
 GATE_SHOWN = 5  # the changed files a stop names; it says how many more there are
-UNREACHED = "GitHub did not answer"  # a failed run's reason, with its try number: runs that differ are never "the same failure" to the ladder
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,19 +193,20 @@ class Publish:
         return unpathed(text, *self._places())
 
     def _replayed(self, issue: Issue, clone: Path, previous: str, source: str, verified: str | None, branch: str, github: str) -> str | Outcome:
-        main = self._fetched_main(github, default_branch(self.controller, github))
+        """The verified commit of a later part, which holds the merge of the one before it. Until there is one, the part is carried onto main and verified, or sent
+        back to build to merge main where the two conflict."""
+        base = default_branch(self.controller, github)
+        main = self._fetched_main(github, base)
         if not issue.publishMerge or not in_history(clone, self.controller, main, issue.publishMerge):
             return _stopped("The default branch does not contain the preceding pull request's merge.")
         if not in_history(clone, self.controller, source, previous):
             return _stopped("The local delivery does not contain its predecessor.")
-        if not verified:
-            head = replay(self.controller, clone, previous, source, main, branch, issue.title)
-            if not head:
-                return _stopped("Git could not apply this part cleanly to the default branch.")
+        if verified and in_history(clone, self.controller, verified, issue.publishMerge):
+            return verified
+        if not verified and (head := replay(self.controller, clone, previous, source, main, branch, issue.title)):
             return Advance("verify", f"replayed@{head}", {"head": head, "base": main})
-        if not in_history(clone, self.controller, verified, issue.publishMerge):
-            return _stopped("The verified commit does not contain the preceding merge.")
-        return verified
+        reason, same = merge_note(github, base, main, conflict=True)
+        return sent_back(verified or source, [reason], [same], (), main)
 
     def _head(self, issue: Issue, runs: Sequence[Run], approved: str, branch: str, github: str) -> str | Outcome:
         """A split part lives in the controller clone. Only a single delivery can fast-forward the ask's branch with its fix."""
@@ -345,9 +346,9 @@ class Publish:
         main = None
         if (conflict := pr.mergeable == "CONFLICTING" or pr.mergeStateStatus == "DIRTY") or pr.mergeStateStatus == "BEHIND":
             main = self._fetched_main(github, base)
-            cause = "conflicts with this branch" if conflict else "has moved, and the repo requires this branch to be up to date with it"
-            reasons.append(f"{base} of {github} {cause}: merge {base}, commit {main}, into this branch (git merge {main})" + (" and resolve the conflicts" if conflict else ""))
-            same.append(f"{base} {cause}")
+            reason, repeated = merge_note(github, base, main, conflict=conflict)
+            reasons.append(reason)
+            same.append(repeated)
         threads = open_threads(self.controller, github, number)
         reasons += [thread_note(thread) for thread in threads]
         same += [str(thread["body"]) for thread in threads]
@@ -383,7 +384,7 @@ class Publish:
 
     def _refused(self, opened: Opened, head: str, branch: str, error: GithubError) -> Outcome:
         """GitHub turned the merge away: it merged after all, or the pull request is no longer what was pushed, or it needs a fix Lattice makes (a conflict, a
-        branch to bring up to date, a red check, a note), else a rule only the owner can settle, which the stop names."""
+        branch to bring up to date, a red check, a note), else a rule only the owner can settle, which the stop names. An answer that was lost is no refusal."""
         pr = published_pull(self.controller, opened.github, opened.number)
         if (done := _landed(pr, opened, head, branch)) is not None:
             return done
@@ -391,6 +392,8 @@ class Publish:
             return _pulled(stop, opened.github, opened.number)
         if (again := self._waiting(opened.github, opened.number, pr, head, opened.base) or _pulled(_unreviewed(pr, opened.number), opened.github, opened.number)) is not None:
             return again
+        if isinstance(error, Unanswered):
+            raise error
         return _pulled(_halted(f"GitHub refused to merge pull request {opened.number}: {self._clean(one_line(str(error), 300))}."), opened.github, opened.number)
 
     def _main(self, done: Done, final: bool) -> Outcome:
