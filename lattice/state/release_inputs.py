@@ -129,13 +129,13 @@ def _code(value: object) -> str:
 
 
 def _controller_only(result: dict) -> None:
-    """The releases only the controller makes. One that closes an ask or leaves it stuck is an owner release of one question and a reason
-    beginning with its code; a repair, which files the change a failed live check needs, has that check's own reason."""
+    """The releases only the controller makes. One that closes an ask, with the reply as its one question, or leaves it stuck is an owner release
+    with a reason beginning with its code; a repair, which files the change a failed live check needs, has that check's own reason."""
     code = result.get("code")
     if code in (CLOSED, STUCK) and (
-            result["kind"] != "owner" or len(result.get("questions", ())) != 1 or "oracle" in result or "record" in result
+            result["kind"] != "owner" or not result.get("questions") or code == CLOSED and len(result["questions"]) != 1 or "oracle" in result or "record" in result
             or not result["reason"].startswith(f"{code}:")):
-        raise refuse("code", f"{code} is an owner release of one question with a reason beginning {code}:")
+        raise refuse("code", f"{code} is an owner release with a question and a reason beginning {code}:")
     if result["kind"] == "repair" and result["reason"] != LIVE_CHECK_FAILED:
         raise refuse("reason", "a repair is released only for a failed live check")
 

@@ -121,8 +121,8 @@ def _fence(text: str) -> str:
 
 
 _DECISION_LEAD = ("Lattice's decide step (a model with no tools, not the owner) decided a question this issue parked with, from the "
-                  "options it was offered. The decision is binding, unless an answer of the owner's below says otherwise: carry it out in this run and do "
-                  "not ask the question again.")
+                  "options it was offered. The decision is binding, unless an answer of the owner's below says otherwise: carry it out in this run, and do "
+                  "not ask the question again unless nothing of it can be carried out.")
 
 
 def _quoted(lead: str, label: str, question: str, answer: str) -> str:

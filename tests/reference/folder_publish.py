@@ -214,7 +214,8 @@ def prove_waiting(scratch):
     require(f"done {part} merge" in result.stdout.splitlines() and len(merged(world, GITHUB)[0]) == 1, f"{result.stdout!r} {part_claims(root, part)}")
     sessions(world, SCOPED, BUILD, CHECK, LIVE, PM)
     with api.running():
-        last = api.send("POST", "/api/issues", 201, {"projectId": project, "title": "Add a third file", "description": "Add it", "stage": "plan"})["issue"]["identifier"]
+        last = api.send("POST", "/api/issues", 201, {"projectId": project, "title": "Add a third file", "description": "Add it", "stage": "plan",
+                                                         "executionSettings": {"maxBlocks": 1}})["issue"]["identifier"]
     require_exit(root.worker(), 0, "the worker with a third ask")
     notes = [text for name, text in started_notes(root) if name == last]
     require(len(notes) == 1 and "not published from Lattice" in notes[0] and 'LAT-1 "' not in notes[0] and later in notes[0], f"the third ask starts with {notes}")

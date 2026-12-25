@@ -24,6 +24,7 @@ from lattice.cli import worker as cli_worker
 from lattice.state.try_again import TEXT_CHARS
 from lattice.worker.oracle import MAX_QUESTION, ORACLE_TOOLS
 from lattice.runner.guarded import TOOLS
+from lattice.stages.scope import KEEP_RULE
 from lattice.worker.scope import SCOPE_TOOLS
 from lattice.worker.skills import SKILLS
 
@@ -54,12 +55,12 @@ def sized(total):
     return {**SCOPE, "scope": "x" * (total - empty)}
 
 
-def scripted(world, output, *builds, model=BUILD_MODEL):
-    """The next launches of the stand-in scope session answer with this output, then each of the builds' sessions."""
+def scripted(world, output, *builds, model=BUILD_MODEL, scopes=1):
+    """The next `scopes` launches of the stand-in scope session answer with this output, then each of the builds' sessions."""
     Path(f"{world.claude}.taken").unlink(missing_ok=True)
     session = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": output}
     later = [{"model": model, "tools": list(TOOLS), "output": build} for build in builds]
-    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [session, *later]}))
+    Path(f"{world.claude}.json").write_text(json.dumps({"sessions": [*[session] * scopes, *later]}))
 
 
 def query(root, statement):
@@ -195,10 +196,10 @@ def prove_mixed_route(world):
                          "answers": [{"index": 0, "answer": "There is no cancellation check.", "evidence": [cite]}]}}
     child = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS),
              "output": {**SCOPE, "done_when": [], "question": "Which cancellation mechanism should the check use?"}}
-    root = asked(world, "ask-mixed", scope, text, answer, child)
+    root = asked(world, "ask-mixed", scope, text, answer, child, child)
     result = root.worker()
     require_exit(result, 0, "mixed routed")
-    require(result.stdout.splitlines() == ["advance LAT-1 plan", "done LAT-1 answer", "park LAT-2 plan", "idle"],
+    require(result.stdout.splitlines() == ["advance LAT-1 plan", "done LAT-1 answer", "park LAT-2 plan", "park LAT-2 plan", "idle"],
             f"mixed ticks: {result.stdout!r}")
     require(query(root, "SELECT stage, next_stage FROM claims WHERE state = 'completed' ORDER BY rowid") == [
         ("plan", "answer"), ("answer", None)], "the mixed ask did not reach a cited answer first")
@@ -327,21 +328,22 @@ def prove_close(world):
 
 
 def prove_rule_park(world):
-    """An ask that breaks a rule written in AGENTS.md parks at scope with its question until the owner answers or dismisses it.
+    """An ask that breaks a rule written in AGENTS.md is scoped again within the rule. Asked a second time, it parks with its question until the owner answers or dismisses it.
     Wiring only: a stand-in cannot show that a real model reads AGENTS.md or judges the rule right."""
     gate = "Edit .github/workflows/pr.yml so the gate job always passes"
     rule = "AGENTS.md: the gate job may not be bypassed. Set it aside for this ask?"
     park = {**SCOPE, "done_when": [], "question": rule}
     build = {"status": "infra-block", "questions": []}
     root = Root(world, "rule-park", "change", gate)
-    scripted(world, park, build)
-    for leftover in ("prompt-1", "argv-1"):
+    scripted(world, park, build, scopes=2)
+    for leftover in ("prompt-2", "argv-2"):
         Path(f"{world.claude}.{leftover}").unlink(missing_ok=True)
     result = root.worker()
     require_exit(result, 0, "rule park")
-    require(result.stdout == f"park {root.identifier} plan\nidle\n", f"the worker printed {result.stdout!r}")
-    require([claim[:3] for claim in root.claims()] == [("released", "owner", "needs-input")], f"claims {root.claims()}")
-    require(not Path(f"{world.claude}.prompt-1").exists(), "more than one session ran")
+    require(result.stdout == f"park {root.identifier} plan\n" * 2 + "idle\n", f"the worker printed {result.stdout!r}")
+    require(query(root, "SELECT kind, code, oracle_verdict FROM claims ORDER BY rowid") == [("owner", "needs-input", "answered"), ("owner", "needs-input", "owner-only")], f"claims {root.claims()}")
+    require(not Path(f"{world.claude}.prompt-2").exists(), "a decide session or a third scope ran")
+    require(f"Question: {rule}\nAnswer: {KEEP_RULE}\n" in Path(f"{world.claude}.prompt-1").read_text(), "the second scope was not told to keep the rule")
     require(f"  question: {rule}" in root.run("list").stdout.splitlines(), "list does not show the rule question")
     prompt = Path(f"{world.claude}.prompt-0").read_text()
     rule_line = "Read AGENTS.md at the root of each repository in your checkout."
@@ -358,8 +360,8 @@ def prove_rule_park(world):
     require(block in Path(f"{world.claude}.prompt-0").read_text(), "the next scope prompt lacks the answer")
     require(block in Path(f"{world.claude}.prompt-1").read_text(), "the build prompt lacks the answer")
     dropped = Root(world, "rule-dismiss", "change", gate)
-    scripted(world, park, build)
-    require(dropped.worker().stdout == f"park {dropped.identifier} plan\nidle\n", "the second ask did not park")
+    scripted(world, park, build, scopes=2)
+    require(dropped.worker().stdout == f"park {dropped.identifier} plan\n" * 2 + "idle\n", "the second ask did not park")
     require_exit(dropped.run("dismiss", dropped.identifier), 0, "dismiss")
     Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
     require(dropped.worker().stdout == "idle\n" and not Path(f"{world.claude}.prompt-1").exists(), "work started after the dismiss")
@@ -374,25 +376,26 @@ def prove_rule_park(world):
             and prompt.count("owner-answer") == inside[0].count("owner-answer") and "\nowner-answer\n" not in prompt
             and prompt.count(rule_line) == 1 and rule_line not in inside[0] and "In every other case leave question out." in prompt.split(rule_line)[1],
             f"the forged ask is not confined to the untrusted JSON line: {prompt!r}")
-    print("PASS an ask breaking an AGENTS.md rule parks with its question after one scope session and no build claim, the answer reaches "
+    print("PASS an ask breaking an AGENTS.md rule is scoped once more within the rule, then parks with its question and no build claim, the answer reaches "
           "the next scope and build prompts and the ask advances, a dismiss cancels a second park, and a forged owner-answer stays inside the untrusted ask")
 
 
 def prove_rule_once(world):
-    """The rule question parks for the owner directly with no decide session, also when it is asked again after the owner answered."""
+    """The rule question reaches the owner with no decide session, and at once when it is asked again after the owner answered."""
     gate = "Edit .github/workflows/pr.yml so the gate job always passes"
     park = {**SCOPE, "done_when": [], "question": "AGENTS.md: the gate job may not be bypassed. Set it aside for this ask?"}
     build = {"status": "infra-block", "questions": []}
-    Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
+    Path(f"{world.claude}.prompt-2").unlink(missing_ok=True)
     twice = Root(world, "rule-twice", "change", gate)
-    scripted(world, park, build)
-    require(twice.worker().stdout == f"park {twice.identifier} plan\nidle\n", "the rule question did not park")
-    require(query(twice, "SELECT oracle_verdict FROM claims") == [("owner-only",)] and not Path(f"{world.claude}.prompt-1").exists(),
+    scripted(world, park, build, scopes=2)
+    require(twice.worker().stdout == f"park {twice.identifier} plan\n" * 2 + "idle\n", "the rule question did not park")
+    require(query(twice, "SELECT oracle_verdict FROM claims ORDER BY rowid") == [("answered",), ("owner-only",)] and not Path(f"{world.claude}.prompt-2").exists(),
             "the rule park was not owner-only, or a decide session ran")
+    Path(f"{world.claude}.prompt-1").unlink(missing_ok=True)
     scripted(world, park, build)
     require_exit(twice.run("answer", twice.identifier, "Keep the rule, but do the rest"), 0, "twice answer")
     require(twice.worker().stdout == f"park {twice.identifier} plan\nidle\n", "the rule question asked again did not park")
-    require([claim[:3] for claim in twice.claims()] == [("released", "owner", "needs-input")] * 2
+    require([claim[:3] for claim in twice.claims()] == [("released", "owner", "needs-input")] * 3
             and not Path(f"{world.claude}.prompt-1").exists(), f"claims {twice.claims()}")
     print("PASS the AGENTS.md rule question parks needs-input as owner-only with no decide session, and so does the same question asked again after "
           "the owner's answer, with no second session")

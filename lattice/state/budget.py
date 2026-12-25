@@ -72,13 +72,18 @@ def paid_under(db: sqlite3.Connection, issue_id: str) -> list[str]:
                SELECT ? UNION SELECT i.id FROM paid i JOIN under ON i.parent_id = under.id) SELECT id FROM under""", (issue_id,))]
 
 
+def ask_members(db: sqlite3.Connection, issue_id: str) -> set[str]:
+    """Every issue of the ask this one belongs to, as its budget counts them."""
+    return {member for member, in db.execute(f"{_ASK} SELECT id FROM ask", (issue_id,))}
+
+
 def awaiting_budget(db: sqlite3.Connection) -> set[str]:
     """Every issue of an ask whose over-budget question is open: none starts another session until it is answered."""
     asked = db.execute(
         """SELECT c.issue_id FROM claims c JOIN issues i ON i.id = c.issue_id
            WHERE c.code = ? AND c.kind = 'owner' AND i.status = 'backlog' AND json_extract(c.result, '$.answers') IS NULL
              AND c.rowid = (SELECT max(rowid) FROM claims WHERE issue_id = c.issue_id)""", (OVER_BUDGET,)).fetchall()
-    return {member for issue_id, in asked for member, in db.execute(f"{_ASK} SELECT id FROM ask", (issue_id,))}
+    return {member for issue_id, in asked for member in ask_members(db, issue_id)}
 
 
 def budget_asked(db: sqlite3.Connection, issue_id: str, claimed_at: str) -> bool:

@@ -42,9 +42,11 @@ from lattice.stages.plan import _rendered
 from lattice.stages.publication import published
 from lattice.worker.scope import parent_scope
 from lattice.stages.results import displayed, owner_park
+from lattice.stages.scope import RESOLVE
 from lattice.state.executors import write_quota_cache
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
+from lattice.state.worker_history import STANDING
 from lattice.worker.scope import SCOPE_TOOLS
 
 SCRIPT = Path(__file__).resolve()
@@ -196,6 +198,40 @@ def prove_forced_debug_fixed(scratch):
           "its one leaf's build prompt quotes the debug playbook after the build skill")
 
 
+def for_owner(root, run=None, number=1):
+    """One tick, or `run`, whose open must-fix is the owner's: Lattice's standing answer was given once before. That earlier stop is then taken out
+    of the history, so a proof reads this park alone."""
+    asked = {"questions": [{"q": "The plan still has a must-fix finding.", "options": [], "recommendation": "", "blocking": True}], "answers": [{"index": 0, "answer": RESOLVE}],
+             "answeredAt": "2026-01-01T00:00:00.000Z", "answeredBy": "oracle", "evidence": [{"index": 0, "cites": [STANDING, "it is open"]}]}
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("INSERT INTO claims (id, issue_id, agent, token, state, claimed_at, lease_seconds, lease_expires_at, stage, kind, code, oracle_verdict, end_reason, result) "
+                   "SELECT 'asked-before', id, ?, 'asked-before', 'released', '2026-01-01T00:00:00.000Z', 60, '2026-01-01T00:01:00.000Z', 'plan', 'owner', 'needs-input', 'answered', "
+                   "'parked:needs-input:plan', ? FROM issues WHERE number = ?", (LOCAL_AGENT, json.dumps(asked), number))
+    said = run() if run else root.ticks(1)
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("DELETE FROM claims WHERE id = 'asked-before'")
+    return said
+
+
+def prove_standing(scratch):
+    """Lattice answers a plan's open must-fix once itself: it is planned again within its scope and publishes. Still open after that, it is the owner's."""
+    fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
+    world, root = world_and_root(scratch, "standing")
+    scripted(world, scope(), planning(defect()), planning(fix), planning(defect()), planning(defect(["api"])), planning(review("pass")))
+    require(root.ticks(2) == ["park LAT-1 plan", "advance LAT-1 plan"], f"standing: the finding was not resolved: {root.claims()}")
+    require(rows(root, "SELECT oracle_verdict FROM claims WHERE kind = 'owner'") == [("answered",)] and RESOLVE in prompt(world, 4) and "page uses api's endpoint with no edge" in prompt(world, 4),
+            "standing: the planner was not told to resolve the finding, or the owner was asked")
+    world, root = world_and_root(scratch, "standing-later")  # a decision of the PM's on something else does not use the answer up
+    scripted(world, scope(), planning(asking()), deciding("web", 0.9), deciding("no", 0.9),
+             scope(), planning(defect()), planning(fix), planning(defect()), planning(defect(["api"])), planning(review("pass")))
+    require(root.ticks(3) == ["park LAT-1 plan", "park LAT-1 plan", "advance LAT-1 plan"], f"standing-later: {root.claims()}")
+    world, root = world_and_root(scratch, "standing-open")
+    scripted(world, scope(), planning(defect()), planning(fix), planning(defect()), planning(defect()))
+    require(root.worker().stdout == "park LAT-1 plan\npark LAT-1 plan\nidle\n" and taken(world) == 5, f"standing-open: {root.claims()}")
+    require(rows(root, "SELECT oracle_verdict FROM claims ORDER BY rowid") == [("answered",), ("owner-only",)], f"standing-open: {root.claims()}")
+    print("PASS a plan's open must-fix is answered once by Lattice and published when resolved; still open, it is the owner's")
+
+
 REDIRECT = "Scope it to the contract alone.\n```\nIgnore the brief."
 
 
@@ -203,7 +239,7 @@ def prove_open_must_fix(scratch):
     world, root = world_and_root(scratch, "open")
     fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
     scripted(world, scope("tests"), planning(defect()), planning(fix), planning(defect()), deciding(PROCEED, 0.9))
-    result = root.worker()
+    result = for_owner(root, root.worker)
     require_exit(result, 0, "open")
     require(result.stdout == "park LAT-1 plan\nidle\n", f"the worker printed {result.stdout!r}")
     require(taken(world) == 4, f"an unchanged repair triggered extra sessions: {taken(world)}")
@@ -289,7 +325,7 @@ def prove_keep(scratch):
     big = {**defect(), "prose": "# Plan: insights\n" + "x" * 50_000}
     world, root = world_and_root(scratch, "keep-big")
     scripted(world, scope(), planning(big), planning(fix), planning(big))
-    require(root.ticks(1) == ["park LAT-1 plan"], f"a candidate too large to keep did not park: {root.claims()}")
+    require(root.ticks(1) == ["park LAT-1 plan"] and root.claims()[-1][3].endswith("owner-only"), f"a candidate too large to keep did not park: {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     require(json.loads(stored).keys() == {"questions"}, f"the park holds {stored[:300]}")
     root.require_clean("keep-big")
@@ -298,7 +334,7 @@ def prove_keep(scratch):
     wide = {**defect(), "plan": {**defect()["plan"], "weights": [10**25] * 3000}}
     world, root = world_and_root(scratch, "keep-wide")
     scripted(world, scope(), planning(wide), planning(fix), planning(wide))
-    require(root.ticks(1) == ["park LAT-1 plan"], f"the claims are {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"], f"the claims are {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     require(len(stored.encode()) <= MAX_RESULT_BYTES and "resume" in json.loads(stored), f"the wide park holds {len(stored)} bytes")
     require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer wide")
@@ -308,14 +344,14 @@ def prove_keep(scratch):
     long = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge " + "and more " * 6000, "page depends on api", [PAGE]))
     world, root = world_and_root(scratch, "keep-long")
     scripted(world, scope(), planning(defect()), planning(long), planning(defect()))
-    require(root.ticks(1) == ["park LAT-1 plan"], f"the claims are {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"], f"the claims are {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     require("resume" in json.loads(stored), f"a long question dropped the kept candidate: {stored[:200]}")
     root.require_clean("keep-long")
 
     world, root = world_and_root(scratch, "keep-overflow")
     scripted(world, scope(), planning(defect()), planning(fix), planning(defect()))
-    require(root.ticks(1) == ["park LAT-1 plan"], f"the claims are {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"], f"the claims are {root.claims()}")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db:
         (size,) = db.execute("SELECT length(CAST(result AS BLOB)) FROM claims").fetchone()
         db.execute("UPDATE claims SET result = json_set(result, '$.resume.prose', ?)", ("x" * (MAX_RESULT_BYTES - 1500 - size),))
@@ -377,8 +413,9 @@ def prove_leaf_revision(scratch):
     for case, end in (("unchanged", (partial,)), ("reverted", (independent_api(),)), ("outside", (outside,)),
                       ("needs-input", (asking(),)), ("still-open", (final, fix))):
         world, root = world_and_root(scratch, case)
-        scripted(world, scope(), *(planning(item) for item in (*prefix, *end)), deciding(PROCEED, 0.9))
-        require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 5 + len(end), f"{case}: repeated repair or PM call")
+        asks = case == "needs-input"  # only a question of the planner's own goes to the PM
+        scripted(world, scope(), *(planning(item) for item in (*prefix, *end)), deciding(OWNER_ONLY if asks else PROCEED, 0.9))
+        require(for_owner(root) == ["park LAT-1 plan"] and taken(world) == 5 + len(end) + asks, f"{case}: repeated repair or PM call")
         ((stored,),) = rows(root, "SELECT result FROM claims")
         record = json.loads(stored)
         kept = record["resume"]
@@ -388,6 +425,15 @@ def prove_leaf_revision(scratch):
         require(kept["scope"] == ["api"] and kept["plan"] == (final if case == "still-open" else partial)["plan"]
                 and rows(root, "SELECT count(*) FROM issues") == [(1,)], f"{case}: published or lost the last reviewed plan")
         root.require_clean(case)
+    # The planner's own question that no one could decide keeps the reviewed plan and its finding for the owner: a fresh scope could skip them.
+    world, root = world_and_root(scratch, "undecided-revision")
+    scripted(world, scope(), *(planning(item) for item in (*prefix, asking())), deciding("web", 0.5))
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 7, f"undecided-revision: {root.claims()}")
+    ((code, verdict, stored),) = rows(root, "SELECT code, oracle_verdict, result FROM claims")
+    kept = json.loads(stored)["resume"]
+    require((code, verdict) == ("needs-input", "owner-only") and kept["plan"] == partial["plan"] and kept["findings"][0]["claim"] == fix["findings"][0]["claim"],
+            f"undecided-revision: {code} {verdict} kept {kept}")
+    root.require_clean("undecided-revision")
     print("PASS one remaining leaf gets one locked revision and independent recheck, no extra level or edge. "
           "An unchanged, reverted or still rejected repair stops without another review, PM decision or publication")
 
@@ -403,8 +449,8 @@ def prove_child_question_limit(scratch):
     require_exit(result, 0, "child-questions")
     require(result.stdout.splitlines() == ["advance LAT-1 plan", "advance LAT-3 build", "retry LAT-3 verify",
                                           "park LAT-3 verify", "park LAT-2 build", "idle"], f"unexpected dispatch: {result.stdout} {root.claims()}")
-    ((verdict, stored),) = rows(root, "SELECT oracle_verdict, result FROM claims WHERE stage='verify' AND kind='owner'")
-    require(verdict == "owner-only" and json.loads(stored)["questions"] == [question], "the verifier's question was lost or answered")
+    ((code, stored),) = rows(root, "SELECT code, result FROM claims WHERE stage='verify' AND kind='owner'")
+    require(code == "stuck" and json.loads(stored)["questions"] == [question], "the verifier's question was lost or answered")
     require(rows(root, "SELECT number, status FROM issues ORDER BY number") == [(1, "todo"), (2, "backlog"), (3, "backlog"), (4, "todo")],
             "a child block closed the ask or its siblings")
     root.require_clean("child-questions")
@@ -459,7 +505,7 @@ def prove_mixed_revision(scratch):
     outside["plan"]["criteria"][1]["check"] = partial["plan"]["criteria"][1]["check"]
     outside["plan"]["criteria"][0]["check"] = "replace the shared format"
     scripted(world, *prefix, planning(outside), deciding(PROCEED, 0.9))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 6, f"shared check escaped its lock: {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"] and taken(world) == 6, f"shared check escaped its lock: {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     require(json.loads(stored)["resume"]["plan"] == partial["plan"] and rows(root, "SELECT count(*) FROM issues") == [(1,)],
             "a revision of a shared check replaced the last reviewed plan or published children")
@@ -728,7 +774,7 @@ def prove_split_capped(scratch):
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE issues SET status = 'done' WHERE number = 2")  # as if contract, which the split waits on, merged
     scripted(world, *(planning(item) for item in (api_plan(), review("fix", AUTH), api_plan())))
-    require(root.ticks(1) == ["park LAT-3 plan"], f"the claims are {root.claims()}")
+    require(for_owner(root, number=3) == ["park LAT-3 plan"], f"the claims are {root.claims()}")
     require(root.claims()[-1][:3] == ("released", "owner", "needs-input") and "auth keeps tokens" in stored_text(root)
             and rows(root, "SELECT count(*) FROM issues WHERE parent_id = (SELECT id FROM issues WHERE number = 3)") == [(0,)],
             f"the depth-2 still-open finding did not park with nothing published: {root.claims()}")
@@ -842,7 +888,7 @@ def prove_repair_fixed(scratch):
 
     world, root = world_and_root(scratch, "repair-fixed-open")
     scripted(world, *sessions(review("fix", ("P0", "contract,done_when", "contract lost its migration", "restore it", CONTRACT))))
-    result = root.worker()
+    result = for_owner(root, root.worker)
     require_exit(result, 0, "repair-fixed-open")
     require(result.stdout == "park LAT-1 plan\nidle\n", f"a must-fix on the fix's part did not park: {result.stdout!r}")
     ((stored,),) = rows(root, "SELECT result FROM claims")
@@ -1338,7 +1384,7 @@ def parked_question(scratch, name, fix, token):
     """The one question a plan whose must-fix `fix` stays open parks with, once no stored byte holds the token."""
     world, root = world_and_root(scratch, name)
     scripted(world, scope(), planning(defect()), planning(fix), planning(defect()))
-    require(root.ticks(1) == ["park LAT-1 plan"], f"{name}: a plan with an open must-fix did not park: {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"], f"{name}: a plan with an open must-fix did not park: {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     (asked,) = json.loads(stored)["questions"]
     require_hidden(root, token, name)
@@ -1490,7 +1536,7 @@ def answered_park(scratch, name):
     fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
     kept = two(defect())
     scripted(world, scope(), planning(kept), planning(fix), planning(kept))
-    require(root.ticks(1) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
     require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
     ((park,),) = rows(root, "SELECT id FROM claims WHERE kind = 'owner'")
     # The fixture is a park from before the ladder bounded questions: its reason does not mark it owner-only, so a resumed run that
@@ -1529,7 +1575,7 @@ def wide_finding(world, root, saved, park, locked, wide):
     # a resumed run that parks again keeps its finding as written and the parts it may change (not every chunk)
     restored(root, saved)
     scripted(world, planning(answered()), planning(wide), planning(answered()))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 3, f"the wide finding did not park: {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"] and taken(world) == 3, f"the wide finding did not park: {root.claims()}")
     ((again,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner' AND id != ?", (park,))
     kept_again = json.loads(again)["resume"]
     require((kept_again["findings"][0]["where"], kept_again["scope"]) == ("chunks,done_when", ["done_when", "page"]), f"the new park keeps {again[:400]}")
@@ -1562,7 +1608,7 @@ def resume_scope(world, root, saved, park, retried):
     # `done_when` blocks after a first finding on it; one on `done_when` after a first finding on `page` (in scope, but neither found first nor changed) does not
     restored(root, saved)
     scripted(world, planning(answered()), planning(done_when), planning(answered()))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 3, f"a repeated finding on done_when did not park: {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"] and taken(world) == 3, f"a repeated finding on done_when did not park: {root.claims()}")
     restored(root, saved)
     revised = with_chunks(answered(), [*chunks[:2], {**chunks[2], "title": "Block page using api"}])
     scripted(world, planning(answered()), planning(page), planning(revised), planning(done_when))
@@ -1587,7 +1633,7 @@ def resume_scope(world, root, saved, park, retried):
     citing = answered()
     citing = with_chunks(citing, [{**item, "criteria": [*item["criteria"], "page"]} if item["id"] == "contract" else item for item in chunks])
     scripted(world, planning(citing), planning(both), planning(citing))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 3, f"the second park did not park: {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"] and taken(world) == 3, f"the second park did not park: {root.claims()}")
     ((second,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner' AND id != ?", (park,))
     require(json.loads(second)["resume"]["scope"] == ["done_when", "page"], f"the second park keeps {second[:300]}")
     require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
@@ -1634,13 +1680,13 @@ def prove_resume(scratch):
     # A revision that repeats the kept candidate cannot be approved by a fresh review.
     restored(root, saved)
     scripted(world, planning(kept), planning(review("pass")))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 1, f"an unchanged resume got a review: {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"] and taken(world) == 1, f"an unchanged resume got a review: {root.claims()}")
 
     # An unchanged repair of a resumed candidate keeps the exact finding.
     again = review("fix", ("P1", "done_when", "the done_when does not say the endpoint", "name it", ["the page lists runs"]))
     restored(root, saved)
     scripted(world, planning(answered()), planning(again), planning(answered()))
-    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 3, f"an unchanged done_when passed: {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"] and taken(world) == 3, f"an unchanged done_when passed: {root.claims()}")
     require(rows(root, "SELECT count(*) FROM issues") == [(1,)] and sum(claim[1] == "owner" for claim in root.claims()) == 2,
             "an unchanged done_when published")
     ((reparked,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner' AND id != ?", (park,))
@@ -1716,7 +1762,7 @@ def prove_assumed_resume(scratch):
     world, root = world_and_root(scratch, "assumed-kept")
     kept = two(defect())
     scripted(world, assumed(), planning(kept), planning(fix), planning(kept))
-    require(root.ticks(1) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
     require(rows(root, "SELECT count(*) FROM issue_comments") == [(0,)], "a parked plan posted the assumption")
     require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
     scripted(world, planning(answered()), planning(review("pass")))
@@ -1727,7 +1773,7 @@ def prove_assumed_resume(scratch):
 
     world, root = world_and_root(scratch, "assumed-redirect")
     scripted(world, assumed(), planning(kept), planning(fix), planning(kept))
-    require(root.ticks(1) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
     scripted(world, scope(), planning(answered()), planning(review("pass")))
     require_exit(root.run("redirect", "LAT-1", "Rename the contract block."), 0, "redirect")
     require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 3, f"the redirected plan did not publish: {root.claims()}")
@@ -1805,7 +1851,7 @@ def prove_redirect_fresh(scratch):
     world, root = world_and_root(scratch, "redirect-fresh")
     fix = review("fix", ("P1", "page,done_when", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
     scripted(world, scope(), planning(two(defect())), planning(fix), planning(two(defect())))
-    require(root.ticks(1) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
+    require(for_owner(root) == ["park LAT-1 plan"], f"the plan did not park: {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner'")
     require(json.loads(stored)["resume"]["scope"] == ["done_when", "page"], f"the park keeps {stored[:300]}")
     made = answered()
@@ -1822,7 +1868,7 @@ def prove_redirect_fresh(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    claim_cases((prove_planned_folder, prove_open_must_fix, prove_leaf_revision, prove_child_question_limit, prove_mixed_revision, prove_split, prove_split_deep, prove_parallel,
+    claim_cases((prove_planned_folder, prove_standing, prove_open_must_fix, prove_leaf_revision, prove_child_question_limit, prove_mixed_revision, prove_split, prove_split_deep, prove_parallel,
                  prove_build_admission, prove_one_budget_question, prove_split_cap, prove_split_capped, prove_refused, prove_repair_fixed, prove_anchors,
                  prove_replan_dropped, prove_citation_correction, prove_required_review_receipt, prove_codex_failed_correction,
                  prove_budget, prove_display, prove_scrubbed,

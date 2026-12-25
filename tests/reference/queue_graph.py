@@ -30,7 +30,7 @@ from lattice.state.park import PARKS, park_priority
 from lattice.state.ownership import LIVE_CHECK_FAILED
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.team.audit import Finding, filed_description, filed_title
-from lattice.worker.ladder import Evidence, failure_evidence
+from lattice.worker.ladder import PREREQUISITE_REFUSED, Evidence, failure_evidence
 from lattice.worker.wire import Fenced, HttpStatusError, Refused
 
 SCRIPT = Path(__file__).resolve()
@@ -724,6 +724,94 @@ def prove_waits(api, project, beta):
     print("PASS a claim consumes the worker's own wait and leaves another agent's and another repo's waits untouched")
 
 
+def stop(api, project, issue, name, code="stuck", reply="It could not be finished."):
+    """Claim the issue, which must come next, and release it as a worker does when its recovery is spent."""
+    claim = api.claim(issue["stage"], name, issue["id"], project)
+    question = {"q": reply, "options": ["Try again"], "recommendation": "", "blocking": True}
+    asyncio.run(api.queue.release(issue["id"], claim.token, {"kind": "owner", "code": code, "reason": f"{code}:why", "questions": [question]}))
+
+
+def land(api, project, issue, name, merge="a" * 40):
+    """Take the issue through its stages. With no `merge` commit, its merge only found the branch moved and sends it back."""
+    for stage, then in (("build", "verify"), ("verify", "merge"), ("merge", None if merge else "verify")):
+        claim = api.claim(stage, f"{name}-{stage}", issue["id"], project)
+        asyncio.run(api.queue.complete(issue["id"], claim.token, "advanced" if then else "done", stage, {"head": "a" * 40, **({"merge": merge} if stage == "merge" and merge else {})}, **({"next_stage": then} if then else {})))
+
+
+def prove_tried_again(api, project):
+    """A stuck part goes back by itself once, when other work of its ask landed since its last attempt began and nothing else of the ask can run."""
+    def split(title, count):
+        parent = api.issue(project, title, "plan")
+        claim = api.claim("plan", title, parent["id"], project)
+        children = [{"key": f"p{number}", "title": f"{title} {number}", "description": f"Leaf {number}", "stage": "build"} for number in range(count)]
+        asyncio.run(api.queue.complete(parent["id"], claim.token, "advanced", "plan ready", {"chunks": count}, next_stage="close", publication={"children": children, "edges": []}))
+        return [{"id": id_, "stage": "build"} for id_, in api.rows("SELECT id FROM issues WHERE parent_id = ? ORDER BY number", (parent["id"],))]
+
+    def state(issue):
+        return api.rows("SELECT status FROM issues WHERE id = ?", (issue["id"],))[0][0]
+
+    def poll(name):
+        return asyncio.run(api.queue.claim("build", LOCAL_AGENT, 60, name, project_id=project, repo="alpha")).job
+
+    first, stuck = split("Landed before", 2)
+    land(api, project, first, "before")
+    stop(api, project, stuck, "before-stuck")
+    require(poll("before-poll") is None and state(stuck) == "backlog", "a part that already had the other's work went back")
+
+    stuck, moved = split("Landed nothing", 2)
+    stop(api, project, stuck, "nothing-stuck")
+    land(api, project, moved, "nothing", merge=None)
+    stop(api, project, {**moved, "stage": "verify"}, "nothing-moved", "needs-input", "Which one?")
+    require(poll("nothing-poll") is None and state(stuck) == "backlog", "a merge that landed nothing sent a part back")
+
+    during, stuck, question, last = split("Landed during", 4)
+    for stage, then in (("build", "verify"), ("verify", "merge")):
+        asyncio.run(api.queue.complete(during["id"], api.claim(stage, f"during-{stage}", during["id"], project).token, "advanced", stage, {"head": "a" * 40}, next_stage=then))
+    attempt = api.claim("build", "during-stuck", stuck["id"], project)
+    asyncio.run(api.queue.complete(during["id"], api.claim("merge", "during-merge", during["id"], project).token, "done", "merge", {"head": "a" * 40, "merge": "a" * 40}))
+    asyncio.run(api.queue.release(stuck["id"], attempt.token, {"kind": "owner", "code": "stuck", "reason": "stuck:why", "questions": [
+        {"q": "It could not be finished.", "options": ["Try again"], "recommendation": "", "blocking": True}]}))
+    stop(api, project, question, "during-question", "needs-input", "Which key?")
+    require(asyncio.run(api.queue.claim("verify", LOCAL_AGENT, 60, "during-busy", project_id=project, repo="alpha")).job is None and state(stuck) == "backlog",
+            "a stuck part went back while another part could still run")
+    stop(api, project, last, "during-last", "needs-input", "Which name?")
+    stop(api, project, stuck, "during-again")  # the poll that puts it back is the one that claims it
+    require(api.rows("SELECT kind, code, requeued_at IS NOT NULL FROM claims WHERE issue_id = ? ORDER BY rowid", (stuck["id"],)) == [("wait", "stuck", 1), ("owner", "stuck", 0)],
+            "the first stop still reads as a question, or the second does not")
+    require(poll("during-over") is None and [state(issue) for issue in (stuck, question, last)] == ["backlog"] * 3, "a part went back twice for one landing, or a question to the owner did")
+    print("PASS a stuck part goes back once by itself, after other work of its ask landed since its attempt began and nothing else can run; a merge that landed nothing "
+          "never sends it back, and a question to the owner never goes back")
+
+
+def prove_refused_prerequisite(api, project):
+    """A prerequisite Lattice refuses whole goes back to the build that reported it as a failed attempt. One that other work waits for as well is stuck."""
+    release = {"kind": "blocked", "reason": "blocked on a prerequisite", "blocked": {"result": {"summary": "needs it"}}}
+
+    def reported(title):
+        issue = api.issue(project, f"Needs {title}", "build")
+        claim = api.claim("build", f"needs {title}", issue["id"], project)
+        blocker = {"kind": "blocker", "title": title, "done_when": "It exists", "evidence": [{"kind": "command", "command": f"make {title}", "result": "missing"}]}
+        target, = asyncio.run(api.queue.release(issue["id"], claim.token, release | {"blocked": release["blocked"] | {"discovered": [blocker]}})).targets
+        return issue, {"id": target.targetIssueId, "stage": "plan"}, claim
+
+    issue, target, claim = reported("alone")
+    stop(api, project, target, "refuse-alone", "closed", "It would break a rule.")
+    (kind, reason), = api.rows("SELECT kind, end_reason FROM claims WHERE id = ?", (claim.id,))
+    require(kind == "retry" and reason == f"{PREREQUISITE_REFUSED}; Lattice said: It would break a rule.", f"the build that asked is told {kind} {reason}")
+    seen = api.owner_call("GET", f"/api/issues/{issue['id']}")
+    require(not seen["blockers"] and seen["issue"]["readiness"]["state"] == "ready" and api.rows("SELECT status FROM issues WHERE id = ?", (target["id"],)) == [("canceled",)],
+            f"the build that asked still waits: {seen}")
+    api.write("UPDATE issues SET status = 'backlog' WHERE id = ?", (issue["id"],))
+
+    issue, target, claim = reported("shared")
+    other = api.issue(project, "The owner's other ask", "build")
+    api.owner_call("POST", f"/api/issues/{other['id']}/dependencies", 201, {"dependsOn": target["id"]})
+    stop(api, project, target, "refuse-shared", "closed", "It would break a rule.")
+    require(api.rows("SELECT code FROM claims WHERE issue_id = ?", (target["id"],)) == [("stuck",)]
+            and api.rows("SELECT kind FROM claims WHERE id = ?", (claim.id,)) == [("blocked",)], "work that never reported the prerequisite would run without it")
+    print("PASS a refused prerequisite goes back to the build that reported it with the reason; one another ask waits for is stuck")
+
+
 def prove_claim_identity(api, project, config):
     issue = api.issue(project, "Claim identity subject", "verify")
     claim = api.claim("verify", "identity", issue["id"], project)
@@ -781,7 +869,9 @@ def installed(scratch):
         prove_owner_reads(api, project, beta)
         prove_completion(api, work, project, beta)
         prove_waits(api, work, beta)
-        prove_claim_identity(api, project, config)
+        prove_tried_again(api, api.owner_call("POST", "/api/projects", 201, {"key": "TA", "name": "Tried again fixture"})["project"]["id"])
+        prove_refused_prerequisite(api, api.owner_call("POST", "/api/projects", 201, {"key": "PQ", "name": "Prerequisite fixture"})["project"]["id"])
+        prove_claim_identity(api, project, config)  # leaves its verify claim active, which holds the stage's one slot
         prove_park_priority()
         prove_pull_links(api, api.owner_call("POST", "/api/projects", 201, {"key": "TR", "name": "Pull link fixture"})["project"]["id"])
         prove_decided_trace(api, api.owner_call("POST", "/api/projects", 201, {"key": "TD", "name": "Decided trace fixture"})["project"]["id"])

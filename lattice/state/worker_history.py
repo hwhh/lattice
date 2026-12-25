@@ -3,8 +3,9 @@ from collections.abc import Mapping
 import re
 from typing import Any
 
-# The one writer, lattice/stages/consult.py, cites `decide:` and the 12-hex log id (lattice/team/log.py); a reason that starts the same way is not a marker.
-_DECIDE_MARKER = re.compile(r"decide:[0-9a-f]{12}")
+STANDING = "decide:standing"  # Lattice's standing answer to a question, which no session decided
+# The one writer, lattice/stages/consult.py, cites that or `decide:` and the 12-hex log id (lattice/team/log.py); a reason that starts the same way is not a marker.
+_DECIDE_MARKER = re.compile(rf"decide:[0-9a-f]{{12}}|{STANDING}")
 
 
 def _wire_text(value: str) -> str:

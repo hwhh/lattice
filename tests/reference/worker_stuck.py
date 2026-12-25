@@ -16,14 +16,14 @@ import sys
 from datetime import UTC, datetime
 from tempfile import TemporaryDirectory
 
-from folder_delivery import PM, answer, controller_of, names_at, sessions, split_case, tip, verified
+from folder_delivery import BUILD, CHECK, PM, SCOPED, asked, controller_of, names_at, sessions, split_case, tip, verified
 from http_oracle import require
 from parent_verify import AUDIT, api_block, block
 from support.project_http import install_wheel
 from support.published import PLAN
 from support.worker_world import require_exit
-from worker_build import BUNDLE, COMMIT, OPENED, clone_of
-from worker_scope import SCOPE, SCOPE_MODEL
+from worker_build import BUNDLE, COMMIT, OPENED, asking_about, clone_of, deciding
+from worker_scope import SCOPE, SCOPE_MODEL, scripted as scope_scripted
 from worker_verify import HONEST, REWORK, TWO, built, case, closing_view, finding, printed, report
 
 from lattice.cli import worker as cli_worker
@@ -39,6 +39,12 @@ from lattice.state.workflow import Context
 SCRIPT = Path(__file__).resolve()
 CLOSURES = "SELECT i.number, c.author_role, c.kind, c.body FROM issue_comments c JOIN issues i ON i.id = c.issue_id ORDER BY i.number, c.rowid"
 STATUSES = "SELECT number, status FROM issues ORDER BY number"
+# A build that needs a prerequisite, and the scope of that prerequisite, which would break a rule of the repo.
+NEEDS = {"commands": [], "output": {**OPENED, "status": "blocked", "head": None, "discovered": [
+    {"kind": "blocker", "title": "Exempt the helper from lint", "done_when": "lint skips the helper",
+     "evidence": [{"kind": "file", "path": "tracked.txt", "line": 1, "observation": "lint refuses the helper's name"}]}]}}
+RULE = "AGENTS.md says lint findings are fixed, never suppressed. Suppress this one?"
+REFUSAL = {**SCOPED, "output": {**SCOPE, "done_when": [], "question": RULE}}
 
 
 def database(root):
@@ -105,41 +111,47 @@ def prove_stuck(scratch):
           "changes nothing, and one answer takes the same ask to done")
 
 
-def prove_split(scratch):
-    """One part of three is stuck: the part that does not need it lands, the one that does waits, and after the answer the ask finishes."""
-    (contract, contract_check), (api, api_check), (page, page_check) = block("contract.txt"), api_block(), block("page.txt")
+def parted(scratch, name):
+    """A split ask of three parts, `lat-2` waiting for `lat-3`: its world, the sessions of a part's builds and checks, each by the part it is for, and
+    the sessions that end the ask."""
     titles = {chunk["id"]: chunk["title"] for chunk in PLAN["chunks"]}
-    wrong = {"commands": ["test -f contract.txt"], "output": report("rework", findings=[finding("it says one line", lines=[("contract.txt", 1)])])}
-    more = {"commands": ["printf 'two\\n' >> contract.txt", "git add -- contract.txt", COMMIT, *BUNDLE], "output": OPENED}
+    plan = {**PLAN, "chunks": [{key: value for key, value in chunk.items() if key != "split"} for chunk in PLAN["chunks"]]}
+    world, root, folder, branch = split_case(scratch, name, plan)
+    root.one_block()
 
-    # A rebuild and its check run a tier higher until the owner's answer.
     def of(leaf, chunk, build, *checks):
         # A build's prompt holds its check's match too, so an entry list names each part's builds first.
         return [{**one, "match": f"Branch: work/{leaf} "} for one in build], [{**one, "match": f'"title": "{titles[chunk]}", "description":'} for one in checks]
 
+    ending = ({**verified("contract.txt", "api.txt", "page.txt"), "match": "live check of work that is merged"}, {**AUDIT, "match": ""}, {**PM, "match": ""})
+    return world, root, folder, branch, of, ending
+
+
+def prove_split(scratch):
+    """One part of three is stuck: the part that does not need it lands, the one that does waits, and the part is tried again and the ask finishes, with no answer."""
+    (contract, contract_check), (api, api_check), (page, page_check) = block("contract.txt"), api_block(), block("page.txt")
+    world, root, folder, branch, of, ending = parted(scratch, "split")
+    wrong = {"commands": ["test -f contract.txt"], "output": report("rework", findings=[finding("it says one line", lines=[("contract.txt", 1)])])}
+    more = {"commands": ["printf 'two\\n' >> contract.txt", "git add -- contract.txt", COMMIT, *BUNDLE], "output": OPENED}
+
+    # A rebuild and its check run a tier higher until the owner's answer.
     parts = [of("lat-3", "contract", [contract, {**more, "model": SCOPE_MODEL}, more], wrong, {**wrong, "model": SCOPE_MODEL}, contract_check), of("lat-2", "api", [api], api_check), of("lat-4", "page", [page], page_check)]
-    plan = {**PLAN, "chunks": [{key: value for key, value in chunk.items() if key != "split"} for chunk in PLAN["chunks"]]}
-    world, root, folder, branch = split_case(scratch, "split", plan)
-    root.one_block()
-    sessions(world, *(entry for builds, _ in parts for entry in builds), *(entry for _, checks in parts for entry in checks),
-             {**verified("contract.txt", "api.txt", "page.txt"), "match": "live check of work that is merged"}, {**AUDIT, "match": ""}, {**PM, "match": ""})
+    sessions(world, *(entry for builds, _ in parts for entry in builds), *(entry for _, checks in parts for entry in checks), *ending)
     result = root.worker()
     require_exit(result, 0, "split")
     said = result.stdout.splitlines()
-    require("park LAT-3 build" in said and "done LAT-4 merge" in said and not any("LAT-2" in line or "LAT-1" in line for line in said),
+    stop, landed, again = said.index("park LAT-3 build"), said.index("done LAT-4 merge"), said.index("advance LAT-3 build", 4)
+    require(stop < landed < again < said.index("done LAT-2 merge") < said.index("done LAT-1 verify") and not any("LAT-2" in line or "LAT-1" in line for line in said[:again]),
             f"split: {result.stdout!r} {result.stderr!r} {root.claims()}")
-    require(sql(root, STATUSES) == [(1, "todo"), (2, "todo"), (3, "backlog"), (4, "done")] and "page.txt" in names_at(world, folder, branch),
-            f"split: statuses {sql(root, STATUSES)}")
-    kept = sql(root, "SELECT json_extract(result, '$.head') FROM claims WHERE stage = 'build' AND state = 'completed' AND issue_id = (SELECT id FROM issues WHERE number = 3) ORDER BY rowid DESC LIMIT 1")[0][0]
-    answer(root, "LAT-3")
-    result = root.worker()
-    said = result.stdout.splitlines()
-    require(said[0] == "advance LAT-3 build" and "done LAT-2 merge" in said and "done LAT-1 verify" in said, f"split: after the answer {result.stdout!r} {result.stderr!r} {root.claims()}")
+    builds = "SELECT json_extract(result, '$.head') FROM claims WHERE stage = 'build' AND state = 'completed' AND issue_id = (SELECT id FROM issues WHERE number = 3) ORDER BY rowid"
+    kept = sql(root, builds)[1][0]
     head = tip(world, folder, branch)
     require({"contract.txt", "api.txt", "page.txt"} <= names_at(world, folder, branch) and in_history(clone_of(root), controller_of(world, root), head, kept),
             "split: the branch lacks a part's change, or the stuck part began again from nothing")
+    require(sql(root, "SELECT count(*) FROM claims WHERE json_extract(result, '$.answers') IS NOT NULL") == [(0,)], "split: someone answered")
     require(set(sql(root, STATUSES)) == {(number, "done") for number in (1, 2, 3, 4)}, f"split: statuses {sql(root, STATUSES)}")
-    print("PASS a stuck part of a split ask cancels nothing: the part that does not need it lands, the one that does waits, and one answer finishes the whole ask on the same branch")
+    print("PASS a stuck part of a split ask cancels nothing: the part that does not need it lands, the one that does waits, and once nothing else can run the stuck one is tried again "
+          "and the whole ask finishes on the same branch, with no answer from anyone")
 
 
 def prove_followup(scratch):
@@ -182,8 +194,9 @@ def prove_followup(scratch):
             f"part: followup exited {of_part.returncode}: {of_part.stderr!r}")
     # An ask the owner dismissed carries no closure reply: it is retried as one the owner stopped.
     rule = "AGENTS.md: the gate job may not be bypassed. Set it aside for this ask?"
-    _, dropped = case(scratch, "dismissed", [], scoped={**SCOPE, "done_when": [], "question": rule})
-    require(dropped.worker().stdout == f"park {dropped.identifier} plan\nidle\n", "dismissed: the ask did not park")
+    world, dropped = case(scratch, "dismissed", [], scoped={**SCOPE, "done_when": [], "question": rule})
+    scope_scripted(world, {**SCOPE, "done_when": [], "question": rule}, scopes=2)
+    require(dropped.worker().stdout == f"park {dropped.identifier} plan\n" * 2 + "idle\n", "dismissed: the ask did not park")
     require_exit(dropped.run("dismiss", dropped.identifier), 0, "dismiss")
     retried = dropped.run("followup", dropped.identifier, "try again")
     require_exit(retried, 0, "dismissed")
@@ -225,11 +238,76 @@ def prove_needed(scratch):
     print("PASS an ask that another ask waits for is never closed: it is stuck, and the other one waits")
 
 
+def prove_missing_work(scratch):
+    """A part whose build keeps asking for a file another part brings is stuck, not the owner's question, and its next build starts from the branch that has it."""
+    (contract, contract_check), (api, api_check), (page, page_check) = block("contract.txt"), api_block(), block("page.txt")
+    world, root, folder, branch, of, ending = parted(scratch, "missing")
+    asks = {"commands": ["test ! -e page.txt", "printf 'draft\\n' > draft.txt"], "output": asking_about("Where is page.txt?", ["Wait for it", "Write it"])}
+    write, *rest = contract["commands"]
+    found = {**contract, "commands": [f"test -f page.txt && test ! -e draft.txt && {write}", *rest]}  # or it has nothing to commit
+    parts = [of("lat-3", "contract", [asks, asks, found], contract_check), of("lat-2", "api", [api], api_check), of("lat-4", "page", [page], page_check)]
+    sessions(world, *(entry for builds, _ in parts for entry in builds), {**deciding("Wait for it"), "match": "Where is page.txt?"},
+             *(entry for _, checks in parts for entry in checks), *ending)
+    result = root.worker()
+    require_exit(result, 0, "missing")
+    said = result.stdout.splitlines()
+    require(said.index("done LAT-4 merge") < said.index("advance LAT-3 build") and set(sql(root, STATUSES)) == {(number, "done") for number in (1, 2, 3, 4)},
+            f"missing: {result.stdout!r} {result.stderr!r} {root.claims()}")
+    require(sql(root, "SELECT kind, code, oracle_verdict FROM claims WHERE json_extract(result, '$.questions') IS NOT NULL ORDER BY rowid")
+            == [("owner", "needs-input", "answered"), ("wait", "stuck", None)], f"missing: {root.claims()}")
+    print("PASS a build that asks again for a file another part brings is stuck, and once that part landed its next build has the file and none of the old draft: "
+          "the whole ask finishes with no answer from the owner")
+
+
+def prove_refused_prerequisite(scratch):
+    """A build files a prerequisite that would break a rule of the repo. Lattice refuses it and tells the build that asked, which finishes without it. The owner is asked nothing."""
+    world, root, folder = asked(scratch, "refused", SCOPED, NEEDS, REFUSAL, BUILD, CHECK, CHECK, PM)
+    result = root.worker()
+    require_exit(result, 0, "refused")
+    said = result.stdout.splitlines()
+    require(said[:3] == ["advance LAT-1 plan", "blocked LAT-1 build", "closed LAT-2 plan"] and "done LAT-1 verify" in said, f"refused: {result.stdout!r} {result.stderr!r} {root.claims()}")
+    told = Path(f"{world.claude}.prompt-3").read_text()
+    require("the prerequisite this build filed was refused" in told and RULE in told, "refused: the next build is not told why")
+    require(sql(root, STATUSES) == [(1, "done"), (2, "canceled")] and sql(root, "SELECT count(*) FROM dependencies") == [(0,)] and RULE in sql(root, CLOSURES)[0][3],
+            f"refused: {sql(root, STATUSES)} {sql(root, CLOSURES)}")
+    require(sql(root, "SELECT count(*) FROM claims WHERE kind = 'owner' AND code != 'closed'") == [(0,)], f"refused: the owner was asked: {root.claims()}")
+    print("PASS a prerequisite a build filed that would break a rule is refused with its reason given to the next build, which finishes the ask with no question to the owner")
+
+
+def prove_allowed_prerequisite(scratch):
+    """Bad input: a refused prerequisite another ask needs too is the owner's to settle. Once they have, a question about its rule never refuses it again."""
+    _, root, _ = asked(scratch, "allowed", SCOPED, NEEDS, REFUSAL, REFUSAL)
+    require(root.ticks(2) == ["advance LAT-1 plan", "blocked LAT-1 build"], f"allowed: {root.claims()}")
+    root.run("change", "--repo", "lattice", "It needs the exemption")
+    sql(root, """INSERT INTO dependencies (issue_id, depends_on_id, created_at)
+                 SELECT b.id, a.id, '2026-01-01T00:00:00.000Z' FROM issues a, issues b WHERE a.number = 2 AND b.number = 3""")
+    require(root.ticks(1) == ["park LAT-2 plan"] and root.claims()[-1][2] == "stuck", f"allowed: {root.claims()}")
+    require_exit(root.run("answer", "LAT-2", "Yes, suppress it"), 0, "answer")
+    require(root.ticks(1) == ["park LAT-2 plan"] and root.claims()[-1][1:3] == ("owner", "needs-input") and sql(root, CLOSURES) == [], f"allowed: refused after the owner's word: {root.claims()}")
+    print("PASS a refused prerequisite another ask needs too waits for the owner, whose answer is never overruled by a second refusal")
+
+
+def prove_asking_repair(scratch):
+    """The repair of a failed live check asks the same thing again: the owner is asked, and the repair is not thrown away with its question."""
+    wrong = {"commands": ["test -f change.txt"], "output": report("rework", findings=[finding("it says one line", lines=[("change.txt", 1)])])}
+    asks = {"commands": [], "output": asking_about("Which account?", ["The first", "The second"])}
+    _, root, _ = asked(scratch, "asking", SCOPED, BUILD, CHECK, wrong, SCOPED, asks, deciding("The first"), asks)
+    result = root.worker()
+    require_exit(result, 0, "asking")
+    require(result.stdout.splitlines()[-2:] == ["park LAT-2 build", "idle"] and root.claims()[-1][:3] == ("released", "owner", "needs-input")
+            and sql(root, "SELECT status FROM issues WHERE number = 2") == [("backlog",)] and sql(root, CLOSURES) == [], f"asking: {result.stdout!r} {result.stderr!r} {root.claims()}")
+    print("PASS a repair that asks the same question again keeps its work and asks the owner")
+
+
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     for prove in (prove_stuck, prove_followup, prove_turn_ceiling, prove_needed):
         prove(scratch)
     prove_split(scratch / "asks")
+    prove_missing_work(scratch / "lacking")
+    prove_refused_prerequisite(scratch / "prerequisite")
+    prove_allowed_prerequisite(scratch / "allowing")
+    prove_asking_repair(scratch / "repairs")
 
 
 if __name__ == "__main__":

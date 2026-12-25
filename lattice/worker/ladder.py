@@ -10,8 +10,8 @@ from typing import Any, Literal
 from lattice.domain.merged import LANDING
 from lattice.domain.scrub import cut, scrub
 from lattice.state.budget import OVER_BUDGET
-from lattice.state.park import ANSWER, park_kind
-from lattice.state.worker_history import owner_pairs, redirect_of, was_decided
+from lattice.state.park import ANSWER, STUCK, park_kind
+from lattice.state.worker_history import decided_pairs, owner_pairs, redirect_of, was_decided
 from lattice.state.ownership import LIVE_CHECK_FAILED
 
 from .profile import _JS_SPACE
@@ -35,6 +35,8 @@ _NON_RESETTING_PARKS = {OVER_BUDGET}
 VERIFY_INFRA_BLOCK = "the verify session reported an infra block"
 BUILD_INFRA_BLOCK = "the build session reported an infra block"
 INFRA_BLOCKS = (VERIFY_INFRA_BLOCK, BUILD_INFRA_BLOCK)
+# Why a build that waited for a prerequisite is run again without it; what Lattice said of the prerequisite follows, and is not part of the failure's identity.
+PREREQUISITE_REFUSED = "the prerequisite this build filed was refused, so do without it"
 # A plan-check refusal leads with the rules it broke: its identity, so a repeat naming other chunks or files is the same failure.
 PLAN_CHECK_RULES = "plan-check: rules "
 _PLAN_RULES = re.compile(r"plan-check: rules \[([a-z0-9,-]+)\]")
@@ -102,7 +104,7 @@ def _finding(text: object) -> str:
 
 def _reason_key(reason: object) -> str:
     line = _normalize(_CUT_MARK.sub("", _normalize(reason)))
-    if line.startswith(INFRA_BLOCKS):
+    if line.startswith((*INFRA_BLOCKS, PREREQUISITE_REFUSED)):
         line = line.partition(";")[0]
     if rules := _PLAN_RULES.match(line):
         return f"plan-check:{rules[1]}"
@@ -189,9 +191,19 @@ def _owner_spoke(run: Run) -> bool:
             and park_kind(run.get("code")).remedy == ANSWER and _owner_answered(run))
 
 
+def owner_spoke(runs: Sequence[Run]) -> bool:
+    """Whether the owner ever answered or redirected the issue."""
+    return any(map(_owner_spoke, runs))
+
+
+def tried_again(run: Run) -> bool:
+    """A stuck part the queue put back because other work of its ask landed since."""
+    return run.get("kind") == "wait" and run.get("code") == STUCK
+
+
 def _owner_boundary(run: Run) -> bool:
-    """The owner's word or a failed live check's repair: new information, so the failures before it no longer count."""
-    return _repair_filed(run) or _owner_spoke(run)
+    """The owner's word, a failed live check's repair or other work that landed: new information, so the failures before it no longer count."""
+    return _repair_filed(run) or _owner_spoke(run) or tried_again(run)
 
 
 def _newest(runs: Sequence[Run], claim_id: str) -> list[Run]:
@@ -229,11 +241,16 @@ def repairs_filed(runs: Sequence[Run], claim_id: str) -> int:
     return sum(map(_repair_filed, takewhile(lambda run: not _owner_spoke(run), _newest(runs, claim_id))))
 
 
+def refusals(runs: Sequence[Run], claim_id: str) -> int:
+    """How many prerequisites this ticket's builds filed were refused, in the failure window."""
+    return sum(str(run.get("endReason") or "").startswith(PREREQUISITE_REFUSED) for run in failure_window(runs, claim_id))
+
+
 def turn_limit_hit(runs: Sequence[Run], claim_id: str, stage: str) -> int | None:
     """The limit of the latest turn-limit retry at `stage`, unless the stage completed, a human park intervened or the owner redirected
     the issue (at whatever stage the redirect is recorded) or a failed live check filed its repair since."""
     for run in _newest(runs, claim_id):
-        if redirect_of(run) is not None or _repair_filed(run):
+        if redirect_of(run) is not None or _repair_filed(run) or tried_again(run):
             return None
         if run.get("stage") != stage or run.get("code") in _NON_RESETTING_PARKS:
             continue
@@ -272,6 +289,16 @@ def asked_before(runs: Sequence[Run], claim_id: str, stage: str, questions: Sequ
         if not pending or rounds >= 3 or not was_decided(result):
             return True
         if any(_normalize(item["q"]).casefold() in pending for item in result["questions"]):
+            return True
+    return False
+
+
+def answered_before(runs: Sequence[Run], claim_id: str, stage: str, answer: str) -> bool:
+    """Whether Lattice gave this standing answer already, since the stage completed or the owner redirected the issue."""
+    for run in _newest(runs, claim_id):
+        if redirect_of(run) is not None or (run.get("stage"), run.get("state")) == (stage, "completed"):
+            return False
+        if run.get("stage") == stage and any(given == answer for _, _, given in decided_pairs(run.get("result"))):
             return True
     return False
 
