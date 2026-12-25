@@ -14,6 +14,8 @@ from lattice.worker.ladder import failure_window
 
 type Run = Mapping[str, Any]
 
+MAX_NOTES = 5  # as the build result schema allows
+
 
 @dataclass(frozen=True, slots=True)
 class SentBack:
@@ -22,6 +24,7 @@ class SentBack:
     findings: list[Mapping[str, Any]]
     main: str | None = None  # a commit of main the build is to merge, which the rework of a publish part fetched where the build can reach it
     integration: tuple[str, str] | None = None  # the child's built head and the newer delivery to integrate
+    notes: tuple[Mapping[str, Any], ...] = ()  # project notes of the builds sent back, which only the build that is verified leaves
 
 
 def latest(runs: Sequence[Run], stage: str, next_stage: str | None = None) -> Mapping[str, Any] | None:
@@ -53,17 +56,32 @@ def to_verify(runs: Sequence[Run]) -> Mapping[str, Any] | None:
     return result if isinstance(result, dict) else None
 
 
+def _kept_back(done: Sequence[Run]) -> tuple[Mapping[str, Any], ...]:
+    """The notes of the builds since a plan was made or a check last left a build's notes: the newest, each once, and no more than one build may return."""
+    since = next((at for at in range(len(done) - 1, -1, -1) if done[at].get("stage") == "plan" or (done[at].get("stage"), done[at].get("nextStage")) == ("verify", "merge")), -1)
+    notes = {}
+    for run in done[since + 1:]:
+        result = run.get("result") if run.get("stage") == "build" else None
+        output = result.get("output") if isinstance(result, Mapping) else None
+        found = output.get("notes") if isinstance(output, Mapping) else None
+        for note in found if isinstance(found, list) else []:
+            if isinstance(note, Mapping) and all(isinstance(note.get(key), str) and note[key] for key in ("text", "command", "result")):
+                notes.pop(note["text"], None)
+                notes[note["text"]] = note
+    return tuple(notes.values())[-MAX_NOTES:]
+
+
 def sent_back(runs: Sequence[Run]) -> SentBack | None:
     """What verify found or merge reported, when the latest completed run is the one that sent the issue back to build."""
     done = [run for run in runs if run.get("state") == "completed"]
     if not done or done[-1].get("stage") not in ("verify", "merge") or done[-1].get("nextStage") != "build":
         return None
-    result = done[-1]["result"]
+    result, notes = done[-1]["result"], _kept_back(done)
     if done[-1]["stage"] == "merge":
-        return SentBack([{"claim": reason} for reason in result["reasons"]], result.get("main"))
+        return SentBack([{"claim": reason} for reason in result["reasons"]], result.get("main"), notes=notes)
     if "integrate" in result:
-        return SentBack([], integration=(result["head"], result["integrate"]))
-    return SentBack(result["output"]["findings"])
+        return SentBack([], integration=(result["head"], result["integrate"]), notes=notes)
+    return SentBack(result["output"]["findings"], notes=notes)
 
 
 def _refused(runs: Sequence[Run], claim_id: str) -> Run | None:
