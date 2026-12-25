@@ -2,7 +2,7 @@
 moves, through the real API and worker with the stand-in model CLI: unsplit, split, and against an owner who makes, moves, replaces or checks out that branch."""
 
 import asyncio
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager
 from dataclasses import replace
 import json
 import os
@@ -456,6 +456,63 @@ def prove_killed(scratch):
           "leaf, built from the same commit, and the parent verifies both changes on it")
 
 
+def kept_work(world, clone):
+    return git(world.home, clone, "for-each-ref", "--format=%(objectname) %(refname)", "refs/lattice/")
+
+
+def built_on(world, clone, ref, data, *, torn=False):
+    """A commit that only the clone holds, on its main: one file of `data`, whose object is emptied when `torn`."""
+    file = clone.with_name("built")
+    file.write_bytes(data)
+    blob = git(world.home, clone, "hash-object", "-w", str(file))
+    file.unlink()
+    index = {"GIT_INDEX_FILE": str(clone.with_name("built-index"))}
+    for argv in (("read-tree", "--empty"), ("update-index", "--add", "--cacheinfo", f"100644,{blob},built.bin")):
+        subprocess.run(["git", "-C", str(clone), *argv], check=True, env={**os.environ, **index})
+    tree = subprocess.run(["git", "-C", str(clone), "write-tree"], check=True, env={**os.environ, **index}, capture_output=True, text=True).stdout.strip()
+    Path(index["GIT_INDEX_FILE"]).unlink()
+    git(world.home, clone, "update-ref", ref, git(world.home, clone, "commit-tree", "-p", "main", "-m", ref, tree))
+    if torn:
+        held = clone / "objects" / blob[:2] / blob[2:]
+        held.chmod(0o600)
+        held.write_bytes(b"")
+
+
+def prove_kept_or_untouched(scratch):
+    """A clone that must be made again loses nothing it can read: not where the disk fills part way, and not where a shallow folder was cut at a newer commit."""
+    world, root, folder = asked(scratch, "kept", SCOPED, BUILD, CHECK, CHECK, PM)
+    lat, branch, clones = root.identifier, branch_of(root, root.identifier), root.path / "clones"
+    left = as_left(folder, branch)
+    with small_disk(clones, 64) as disk:
+        require(root.ticks(2)[-1] == f"advance {lat} build", f"not built: {root.claims()}")
+        (clone,) = clones.glob("local-*")
+        built_on(world, clone, "refs/lattice/earlier", os.urandom(14 * 2**20))
+        work = kept_work(world, clone)
+        (clone / "refs/heads/main").write_text("")
+        filler = fill(disk, 10)
+        require(root.ticks(1) == [f"retry {lat} verify"] and kept_work(world, clone) == work, f"with no room to make the clone again: {root.claims()} {kept_work(world, clone)}, not {work}")
+        filler.unlink()
+        require_words(root.worker(), f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
+        require(kept_work(world, clone) == work, "a built commit was lost")
+        require_done(world, root, folder, branch, left)
+    clones.mkdir(mode=0o700, exist_ok=True)
+    cut = world.scratch / "cut"
+    git(world.home, world.scratch, "clone", "-q", "--depth", "1", f"file://{folder}", str(cut))
+    refresh = root.path, controller_of(world, root), str(cut)
+    clone = rundir.refresh_clone(*refresh)
+    built_on(world, clone, "refs/lattice/work", b"work")
+    work = kept_work(world, clone)
+    git(world.home, folder, "commit", "-q", "--allow-empty", "-m", "newer")
+    git(world.home, cut, "fetch", "-q", "--depth", "1", "origin", "main")
+    git(world.home, cut, "reset", "-q", "--hard", "FETCH_HEAD")
+    git(world.home, cut, "reflog", "expire", "--expire=now", "--all")
+    git(world.home, cut, "gc", "-q", "--prune=now")
+    (clone / "refs/heads/main").write_text("")
+    rundir.refresh_clone(*refresh)
+    require(kept_work(world, clone) == work, "work built on a shallow folder's older commit was lost")
+    print("PASS a clone that must be made again stays as it was while the disk has no room for it, and work on a shallow folder's older commit is kept")
+
+
 def prove_lost_clone(scratch):
     """The controller's own clone of a healthy folder is damaged or deleted at each stage of a change: it is made again, with what can still be read of it,
     and a commit that only it held is built again, never delivered or called done without one."""
@@ -464,11 +521,16 @@ def prove_lost_clone(scratch):
     left = as_left(folder, branch)
     require(root.ticks(2)[-1] == f"advance {lat} build", f"not built: {root.claims()}")
     (clone,) = (root.path / "clones").glob("local-*")
-    work = git(world.home, clone, "for-each-ref", "--format=%(objectname) %(refname)", "refs/lattice/")
+    work = kept_work(world, clone)
+    built_on(world, clone, "refs/lattice/torn", b"torn", torn=True)
     (clone / "refs/heads/main").write_text("")  # as a power cut leaves a file whose data was not written yet
     rundir.refresh_clone(root.path, controller_of(world, root), str(folder))
-    require(work and git(world.home, clone, "for-each-ref", "--format=%(objectname) %(refname)", "refs/lattice/") == work, "a built commit that could be read was dropped")
-    (clone / "HEAD").write_text("")
+    require(work and kept_work(world, clone) == work, "a built commit that could be read was dropped, or a torn one kept")
+    for name in ("HEAD", "config"):
+        (clone / name).write_text("")
+    rundir.refresh_clone(root.path, controller_of(world, root), str(folder))
+    require(kept_work(world, clone) == work, "damage to HEAD and config alone lost a built commit")
+    shutil.rmtree(clone)
     require(root.ticks(3) == [f"advance {lat} verify", f"advance {lat} build", f"advance {lat} verify"], f"{root.claims()}")
     shutil.rmtree(clone)
     require_words(root.worker(), f"advance {lat} merge", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
@@ -478,46 +540,53 @@ def prove_lost_clone(scratch):
 
 
 @contextmanager
-def small_disk(at):
-    """A disk of its own, of 64 MB, mounted at `at`."""
-    at.mkdir()
+def small_disk(at, megabytes):
+    """A disk of its own, mounted at `at`."""
+    at.mkdir(mode=0o700, exist_ok=True)
     if sys.platform == "darwin":
         image = at.with_suffix(".dmg")
-        make = [["hdiutil", "create", "-size", "64m", "-fs", "HFS+", "-volname", at.name, str(image)],
+        make = [["hdiutil", "create", "-size", f"{megabytes}m", "-fs", "HFS+", "-volname", at.name, str(image)],
                 ["hdiutil", "attach", "-nobrowse", "-owners", "on", "-mountpoint", str(at), str(image)]]
         drop = ["hdiutil", "detach", "-force", str(at)]
     else:
-        make = [["sudo", "-n", "mount", "-t", "tmpfs", "-o", f"size=64m,mode=700,uid={os.getuid()},gid={os.getgid()}", "lattice", str(at)]]
+        make = [["sudo", "-n", "mount", "-t", "tmpfs", "-o", f"size={megabytes}m,mode=700,uid={os.getuid()},gid={os.getgid()}", "lattice", str(at)]]
         drop = ["sudo", "-n", "umount", "-l", str(at)]
     for command in make:
         subprocess.run(command, check=True, capture_output=True)
     try:
+        at.chmod(0o700)
         yield at
     finally:
         subprocess.run(drop, check=True, capture_output=True)
 
 
+def fill(disk, megabytes):
+    """A file that leaves this much of the disk free."""
+    filler = disk / "filler"
+    with filler.open("wb") as file:
+        for _ in range((shutil.disk_usage(disk).free >> 20) - megabytes):
+            file.write(bytes(2**20))
+    return filler
+
+
 def prove_full_folder(scratch):
-    """The disk of the folder is full as the change is delivered: the ask waits, no question to the owner, and is delivered once there is space."""
+    """The disk of the folder has no room for the change as the change is delivered: the ask waits, no question to the owner, and is delivered once there is space."""
     scratch.mkdir()
-    with small_disk(scratch / "disk") as disk:
-        world, root, folder = asked(scratch / "world", "full", SCOPED, BUILD, CHECK, CHECK, PM)
+    with small_disk(scratch / "disk", 250) as disk:
+        world, root, folder = asked(scratch / "world", "full", SCOPED, {**BUILD, "commands": ["head -c 20000000 /dev/urandom > big.bin", "git add big.bin", *BUILD["commands"]]}, CHECK, CHECK, PM)
         folder = Path(shutil.move(folder, disk / "app"))
         (root.path / "repos/lattice.json").write_text(json.dumps(project_file({"local": str(folder)})))
         lat, branch = root.identifier, branch_of(root, root.identifier)
         left = as_left(folder, branch)
         require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
-        filler = disk / "filler"
-        with filler.open("wb", buffering=0) as full, suppress(OSError):
-            while True:
-                full.write(bytes(4096))
+        filler = fill(disk, 18)
         result = root.worker()
         require(result.returncode == 0 and set(result.stdout.splitlines()) == {f"park {lat} merge", "idle"}, f"{result.stdout!r} {result.stderr!r}")
         require(not tip(world, folder, branch) and "(cause-clears)" in root.run("list", "--parked").stdout, f"the wait is not one: {root.run('list', '--parked').stdout!r}")
         filler.unlink()
         require_words(root.worker(), f"requeued {lat} merge", f"advance {lat} merge", f"done {lat} verify", "idle")
         require_done(world, root, folder, branch, left)
-    print("PASS a change whose folder's disk is full waits, is not the owner's to answer, and is delivered by itself once there is space")
+    print("PASS a change whose folder's disk is full waits, tells the owner, and is delivered by itself once there is space")
 
 
 def controller_of(world, root):
@@ -730,7 +799,7 @@ def prove_held(scratch):
     print("PASS a message sent before delivery held the move of the ask's branch until its reply, which asked for nothing, and the change was then delivered")
 
 
-PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_opened_again, prove_none_delivered, prove_split, prove_killed, prove_lost_clone, prove_full_folder, prove_no_git)
+PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_opened_again, prove_none_delivered, prove_split, prove_killed, prove_lost_clone, prove_kept_or_untouched, prove_full_folder, prove_no_git)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-delivery-") as scratch:

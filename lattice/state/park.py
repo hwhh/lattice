@@ -40,7 +40,7 @@ class ParkKind(NamedTuple):
     cls: str  # "owner": a person must act. "cause-clears": the cause may clear on its own, and the worker's probe requeues it when it has.
     label: str
     remedy: str
-    priority: str  # "P0" needs the owner, "P1" stopped, "P3" waiting: its cause clears by itself
+    priority: str  # "P0" needs the owner, who is pushed it, "P1" stopped, "P3" waiting: its cause clears by itself
 
 
 PUBLISH_CHECKS = "publish-checks"  # a publish part waiting for the checks of its pull request on GitHub
@@ -54,7 +54,7 @@ PARKS = {
     CLOSED: ParkKind("closed", "closed as failed", "Follow up", "P1"),
     "approve-merge": ParkKind("owner", "Approve merge", "Review PR", "P0"),
     PUBLISH_CHECKS: ParkKind("cause-clears", "Waiting for the pull request's checks", "Check CI", "P3"),
-    DISK_FULL: ParkKind("cause-clears", "Waiting for disk space", "Free disk space", "P3"),
+    DISK_FULL: ParkKind("cause-clears", "Waiting for disk space", "Free disk space", "P0"),
     "full-ci-not-green": ParkKind("cause-clears", "CI is not green", "Check CI", "P3"),
 }
 # A code stored before this table (`stale-base`, `planning-blocked:critic`): no label, so the board shows the stored reason.
