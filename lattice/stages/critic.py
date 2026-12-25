@@ -15,7 +15,7 @@ from lattice.worker.skills import SKILLS, PinError
 from .anchors import Line, first_anchors, refusal, rejected, with_drops
 from .bounds import QUESTION_CHARS
 from .prompts import transport
-from .request import words_of
+from .request import served
 
 MARK = "<!-- interactive-scope -->"
 BLOCKING_CHARS = 1000  # of each claim and fix kept for resume
@@ -213,7 +213,7 @@ def parts(prose: str, plan: dict) -> dict:
     result["prose"] = prose
     for chunk in plan["chunks"]:
         result[chunk["id"]] = (chunk, [criteria.get(name) for name in chunk["criteria"]],
-                               [one["id"] for one in plan["criteria"] if one["id"] in chunk["criteria"]], words_of(plan, chunk["criteria"]))
+                               [one["id"] for one in plan["criteria"] if one["id"] in chunk["criteria"]], served(plan, chunk["criteria"]))
     return result
 
 

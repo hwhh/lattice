@@ -48,9 +48,9 @@ def _plain(text: str) -> str:
 
 
 def _sentences(text: str) -> tuple[str, ...]:
-    """The lines' sentences, without headings and fragments of a word."""
+    """The lines' sentences, a one-word order too, without headings and list numbers."""
     found = (part.strip() for line in text.splitlines() for part in _SENTENCE_END.split(line))
-    return tuple(part for part in found if not part.endswith(":") and len(re.findall(r"\w+", part)) > 1)
+    return tuple(part for part in found if not part.endswith(":") and re.search(r"[^\W\d_]", part))
 
 
 def source(words: Iterable[str], runs: Sequence[Mapping[str, Any]] = ()) -> Source:
@@ -112,10 +112,10 @@ def owed_reason(missed: Sequence[str]) -> str:
             "`asked` entry with a criterion, `left_out` with the reason, or `background`")
 
 
-def words_of(plan: Mapping[str, Any], criteria: Iterable[str]) -> list[dict[str, str]]:
-    """The owner's words a part serves: those of each entry one of its criteria proves."""
+def served(plan: Mapping[str, Any], criteria: Iterable[str]) -> list[dict[str, Any]]:
+    """The owner's words a part serves: each entry one of its criteria proves, with those criteria."""
     cited = set(criteria)
-    return [{"id": one["id"], "quote": one["quote"]} for one in (plan.get("request") or {}).get("asked", ()) if cited.intersection(one["criteria"])]
+    return [{**one, "criteria": proven} for one in (plan.get("request") or {}).get("asked", ()) if (proven := [name for name in one["criteria"] if name in cited])]
 
 
 def whole(plan: Mapping[str, Any]) -> tuple[str, ...]:

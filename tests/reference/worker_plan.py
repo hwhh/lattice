@@ -1662,6 +1662,9 @@ def resume_account(world, root, saved, park, retried):
     silenced = as_planned(answered())
     silenced["plan"]["request"]["asked"][1]["criteria"] = ["api", "page"]
     retried("words taken from a locked chunk", silenced, words=("contract", "no finding names"))
+    swapped = as_planned(answered())
+    swapped["plan"]["request"]["asked"][1]["criteria"].remove("extra")  # contract still serves the words, by its other criterion alone
+    retried("another proof in a locked chunk", swapped, words=("contract", "no finding names"))
     restored(root, saved)
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE claims SET result = json_remove(result, '$.resume.plan.request') WHERE id = ?", (park,))
@@ -1904,7 +1907,7 @@ def prove_account(scratch):
     """A plan accounts for the ask in the owner's words. A false account gets the one fix session, which is told each defect; what is right reaches
     the part that serves the words, and the owner is told what is left out. A repair of a part may change the account with it."""
     extras = [f"Extra wish {number}: {'keep every old column in its place ' * 5}." for number in range(6)]
-    world, root = world_and_root(scratch, "account", "\n".join((TEXT, "Rules:", "Never list a private run! keep the old names.", *extras)))
+    world, root = world_and_root(scratch, "account", "\n".join((TEXT, "Rules:", "Never list a private run! keep the old names. deploy.", *extras)))
     first = defect(["api"])
     page, private, title = ("show them on an insights page", ["page"]), ("Never list a private run", ["api"]), ("Inspect how the worker records recent runs", ["contract"])
     left_out = [("Insights page", "it is the title\nonly"), *((extra, "the table it names is gone, " + "as its own page says " * 8) for extra in extras)]
@@ -1925,7 +1928,7 @@ def prove_account(scratch):
                                                "the ask does not hold: Never list a private RUN")),
             "the fix session was not told each defect of the account")
     passed_over = told.split("no entry covers these sentences")[1].split("Give each")[0]
-    require("keep the old names." in passed_over and "Never list" not in passed_over and "accounts for none of these" in prompt(world, 3) and "keep the old names." in prompt(world, 3),
+    require(all(one in passed_over for one in ("keep the old names.", "deploy.")) and "Never list" not in passed_over and "accounts for none of these" in prompt(world, 3) and "keep the old names." in prompt(world, 3),
             "the fix session and the critic were not told the sentence no entry covers, or were told one that is covered")
     asked = {number: [one["quote"] for one in child(root, number)[1].get("asked", ())] for number in (2, 3, 4)}
     require(asked == {2: [title[0]], 3: [private[0]], 4: [page[0]]}, f"the parts carry {asked}")

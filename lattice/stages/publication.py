@@ -11,7 +11,7 @@ from lattice.worker.scope import Scope
 
 from .outcome import Advance, Retry
 from .plan import block_criteria, block_done_when, reaches
-from .request import words_of
+from .request import served
 
 type Chunk = Mapping[str, Any]
 
@@ -48,7 +48,7 @@ def _child(
                   False, DEFAULT_BUILD, DEFAULT_BUILD, skill=skill)
     above = {"slug": plan["slug"], "depth": plan["depth"]}
     apart = {"siblingFiles": _apart(plan, chunk, inherited)}
-    asked = {"asked": words} if (words := words_of(plan, chunk["criteria"])) else {}
+    asked = {"asked": [{"id": one["id"], "quote": one["quote"]} for one in words]} if (words := served(plan, chunk["criteria"])) else {}
     carried = {"projectGoal": pinned_goal(plan.get("projectGoal"))}  # the controller's, after the planner's own chunk keys; a leaf of a one-folder project binds no assignment to hold it
     description = json.dumps(
         {"goal": plan["goal"], "plan": above, **chunk, "criteria": block_criteria(plan, chunk), **asked, **apart, **carried, "scope": scope.as_wire()},
