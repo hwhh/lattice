@@ -10,6 +10,7 @@ closes the ask naming the problem before any gh call or session. Faked: the clau
 import asyncio
 import json
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -82,10 +83,10 @@ class Routed(Trio):
         return word, self.calls()[before:], self.launched() - started
 
     def kept(self, folder):
-        """The leaf branches the controller holds from the builds of a folder member: where each bundle was fetched to."""
+        """The leaves the controller holds accepted work of from the builds of a folder member: where each bundle was fetched to."""
         clone = clone_path(self.root.path, folder)
         out = subprocess.run(["git", "--git-dir", str(clone), "for-each-ref", "--format=%(refname:strip=3)", "refs/lattice/work/"], capture_output=True, text=True, check=True)
-        return out.stdout.split()
+        return [re.fullmatch(r"(lat-\d+)-[0-9a-f-]{36}", name)[1] for name in out.stdout.split()]
 
     def parked(self, identifier):
         """The park code of the leaf, None when it is not parked."""

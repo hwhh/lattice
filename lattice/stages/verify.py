@@ -21,7 +21,7 @@ from lattice.state.release_inputs import MAX_LISTED_FINDINGS
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.difficulty import DIFFICULTIES, Choice, at_least, choice_for
 from lattice.worker.ladder import UNKNOWN, VERIFY_INFRA_BLOCK, criteria_signature, repairs_filed
-from lattice.worker.profile import RepoProfile, branch_for
+from lattice.worker.profile import RepoProfile, accepted_name
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope, parent_scope
 
@@ -304,7 +304,7 @@ class VerifyStage(GuardedStage):
             return rebuilt(head)
         if not found.tip or found.tip != found.ours or await asyncio.to_thread(in_history, clone, self.controller, head, found.tip):
             return None
-        joined = await asyncio.to_thread(join, self.controller, clone, head, found.tip, branch_for(profile, attempt.job.issue.identifier))
+        joined = await asyncio.to_thread(join, self.controller, clone, head, found.tip, accepted_name(profile, attempt.job.issue.identifier, attempt.job.issue.id))
         if joined is None:
             return Advance("build", f"rework@{head}:integrate {found.tip}", {"head": head, "integrate": found.tip})
         return Advance("verify", f"merged@{joined}", {"head": joined, "base": found.tip})

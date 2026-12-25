@@ -150,7 +150,7 @@ def _answers(value: object, path: str = "answers") -> list[dict]:
         index = _index(row["index"], f"{path}.{at}.index")
         if any(index == answer["index"] for answer in answers):
             raise _field(f"{path}.{at}.index", "must be unique")
-        answers.append({"index": index, "answer": _text(row["answer"], ANSWER_CHARS, path=f"{path}.{at}.answer")})
+        answers.append({"index": index, "answer": scrub(_text(row["answer"], ANSWER_CHARS, path=f"{path}.{at}.answer"))})
     return answers
 
 
