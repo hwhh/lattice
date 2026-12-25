@@ -508,7 +508,7 @@ def prove_local_members(root):
 
 def prove_new_profile_while_busy(world):
     """A project whose file appears while a session of another runs is served at once by a free slot, by the same worker, and the session
-    runs on. A file that does not load is told once and changes nothing."""
+    runs on; so is one whose file then names another folder. A file that does not load is told once and changes nothing."""
     root = Root(world, "appears")
     host = root.path / "host.json"
     host.write_text(json.dumps({**json.loads(host.read_text()), "slots": 2}))
@@ -545,6 +545,15 @@ def prove_new_profile_while_busy(world):
         require_exit(root.run("init", "--repo", "other"), 0, "init of the new project")
         root.run("question", "--repo", "other", QUESTION)
         reach(lambda: [claim[0] for claim in root.claims()] == ["active", "completed"], "the new project's ask waits for the other's session")
+        # Its file names another folder now: the next claim is on that one, though the free slot was already waiting for its turn.
+        moved = world.scratch / "folder-moved"
+        git(world.home, world.scratch, "clone", "-q", str(world.folder), str(moved))
+        git(world.home, moved, "commit", "-q", "--allow-empty", "-m", "moved")
+        seen = world.stand_in(ANSWER)
+        write(root, "other", {"project": "OTH", "branchPrefix": "lattice", "members": {"other": {"local": str(moved)}}})
+        root.run("question", "--repo", "other", QUESTION)
+        reach(seen.exists, "the moved project's ask was not worked on")
+        require(git(world.home, moved, "rev-parse", "HEAD") in json.loads(seen.read_text())["prompt"], "the ask was read in the folder its project had before")
         told = [line for line in errors.read_text().splitlines() if line.startswith("error:")]
         require(len(told) == 2, f"the files that do not load were told {told}")
     finally:

@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from contextlib import ExitStack, suppress
 from datetime import UTC, datetime
 from functools import partial
+from math import inf
 from pathlib import Path
 import sys
 from time import monotonic
@@ -563,8 +564,9 @@ class _Slots:
     failure of a step or of the loop's own work, and the slots idle since the last tick that did work. `awake` holds the slots whose step is past
     its wait, the only ones that count as the worker running."""
 
-    def __init__(self, paths: dict[int, Path], worker: Worker, until_idle: bool, starts: dict[int, int], last: list[str]):
-        self.paths, self.worker, self.until_idle, self.last = paths, worker, until_idle, last
+    def __init__(self, paths: dict[int, Path], worker: Worker, until_idle: bool, starts: dict[int, int], last: list[str], reload: Callable[[], None]):
+        self.paths, self.worker, self.until_idle, self.last, self.reload = paths, worker, until_idle, last, reload
+        self.loading = asyncio.Lock()
         self.awake = set[int]()
         self.probed: float | None = None
         self.groomed: dict[str, float] = {}
@@ -578,6 +580,8 @@ class _Slots:
 
     async def _step(self, root: Path, served: list[Served], slot: int, delay: float) -> tuple[Tick, Served, int]:
         await asyncio.sleep(delay)
+        async with self.loading:  # after the wait: this step claims on the projects as they are now
+            await asyncio.to_thread(self.reload)
         self.awake.add(slot)
         self.last[0] = "running"
         return await _step_served(root, self.paths[slot], self.worker, served, self.starts[slot], slot)
@@ -731,11 +735,10 @@ async def _probe_parks(slots: _Slots, root: Path, served: list[Served]) -> None:
 
 
 async def _advance(
-    slots: _Slots, root: Path, served: list[Served], outbox: Outbox | None, owner: _Owner, lock: asyncio.Lock, uptime: Uptime, reload: Callable[[], None],
+    slots: _Slots, root: Path, served: list[Served], outbox: Outbox | None, owner: _Owner, lock: asyncio.Lock, uptime: Uptime,
 ) -> None:
-    """Start due slots, on the projects as they are now, and wait for a completion or the next queue check."""
+    """Start due slots and wait for a completion or the next queue check."""
     if slots.worker.admitting and (slots.pending or slots.quiet):
-        await asyncio.to_thread(reload)
         if slots.probed is None or monotonic() - slots.probed >= PARK_PROBE_SECONDS:
             await _probe_parks(slots, root, served)
         if slots.worker.admitting:
@@ -768,7 +771,7 @@ async def _ticks(
     starts = await _recover_stranded(root, [(SLOT, state), *stranded], worker, served, outbox)
     await sweep_pm(root, controller.runs, controller.agent, state)  # no PM or reply session runs yet: a PM directory now is a crashed one's
     await asyncio.to_thread(sweep_unfinished, root)
-    slots = _Slots({SLOT: state, **dict(lanes)}, worker, until_idle, starts, last)
+    slots = _Slots({SLOT: state, **dict(lanes)}, worker, until_idle, starts, last, reload)
     idle = asyncio.Event()
 
     def reply_beside() -> asyncio.Task[int | None]:
@@ -779,7 +782,7 @@ async def _ticks(
     replies = reply_beside()
     try:
         while True:
-            [error] = await asyncio.gather(_advance(slots, root, served, outbox, owner, lock, uptime, reload), return_exceptions=True)
+            [error] = await asyncio.gather(_advance(slots, root, served, outbox, owner, lock, uptime), return_exceptions=True)
             if isinstance(error, Exception):  # the loop's own work failed like a step: the runs in flight finish and settle, not cancelled
                 slots.fail(error)
             if slots.running:
@@ -878,18 +881,24 @@ def run_worker(
         ]
 
     def reload() -> None:
-        """Serve `repos/` as it is now; a run in flight keeps what it started on. One that does not load is told once and changes nothing."""
-        nonlocal seen
-        if (now := profile_files(repos)) == seen:
+        """Serve `repos/` as it is now; a run in flight keeps what it started on. One that does not load changes nothing, is told once
+        and is tried again: the cause may be a tool that failed once, not a file."""
+        nonlocal seen, again, told
+        now = profile_files(repos)
+        if now == seen and monotonic() < again:
             return
-        seen = now
+        seen, again = now, inf
         try:
             served[:] = serve(load())
+            told = ""
         except Refused as error:
+            again = monotonic() + PARK_PROBE_SECONDS
             reason = printable_line("; ".join(error.args), ERROR_CHARS)
-            print(f"error: {repos} changed and does not load, still serving what it loaded: {reason}", file=sys.stderr, flush=True)
+            if reason != told:
+                print(f"error: {repos} changed and does not load, still serving what it loaded: {reason}", file=sys.stderr, flush=True)
+            told = reason
 
-    seen = profile_files(repos)  # first: a file that lands while loading is loaded next
+    seen, again, told = profile_files(repos), inf, ""  # first: a file that lands while loading is loaded next
     projects = load()
     served = serve(projects)
     runner = session_runner(root, host, projects[0].profiles, controller, health)
