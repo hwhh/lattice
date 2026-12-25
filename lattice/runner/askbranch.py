@@ -36,6 +36,11 @@ def branch_name(identifier: str, issue_id: str) -> str:
     return f"lattice/{identifier.lower()}-{issue_id[:4]}"
 
 
+def namesake(controller: Controller, clone: Path) -> bool:
+    """Whether the folder has a branch `lattice`: git then takes no `lattice/<ask>` beside it."""
+    return bool(_tip(controller, clone, "refs/heads/lattice"))
+
+
 def ask_branch(job: Job) -> str:
     """The branch of the whole ask: every part of a split one builds on it, and so does a prerequisite a part found missing, and so does the repair of its failed live check, and so does its publish part."""
     root = job.issue.publishFor or job.issue.prerequisiteOf or (job.ancestors[0] if job.ancestors else job.issue)
@@ -82,6 +87,18 @@ def receiving(controller: Controller, clone: Path, folder: str) -> tuple[str, di
     The home is empty, for a path in the folder's config that starts there."""
     hooks = hooks_off(controller, clone, folder)
     return f"GIT_CONFIG_COUNT={hooks['GIT_CONFIG_COUNT']} {_RECEIVE}", {"PATH": "/usr/bin:/bin", "HOME": "/var/empty", "GIT_NO_LAZY_FETCH": "1", **hooks}
+
+
+def put_back(root: Path, controller: Controller, folder: str, branch: str) -> None:
+    """Make the folder's `branch` again where Lattice left it, from the controller's clone, which still has the commits when the folder's git has dropped
+    them. Only where there is none: the push is leased on that."""
+    url, clone = _location(root, folder)
+    with _clones_locked(clone.parent), folder_failures(folder, clone.parent):
+        _protected(controller, folder)
+        _fetch(controller, url, clone)
+        ours = _tip(controller, clone, _DELIVERED + branch)
+        if ours and not branch_tip(controller, clone, branch):
+            push_branch(controller, clone, branch, ours, "", receive=receiving(controller, clone, folder))
 
 
 def deliver(root: Path, controller: Controller, folder: str, branch: str, head: str) -> AskBranch:

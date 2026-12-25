@@ -37,7 +37,7 @@ from lattice.state.trace import get_trace
 from lattice.state.workflow import Context
 
 SCRIPT = Path(__file__).resolve()
-CLOSURES = "SELECT i.number, c.author_role, c.kind, c.body FROM issue_comments c JOIN issues i ON i.id = c.issue_id ORDER BY i.number, c.rowid"
+CLOSURES = "SELECT i.number, c.author_role, c.kind, c.body FROM issue_comments c JOIN issues i ON i.id = c.issue_id WHERE c.kind = 'closure' ORDER BY i.number, c.rowid"
 STATUSES = "SELECT number, status FROM issues ORDER BY number"
 # A build that needs a prerequisite, and the scope of that prerequisite, which would break a rule of the repo.
 NEEDS = {"commands": [], "output": {**OPENED, "status": "blocked", "head": None, "discovered": [

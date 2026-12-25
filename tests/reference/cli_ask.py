@@ -23,6 +23,7 @@ from lattice.state.database import open_db
 from lattice.state.migrations import MIGRATIONS
 from lattice.state.pause import set_paused
 from lattice.state.projects import create_project
+from lattice.state.result_json import MAX_RESULT_BYTES
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.workflow import Context
 from lattice.worker.wire import Fenced, HttpStatusError
@@ -295,7 +296,7 @@ def bad_calls(queue, issue_id, token):
     return {
         "a claim lease of 29 seconds": lambda: queue.claim("answer", LOCAL_AGENT, 29, uuid4().hex, repo="lattice"),
         "a heartbeat lease of 29 seconds": lambda: queue.heartbeat(issue_id, token, 29),
-        "a result over the size limit": lambda: queue.complete(issue_id, token, "done", "ok", {"blob": "x" * 70_000}),
+        "a result over the size limit": lambda: queue.complete(issue_id, token, "done", "ok", {"blob": "x" * MAX_RESULT_BYTES}),
         "an empty question list": lambda: queue.release(issue_id, token, {**owner, "questions": []}),
     }
 

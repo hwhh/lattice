@@ -11,7 +11,7 @@ from lattice.domain.scrub import one_line, scrub, scrub_all
 from lattice.domain.summary import summary_of
 from lattice.runner.askbranch import AskBranch
 from lattice.runner.rundir import without_paths
-from lattice.state.park import STUCK, TRY_AGAIN
+from lattice.state.park import PUT_BACK, STUCK, TRY_AGAIN
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.ladder import TURN_LIMIT, turn_limit_hit
 from lattice.worker.profile import RepoProfile
@@ -229,6 +229,9 @@ def placed(places: Sequence[Place], said: object) -> str:
     return both if summary_of(both) else where
 
 
+BRANCH_GONE = "parked:blocked:branch-gone"  # the reason of the park whose answer can put the ask's branch back
+
+
 def branch_park(profile: RepoProfile, found: AskBranch) -> Park:
     """The park when the ask's branch in the folder is not where Lattice left it: Lattice moves it only from there."""
     folder, branch = Path(profile.origin).name, profile.base_branch
@@ -238,7 +241,10 @@ def branch_park(profile: RepoProfile, found: AskBranch) -> Park:
     if not found.ours:
         return owner_park("blocked", f"{folder} already has a branch {branch}, which Lattice did not make, so it is left as it is. "
                           f"Rename it (`git branch -m {branch} <another name>`), then answer.")
-    return owner_park("blocked", f"{branch} in {folder} is {f'at {found.tip}' if found.tip else 'gone'}; Lattice left it at {found.ours} and will not "
+    if not found.tip:
+        return Park("blocked", BRANCH_GONE, question(f"{branch} in {folder} is gone; Lattice left it at {found.ours}. Should Lattice put it back there? To leave it deleted, stop "
+                    f"this ask instead. If this is asked again after \"{PUT_BACK}\", Lattice could not: run `git branch -f {branch} {found.ours}` there, then answer.", PUT_BACK))
+    return owner_park("blocked", f"{branch} in {folder} is at {found.tip}; Lattice left it at {found.ours} and will not "
                       f"move it from elsewhere. If another check of this ask asked for a fix there, answer that check first, then this one. Otherwise keep what you need of it on another branch, check out another branch where this one is checked out, run `git branch -f {branch} {found.ours}`, then answer.")
 
 

@@ -380,7 +380,7 @@ def prove_replies_beside_a_build(scratch: Path) -> None:
     require(replies(root) == [("How is it going? [hidden]", "pm", "It is being built.")], f"the replies are {replies(root)}")
     require([name.startswith("pm-") for name in launched(world, 6, "runs").read_text().split()].count(True) == 1,
             "the killed reply's run was not swept before the next reply started")
-    listed = [(row["replyOwed"], row["replyTo"] is not None) for row in local_queue(root).comments("LAT-1") if row["kind"] == "comment"]
+    listed = [(row["replyOwed"], row["replyTo"] is not None) for row in local_queue(root).comments("LAT-1") if row["kind"] == "comment" and not row["body"].startswith("Started from")]
     # The second message is unanswered, but its ask is canceled: no reply is owed to it.
     require(listed == [(False, False), (False, False), (False, True)], f"the comments list shows {listed}")
     stored = [*query(root, "SELECT body FROM issue_comments"), *query(root, "SELECT payload FROM outbox")]
@@ -824,10 +824,10 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     _check_requeued_leaf(world, root)
     pasted = json.dumps({"goal": "Subsystem", "plan": {"slug": "insights", "depth": 1}, "split": True, "scope": {**SCOPE, "skill": "debug"}})
     owner = Root(world, "split-owner", "change", pasted)
-    scripted(world, planning(child_plan), planning(review("pass")))
-    require(owner.ticks(1) == ["advance LAT-1 plan"], "the owner's split-shaped ask was not planned")
+    scripted(world, scope(), planning(top_plan), planning(review("pass")))
+    require(owner.ticks(1) == ["advance LAT-1 plan"], "the owner's split-shaped ask was not planned as an ask")
     skills = [json.loads(text)["scope"].get("skill") for (text,) in query(owner, "SELECT description FROM issues WHERE number > 1")]
-    require(skills == ["none"] * 2, f"an owner's ask chose its children's skill by pasting a published description: {skills}")
+    require(skills == ["none"] * len(top_plan["plan"]["chunks"]), f"an owner's ask chose its children's skill by pasting a published description: {skills}")
     patched = Root(world, "forced-patched", None)
     asyncio.run(_check_forced_patch(patched))
     cited = {"verdict": "answered", "findings": [],

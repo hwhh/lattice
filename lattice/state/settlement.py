@@ -25,6 +25,7 @@ from .queue import (
     DispatchConfig, QueueScope, _assert_scoped_live, _claim_unknown, assert_live, find_claim, find_scoped_claim, landed,
 )
 from .result_json import MAX_RESULT_BYTES, iter_result_json, result_size
+from .ownership import workflows
 from .rows import get_issue, load_graph
 from .workflow import Context, close_open_spans, emit_issue_updated, end_claim, return_to_todo, write
 
@@ -255,13 +256,17 @@ def _file_change(tx: Context, claim: sqlite3.Row, request: StageCompleteRequest)
 
 
 def _post_assumption(tx: Context, claim: sqlite3.Row, request: StageCompleteRequest) -> None:
-    """The reading a scope took of a vague ask, posted on the ask in the scope's own transaction, so a replayed completion posts it
-    once. It is the session's text, so it is stored as a system comment that no one is notified of."""
+    """The reading a scope took of a vague ask and what a plan leaves out, posted on the ask the owner filed, which a part names itself on, in the
+    plan's own transaction, so a replayed completion posts it once. It is the session's text, so it is stored as a system comment that no one is notified of."""
     if "assumption" not in request:
         return
     if claim["stage"] != "plan":
         raise conflict("invalid_transition", "Only a plan completion posts an assumption")
-    insert_comment(tx, claim["issue_id"], author_role="system", author="lattice", body=f"Assumed: {request['assumption']}", notify_pm=False)
+    issue = get_issue(tx.db, claim["issue_id"])
+    graph, rows = load_graph(tx.db)
+    ask = workflows(tx.db, graph, rows)[0][issue["id"]]
+    where = "" if ask == issue["id"] else f" for {named(issue['title'])}"
+    insert_comment(tx, ask, author_role="system", author="lattice", body=f"Assumed{where}: {request['assumption']}", notify_pm=False)
 
 
 def _post_start(tx: Context, claim: sqlite3.Row, request: StageCompleteRequest) -> None:
