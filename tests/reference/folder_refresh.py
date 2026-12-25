@@ -56,7 +56,7 @@ def prove_refresh(scratch):
     require(root.ticks(1) == ["advance LAT-3 build"], f"not built: {root.claims()}")
     old = results(root, "LAT-3")[-1][2]["head"]
     one = advance("first delivery")
-    clone = clone_of(root)
+    clone, accepted = clone_of(root), git(world.home, clone_of(root), "for-each-ref", "--format=%(refname)", "refs/lattice/work/lat-3-*")
     require_retried(world, root, clone, one)
     require(root.ticks(1) == ["advance LAT-3 verify"] and results(root, "LAT-3")[-1][:2] == ("verify", "verify"),
             f"checked a stale build: {root.claims()}")
@@ -88,9 +88,9 @@ def prove_refresh(scratch):
         answer(root, "LAT-3")
     git(world.home, folder, "branch", "-f", branch, two_head)
     require(root.ticks(1) == ["retry LAT-3 build"] and root.claims()[-1][3].endswith("previousHead"), f"lost prior work: {root.claims()}")
-    require(git(world.home, clone, "rev-parse", "refs/lattice/work/lat-3") == merged["head"],
+    require(git(world.home, clone, "rev-parse", accepted) == merged["head"],
             "the refused bundle replaced the accepted work")
-    git(world.home, clone, "update-ref", "-d", "refs/lattice/work/lat-3")  # the accepted commit is pinned by the record, not by the ref
+    git(world.home, clone, "update-ref", "-d", accepted)  # the accepted commit is pinned by the record, not by the ref
     require(root.ticks(3) == ["advance LAT-3 build", "advance LAT-3 verify", "done LAT-3 merge"], f"not delivered: {root.claims()}")
     runs = results(root, "LAT-3")
     require([row.get("base") for stage, _, row in runs if stage == "build"][1:] == [two_head], f"wrong bases: {runs}")

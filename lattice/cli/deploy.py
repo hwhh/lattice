@@ -33,7 +33,8 @@ def _run(*argv: str | Path, cwd: Path | None = None) -> str:
 _LOADS_ROOT = """
 import sys
 from pathlib import Path
-import lattice.cli.main  # the command line itself: a build it cannot be imported from could not be rolled back through env/current
+import lattice.api.__main__
+import lattice.cli.main  # without it the build could not be rolled back through env/current
 import lattice.cli.host as host
 from lattice.cli.host import Refused, load_host, load_project, load_repos
 root, repo = Path(sys.argv[1]), sys.argv[2]
