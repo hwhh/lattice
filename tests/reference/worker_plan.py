@@ -1944,8 +1944,18 @@ def prove_account(scratch):
     require(said.startswith("Assumed: The page is for one person.") and "I leave out “Insights page”: it is the title only" in said and said.endswith("more it leaves out.")
             and len(said) <= 1_010, f"the owner was told {said!r}")
     root.require_clean("account")
+    # Nothing delivers one thing asked, and `out_of_scope` takes it back: the repair adds a part for it.
+    world, root = world_and_root(scratch, "account-added", f"{TEXT}\nExport every run.")
+    lost = accounts(defect(["api"]), page, background=["Export every run."])
+    lost["plan"]["out_of_scope"] = ["Exporting runs"]
+    added = accounts(plan(*defect(["api"])["plan"]["chunks"], chunk("export", ["lattice/export.py"], ["api"])), page, ("Export every run.", ["export"]))
+    missing = review("fix", ("P1", "chunks, out_of_scope", "nothing exports a run, which the ask wants", "add a chunk for it", ["Exporting runs"]))
+    scripted(world, scope(), *(planning(item) for item in (lost, missing, added, review("pass"))))
+    require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 5, f"a repair could not add the part a lost wish needs: {root.claims()}")
+    require([one["quote"] for number in (2, 3, 4, 5) for one in child(root, number)[1].get("asked", ())] == [page[0], "Export every run."]
+            and published_plan(root)["out_of_scope"] == [], "the added part does not carry the wish")
     print("PASS an entry with words the ask does not hold, or that nothing proves, counts for nothing and the critic is told, at no extra session; a repair puts it right, "
-          "each part carries the owner's words it serves, and the owner is told what is left out, within the comment's size")
+          "a repair may add the part a lost wish needs, each part carries the owner's words it serves, and the owner is told what is left out, within the comment's size")
 
 
 def passed_over(world, number):

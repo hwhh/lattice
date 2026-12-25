@@ -19,7 +19,7 @@ from .prompts import transport
 MARK = "<!-- interactive-scope -->"
 BLOCKING_CHARS = 1000  # of each claim and fix kept for resume
 WHERE_RULE = ("`where` holds only ids: a chunk id, a criterion id, or a top-level key of the plan block, or `prose`; "
-              "comma-separated; list every part the fix changes.")
+              "comma-separated; list every part the fix changes. Only `chunks` lets a fix add a chunk.")
 
 
 class PlanRefused(Exception):

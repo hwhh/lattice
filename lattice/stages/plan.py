@@ -416,9 +416,11 @@ def _refuse_inherited(raw: dict, plan: _Plan, parent: Parent) -> None:
 
 def _locked(before: tuple, after: tuple, scope: set[str], exempt: set[str] | frozenset[str] = frozenset()) -> set[str]:
     """The parts `after` changed from `before`, PlanRefused when one is outside `scope` and `exempt` (the parts a fresh run's own fix
-    for a controller refusal changed). `request` may follow any repair, and a plan kept from before plans had one gains it."""
+    for a controller refusal changed). `request` may follow any repair, and a plan kept from before plans had one gains it. A finding that names `chunks`
+    may be met by a new one, as when nothing delivers a thing the ask holds."""
     touched = changed(parts(*before[:2]), parts(*after[:2])) - (set() if "request" in before[1] else {"request"})
-    if outside := touched - {"request"} - scope - exempt:
+    added = {chunk["id"] for chunk in after[1]["chunks"]} if "chunks" in scope else set()
+    if outside := touched - {"request"} - scope - exempt - added:
         raise PlanRefused(f"the repair changed {', '.join(sorted(outside))}, which no finding names")
     return touched
 
