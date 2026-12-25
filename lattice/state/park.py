@@ -31,9 +31,14 @@ PARK_RECURRING_HINTS = {
 }
 CLOSED = "closed"  # the release that closes an ask as failed: it never waits for an owner
 TRY_AGAIN = "Try again"  # the option that sends a stopped part back as it is
+PUT_BACK = "Put it back"  # the option that has Lattice make a deleted ask branch again
 STUCK = "stuck"  # recovery is spent: this part waits, the rest of the ask runs on
 REDIRECTED = "redirected"  # the owner's redirect of work that was not parked: a record of direction, never a question
 ANSWER_CHARS = 2000  # an owner answer's length, and a redirect's
+
+
+def chose(answer: str, option: str) -> bool:
+    return answer.strip(" .").casefold() == option.casefold()
 
 
 class ParkKind(NamedTuple):

@@ -271,7 +271,7 @@ def prove_assumes(world):
     root = Root(world, "assumes", "change", "make it better")
     scripted(world, {**SCOPE, "assumption": f"{reading} {token}"}, {"status": "infra-block", "questions": []})
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"retry {root.identifier} build"], "the vague ask did not advance to build")
-    comments = query(root, "SELECT author_role, author, kind, body, notify_pm FROM issue_comments")
+    comments = query(root, "SELECT author_role, author, kind, body, notify_pm FROM issue_comments WHERE body NOT LIKE 'Started from %'")
     require(comments == [("system", "lattice", "comment", f"Assumed: {reading} [hidden]", 0)], f"the ask holds {comments}")
     require(token not in json.dumps(query(root, "SELECT result FROM claims")) and root.show().splitlines()[:2] == ["status: todo", "stage: build"],
             "a token shape was stored, or the ask did not reach build")
@@ -293,7 +293,7 @@ def prove_assumes(world):
     answer = {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited}
     root = asked(world, "assumes-question", {**SCOPE, "kind": "question", "done_when": [], "assumption": reading}, "is it ok?", answer)
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"done {root.identifier} answer"], "the vague question was not answered")
-    require(query(root, "SELECT body FROM issue_comments") == [(f"Assumed: {reading}",)], "the vague question's comment was not its reading")
+    require(query(root, "SELECT body FROM issue_comments WHERE body NOT LIKE 'Started from %'") == [(f"Assumed: {reading}",)], "the vague question's comment was not its reading")
     require(reading in Path(f"{world.claude}.prompt-1").read_text(), "the answer session was not given the reading its comment shows")
     # Bad input: an ask edited between the scope tick and the answer tick is answered with no reading.
     Path(f"{world.claude}.prompt-1").unlink()

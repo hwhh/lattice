@@ -107,6 +107,28 @@ def prove_unreachable(scratch):
     print("PASS with GitHub unreachable the change starts from the newer of the folder's main and its last-fetched origin/main, the thread says GitHub could not be reached, and the ask finishes")
 
 
+def prove_odd_default(scratch):
+    """A default branch with a name git takes and Lattice would never give, a leading `-` included, is where the ask starts, with GitHub answering and without."""
+    odd = "-dév+1.x#%41)"
+    for name in ("odd", "odd-away"):
+        scratch.mkdir(exist_ok=True)
+        world, root, folder = asked(scratch / name, name, SCOPED)
+        tip = pushed(world, "newest")
+        for repo, start in ((world.origin, tip), (folder, git(world.home, folder, "rev-parse", "HEAD"))):
+            git(world.home, repo, "update-ref", f"refs/heads/{odd}", start)
+            git(world.home, repo, "symbolic-ref", "HEAD", f"refs/heads/{odd}")
+            git(world.home, repo, "update-ref", "-d", "refs/heads/main")
+        if name == "odd-away":
+            tip = git(world.home, folder, "rev-parse", "HEAD")
+            git(world.home, folder, "update-ref", f"refs/remotes/origin/{odd}", tip)
+            git(world.home, folder, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{odd}")
+            world.origin.rename(world.origin.with_name("gone.git"))
+        require(root.ticks(1) == [f"advance {root.identifier} plan"], f"{name}: {root.claims()}")
+        ((_, said),) = started_notes(root)
+        require(f"Started from {odd} at {tip[:7]}" in said, f"{name}: the thread says {said!r}")
+    print("PASS a default branch whose name Lattice would never give is where an ask starts, with GitHub answering and without")
+
+
 def card_of(root):
     """The one repo of the Publish card the ask page gets from the trace of the finished ask."""
     api = FolderApi(root)
@@ -219,6 +241,32 @@ def prove_pinned(scratch):
     notes = started_notes(root)
     require(len(notes) == 1 and notes[0][0] == root.identifier and pinned[:7] in notes[0][1], f"the thread says {notes}")
     print("PASS a worker killed after the start was pinned, and GitHub gaining a commit, leave both parts of a split ask on the pinned start and one comment on the ask")
+
+
+def prove_no_remote(scratch):
+    """A folder with no remote, a detached commit checked out: once the split ask is planned the owner commits to a side branch there, and gives the folder a remote once a part is built. Both parts keep the commit the ask started from."""
+    first, second = block("contract.txt"), block("api.txt")
+    whole = {**CHECK, "output": {**CHECK["output"], "evidence": [*CHECK["output"]["evidence"], {**CHECK["output"]["evidence"][0], "criterion": "d2"}]}}
+    two = plan(chunk("contract", CONTRACT), chunk("api", ["lattice/api/insights.py"]))
+    world, root, folder = asked(scratch, "local", scope(), planning(two), planning(review("pass")), *first, *second, whole, AUDIT, PM)
+    git(world.home, folder, "remote", "remove", "origin")
+    git(world.home, folder, "checkout", "-q", "--detach")
+    pinned = git(world.home, folder, "rev-parse", "HEAD")
+    require(root.ticks(1) == ["advance LAT-1 plan"], f"not planned: {root.claims()}")
+    git(world.home, folder, "checkout", "-q", "-b", "experiment")
+    private = commit(world, folder, "the owner's own experiment").rpartition("@")[2]
+    require(root.ticks(1)[0].endswith(" build"), f"no part was built: {root.claims()}")
+    git(world.home, folder, "remote", "add", "origin", f"https://github.com/{GITHUB}.git")
+    later = pushed(world, "later")
+    result = root.run("worker", "--repo", "lattice", "--until-idle")
+    require("done LAT-1 verify" in result.stdout.splitlines(), f"the split ask did not finish: {result.stdout!r}")
+    branch = branch_of(root, "LAT-1")
+    held_there = git(world.home, folder, "rev-list", branch).split()
+    require(pinned in held_there and not {private, later} & set(held_there), "the ask's branch does not stand on the commit it started from alone")
+    require({"contract.txt", "api.txt"} <= set(git(world.home, folder, "ls-tree", "--name-only", branch).split()), "a part is not on the ask's branch")
+    notes = started_notes(root)
+    require(len(notes) == 1 and pinned[:7] in notes[0][1], f"the thread says {notes}")
+    print("PASS a split ask in a folder with no remote keeps the detached commit it started from, though the owner commits on a side branch before the first build and adds a remote after it")
 
 
 class Refusing(BaseHTTPRequestHandler):
@@ -381,7 +429,7 @@ def prove_bounded(_):
     print("PASS the start of a project of many folders is one text no longer than the queue takes, and the queue takes it")
 
 
-PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_unreachable_ahead, prove_unreachable_unfetched, prove_long_plan, prove_diverged_by_one, prove_diverged_by_two, prove_pinned, prove_signed_out, prove_login_asked, prove_untracked, prove_filters, prove_unchecked, prove_bounded, prove_question)
+PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_odd_default, prove_unreachable_ahead, prove_unreachable_unfetched, prove_long_plan, prove_diverged_by_one, prove_diverged_by_two, prove_pinned, prove_no_remote, prove_signed_out, prove_login_asked, prove_untracked, prove_filters, prove_unchecked, prove_bounded, prove_question)
 
 
 if __name__ == "__main__":

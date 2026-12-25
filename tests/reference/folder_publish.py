@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, branch_of, results, sessions, tip, verified
 from folder_delivery import require_parked_last
 from folder_start import LIVE, asked, card_of, started_notes
-from folder_rework import RED, checked, fix, prompt
+from folder_rework import MAIN, RED, checked, fix, main_moves, prompt
 from http_oracle import require
 from lattice.gate.triggers import on_push
 from parent_verify import AUDIT, api_block, block
@@ -332,6 +332,36 @@ def prove_split_in_one_folder(scratch):
     print("PASS one local branch publishes in three verified PRs, preserves the first fix across overlapping edits, verifies the final fix against the whole ask and resumes only outstanding parts")
 
 
+def prove_later_conflict(scratch):
+    """Main holds another api.txt when the second part's turn comes: it is sent back to build with main's commit. A fix that never merges main stops it, and the next press builds again."""
+    (first, first_check), (second, second_check) = block("contract.txt"), api_block()
+    world, root, folder = asked(scratch, "conflict", first, first_check, second, second_check, verified("contract.txt", "api.txt"), AUDIT, PM)
+    served(world, root)
+    require(asyncio.run(publish(root, two(PLAN))) == "advance", "the plan was not published")
+    require_exit(root.worker(), 0, "the split ask")
+    api = FolderApi(root)
+    with api.running():
+        _, later = say(api, "LAT-1")["parts"]
+        api.send("PATCH", f"/api/issues/{later}", 200, {"paused": True})
+    require_exit(root.worker(), 0, "the first part")
+    git(world.home, world.scratch / "work", "pull", "-q", "origin", "main")
+    news = main_moves(world, "api.txt", "someone else's\n")
+    def resume():
+        api.send("PATCH", f"/api/issues/{later}", 200, {"paused": False})
+
+    merging = f"git merge -q --no-edit {MAIN} || true"
+    for press, *entries in ((resume, fix("aside.txt"), checked("aside.txt")), (lambda: say(api, "LAT-1"), fix("api.txt", "both", merging), checked("api.txt"))):
+        sessions(world, *({**entry, "model": SCOPE_MODEL} for entry in entries))
+        with api.running():
+            press()
+        require_exit(root.worker(), 0, "publishing over the conflict")
+        require(news in prompt(world, 0), "the build was not told what to merge")
+    pulls, pins = merged(world, GITHUB)
+    require(len(pulls) == len(pins) == 2, f"{pulls} {pins} {root.claims()}")
+    require(git(world.home, world.scratch, "--git-dir", str(world.origin), "show", "main:api.txt") == "both" and "contract.txt" in bare_files(world, GITHUB), "main lacks a part")
+    print("PASS a later part that conflicts with main goes back to build with main's commit; a fix that leaves main out stops it, and the next press has it built again and merged")
+
+
 def prove_moved_branch(scratch):
     """GitHub already holds the ask's branch with a commit the press did not approve: the part pushes nothing over it, merges nothing and says why."""
     world, root, folder, branch = one_repo(scratch, "moved", SCOPED, BUILD, CHECK, LIVE, PM)
@@ -506,7 +536,7 @@ def prove_repaired(scratch):
     print("PASS an ask repaired twice files one part, for the commit its last live check passed")
 
 
-PROOFS = (prove_repaired, prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_moved_branch, prove_head_moved, prove_moved_after_checks, prove_no_remote, prove_replanned, prove_reopened, prove_audit_replay)
+PROOFS = (prove_repaired, prove_two_repos, prove_refusals, prove_waiting, prove_split_in_one_folder, prove_later_conflict, prove_moved_branch, prove_head_moved, prove_moved_after_checks, prove_no_remote, prove_replanned, prove_reopened, prove_audit_replay)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-publish-") as scratch:

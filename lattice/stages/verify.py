@@ -361,7 +361,10 @@ class VerifyStage(GuardedStage):
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
         places = [(Path(self.profile.origin).name, self.profile.base_branch, head)]
         outcome = await self._concluded(attempt, checked, scope, head, revert, {**merged, **on_branch(self.profile)}, f"{self.profile.base_branch}@{head}", lines_of, places)
-        if isinstance(outcome, Done):  # before the next part builds: the owner may have committed the fix a failed check asked for
+        if isinstance(outcome, Done):
+            if not isinstance(still := await self._main([*commits, head]), str):  # the check takes minutes, in which the owner may have deleted the branch
+                return still
+            # Before the next part builds: the owner may have committed the fix a failed check asked for.
             await asyncio.to_thread(accept, self.root, self.controller, self.profile.origin, self.profile.base_branch, head)
         return outcome
 
@@ -381,7 +384,10 @@ class VerifyStage(GuardedStage):
         folders = list(zip(checks, (stage.profile for stage in members.values()), strict=True))
         places = [(Path(profile.origin).name, profile.base_branch, check.head) for check, profile in folders]
         outcome = await self._concluded(attempt, checked, scope, head, self._parts(attempt), on_branch(folders[0][1]), live, _member_lines(self.controller, self.root, checks), places)
-        if isinstance(outcome, Done):  # as a one-folder check does: what is delivered next stands on what was checked
+        if isinstance(outcome, Done):  # as a one-folder check does: the branches still hold what was checked, and what is delivered next stands on it
+            for check in checks:
+                if not isinstance(still := await members[check.key]._main([check.head]), str):
+                    return still
             for check, profile in folders:
                 await asyncio.to_thread(accept, self.root, self.controller, profile.origin, profile.base_branch, check.head)
         return outcome
