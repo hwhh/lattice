@@ -1,4 +1,4 @@
-"""What the PM's summary says of a parent's goal and of each child's criteria and verified outcome, read from the
+"""What the PM's summary says of a parent's goal and of each child's criteria and verified outcome, and of the work builders noticed, read from the
 queue's own records: the goal and done_when a published plan or a scope holds, and the last completed verify run's
 evidence rows and plain-words summary. Every text is one printable line of at most TEXT_CHARS, every list at most ITEMS long, so no
 description or result can make the prompt large. A field that cannot be read is null or empty; none is ever an error."""
@@ -33,6 +33,11 @@ def _rows(evidence: object) -> list[dict[str, str | None]]:
         return []
     rows = [item for item in evidence if isinstance(item, dict)]
     return [{"criterion": _text(row.get("criterion")), "result": _text(row.get("result"))} for row in rows[:ITEMS]]
+
+
+def noticed(entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The work the ask's builders found beside their own."""
+    return _items([f"{entry['part']}: {entry['text']}" for entry in entries])
 
 
 def outcome(runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
