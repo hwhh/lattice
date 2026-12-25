@@ -235,6 +235,9 @@ def prove_error_texts():
                         ("API Error: The model has reached its context window limit.", "work"), ("Invalid API key · Please run /login", "owner"),
                         ("API Error: something new", "unclear")):
         require(cli_error(text) == whose, f"{text!r} is {cli_error(text)}, not {whose}")
+    for text, status, whose in (("API Error: Request blocked before it reached Anthropic's API (HTTP 403)", 403, "owner"),
+                                ("Failed to refresh OAuth token: the disk that holds the config directory, or your disk quota on it, is full.", None, "provider")):
+        require(cli_error(text, status, "invalid_request") == whose, f"{text!r} is not {whose} under a refusal's code")
     print("PASS a CLI's own error text is the provider's, the owner's or the work's, or says nothing")
 
 

@@ -7,20 +7,21 @@ from typing import Literal
 # it right (a login, a missing or unknown CLI). work: the model answered and the answer cannot be used. unclear: the CLI did not say.
 type Whose = Literal["usage", "provider", "owner", "work", "unclear"]
 
-# Claude's own code for an error, the `error` of the message it writes in the model's place. `unknown` says nothing.
+# Claude's own code for an error, the `error` of the message it writes in the model's place. `unknown` says nothing, and `invalid_request`,
+# its code for a refusal and a conversation that does not fit, also stands for a blocked network and a login it could not refresh.
 _CODES: dict[object, Whose] = {
     **dict.fromkeys(("server_error", "overloaded", "rate_limit"), "provider"),
     **dict.fromkeys(("authentication_failed", "oauth_org_not_allowed", "account_on_hold", "verification_required", "billing_error",
                      "model_not_found", "cloud_credential_error"), "owner"),
-    **dict.fromkeys(("invalid_request", "max_output_tokens"), "work"),
+    "max_output_tokens": "work",
 }
 _STATUS = re.compile(r"\b(?:status|API Error):? (\d{3})\b")
 _SIGN_IN = re.compile(
     r"/login\b|not logged in|sign in again|invalid api key|authentication (?:required|failed)|not authenticated|unauthenticated"
-    r"|credit balance is too low|check your plan and billing", re.I)
+    r"|credit balance is too low|check your plan and billing|organization has been disabled", re.I)
 _LOST = re.compile(
     r"connection (?:to the api was )?(?:error|refused|reset|closed|lost)|unable to connect|socket hang up|stream disconnected|error sending request|timed out"
-    r"|response (?:stopped arriving|stalled|never arrived|stream was malformed)|went to sleep before|server error|overloaded|at capacity", re.I)
+    r"|response (?:stopped arriving|stalled|never arrived|stream was malformed)|went to sleep before|server error|malformed response|disk quota on it, is full|overloaded|at capacity", re.I)
 # The service answered: this conversation does not fit it, or it declines.
 _ANSWERED = re.compile(r"context.window|context.length|too long|output token maximum|can't help with this|unable to respond to this request|usage policy", re.I)
 _OWNER_STATUS = (401, 402, 403, 404)  # 404: the configured model is not there for this login
@@ -45,8 +46,8 @@ class SessionFault(Exception):
 
 
 def cli_error(text: str, status: object = None, error: str | None = None) -> Whose:
-    """Whose fault an error the CLI itself reported is, by its own code, else by its HTTP status (or the one its text names) and its words.
-    Never given a model's words: they could claim any of these."""
+    """Whose fault an error the CLI itself reported is, by its own code where that is plain, else by its HTTP status (or the one its text
+    names) and its words. Never given a model's words: they could claim any of these."""
     if error in _CODES:
         return _CODES[error]
     code = status if type(status) is int else int(found[1]) if (found := _STATUS.search(text)) else None
@@ -56,4 +57,6 @@ def cli_error(text: str, status: object = None, error: str | None = None) -> Who
         return "provider"
     if _ANSWERED.search(text):
         return "work"
-    return "provider" if code is None and _LOST.search(text) else "unclear"
+    if code is None and _LOST.search(text):
+        return "provider"
+    return "work" if error == "invalid_request" else "unclear"
