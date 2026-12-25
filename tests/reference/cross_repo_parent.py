@@ -69,9 +69,9 @@ def head_of(fixture, root, origin):
     return git(fixture.world.home, Path(origin), "rev-parse", f"refs/heads/{ask_branch_of(fixture, root)}")
 
 
-def session(commands, head="@HEAD", observe=None):
-    """A parent's verify session: its commands, and a verified report at `head` with one row for the plan's one done-when."""
-    return {"commands": commands, "output": {**report("verified", [row("d1", commands[0])]), "head": head}, **({"observe": observe} if observe else {})}
+def session(commands, head="@HEAD", observe=None, ids=("d1", "d2")):
+    """A parent's verify session: its commands, and a verified report at `head` with a row for the plan's one done-when and, for an ask, one for the ask as a whole."""
+    return {"commands": commands, "output": {**report("verified", [row(name, commands[0]) for name in ids]), "head": head}, **({"observe": observe} if observe else {})}
 
 
 def composite(fixture, root):
@@ -130,7 +130,7 @@ def prove_split(fixture, routers):
     land(fixture, routers, inner["kappa"], fixture.other)
     land(fixture, routers, leaf["eta"], fixture.primary)
     wide = fixture.scratch / "seen-wide.txt"
-    word, _, started = fixture.run(routers["verify"], session(["test -f b/calc.py"], composite(fixture, root), SEEN % wide))
+    word, _, started = fixture.run(routers["verify"], session(["test -f b/calc.py"], composite(fixture, root), SEEN % wide, ["d1"]))
     require(word == "done" and started == 1, f"the split child's verify: {word} {started}")
     prove_closed(fixture, leaf["wide"], routers, wide)
     top = fixture.scratch / "seen-split.txt"

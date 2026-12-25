@@ -54,6 +54,7 @@ async def _plan(stage: PlanStage, state: Path, repo: str, ask: str) -> list[str]
         lines.extend(f"  bad input: {printable_line(text)}" for text in block.bad_inputs)
         lines.append("  needs: " + (", ".join(printable_line(need) for need in block.needs) or "none"))
         lines.append("  files: " + ", ".join(printable_line(path) for path in block.files))
+    lines.extend(f"left out: {printable_line(one['quote'])}: {printable_line(one['reason'])}" for one in (planned.plan.get("request") or {}).get("left_out", ()))
     lines.append(f"review: {printable_line(planned.review)}")
     lines.extend(f"note: {printable_line(note)}" for note in planned.notes)
     return lines

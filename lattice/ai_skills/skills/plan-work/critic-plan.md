@@ -18,6 +18,7 @@ Break it on:
    A chunk that fails it needs re-scoping under caller policy.
 4. Stale facts: every claim about a version, release, API, flag, limit or deprecation. Check it against the plan's own cited `sources[]` (a URL with a fetched date) and the repo; fetch a primary source only if you have a web tool. A load-bearing external claim with no cited source is a finding that asks the planner to cite one; do not try to fetch it. Memory is not evidence.
 5. Gaps that force rework: a missing step, migration or rollback; an unsafe or irreversible action; work outside the stated scope.
+6. The request, when the plan has a `request`. For each `asked` entry: could every criterion it names pass while the person who wrote those words says it was not done? A count, a list of states or a document about the thing does not prove a wish for quality, "every" or "fix". Does anything else in the plan, `out_of_scope` included, take the words back? Is anything in `background`, in an entry with no criteria (its words are not in the request, or nothing proves them) or in a sentence the controller found unaccounted for really asked? Is a `left_out` reason false, or only that the work is large or hard? Each is a P1 with a quote from a part it names. Its `where` lists every part the fix must change: the chunk that should deliver it, or `chunks` when none can, and `out_of_scope` or `done_when` when they take it back.
 
 Evidence:
 - Report only what you confirmed. `evidence` quotes the plan (with its section or id), or cites `path:line` or the URL you fetched.

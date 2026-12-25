@@ -33,6 +33,7 @@
             "done_when",
             "out_of_scope",
             "repos",
+            "request",
             "red_flags",
             "unknowns",
             "sources",
@@ -89,6 +90,39 @@
               "items": {
                 "type": "string",
                 "minLength": 1
+              }
+            },
+            "request": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["asked", "left_out", "background"],
+              "properties": {
+                "asked": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "quote", "criteria"],
+                    "properties": {
+                      "id": {"type": "string", "minLength": 1},
+                      "quote": {"type": "string", "minLength": 1},
+                      "criteria": {"type": "array", "items": {"type": "string", "minLength": 1}}
+                    }
+                  }
+                },
+                "left_out": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["quote", "reason"],
+                    "properties": {
+                      "quote": {"type": "string", "minLength": 1},
+                      "reason": {"type": "string", "minLength": 1}
+                    }
+                  }
+                },
+                "background": {"type": "array", "items": {"type": "string", "minLength": 1}}
               }
             },
             "red_flags": {

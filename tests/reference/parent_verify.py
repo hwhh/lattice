@@ -188,7 +188,7 @@ def prove_integration(scratch):
         planning(made), planning(review("pass")), *block("contract.txt"), broken, missing, failed,
         {**fixed, "model": OPUS}, {**verified, "model": OPUS, "observe": command},
         {**downstream, "observe": command}, checked,
-        {"observe": parent_check, "commands": [parent_check], "output": report("verified", [row("d1", parent_check)])}, AUDIT, PM,
+        {"observe": parent_check, "commands": [parent_check], "output": report("verified", [row("d1", parent_check), row("d2", parent_check)])}, AUDIT, PM,
     ]
     world, root = case(scratch, "integration", sessions, scoped={**SCOPE, "plan": True})
     result = root.worker()

@@ -31,6 +31,7 @@ from .guarded import GuardedStage
 from .handoff import landed, latest, to_verify
 from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Repair, Retry
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
+from .request import whole
 from .results import Finding, Place, VerifyResult, admitted, branch_park, on_branch, park, placed, places_of, stuck, summarized
 
 
@@ -148,7 +149,7 @@ def _failed_live(
 
 def _parent_scope(attempt: Attempt, plan: Mapping[str, Any]) -> Scope:
     scope = parent_scope(plan)
-    return replace(scope, done_when=(*scope.done_when, *audit_obligations(attempt.runs)))
+    return replace(scope, done_when=(*scope.done_when, *whole(plan), *audit_obligations(attempt.runs)))
 
 
 def _with_done_when(result: dict[str, Any], checked: Sequence[Mapping[str, str]]) -> dict[str, Any]:

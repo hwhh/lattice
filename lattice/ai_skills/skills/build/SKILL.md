@@ -11,6 +11,8 @@ a separate checker only tries to break the result. Work as long as it takes.
 
 - **Do all of it.** The request is the specification; the criteria are its checkable part, not its limit. Read it again before you
   finish and go through it point by point: anything missing or half done is yours to do now.
+  A part of a larger ask carries, as `asked`, the owner's own words it serves; other parts serve the rest. Where a criterion falls short of
+  those words, do what the words say within your files, and say so.
 - **Look first.** Read the repository's own instructions (AGENTS.md, CLAUDE.md, README, and any skill under `.claude/skills` that fits:
   they are not loaded for you, nor for a helper) and the code the ask touches or copies from.
   Reuse its components, patterns and tools. Settle how to do it yourself and say why in the commit where a reader would ask.
