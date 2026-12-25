@@ -16,7 +16,7 @@ export type IssueStage = (typeof ISSUE_STAGES)[number];
 
 const issueStage = z.enum(ISSUE_STAGES);
 
-const MAX_RESULT_BYTES = 64 * 1024;
+const MAX_RESULT_BYTES = 256 * 1024;
 
 /** Generic JSON result payload, bounded by UTF-8 byte size rather than character count. */
 const result = z.unknown().check((ctx) => {

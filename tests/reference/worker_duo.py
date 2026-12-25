@@ -181,7 +181,7 @@ def prove_one_deliverer(fixture):
 
 def prove_read_only_project(fixture):
     """A project whose folders take no change: a question is answered over both, a change closes with a reply naming
-    why each member takes none (also when the scope asked a question instead, or a split chunk was filed)."""
+    why each member takes none (also when the scope asked a question instead)."""
     (fixture.root.path / "repos/one.json").unlink()
     out = fixture.write("ro", {"a": {"local": fixture.primary, "baseBranch": "main"}, "b": {"local": fixture.other, "baseBranch": "main"}}, "RO", askTokenBudget=5000)
     require(out.count("can deliver: no") == 2, f"init printed {out!r}")
@@ -222,13 +222,12 @@ def parked_of(fixture, identifier):
 def prove_change_parks(fixture):
     high = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "match": ""}
     for name, output, sessions in (("plan", {**SCOPE, "plan": True}, 1), ("no done_when, a question", {**SCOPE, "done_when": [], "question": "Which?"}, 1),
-                                   ("split chunk", None, 0), ("one member", SCOPE, 1)):
+                                   ("one member", SCOPE, 1)):
         word, said_of = ("closed", closed_of) if name == "one member" else ("park", parked_of)
         if name == "one member":
             fixture.write("ro", {"a": {"local": fixture.primary, "baseBranch": "main"}}, "RO")
-        fixture.sessions(*([{**high, "output": output}] if output else []))
-        text = json.dumps({"split": True, "plan": {"slug": "wide", "depth": 0}, "goal": "Insights page"}) if output is None else "Insights page"
-        filed = fixture.root.run("change", "--repo", "ro", text)
+        fixture.sessions({**high, "output": output})
+        filed = fixture.root.run("change", "--repo", "ro", "Insights page")
         require_exit(filed, 0, f"file the change: {name}")
         identifier = filed.stdout.strip()
         result = fixture.worker()
@@ -238,8 +237,8 @@ def prove_change_parks(fixture):
         said_of(fixture, identifier)
         again = fixture.worker()
         require(again.stdout == "idle\n", f"{name}: a second worker printed {again.stdout!r}")
-    print("PASS a change on a project of several members, none delivering, parks once with the remedy before the members, and of one such member closes, whether the scope planned, "
-          "asked a question or the ask was a split chunk (which launches no session), and the next worker run is idle")
+    print("PASS a change on a project of several members, none delivering, parks once with the remedy before the members, and of one such member closes, whether the scope planned "
+          "or asked a question, and the next worker run is idle")
 
 
 def pair_of(fixture):

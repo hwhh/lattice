@@ -21,6 +21,7 @@ EVIDENCE = "evidence/verified"
 _SHA = re.compile(r"[0-9a-f]{40}")
 _LOGIN = re.compile(r"[A-Za-z0-9-]+(?:\[bot\])?")  # a user's or an App's
 _SIGNED_OUT = re.compile(r"gh auth login|HTTP 401")  # gh's words when it has no login or GitHub refuses the one it has
+_LOST = re.compile(r"HTTP 5\d\d|status code: 5\d\d|error connecting to|dial tcp|connection reset|unexpected EOF|(?:i/o|handshake) timeout|timeout awaiting|Client\.Timeout|deadline exceeded")  # gh's words, or its network library's
 FILES_CAP = 3000  # GitHub stops listing a PR's files here, so a list this long may be cut short
 MAX_THREADS = 10
 SHIPYARD_BOT = "github-actions"
@@ -65,6 +66,10 @@ class SignedOut(GithubError):
     """GitHub refused the controller's login, or the controller has none to offer."""
 
 
+class Unanswered(GithubError):
+    """The answer was lost on the way (a 5xx, a dropped connection, a timeout): GitHub refused nothing, and may have done what was asked."""
+
+
 class Author(BaseModel):
     login: str = Field(min_length=1)
     typename: str = Field("", alias="__typename")  # the actor type: a Bot may share a User's bare login
@@ -100,7 +105,8 @@ def _run(gh_bin: Path, env: dict[str, str], cwd: Path, *args: str) -> str:
     except ProcessError as error:
         raise GithubError(f"gh {call} could not run: {error}") from error
     if result.timed_out or result.status != 0:
-        error = SignedOut if _SIGNED_OUT.search(result.stderr) else GithubError
+        lost = result.timed_out or _LOST.search(result.stderr)
+        error = SignedOut if _SIGNED_OUT.search(result.stderr) else Unanswered if lost else GithubError
         raise error(f"gh {call} failed: {one_line(result.stderr, 300)}")
     return result.stdout
 

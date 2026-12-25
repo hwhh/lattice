@@ -181,9 +181,15 @@ def prove_unsplit(scratch):
 
 
 def prove_owner_made_branch(scratch):
-    """The branch is there before Lattice has delivered anything: at a commit of another history, then at one the change stands on."""
-    world, root, folder = asked(scratch, "made", SCOPED, BUILD, CHECK, CHECK)
+    """A branch `lattice`, beside which git makes no other below that name, stops the ask before it is built. Then the ask's branch is there before Lattice has delivered
+    anything: at a commit of another history, then at one the change stands on."""
+    world, root, folder = asked(scratch, "made", SCOPED, SCOPED, BUILD, CHECK, CHECK)
     lat, branch = root.identifier, branch_of(root, root.identifier)
+    git(world.home, folder, "branch", "lattice")
+    require_words(root.worker(), f"park {lat} plan", "idle")
+    require_parked_last(root, lat, "git branch -m lattice")
+    git(world.home, folder, "branch", "-m", "lattice", "tools")
+    answer(root, lat)
     require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
     tree = git(world.home, folder, "rev-parse", "HEAD^{tree}")
     for at in (git(world.home, folder, "commit-tree", "-m", "unrelated", tree), git(world.home, folder, "rev-parse", "HEAD")):
@@ -221,7 +227,7 @@ def prove_replaced_before_live(scratch):
         git(world.home, folder, *change)
         replaced = tip(world, folder, branch)
         require_words(root.worker(), f"park {lat} verify", "idle")
-        require_parked_last(root, lat, f"Lattice left it at {head}", "check out another branch", f"git branch -f {branch} {head}")
+        require_parked_last(root, lat, f"Lattice left it at {head}", f"git branch -f {branch} {head}")
         require(tip(world, folder, branch) == replaced and as_left(folder, branch) == left, "the owner's branch was touched")
         answer(root, lat)
     require(Path(f"{world.claude}.taken").read_text() == "3", "a session checked a branch that does not hold the change")
@@ -234,6 +240,27 @@ def prove_replaced_before_live(scratch):
     require_words(root.worker(), f"done {lat} verify", "idle")
     require_done(world, root, folder, branch, left)
     print("PASS a branch replaced or deleted between delivery and the live check parks with no session, untouched; put back, the answer finishes the ask, though the controller's clone was deleted")
+
+
+def prove_deleted_during_live(scratch):
+    """The owner deletes the ask's branch while its last check runs, and git drops its commits: the ask is not done, an answer that says no leaves
+    the branch deleted, and the option puts it back and finishes the ask."""
+    world, root, folder = asked(scratch, "deleted", SCOPED, BUILD, CHECK, CHECK)
+    lat, branch = root.identifier, branch_of(root, root.identifier)
+    delete = [f"git -C {folder} update-ref -d refs/heads/{branch}", f"git -C {folder} prune --expire=now"]
+    sessions(world, SCOPED, BUILD, CHECK, {**CHECK, "commands": [*CHECK["commands"], *delete]}, CHECK, PM)
+    left = as_left(folder, branch)
+    require(root.ticks(5)[-1] == f"park {lat} verify", f"done without its branch: {root.claims()}")
+    head = next(result["merge"] for stage, following, result in results(root, lat) if stage == "merge")
+    require_parked_last(root, lat, f"Lattice left it at {head}")
+    require_exit(root.run("answer", lat, "No. Leave it deleted."), 0, "answer")
+    require_words(root.worker(), f"park {lat} verify", "idle")
+    require_parked_last(root, lat, f"Lattice left it at {head}")
+    require(not git(world.home, folder, "for-each-ref", "--format=%(refname)", "refs/heads/lattice"), "the branch is back though the owner said no")
+    require_exit(root.run("answer", lat, "put it back."), 0, "answer")
+    require_words(root.worker(), f"done {lat} verify", "idle")
+    require_done(world, root, folder, branch, left)
+    print("PASS an ask whose branch the owner deletes while its last check runs parks, a no leaves it deleted, and the option puts it back though the folder's git dropped its commits")
 
 
 def prove_rework_and_failed_check(scratch):
@@ -275,6 +302,7 @@ def redirected(scratch, case):
     git(world.home, clone, "update-ref", *(["-d", accepted] if case == "gone" else [accepted, f"{accepted}~1"]))
     git(world.home, folder, "checkout", "-q", "-b", "feature")
     commit(world, folder, "the owner's own work")
+    git(world.home, clone, "update-ref", "-d", f"refs/lattice/start/{branch}")  # nor did an older Lattice pin where the ask starts
     left = as_left(folder, branch)
     require_exit(root.run("redirect", lat, "Say it twice."), 0, "redirect")
     require_words(root.worker(), f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
@@ -664,7 +692,7 @@ def prove_held(scratch):
     print("PASS a message sent before delivery held the move of the ask's branch until its reply, which asked for nothing, and the change was then delivered")
 
 
-PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_opened_again, prove_none_delivered, prove_split, prove_killed, prove_no_git)
+PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_deleted_during_live, prove_rework_and_failed_check, prove_redirect, prove_opened_again, prove_none_delivered, prove_split, prove_killed, prove_no_git)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-delivery-") as scratch:

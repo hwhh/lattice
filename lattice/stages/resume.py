@@ -11,7 +11,7 @@ from lattice.domain.scrub import cut
 from lattice.state.worker_history import decided_pairs, owner_pairs
 from lattice.worker.skills import SKILL_NAMES
 
-from .critic import PlanRefused, _Finding, kept_findings, named, parts
+from .critic import _Finding, kept_findings, parts
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,7 +20,6 @@ class Kept:
     prose: str
     plan: dict
     findings: list[_Finding]
-    scope: set[str]  # the parts the next run may change
     skill: str = ""  # the ask's effective skill when it parked; "" in a record from before skills
     assumption: dict | None = None  # the scope session's reading of a vague ask and its done_when; None when it stated none
 
@@ -34,7 +33,7 @@ def _answered_park(runs: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | Non
     return None
 
 
-def _read(record: Mapping[str, Any]) -> tuple[str, dict, list[_Finding], set[str], str, dict | None]:
+def _read(record: Mapping[str, Any]) -> tuple[str, dict, list[_Finding], str, dict | None]:
     heads, plan, prose = record["heads"], record["plan"], record["prose"]
     if record["v"] != 1 or not isinstance(record["ask"], str) or not isinstance(prose, str) or not isinstance(plan, dict):
         raise ValueError("not a version 1 record")
@@ -51,15 +50,8 @@ def _read(record: Mapping[str, Any]) -> tuple[str, dict, list[_Finding], set[str
         and isinstance(assumption["done_when"], list) and all(isinstance(item, str) for item in assumption["done_when"])
     ):
         raise ValueError("assumption")
-    known = parts(prose, plan)
-    findings = kept_findings(record["findings"], plan)
-    if "scope" not in record:  # a record from before it was stored names the parts its findings do
-        return prose, plan, findings, set().union(*(named(plan, one.where) for one in findings)), skill, assumption
-    scope = record["scope"]
-    if not (isinstance(scope, list) and scope and all(isinstance(name, str) and name in known for name in scope)
-            and all(named(plan, one.where) & set(scope) for one in findings)):
-        raise ValueError("scope")
-    return prose, plan, findings, set(scope), skill, assumption
+    parts(prose, plan)  # raises when the plan does not hold the parts a finding can name
+    return prose, plan, kept_findings(record["findings"]), skill, assumption
 
 
 def kept(
@@ -76,8 +68,8 @@ def kept(
     if not isinstance(record, dict):
         return "none kept"
     try:
-        prose, plan, findings, scope, skill, assumption = _read(record)
-    except (KeyError, TypeError, AttributeError, ValueError, PlanRefused) as bad:
+        prose, plan, findings, skill, assumption = _read(record)
+    except (KeyError, TypeError, AttributeError, ValueError) as bad:
         return f"invalid record: {cut(str(bad), 200)}"
     if record["ask"] != sha256(json.dumps([title, description]).encode()).hexdigest():
         return "ask edited"
@@ -88,4 +80,4 @@ def kept(
     for key in sorted(record["heads"].keys() | heads.keys()):
         if record["heads"].get(key) != heads.get(key):
             return f"base moved: {key or 'repo'} {record['heads'].get(key)}→{heads.get(key)}"
-    return Kept(park["id"], prose, plan, findings, scope, skill, assumption)
+    return Kept(park["id"], prose, plan, findings, skill, assumption)

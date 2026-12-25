@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from lattice.runner.askbranch import ask_branch
+from lattice.runner.askbranch import ask_branch, namesake
 from lattice.state.completion_inputs import MAX_ASSUMPTION, MAX_DESCRIPTION
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.team.decide import Decider
@@ -197,7 +197,7 @@ class ScopeStage:
         issue = attempt.job.issue
         if (failed := pending(attempt.runs)) is not None:
             return await self._replanned(attempt, base, forced, failed)
-        if (parent := split_parent(issue.description)) is not None:
+        if attempt.job.ancestors and (parent := split_parent(issue.description)) is not None:  # an ask may quote a part's ticket
             return await self._planned(attempt, base, forced or _fitting("change", issue.inheritedSkill or ""), bool(forced),
                                        replace(parent, redirected=redirected(attempt.runs)))
         if isinstance(kept := resumable(attempt, base, issue.description, attempt.scope_policy, None), Kept):
@@ -275,6 +275,9 @@ class ScopeStage:
         issue = attempt.job.issue
         if not base.can_deliver:  # before the done_when check: an empty done_when or a question must not slip past it
             return _undeliverable(base)
+        if held := [Path(member.target.origin).name for member in base.members if await asyncio.to_thread(namesake, self._session.controller, member.clone)]:
+            return owner_park("blocked", f"{held[0]} has a branch named `lattice`, so git can make no branch `lattice/<ask>` there for this change. "
+                              "Rename it (`git branch -m lattice <another name>`), then answer.")
         if scope.question:  # only for a rule in AGENTS.md: the scope holds no done_when, assumption or plan beside it (_scoped)
             if issue.discovery and issue.discovery.kind == "blocker" and not owner_spoke(attempt.runs):
                 return Closed("it would break a rule in AGENTS.md", f"This prerequisite would break a rule in AGENTS.md, so it is refused. {scope.question}")

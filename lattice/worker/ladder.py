@@ -21,6 +21,7 @@ BACKSTOP_CAP = 6
 INFRA_PAUSE_STREAK = 3
 
 INTERRUPTED = "interrupted"  # the worker died or was stopped while the run was under way
+UNREACHED = "GitHub did not answer"  # a publish part's retry, which says nothing of the work: the part itself counts them (`lattice/gate/publish.py`)
 KEPT = "kept"  # in an interrupted run's record: the worker or the Mac stopped under it, so nothing failed and the next run carries on
 KEPT_CAP = 20  # an ask whose run keeps killing the worker with nothing to show for it (it is killed, not raised in) still ends
 TURN_LIMIT = "turn-limit"
@@ -218,6 +219,10 @@ def _kept(run: Run) -> bool:
     return run.get("kind") == "retry" and _object(run.get("result")).get(KEPT) is True
 
 
+def _unreached(run: Run) -> bool:
+    return run.get("kind") == "retry" and str(run.get("endReason") or "").startswith(UNREACHED)
+
+
 def carries_on(runs: Sequence[Run]) -> bool:
     """Whether an interrupted run is free to start again without counting as a failure."""
     return sum(map(_kept, runs)) < KEPT_CAP
@@ -226,12 +231,13 @@ def carries_on(runs: Sequence[Run]) -> bool:
 def failure_window(runs: Sequence[Run], claim_id: str) -> list[Run]:
     """The failures since the owner's last word or the ticket's re-plan, newest first. An expired or revoked run is none: its lease ran out without a
     renewal (time the host slept does not count) or the queue took the claim back, which says nothing about the work. A worker that was stopped mid-run and restarts inside the
-    lease releases that run as a retry that is none either (`carries_on`); one whose own run raised in it counts."""
+    lease releases that run as a retry that is none either (`carries_on`); one whose own run raised in it counts.
+    GitHub not answering a publish part is none either."""
     events = []
     for run in _newest(runs, claim_id):
         if _owner_boundary(run) or is_replan(run):
             break
-        if (run.get("kind") == "retry" and not _kept(run)) or _paused_failure(run) or (is_rework(run) and not _conflicts(run)):
+        if (run.get("kind") == "retry" and not _kept(run) and not _unreached(run)) or _paused_failure(run) or (is_rework(run) and not _conflicts(run)):
             events.append(run)
     return events
 

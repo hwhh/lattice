@@ -147,7 +147,7 @@ def prove_undelivered(world, root, folder, second):
     require_exit(result, 0, "eval of an ask whose branch is gone")
     path, record = latest_record(root.path)
     (row,) = record["asks"]
-    require("no evidence (nothing was delivered)" in result.stdout and row["delivered"] is False, f"eval printed {result.stdout!r}, recorded {row}")
+    require("no evidence (parked " in result.stdout and row["delivered"] is False, f"eval printed {result.stdout!r}, recorded {row}")
     other = world.scratch / "other"
     other.mkdir()
     (root.path / "repos/other.json").write_text(json.dumps(project_file({"local": str(other)}, key="OTH", name="other")))
