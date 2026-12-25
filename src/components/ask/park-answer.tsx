@@ -1,11 +1,13 @@
 "use client";
 
 import { useId } from "react";
+import { z } from "zod";
 import { QuestionText } from "@/components/issue/question-card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { answerDraft, answerError, useAnswer, useAnswerRefusal, useParkDraft } from "@/lib/answers";
+import { answerDraft, answerError, useAnswer, useAnswerRefusal } from "@/lib/answers";
 import type { OpenQuestion, TracePark } from "@/lib/api-types";
+import { draftKey, useDraftFields } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
 import { cn } from "@/lib/utils";
 
@@ -14,21 +16,30 @@ const ELSE = -1;
 
 type Body = { index: number; answer: string }[];
 
+/** What the owner has picked and typed for one park and not yet sent. */
+const DRAFT = z.object({ picks: z.array(z.number().int().nullable()), texts: z.array(z.string()), other: z.string(), open: z.boolean() });
+type Draft = Partial<z.infer<typeof DRAFT>>;
+type Kept = { draft: Draft; keep: (change: Draft) => void };
+
 /** One open park answered where it is asked, against its own issue and claim. The caller keys it by the claim. */
 export function ParkAnswer({ park, stale, onAnswered }: { park: TracePark; stale: boolean; onAnswered: (answers: Body) => void }) {
   const once = useSingleFlight();
   const answer = useAnswer();
   const refusal = useAnswerRefusal(park.identifier, park.claimId);
   const error = answerError(refusal ?? answer.error)?.message;
+  const { fields: draft, keep, send: take } = useDraftFields(draftKey(`answer.${park.claimId}`), DRAFT);
   const locked = stale || answer.isPending || !!refusal;
   // mutateAsync, not mutate's onSuccess: the refresh that follows an answer removes the park and unmounts this form first.
-  const send = (answers: Body) => once((done) =>
-    answer.mutateAsync({ ref: park.identifier, claimId: park.claimId, answers }).then(() => onAnswered(answers), () => undefined).finally(done));
+  const send = (answers: Body) => once((done) => {
+    const sending = take();
+    answer.mutateAsync({ ref: park.identifier, claimId: park.claimId, answers })
+      .then(() => { sending.sent(); onAnswered(answers); }, sending.failed).finally(done);
+  });
   const [question] = park.questions;
   return <div className="flex flex-col gap-3">
     {park.questions.length === 1 && question.options.length > 0
-      ? <Choices park={park} locked={locked} onSend={(text) => send([{ index: 0, answer: text }])} />
-      : <ParkForm park={park} locked={locked} onSend={send} />}
+      ? <Choices question={question} draft={draft} keep={keep} locked={locked} onSend={(text) => send([{ index: 0, answer: text }])} />
+      : <ParkForm questions={park.questions} draft={draft} keep={keep} locked={locked} onSend={send} />}
     {error && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{error}</p>}
   </div>;
 }
@@ -37,9 +48,7 @@ export function ParkAnswer({ park, stale, onAnswered }: { park: TracePark; stale
 const reveal = (form: HTMLFormElement | null) => form?.scrollIntoView({ block: "nearest" });
 
 /** A single question with options: one click answers. "Something else" opens a box for the owner's own words. */
-function Choices({ park, locked, onSend }: { park: TracePark; locked: boolean; onSend: (text: string) => void }) {
-  const [{ other = "", open = false }, keep] = useParkDraft(park.identifier, park.claimId);
-  const [question] = park.questions;
+function Choices({ question, draft: { other = "", open = false }, keep, locked, onSend }: Kept & { question: OpenQuestion; locked: boolean; onSend: (text: string) => void }) {
   const recommended = question.recommendation.trim();
   const pill = "h-9 rounded-full px-4 text-[13px]";
   return <>
@@ -59,29 +68,27 @@ function Choices({ park, locked, onSend }: { park: TracePark; locked: boolean; o
 }
 
 /** Every question of the park, answered together with one submit. A single question with no options is just its box. */
-function ParkForm({ park, locked, onSend }: { park: TracePark; locked: boolean; onSend: (answers: Body) => void }) {
-  const { questions } = park;
-  const [kept, keep] = useParkDraft(park.identifier, park.claimId);
+function ParkForm({ questions, draft, keep, locked, onSend }: Kept & { questions: OpenQuestion[]; locked: boolean; onSend: (answers: Body) => void }) {
   // The recommended option starts picked; a recommendation that is none of the options picks nothing.
   const picks = questions.map((question, index) => {
     if (!question.options.length) return ELSE;
     const recommended = question.options.indexOf(question.recommendation.trim());
-    return kept.picks?.[index] ?? (recommended >= 0 ? recommended : null);
+    return draft.picks?.[index] ?? (recommended >= 0 ? recommended : null);
   });
-  const texts = questions.map((_, index) => kept.texts?.[index] ?? "");
+  const texts = questions.map((_, index) => draft.texts?.[index] ?? "");
   const given = questions.map((question, index) => {
     const pick = picks[index];
     return pick === null ? "" : pick === ELSE ? texts[index] : question.options[pick];
   });
-  const draft = answerDraft(questions, given);
+  const body = answerDraft(questions, given);
   return (
-    <form className="flex flex-col gap-6" onSubmit={(event) => { event.preventDefault(); if (!locked && draft.canSubmit) onSend(draft.body); }}>
+    <form className="flex flex-col gap-6" onSubmit={(event) => { event.preventDefault(); if (!locked && body.canSubmit) onSend(body.body); }}>
       {questions.map((question, index) => (
         <Question key={index} question={question} bare={questions.length === 1} locked={locked} pick={picks[index]} text={texts[index]}
           onPick={(pick) => keep({ picks: picks.map((value, at) => at === index ? pick : value) })}
           onText={(text) => keep({ texts: texts.map((value, at) => at === index ? text : value) })} />
       ))}
-      <Button type="submit" disabled={locked || !draft.canSubmit} className="self-end">{questions.length === 1 ? "Submit" : "Answer and continue"}</Button>
+      <Button type="submit" disabled={locked || !body.canSubmit} className="self-end">{questions.length === 1 ? "Submit" : "Answer and continue"}</Button>
     </form>
   );
 }

@@ -467,28 +467,24 @@ export const useStageWritePending = () => useIsMutating({ mutationKey: STAGE_WRI
  * Files an ask, with its pictures. With none it is one write, sent straight to its stage. With pictures the ask is
  * first saved in Backlog, where no agent can claim it, then each picture is stored, and only then is it sent: an agent
  * never starts on an ask whose pictures are still uploading. If a picture is refused the saved ask is deleted again,
- * so the composer still holds the only copy and the owner can retry. `onSaved` runs as soon as the ask is sent, before the views refetch.
+ * so the composer still holds the only copy and the owner can retry.
  */
 export const useAsk = () =>
   useApiMutation(
-    async ({ projectId, text, files, skill, onSaved }: { projectId: string; text: string; files: File[]; skill: SkillName | null; onSaved?: () => void }) => {
-      const sent = (issue: IssueDetail["issue"]) => {
-        onSaved?.();
-        return issue;
-      };
+    async ({ projectId, text, files, skill }: { projectId: string; text: string; files: File[]; skill: SkillName | null }) => {
       const create = (status: "todo" | "backlog") =>
         request<{ issue: IssueDetail["issue"] }>("/issues", {
           method: "POST",
           // The API takes a forced skill only with stage plan, where scope reads it.
           body: { projectId, title: askTitle(text), description: text, status, stage: "plan", ...(skill && { executionSettings: { skill } }) },
         }).then((r) => r.issue);
-      if (files.length === 0) return create("todo").then(sent);
+      if (files.length === 0) return create("todo");
       // Prepared before anything is saved: a picture the browser cannot read stops the ask here.
       const pictures = await Promise.all(files.map(pictureUpload));
       const issue = await create("backlog");
       try {
         for (const picture of pictures) await request(`/issues/${issue.id}/attachments`, { method: "POST", body: picture });
-        return await request<{ issue: IssueDetail["issue"] }>(`/issues/${issue.id}`, { method: "PATCH", body: { status: "todo" } }).then((r) => sent(r.issue));
+        return await request<{ issue: IssueDetail["issue"] }>(`/issues/${issue.id}`, { method: "PATCH", body: { status: "todo" } }).then((r) => r.issue);
       } catch (error) {
         await request<void>(`/issues/${issue.id}`, { method: "DELETE" }).catch(() => undefined);
         throw error;
@@ -518,11 +514,8 @@ export const useSendBack = () =>
 /** Tries a failed or stopped ask again as a new ask, with the owner's words if any: the new ask, or the open one the same retry already filed. A refused write is shown inline. */
 export const useTryAgain = () =>
   useApiMutation(
-    ({ ref, text, onSaved }: { ref: string; text: string; onSaved: () => void }) =>
-      request<{ issue: IssueDetail["issue"] }>(`/issues/${encodeURIComponent(ref)}/retry`, { method: "POST", body: { text } }).then((r) => {
-        onSaved();
-        return r.issue;
-      }),
+    ({ ref, text }: { ref: string; text: string }) =>
+      request<{ issue: IssueDetail["issue"] }>(`/issues/${encodeURIComponent(ref)}/retry`, { method: "POST", body: { text } }).then((r) => r.issue),
     undefined,
     true,
   );

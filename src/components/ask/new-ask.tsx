@@ -14,8 +14,9 @@ import { PICTURE_ACCEPT, takePictures } from "@/lib/picture";
 import { entersSubmit } from "@/lib/enter-submits";
 import { folderHint } from "@/lib/folder-hint";
 import { useOpenIssue } from "@/lib/use-search-param";
-import { draftKey, readStored, store, useStored } from "@/lib/stored";
+import { draftKey, store, useDraftFields, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
+import { z } from "zod";
 
 /** The API refuses a longer description (lattice/api/issue_inputs.py); the count shows from COUNT_FROM. */
 export const MAX_CHARS = 50_000;
@@ -24,8 +25,7 @@ const number = (n: number) => n.toLocaleString("en-US");
 
 const LAST_PROJECT = "lattice.project";
 // One draft for every folder's New ask page: the folder can change while it is written.
-const DRAFT = draftKey("new");
-const DRAFT_MODE = `${DRAFT}.mode`;
+const DRAFT = z.object({ text: z.string(), mode: z.string(), folder: z.string() });
 
 const SKILL_HINTS: Record<SkillName, string> = {
   debug: "Find the cause of a bug and fix it",
@@ -71,13 +71,12 @@ function Composer({ projectKey }: { projectKey?: string }) {
   // The API upper-cases a project reference before it looks it up, so the address may carry any case.
   const wanted = projectKey?.toUpperCase();
   const last = useStored(LAST_PROJECT);
-  const text = useStored(DRAFT) ?? "";
-  const setText = (value: string) => store(DRAFT, value);
-  const [chosen, setChosen] = useState<string | null>(null);
+  // A folder picked with nothing written is not worth opening with again: the address and the last ask say where to start.
+  const draft = useDraftFields(draftKey("new"), DRAFT, (fields) => !!(fields.text || fields.mode));
+  const { text = "", folder: chosen = null, mode } = draft.fields;
+  const setChosen = (folder: string) => draft.keep({ folder });
   const [opening, setOpening] = useState(false);
-  const mode = useStored(DRAFT_MODE);
   const skill = SKILL_NAMES.find((name) => name === mode) ?? null;
-  const setSkill = (name: SkillName | null) => store(DRAFT_MODE, name ?? "");
   const [active, setActive] = useState(0);
   const [menuClosed, setMenuClosed] = useState(false);
   const [pictures, setPictures] = useState<{ key: string; file: File }[]>([]);
@@ -100,8 +99,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
   const highlighted = matches[Math.min(active, matches.length - 1)];
 
   const pick = (name: SkillName) => {
-    setSkill(name);
-    setText("");
+    draft.keep({ mode: name, text: "" });
   };
 
   const addPictures = (files: Iterable<File>) => {
@@ -115,26 +113,22 @@ function Composer({ projectKey }: { projectKey?: string }) {
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (disabled || !project) return;
-    // Cleared as the ask is sent, also after the owner left the page; what they wrote since stays.
-    const onSaved = () => {
-      if (readStored(DRAFT) !== text) return;
-      setText("");
-      setSkill(null);
-    };
-    once((done) =>
-      ask.mutate(
-        { projectId: project.id, text, files: pictures.map((picture) => picture.file), skill, onSaved },
+    once((done) => {
+      const sending = draft.send();
+      ask.mutateAsync(
+        { projectId: project.id, text, files: pictures.map((picture) => picture.file), skill },
         {
           onSuccess: (issue) => {
             store(LAST_PROJECT, project.id);
+            sending.sent();
             setPictures([]);
             setLeftOut(null);
             openIssue(issue.identifier);
           },
           onSettled: done,
         },
-      ),
-    );
+      ).catch(sending.failed);
+    });
   };
 
   return (
@@ -179,7 +173,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
               placeholder="Describe a change, or ask a question"
               className="max-h-[40vh] min-h-[84px] resize-none overflow-y-auto rounded-none border-0 bg-transparent px-2 py-1.5 text-[17px] shadow-none focus-visible:ring-0 md:text-[17px] dark:bg-transparent"
               onChange={(event) => {
-                setText(event.target.value);
+                draft.keep({ text: event.target.value });
                 setActive(0);
                 setMenuClosed(false);
               }}
@@ -288,7 +282,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
                 <span className="inline-flex h-9 items-center gap-1 rounded-full border pr-1.5 pl-3 text-sm">
                   {SKILLS[skill]}
                   <button type="button" aria-label={`Remove mode ${SKILLS[skill]}`} disabled={ask.isPending}
-                    className="rounded-full p-1 text-muted-foreground hover:text-foreground" onClick={() => setSkill(null)}>
+                    className="rounded-full p-1 text-muted-foreground hover:text-foreground" onClick={() => draft.keep({ mode: "" })}>
                     <X size={14} aria-hidden />
                   </button>
                 </span>

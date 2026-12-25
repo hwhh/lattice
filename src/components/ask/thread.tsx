@@ -17,7 +17,6 @@ import { TryAgain } from "@/components/ask/try-again";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { issueHref, WaitingCard } from "@/components/workspace/waiting-card";
-import { dropClosedDrafts } from "@/lib/answers";
 import { useIssue, useLayoutWork, useRuns, useSession, useUpdateIssue, type IssueComment, type Trace } from "@/lib/api";
 import type { TracePark } from "@/lib/api-types";
 import { checklist, type Checklist as Card } from "@/lib/domain/checklist";
@@ -293,7 +292,6 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
   const work = useLayoutWork();
   const halted = work.data ? teamHalted(work.data, work.dataUpdatedAt) : null;
   const owed = work.data ? halted ?? "Replying…" : null;
-  useEffect(() => { if (!stale) dropClosedDrafts(trace); }, [trace, stale]);
   const card = checklist(trace);
   // A done ask opens folded, but one that finishes while it is read keeps its rows where they are: the fold is a line before them, never a parent of them.
   const [folded, setFolded] = useState(() => trace.issue.status === "done");
@@ -321,7 +319,7 @@ export function Thread({ trace, stale }: { trace: Trace; stale: boolean }) {
       <LiveLine trace={trace} owner={owner} halted={halted} />
       {trace.ask ? <Link href={issueHref(trace.ask.identifier)} className="w-fit text-sm font-medium underline underline-offset-4 [overflow-wrap:anywhere]">
         Back to the conversation · {trace.ask.title}
-      </Link> : owner && (trace.issue.status === "canceled" ? <TryAgain issueRef={trace.issue.identifier} /> : <Composer issueRef={trace.issue.identifier} onSent={sent} />)}
+      </Link> : owner && (trace.issue.status === "canceled" ? <TryAgain issueId={trace.issue.id} issueRef={trace.issue.identifier} /> : <Composer issueId={trace.issue.id} issueRef={trace.issue.identifier} onSent={sent} />)}
     </div>
   </section>;
 }

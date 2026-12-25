@@ -6,7 +6,7 @@ k6: the request, messages and replies, then one checklist card (the plan's words
 one thread, which opens on the question with the work panel closed; a click answers it there and the answer stays as one folded line. A finished ask's answer and a backlog ask's Queue work and Close are
 in the thread, the answer's markdown drawn (bad input: its script and image show as text and never run); the message box stays in the window while the thread scrolls; the only tabs are the work panel's. Bad input: a message
 holding a script tag is text; at 375 px a 400-character reply is readable to its end above the box and nothing overflows sideways.
-k7: a draft survives a reload, and an earlier slow send; a reader who scrolled up is not moved by a new row, by rows above them that go or change, nor by a long request or a pane they open, but is taken to their own
+k7: a draft survives a reload, and an earlier slow send leaves what was written since; a reader who scrolled up is not moved by a new row, by rows above them that go or change, nor by a long request or a pane they open, but is taken to their own
 message or answer; one at the end follows, all of an answer whose code is drawn later, and reads a long answer from its start, while one in the panel under it stays. Bad input: a 503 keeps the
 draft and says so; a double Enter sends once, Shift+Enter is a new line and an Enter that confirms an IME composition sends nothing.
 k1: a split ask's card lists its parts in the Map's order with their state, a sent-back part's reason and no event line for anything a row shows,
@@ -16,7 +16,8 @@ unrecorded step, a 503 on the transcript, a member and a team that stopped repor
 k3: an answered question is one line, a done ask is its request, one "of work" line (the parts' time too) and its result, and an ask that finishes
 while it is read keeps its rows where they are. Bad input: a done question ask has no fold.
 Kept: a press made while the browser says it is offline is sent; New ask's words, a question's picks and words and a Try again note survive
-another ask and a reload, show on no other ask and go once sent or answered; New ask names what it does not attach. Bad input: a file that is no
+another ask and a reload, show on no other ask and go once sent or answered; a tab's cached page and a second tab change no other tab's box, and a
+slow send is not offered again but comes back if it fails; New ask names what it does not attach. Bad input: a file that is no
 picture and a ninth picture; a Stop pressed after the ask finished is refused and says so; a queued ask under a usage hold says so.
 k8: a message owed a reply says Replying…, or that the team is paused or stopped, until the reply arrives in the open page. Bad input: a
 member's session sees the thread with no message box and no button that changes anything, and its POST is a 403. Run by live_ui.py, which needs out/index.html."""
@@ -27,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 import json
 import re
 from threading import Thread
-from time import sleep
+from time import sleep, time
 from types import SimpleNamespace
 
 from http_oracle import ROOT, OracleFailure, require
@@ -566,8 +567,8 @@ def slow_send(tab):
     tab.evaluate("[...document.querySelectorAll('a')].find((link) => link.innerText === 'New ask').click()")
     until(tab, f"!!{BOX}", False, "New ask did not leave the page")
     tab.evaluate("history.back()")
-    until(tab, box, "Sent slowly", "the draft of a message still on its way was not kept")
-    tab.evaluate(f"{BOX}.focus(); {BOX}.select()")
+    until(tab, box, "", "a message still on its way was offered to send again")
+    tab.evaluate(f"{BOX}.focus()")
     tab.call("Input.insertText", text="Written since")
     require(tab.evaluate(box) == "Written since", f"the box took {tab.evaluate(box)!r} while the message was on its way")
     tab.evaluate("window.__go()")
@@ -1232,6 +1233,7 @@ NEW_ASK = 'textarea[aria-label="Your ask"]'
 OWN = 'textarea[aria-label="Your own answer"]'
 ELSE_BUTTON = f"[...{THREAD}.querySelectorAll('button')].find((button) => button.innerText === 'Something else')"
 STORED = "Object.keys(localStorage).filter((key) => key.startsWith('lattice.draft.')).sort()"
+SEND = "document.querySelector('button[aria-label=Send]')"
 
 
 def value(selector):
@@ -1264,6 +1266,10 @@ def around(tab, ask, selector, wanted, what):
     until(tab, value(selector), wanted, f"{what} was lost on a reload")
 
 
+def pressed(tab):
+    until(tab, f"(() => {{ const send = {SEND}; send?.click(); return !!send && !send.disabled; }})()", True, "Send was not enabled")
+
+
 def offline_write(tab, world, ask):
     """A browser that says it is offline still reaches the server on this machine: a press is sent, not queued."""
     opened(tab, ask, ask["title"])
@@ -1291,8 +1297,7 @@ def new_ask_draft(tab, ask):
     require(tab.evaluate(pill), "the new ask's mode was lost")
     visit(tab, "/", NEW_ASK, words)
     visit(tab, "/projects/FERRY", NEW_ASK, words)
-    send = "document.querySelector('button[aria-label=Send]')"
-    until(tab, f"(() => {{ const send = {send}; send?.click(); return !!send && !send.disabled; }})()", True, "Send was not enabled")
+    pressed(tab)
     until(tab, "location.pathname.startsWith('/issues/')", True, "Send did not open the new ask")
     require(tab.evaluate(STORED) == [], f"a sent ask left drafts: {tab.evaluate(STORED)}")
     visit(tab, "/", NEW_ASK, "")
@@ -1326,11 +1331,92 @@ def answer_drafts(tab, world, ferry):
     opened(tab, one, "What name?")
     until(tab, value(OWN), "Puffin", "the second ask's draft did not come back")
     tab.evaluate(f"document.querySelector('{OWN}').form.requestSubmit()")
-    until(tab, f"{STORED}.filter((key) => key.startsWith('lattice.draft.{one['identifier']}.'))", [], "a sent answer left its draft")
-    require(tab.evaluate(STORED) == [f"lattice.draft.{two['identifier']}.answer.{claim}"], f"the drafts are {tab.evaluate(STORED)}")
-    seed.call("POST", f"/api/issues/{two['identifier']}/answers", body={"claimId": claim, "answers": [{"index": 0, "answer": "Blue"}, {"index": 1, "answer": "Gloss"}]})
-    opened(tab, two, two["title"])
-    until(tab, STORED, [], "a question answered elsewhere left its draft")
+    until(tab, f"{STORED}.length", 1, "a sent answer left its draft")
+    require(tab.evaluate(STORED) == [f"lattice.draft.answer.{claim}"], f"the drafts are {tab.evaluate(STORED)}")
+    tab.evaluate("localStorage.clear()")
+
+
+def cached_page(tab, chrome, world):
+    """An answer typed in one tab stays when another tab, whose copy of the ask is from before the question, goes back to it."""
+    seed = world.seed
+    pier = seed.project("PIER", "Pier")  # its own folder: the parked claim takes its oldest queued ask
+    ask, other = seed.ask(pier, "Splice the line", "build"), seed.ask(pier, "Coil the hose", "build", status="backlog")
+    link = '(ref) => document.querySelector(`a[href="/issues/${ref}"]`)'
+    opened(tab, ask, ask["title"])
+    until(tab, f"!!{BOX} && !!({link})('{other['identifier']}')", True, "the ask's page never loaded")
+    tab.evaluate(f"({link})('{other['identifier']}').click()")
+    until(tab, "location.pathname", f"/issues/{other['identifier']}", "the sidebar link did not open the other ask")
+    seed.park(ask, "build", "needs-input", "One question", [{"q": "How long a splice?", "options": [], "recommendation": "", "blocking": True}])
+    box = 'textarea[aria-label="Answer to: How long a splice?"]'
+    second = chrome.open()
+    second.authority = tab.authority
+    size(second, 1280)
+    opened(second, ask, "How long a splice?")
+    put(second, box, "Twelve tucks")
+    chrome.tab = tab
+    tab.call("Page.bringToFront")
+    until(tab, f"!!({link})('{ask['identifier']}')", True, "the sidebar never listed the ask")
+    tab.evaluate(f"({link})('{ask['identifier']}').click()")
+    until(tab, f"!!document.querySelector('{box}')", True, "the question never showed on the cached page")
+    visit(second, f"/issues/{ask['identifier']}", box, "Twelve tucks")
+    second.call("Page.close")
+
+
+def two_tabs(tab, chrome, world, ferry):
+    """Two tabs on New ask each keep their own words, and one files only its own."""
+    visit(tab, "/projects/FERRY", NEW_ASK, "")
+    second = chrome.open()
+    second.authority = tab.authority
+    size(second, 1280)
+    visit(second, "/projects/FERRY", NEW_ASK, "")
+    put(second, NEW_ASK, "Words of the second tab")
+    chrome.tab = tab
+    tab.call("Page.bringToFront")
+    put(tab, NEW_ASK, "Words of the first tab")
+    put(second, NEW_ASK, ", and more")
+    # A dropped file renders the first tab's box again.
+    tab.evaluate("""(() => { const data = new DataTransfer(); data.items.add(new File(['x'], 'a.txt', { type: 'text/plain' }));
+  document.querySelector('form[aria-label="New ask"]').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })); })()""")
+    until(tab, "!!document.querySelector('form[aria-label=\"New ask\"] [role=alert]')", True, "the drop was not seen")
+    require(tab.evaluate(value(NEW_ASK)) == "Words of the first tab", f"another tab changed the box to {tab.evaluate(value(NEW_ASK))!r}")
+    pressed(tab)
+    until(tab, "location.pathname.startsWith('/issues/')", True, "Send did not open the new ask")
+    opened_ref = tab.evaluate("location.pathname").rsplit("/", 1)[1]
+    filed = world.seed.call("GET", f"/api/issues/{opened_ref}")["issue"]["description"]
+    require(filed == "Words of the first tab", f"the first tab filed {filed!r}")
+    require(second.evaluate(value(NEW_ASK)) == "Words of the second tab, and more", f"the second tab's box holds {second.evaluate(value(NEW_ASK))!r}")
+    second.call("Page.close")
+    chrome.tab = tab
+    tab.call("Page.bringToFront")
+    tab.evaluate("localStorage.clear()")
+
+
+def slow_new_ask(tab, world, ferry, other, proxy):
+    """Back on New ask while the ask is on its way, the box is empty; one that then fails puts its words back."""
+    def filed():
+        return [issue["title"] for issue in world.seed.call("GET", "/api/projects/FERRY/board")["issues"]].count("Sent over a slow line")
+    link = f"""document.querySelector('a[href="/issues/{other['identifier']}"]')"""
+    for failing in (("POST", re.compile(r"/api/issues$")), None):
+        visit(tab, "/projects/FERRY", NEW_ASK, "" if failing else "Sent over a slow line")
+        if failing:
+            put(tab, NEW_ASK, "Sent over a slow line")
+        proxy.options.failing = failing
+        hold(tab, "method === 'POST'")
+        pressed(tab)
+        until(tab, f"!!{link}", True, "the sidebar never listed the other ask")
+        tab.evaluate(f"{link}.click()")
+        until(tab, "location.pathname", f"/issues/{other['identifier']}", "the sidebar link did not open the other ask")
+        tab.evaluate("history.back()")
+        until(tab, f"[location.pathname, {value(NEW_ASK)}]", ["/projects/FERRY", ""], "an ask still on its way was offered to send again")
+        tab.evaluate("window.__go()")
+        if failing:
+            until(tab, f"{STORED}.length", 1, "a send that failed after the page was left did not put the words back")
+    until(tab, "location.pathname", "/projects/FERRY", "a send that finished after the page was left moved the owner")
+    end = time() + 15
+    while filed() != 1:
+        require(time() < end, f"the ask was filed {filed()} times")
+        sleep(0.1)
+    require(tab.evaluate(STORED) == [], f"a sent ask left drafts: {tab.evaluate(STORED)}")
 
 
 def stopped_draft(tab, world, ferry, other):
@@ -1399,7 +1485,7 @@ def held_queue(tab, world, ferry):
     world.team("running")
 
 
-def kept(tab, world, shoot):
+def kept(tab, chrome, world, proxy, shoot):
     """What the owner types or clicks is not lost without a word."""
     ferry = world.seed.project("FERRY", "Ferry")
     size(tab, 1280, 900)
@@ -1412,8 +1498,11 @@ def kept(tab, world, shoot):
         if ask["status"] == "todo":
             world.seed.call("PATCH", f"/api/issues/{ask['id']}", body={"status": "canceled"})
     answer_drafts(tab, world, ferry)
+    cached_page(tab, chrome, world)
+    two_tabs(tab, chrome, world, ferry)
     standing = world.seed.ask(ferry, "Mend the sail", "build", status="backlog")
     stopped_draft(tab, world, ferry, standing)
+    slow_new_ask(tab, world, ferry, standing, proxy)
     left_out(tab, shoot)
     late_stop(tab, world, ferry)
     held_queue(tab, world, ferry)
@@ -1456,7 +1545,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 changed(tab, world, shoot)
                 recommended_followup(tab, world, proxy, shoot)
                 markdown_and_mermaid(tab, world, shoot)
-                kept(tab, world, shoot)
+                kept(tab, chrome, world, proxy, shoot)
         finally:
             proxy.shutdown()
             proxy.server_close()
@@ -1478,5 +1567,5 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
     print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came, and none said it on a paused ask, a part of one or a stopped ask; a member saw no message box or action buttons and its POST was a 403")
     print("PASS markdown and mermaid rendered in answers and replies; malformed mermaid fell back cleanly and raw script/img stayed inert\n"
           "PASS a press made while the browser said it was offline reached the server; New ask's words and mode, a question's picks and words and a Try again "
-          "note survived another ask and a reload, showed on no other ask and went once sent or answered; New ask named the files it left out; "
+          "note survived another ask and a reload, showed on no other ask and went once sent or answered; a cached page and a second tab changed no other box, a slow send was filed once and a failed one put its words back; New ask named the files it left out; "
           "a late Stop on a finished ask was refused and said so; a queued ask said the team was on a usage hold")
