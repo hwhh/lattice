@@ -410,6 +410,27 @@ def prove_killed(scratch):
           "leaf, built from the same commit, and the parent verifies both changes on it")
 
 
+def prove_lost_clone(scratch):
+    """The controller's own clone of a healthy folder is damaged or deleted at each stage of a change: it is made again, with what can still be read of it,
+    and a commit that only it held is built again, never delivered or called done without one."""
+    world, root, folder = asked(scratch, "lost", SCOPED, BUILD, BUILD, CHECK, BUILD, CHECK, CHECK, PM)
+    lat, branch = root.identifier, branch_of(root, root.identifier)
+    left = as_left(folder, branch)
+    require(root.ticks(2)[-1] == f"advance {lat} build", f"not built: {root.claims()}")
+    (clone,) = (root.path / "clones").glob("local-*")
+    work = git(world.home, clone, "for-each-ref", "--format=%(objectname) %(refname)", "refs/lattice/")
+    (clone / "refs/heads/main").write_text("")  # as a power cut leaves a file whose data was not written yet
+    rundir.refresh_clone(root.path, controller_of(world, root), str(folder))
+    require(work and git(world.home, clone, "for-each-ref", "--format=%(objectname) %(refname)", "refs/lattice/") == work, "a built commit that could be read was dropped")
+    (clone / "HEAD").write_text("")
+    require(root.ticks(3) == [f"advance {lat} verify", f"advance {lat} build", f"advance {lat} verify"], f"{root.claims()}")
+    shutil.rmtree(clone)
+    require_words(root.worker(), f"advance {lat} merge", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
+    require_done(world, root, folder, branch, left)
+    require([path.name for path in (root.path / "clones").iterdir()] == [clone.name], "making the clone again left something behind")
+    print("PASS a clone of Lattice's that is damaged or gone is made again with the refs that can be read, and a verified commit lost with it is built and verified again")
+
+
 def controller_of(world, root):
     return Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=())
 
@@ -620,7 +641,7 @@ def prove_held(scratch):
     print("PASS a message sent before delivery held the move of the ask's branch until its reply, which asked for nothing, and the change was then delivered")
 
 
-PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_none_delivered, prove_split, prove_killed, prove_no_git)
+PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_none_delivered, prove_split, prove_killed, prove_lost_clone, prove_no_git)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-delivery-") as scratch:

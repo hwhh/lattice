@@ -1,7 +1,7 @@
 """The run directory of one phase: a throwaway clone, an empty GitHub config directory and room for settings."""
 
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
@@ -42,6 +42,7 @@ _BUNDLE_BYTES = 64 * 1024 * 1024
 _CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a folder has checked out
 _CAPTURED = "captured"  # under `clones`: the copies of the folders that have no git
 _STAGING = "staging"  # beside them: what is being copied
+_REBUILD = "rebuild-"  # beside the clones: one being made again
 _LEFT_OUT_SHOWN = 20  # paths a capture's message names
 _CAPTURE_KEPT_S = 24 * 60 * 60  # longer than any run, so no session still reads a capture deleted after it
 PM_PREFIX = "pm-"  # the PM names its run directory this; no slot owns one
@@ -446,18 +447,63 @@ def _clear_locks(clone: Path) -> None:
         lock.unlink()
 
 
+def _clone(controller: Controller, url: str, clone: Path) -> None:
+    # Quiet, so the first line of a failure is its reason. A folder is read as a remote is: linking its objects takes what was never committed
+    # too, and fails on one the folder's own maintenance packs away meanwhile, as it does after a large commit.
+    _git(controller, clone.parent, "clone", "--quiet", "--bare", "--no-local", url, clone.name, login=not is_folder(url))
+
+
 def _fetch(controller: Controller, url: str, clone: Path) -> None:
     """The caller holds the clones' lock."""
     if not clone.exists():
-        # Quiet, so the first line of a failure is its reason. A folder is read as a remote is: linking its objects takes what was never committed
-        # too, and fails on one the folder's own maintenance packs away meanwhile, as it does after a large commit.
-        _git(controller, clone.parent, "clone", "--quiet", "--bare", "--no-local", url, clone.name, login=not is_folder(url))
+        _clone(controller, url, clone)
         return
     _clear_locks(clone)
-    remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
-    if remote != url and (is_folder(url) or remote.lower() != url.lower()):
+    try:
+        remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
+        ours = remote == url or (not is_folder(url) and remote.lower() == url.lower())
+        if ours:
+            _git(controller, clone, "fetch", "--update-shallow", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone, login=not is_folder(url))  # else git keeps the old commit of a shallow folder, and says nothing
+    except ControllerGitError:
+        raise
+    except RunDirError as error:
+        if not is_folder(url):
+            raise
+        try:
+            _rebuild(controller, url, clone, error)
+        except OSError as failed:
+            raise ControllerGitError(f"a clone cannot be made again: {failed.strerror}") from failed
+        return
+    if not ours:
         raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
-    _git(controller, clone, "fetch", "--update-shallow", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone, login=not is_folder(url))  # else git keeps the old commit of a shallow folder, and says nothing
+
+
+def _rebuild(controller: Controller, folder: str, clone: Path, failure: RunDirError) -> None:
+    """Make the clone again after `failure`, which was its own when the folder can be cloned afresh and is the folder's when not. It is a copy of the
+    folder but for Lattice's refs: each one that can still be read is kept, and work that is lost is built again (`results.rebuilt`)."""
+    with tempfile.TemporaryDirectory(dir=clone.parent, prefix=_REBUILD) as scratch:
+        fresh = Path(scratch) / clone.name
+        try:
+            _clone(controller, folder, fresh)
+        except ControllerGitError:
+            raise
+        except RunDirError:
+            raise failure from None
+        print(f"making {clone.name} again: {cut(str(failure), 300)}", file=sys.stderr, flush=True)
+        _keep_refs(controller, clone, fresh)
+        clone.rename(Path(scratch) / "damaged")
+        fresh.rename(clone)
+
+
+def _keep_refs(controller: Controller, damaged: Path, fresh: Path) -> None:
+    try:
+        listed = _git(controller, damaged, "for-each-ref", "--format=%(refname)", git_dir=damaged).splitlines()
+    except RunDirError:
+        return  # not a repository any more
+    for ref in listed:
+        if not ref.startswith("refs/heads/"):
+            with suppress(RunDirError):  # what it names is damaged too
+                _git(controller, fresh, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", str(damaged), f"+{ref}:{ref}", git_dir=fresh)
 
 
 def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_out: bool = False) -> Path:
@@ -598,10 +644,15 @@ def history(clone: Path, controller: Controller, head: str) -> tuple[str, ...]:
     return (log,) if is_capture(clone) else tuple(line[:200] for line in log.split("\n"))
 
 
+def has_commit(clone: Path, controller: Controller, commit: str) -> bool:
+    """Whether the controller's clone holds `commit`."""
+    # A missing sha, or an object that is not a commit, prints nothing and exits 0.
+    return _git(controller, clone, "rev-list", "--ignore-missing", "--no-walk", commit, git_dir=clone) == commit
+
+
 def in_history(clone: Path, controller: Controller, head: str, commit: str) -> bool:
     """Whether `commit` is `head` or an ancestor of it, asked of the controller's clone."""
-    # A missing sha, or an object that is not a commit, prints nothing and exits 0.
-    if _git(controller, clone, "rev-list", "--ignore-missing", "--no-walk", commit, git_dir=clone) != commit:
+    if not has_commit(clone, controller, commit):
         return False
     return _git(controller, clone, "rev-list", "--count", f"{head}..{commit}", git_dir=clone) == "0"
 

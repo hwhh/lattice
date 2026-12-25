@@ -9,7 +9,7 @@ from typing import Literal
 from lattice.worker.queue_models import Job
 
 from .rundir import (
-    PushResult, RunDirError, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, folder_failures, in_history, push_branch,
+    PushResult, RunDirError, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, folder_failures, has_commit, in_history, push_branch,
     refresh_clone,
 )
 from .session import Controller, config_env
@@ -26,7 +26,7 @@ _RECEIVE = ("git -c core.hooksPath=/dev/null -c core.alternateRefsCommand=true -
 class AskBranch:
     """How the branch stands: at `tip` in the folder, left at `ours` by Lattice; each "" for none."""
 
-    state: Literal["holds", "behind", "foreign", "checked-out", "moved"]
+    state: Literal["holds", "behind", "foreign", "checked-out", "moved", "lost"]
     tip: str
     ours: str
 
@@ -101,6 +101,8 @@ def deliver(root: Path, controller: Controller, folder: str, branch: str, head: 
         ours = _tip(controller, clone, _DELIVERED + branch)
         if tip and in_history(clone, controller, tip, head):
             return AskBranch("holds", tip, ours)
+        if not has_commit(clone, controller, head):  # only this clone held it, and it was made again
+            return AskBranch("lost", tip, ours)
         if tip != ours:
             return AskBranch("foreign", tip, ours)
         if tip and not in_history(clone, controller, head, tip):
