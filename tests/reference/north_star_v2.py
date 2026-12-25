@@ -449,7 +449,7 @@ def prove_outage(scratch: Path) -> None:
     build = {"match": "git bundle create", **building({"output": blocked(1)})}
     decide = {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)}
     down = {"api_error": "API Error: 529 overloaded_error"}
-    dropped = {"api_error": "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary — try again."}
+    dropped = {"api_error": "API Error: Connection dropped (ECONNRESET)", "error": "server_error"}
     host = root.path / "host.json"
     with receiver() as (url, pushed):
         host.write_text(json.dumps({**json.loads(host.read_text()), "providerProbe": True, "pushUrl": url}))

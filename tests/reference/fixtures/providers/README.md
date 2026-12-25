@@ -48,6 +48,7 @@ Scrubbed everywhere: the scratch root became `/srv/agent/work`, the home directo
 | `claude-verify-bash.jsonl` | real binary, real model: two Bash calls, the second exits 3 | claude 2.1.317 | 2026-11-10 | paths, username |
 | `claude-max-turns.jsonl` | real binary, real model, `--max-turns 2` | claude 2.1.317 | 2026-11-10 | paths, username |
 | `claude-rate-limit-rejected.jsonl` | synthetic from the documented shape: the real init event of `claude-build-tools.jsonl`, then the rejected `rate_limit_event` and 429 `result` that `84b3d58:dispatcher/agent.mac.ts` recorded from 2.1.310 (`usageLimitOf` in `84b3d58:dispatcher/usage.ts`, `_usage_limit` in `lattice/runner/claude.py`) | claude 2.1.317 | 2026-11-10 | as the build row |
+| `session-errors.jsonl` | real binary, a local stand-in for the API and a placeholder key: how a session ends when the API cannot be reached, drops the connection, refuses, or answers with an error; one case a line, with whose fault it is; events cut to the fields read or worth knowing | claude 2.1.323 | 2026-12-25 | session ids |
 | `gh-pr-view.json` | real binary, read-only: `gh pr view 459 --json number,state,isDraft,mergeStateStatus,headRefOid,headRefName,baseRefName,additions,deletions,author,commits,latestReviews,reviewDecision,mergedAt,url,title,body`; values synthetic | gh 2.103.3 | 2026-11-10 | as above; logins `agent-user` |
 | `gh-pr-checks.json` | real binary, read-only: `gh pr checks 450 --json name,state,bucket,link,workflow` (exit 0 with a failing check); values synthetic | gh 2.103.3 | 2026-11-10 | as above |
 

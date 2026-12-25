@@ -217,7 +217,18 @@ async def prove_missing_exit(turns, tools):
 
 
 def prove_error_texts():
-    """Whose fault the CLIs' own error texts are."""
+    """Whose fault the CLIs' own errors are: as Claude's real sessions ended, then by the text alone."""
+    init = json.loads((RECORDINGS / "claude-build-tools.jsonl").read_bytes().splitlines()[0])
+    for case in map(json.loads, (RECORDINGS / "session-errors.jsonl").read_bytes().splitlines()):
+        stream = RecordedStream(RECORDINGS / "claude-build-tools.jsonl")
+        try:
+            for event in (init, *({**event, "session_id": init["session_id"]} for event in case["events"])):
+                stream.feed(json.dumps(event).encode() + b"\n", observed_at=datetime.now(UTC))
+            stream.finish(1)
+        except OracleProtocolError as error:
+            require(error.whose == case["whose"], f"{case['case']}: {error} is {error.whose}, not {case['whose']}")
+            continue
+        raise AssertionError(f"{case['case']}: a failed session yielded a result")
     for text, whose in (("API Error: Connection error.", "provider"), ("API Error: Unable to connect to API (ECONNREFUSED)", "provider"),
                         ("exceeded retry limit, last status: 429 Too Many Requests", "provider"), ("API Error: 529 Overloaded", "provider"),
                         ("stream disconnected before completion: Your input exceeds the context window of this model.", "work"),

@@ -7,6 +7,13 @@ from typing import Literal
 # it right (a login, a missing or unknown CLI). work: the model answered and the answer cannot be used. unclear: the CLI did not say.
 type Whose = Literal["usage", "provider", "owner", "work", "unclear"]
 
+# Claude's own code for an error, the `error` of the message it writes in the model's place. `unknown` says nothing.
+_CODES: dict[object, Whose] = {
+    **dict.fromkeys(("server_error", "overloaded", "rate_limit"), "provider"),
+    **dict.fromkeys(("authentication_failed", "oauth_org_not_allowed", "account_on_hold", "verification_required", "billing_error",
+                     "model_not_found", "cloud_credential_error"), "owner"),
+    **dict.fromkeys(("invalid_request", "max_output_tokens"), "work"),
+}
 _STATUS = re.compile(r"\b(?:status|API Error):? (\d{3})\b")
 _SIGN_IN = re.compile(
     r"/login\b|not logged in|sign in again|invalid api key|authentication (?:required|failed)|not authenticated|unauthenticated"
@@ -37,9 +44,11 @@ class SessionFault(Exception):
             self.said = said
 
 
-def cli_error(text: str, status: object = None) -> Whose:
-    """Whose fault an error the CLI itself reported is, by its HTTP status (else the one its text names) and its words. Never given a
-    model's words: they could claim any of these."""
+def cli_error(text: str, status: object = None, error: str | None = None) -> Whose:
+    """Whose fault an error the CLI itself reported is, by its own code, else by its HTTP status (or the one its text names) and its words.
+    Never given a model's words: they could claim any of these."""
+    if error in _CODES:
+        return _CODES[error]
     code = status if type(status) is int else int(found[1]) if (found := _STATUS.search(text)) else None
     if code in _OWNER_STATUS or _SIGN_IN.search(text):
         return "owner"

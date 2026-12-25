@@ -26,7 +26,7 @@ and verify. An entry, all data:
   usage     counts laid over the result's usage (input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens)
   turn_limit  true: the session stops at its turn limit, with the result the CLI reports then and no output (exit 1)
   usage_limit  true: the session is refused for the provider's usage limit, with the result the CLI reports then (exit 1)
-  api_error  a text: the session ends with the API's own error, as the CLI reports one (exit 1)
+  api_error  a text: the session ends with the API's own error, as the CLI reports one (exit 1), with `error`, the CLI's code for it, if any
   match     with it on any entry, a launch takes the first entry not yet taken whose `match` its prompt holds (marked by
             `<executable>.taken-<n>`, no counter), so launches that run at once each find their own entry
 The prompt it was given is kept in `<executable>.prompt-<n>`, n the entry's position (from 0), and the argv it was
@@ -239,6 +239,8 @@ def cut_short(entry: dict, session: str) -> bool:
                           "terminal_reason": "blocking_limit", "usage": {"input_tokens": 0, "output_tokens": 0}}), flush=True)
         return True
     if entry.get("api_error"):
+        print(json.dumps({"type": "assistant", "session_id": session, "error": entry.get("error", "unknown"),
+                          "message": {"role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": entry["api_error"]}]}}))
         print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "session_id": session, "result": entry["api_error"],
                           "num_turns": 1, "usage": {"input_tokens": 0, "output_tokens": 0}}), flush=True)
         return True
