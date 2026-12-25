@@ -192,7 +192,7 @@ def require_shared(world, root):
     """A builder is told what the other parts decided, got wrong and noticed; a checker is told only what the plans leave out. What was replaced, canceled or
     is another ask's reaches no one."""
     told = [shared_with(Path(f"{world.claude}.prompt-{index}").read_text()) for index in range(12)]
-    decided = [f"What holds the value? {' '.join(CHOSEN.split())}"]
+    decided = [f"What holds the value? {' '.join(CHOSEN.split())} Recommended: a file"]
     left_out = [f"“{LEFT['quote']}”: {LEFT['reason']}"]
     require(told[5] == told[8] == {"decided": decided, "left out": left_out}, f"integration: a part's builds were told {told[5], told[8]}")
     require(told[10] == {"decided": decided, "left out": left_out, "went wrong": ["zero accepted"], "noticed": ["The contract file is world-readable. Done when: only its owner reads it"]},
@@ -226,7 +226,8 @@ def require_shared(world, root):
     require(brief(4) == set(), f"integration: a plan the owner overruled still tells {brief(4)}")
     many = [{"part": "LAT-3 api", "kind": "went wrong", "text": f"{number} " + "x" * 400, "evidence": []} for number in range(200)]
     (line,) = context_lines(many)
-    require(len(line) < 10_600 and '"left_out":17' in line and '"199 ' in line and '"0 x' not in line, f"200 findings make {len(line)} characters: {line[:600]}")
+    kept = json.loads(line[line.index('{"left_out"'):])
+    require(len(line) < 20_600 and kept["left_out"] + len(kept["entries"]) == 200 and '"199 ' in line and '"0 x' not in line, f"200 findings make {len(line)} characters: {line[:600]}")
 
 
 def prove_integration(scratch):

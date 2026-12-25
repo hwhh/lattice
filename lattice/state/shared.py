@@ -46,7 +46,7 @@ def _said(stage: str, next_stage: str | None, result: Mapping[str, Any]) -> Iter
     """The (kind, text, evidence) one completed run leaves for the other parts."""
     if stage == "plan":
         for item in _dicts(result.get("decisions")):
-            yield "decided", f"{item.get('question')} {item.get('answer')}", []
+            yield "decided", f"{item.get('question')} {item.get('answer')} Recommended: {item.get('recommendation')}", []  # an answer is often only "As recommended."
         for item in _dicts(_dict(result.get("request")).get("left_out")):
             yield "left out", f"“{one_line(str(item.get('quote')), TEXT_CHARS // 2)}”: {item.get('reason')}", []
         return
