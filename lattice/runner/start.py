@@ -16,7 +16,7 @@ from lattice.domain.scrub import one_line
 from lattice.worker.agent_user import with_git_config
 
 from .rundir import (
-    _BRANCH, _CHECKED_OUT, _clones_locked, _git, _tip, GitLoginError, RunDirError, branch_tip, folder_failures, in_history, is_capture,
+    _CHECKED_OUT, _clones_locked, _git, _tip, GitLoginError, RunDirError, branch_tip, folder_failures, in_history, is_capture,
     refresh_clone,
 )
 from .session import Controller, controller_env
@@ -120,6 +120,11 @@ def _based(clone: Path, pin: dict) -> Base:
     return Base(clone, pin["commit"], _said(pin), tuple(pin.get("commits", ())), pin["unpushed"])
 
 
+def _own(controller: Controller, clone: Path, branch: str) -> str:
+    """The commit of the folder's own `branch`, "" when it has none. The owner named it, so any name git takes will do: it is only ever read, as `refs/heads/<it>`."""
+    return _tip(controller, clone, f"refs/heads/{branch}")
+
+
 def _seen(controller: Controller, clone: Path, folder: Path, branch: str) -> str:
     """The commit the folder last fetched for `branch` from its remote, brought into the clone; "" when it never did."""
     ref = f"refs/remotes/origin/{branch}"
@@ -133,14 +138,14 @@ def _named(controller: Controller, clone: Path, folder: Path) -> str:
     """The folder's default branch where GitHub cannot say: where its origin/HEAD points, else `main` or `master`."""
     head = _git(controller, clone.parent, "for-each-ref", "--format=%(symref:short)", "refs/remotes/origin/HEAD", git_dir=folder / ".git")
     named = head.removeprefix("origin/")
-    return next((name for name in (named, "main", "master") if name and branch_tip(controller, clone, name)), "")
+    return next((name for name in (named, "main", "master") if name and _own(controller, clone, name)), "")
 
 
 def _github_head(controller: Controller, clone: Path, url: str) -> str:
     """GitHub's default branch, fetched as `refs/lattice/remote/<it>`."""
     told = _git(controller, clone, "ls-remote", "--symref", url, "HEAD", git_dir=clone, deadline_ms=_FETCH_MS, login=True)
     branch = next((line.removeprefix("ref: refs/heads/").partition("\t")[0] for line in told.splitlines() if line.startswith("ref: refs/heads/")), "")
-    if not _BRANCH.fullmatch(branch):
+    if not branch:
         raise RunDirError("GitHub named no default branch")
     _git(controller, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", url, f"+refs/heads/{branch}:{_REMOTE}{branch}", git_dir=clone,
          deadline_ms=_FETCH_MS, login=True)
@@ -150,7 +155,7 @@ def _github_head(controller: Controller, clone: Path, url: str) -> str:
 def _from_github(controller: Controller, clone: Path, folder: Path, branch: str) -> dict:
     """The folder's copy of `branch` when it holds all of GitHub's, else GitHub's, which a diverged copy leaves commits out of. A shallow
     folder's history says nothing of what it holds, so only a copy that is GitHub's tip exactly is taken."""
-    remote, local = _tip(controller, clone, _REMOTE + branch), branch_tip(controller, clone, branch)
+    remote, local = _tip(controller, clone, _REMOTE + branch), _own(controller, clone, branch)
     left, warning = _left_out(controller, clone, folder, branch)
     if local == remote:
         return _pin(branch, local, "from your folder, which has all of GitHub's", left, warning=warning)
@@ -167,7 +172,7 @@ def _from_github(controller: Controller, clone: Path, folder: Path, branch: str)
 def _offline(controller: Controller, clone: Path, folder: Path, branch: str, warning: str) -> dict | None:
     """The newer of the folder's copy of `branch` and what it last fetched from GitHub; a diverged pair is the fetched one. Its unpushed commits are those
     past what the folder last fetched; a folder that never fetched has no way to tell."""
-    local, seen = branch_tip(controller, clone, branch), _seen(controller, clone, folder, branch)
+    local, seen = _own(controller, clone, branch), _seen(controller, clone, folder, branch)
     commit = local if local and (not seen or in_history(clone, controller, local, seen)) else seen
     if not commit:
         return None
@@ -198,7 +203,7 @@ def _resolve(controller: Controller, clone: Path, folder: str) -> dict | None:
         if not branch:
             return None
         left, warning = _left_out(controller, clone, place, branch)
-        return _pin(branch, branch_tip(controller, clone, branch), "from your folder, which is not on GitHub: nothing was fetched", left, warning=warning)
+        return _pin(branch, _own(controller, clone, branch), "from your folder, which is not on GitHub: nothing was fetched", left, warning=warning)
     try:
         branch = _github_head(controller, clone, f"https://github.com/{github[1]}.git")
     except RunDirError as error:  # GitHub does not answer, or will not take Lattice's login: the work goes on from what the Mac has

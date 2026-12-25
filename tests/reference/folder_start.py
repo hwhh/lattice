@@ -107,6 +107,28 @@ def prove_unreachable(scratch):
     print("PASS with GitHub unreachable the change starts from the newer of the folder's main and its last-fetched origin/main, the thread says GitHub could not be reached, and the ask finishes")
 
 
+def prove_odd_default(scratch):
+    """A default branch with a name git takes and Lattice would never give, a leading `-` included, is where the ask starts, with GitHub answering and without."""
+    odd = "-dév+1.x#%41)"
+    for name in ("odd", "odd-away"):
+        scratch.mkdir(exist_ok=True)
+        world, root, folder = asked(scratch / name, name, SCOPED)
+        tip = pushed(world, "newest")
+        for repo, start in ((world.origin, tip), (folder, git(world.home, folder, "rev-parse", "HEAD"))):
+            git(world.home, repo, "update-ref", f"refs/heads/{odd}", start)
+            git(world.home, repo, "symbolic-ref", "HEAD", f"refs/heads/{odd}")
+            git(world.home, repo, "update-ref", "-d", "refs/heads/main")
+        if name == "odd-away":
+            tip = git(world.home, folder, "rev-parse", "HEAD")
+            git(world.home, folder, "update-ref", f"refs/remotes/origin/{odd}", tip)
+            git(world.home, folder, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{odd}")
+            world.origin.rename(world.origin.with_name("gone.git"))
+        require(root.ticks(1) == [f"advance {root.identifier} plan"], f"{name}: {root.claims()}")
+        ((_, said),) = started_notes(root)
+        require(f"Started from {odd} at {tip[:7]}" in said, f"{name}: the thread says {said!r}")
+    print("PASS a default branch whose name Lattice would never give is where an ask starts, with GitHub answering and without")
+
+
 def card_of(root):
     """The one repo of the Publish card the ask page gets from the trace of the finished ask."""
     api = FolderApi(root)
@@ -407,7 +429,7 @@ def prove_bounded(_):
     print("PASS the start of a project of many folders is one text no longer than the queue takes, and the queue takes it")
 
 
-PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_unreachable_ahead, prove_unreachable_unfetched, prove_long_plan, prove_diverged_by_one, prove_diverged_by_two, prove_pinned, prove_no_remote, prove_signed_out, prove_login_asked, prove_untracked, prove_filters, prove_unchecked, prove_bounded, prove_question)
+PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_odd_default, prove_unreachable_ahead, prove_unreachable_unfetched, prove_long_plan, prove_diverged_by_one, prove_diverged_by_two, prove_pinned, prove_no_remote, prove_signed_out, prove_login_asked, prove_untracked, prove_filters, prove_unchecked, prove_bounded, prove_question)
 
 
 if __name__ == "__main__":

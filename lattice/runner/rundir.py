@@ -679,12 +679,13 @@ def prepare_branch(
 
 def _tip(controller: Controller, clone: Path, ref: str) -> str:
     """The commit `ref` names in the clone, or "" when it has none."""
-    # for-each-ref matches a pattern by path prefix; the `if:equals` keeps only the ref named exactly.
-    return _git(controller, clone, "for-each-ref", f"--format=%(if:equals={ref})%(refname)%(then)%(objectname)%(end)", ref, git_dir=clone)
+    # for-each-ref matches a pattern by path prefix and lists the ref named exactly first. The name is compared here: a format cannot hold every name git takes.
+    commit, _, name = _git(controller, clone, "for-each-ref", "--count=1", "--format=%(objectname) %(refname)", ref, git_dir=clone).partition(" ")
+    return commit if name == ref else ""
 
 
 def branch_tip(controller: Controller, clone: Path, branch: str) -> str:
-    """The GitHub branch's commit as the clone's last fetch saw it, or "" when GitHub had no such branch."""
+    """The commit of a branch Lattice names, as the clone's last fetch saw it, or "" when there was no such branch."""
     if not _BRANCH.fullmatch(branch):
         raise RunDirError("branch is not valid")
     return _tip(controller, clone, f"refs/heads/{branch}")
@@ -726,10 +727,8 @@ def push_branch(controller: Controller, clone: Path, branch: str, head: str, exp
 
 
 def fetch_main(root: Path, controller: Controller, folder: str, github: str, base: str) -> str:
-    """GitHub's `base` branch fetched into the folder's controller clone, as `refs/lattice-main/<base>` (no branch of the folder's, so nothing is
+    """GitHub's default branch `base`, whatever git lets it be called, fetched into the folder's controller clone, as `refs/lattice-main/<base>` (no branch of the folder's, so nothing is
     delivered by it), and its commit: what a rework merges where the pull request conflicts with main or must be up to date."""
-    if not _BRANCH.fullmatch(base):
-        raise RunDirError("branch is not valid")
     clone, ref = clone_path(root, folder), f"refs/lattice-main/{base}"
     with _clones_locked(clone.parent):
         _git(controller, clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", github_url(github), f"+refs/heads/{base}:{ref}", git_dir=clone, login=True)
