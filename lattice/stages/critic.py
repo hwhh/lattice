@@ -222,23 +222,27 @@ def changed(before: dict, after: dict) -> set[str]:
             if json.dumps(before.get(name), sort_keys=True) != json.dumps(after.get(name), sort_keys=True)}
 
 
-def _ids(section: object) -> set[str]:
-    """The ids of a section's entries, those of `request` one level down."""
-    held = [one for value in section.values() if isinstance(value, list) for one in value] if isinstance(section, dict) else section
-    return {one["id"] for one in held if isinstance(one, dict) and isinstance(one.get("id"), str)} if isinstance(held, list) else set()
+def _ids(entries: object) -> set[str]:
+    return {one["id"] for one in entries if isinstance(one, dict) and isinstance(one.get("id"), str)} if isinstance(entries, list) else set()
 
 
 def named(plan: dict, where: str, within: set[str] | None = None) -> set[str]:
     """The parts a finding's `where` names (only those in `within`, when given); PlanRefused when it names none. A chunk id names its block, a
     criterion id every block citing it, `chunks` or `criteria` every block, and the id of any other entry, such as a decision's, the section
-    holding it. One word that names nothing does not take a finding's other parts from it."""
+    holding it. One word that names nothing does not take a finding's other parts from it. An entry of `request` names `request` only when nothing
+    else is named: a repair may change `request` anyway, and opening it would let the repair take words from the other blocks."""
     chunks = {chunk["id"]: chunk for chunk in plan["chunks"]}
+    sections = {key: _ids(value) for key, value in plan.items() if key not in ("chunks", "criteria", "critic")}
+    asked = _ids((plan.get("request") or {}).get("asked"))
+    tokens = [token.strip() for token in where.split(",")]
     found: set[str] = set()
-    for token in (token.strip() for token in where.split(",")):
+    for token in tokens:
         names = {name for name, chunk in chunks.items() if token in chunk["criteria"]}
         names |= {token} if token in chunks or token == "prose" or (token in plan and token != "critic") else set()
         names |= set(chunks) if token in ("chunks", "criteria") else set()
-        found |= names | {key for key, value in plan.items() if key not in ("chunks", "criteria", "critic") and token in _ids(value)}
+        found |= names or {key for key, ids in sections.items() if token in ids}
+    if not found and asked.intersection(tokens):
+        found = {"request"}
     if not found:
         raise PlanRefused(f"the critic's finding names {where!r}, which is no block, criterion or section of the plan")
     return found if within is None else found & within
