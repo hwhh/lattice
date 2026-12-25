@@ -125,6 +125,20 @@ def prove_fixes(scratch):
           "the verified fix merges main, reaches the folder's branch and the same pull request, answers the note and merges once, pinned, so the repo counts as published and a press files nothing")
 
 
+def prove_lost_answers(scratch):
+    """GitHub does not answer the part's first run, nor, once it has waited for the checks, its first merge call: neither is a refusal nor the other's repeat, so the part goes on."""
+    world, root, folder, branch = one_repo(scratch, "lost", SCOPED, BUILD, CHECK, LIVE, PM, state={"unreachable": True})
+    _, part = start(world, root)
+    require(root.ticks(1) == [f"retry {part} merge"], f"GitHub down: {part_claims(root, part)}")
+    set_state(world, merge=PENDING)
+    require(root.ticks(1) == [f"park {part} merge"], f"the checks were not waited for: {part_claims(root, part)}")
+    set_state(world, merge={"lost_merges": 1})
+    result = ran(root, "the worker with a merge call lost")
+    require(result.stdout.splitlines().count(f"retry {part} merge") == 1 and f"done {part} merge" in result.stdout.splitlines() and merged(world, GITHUB)[1] == [tip(world, folder, branch)],
+            f"{result.stdout!r}: {part_claims(root, part)}")
+    print("PASS GitHub not answering once before the checks are waited for and once at the merge call after it is tried again each time, and the part merges with no word from the owner")
+
+
 def prove_ci_change(scratch):
     """A fix that changes CODEOWNERS stops the part after the folder's branch has it and before anything is pushed; the next press approves that commit, which merges: no reset to the older one."""
     world, root, folder, branch = one_repo(scratch, "ci", SCOPED, BUILD, CHECK, LIVE, PM, state={"check_fields": RED, "bad_count": 1})
@@ -295,7 +309,7 @@ def prove_blocked_fix(scratch):
     print("PASS a blocked publication repair stops on the original ask and resumes without filing a new branch")
 
 
-PROOFS = (prove_blocked_fix, prove_fixes, prove_ci_change, prove_behind, prove_same_failure, prove_owner_commit, prove_closed_during_fix, prove_hand_merge, prove_split_scope)
+PROOFS = (prove_blocked_fix, prove_fixes, prove_lost_answers, prove_ci_change, prove_behind, prove_same_failure, prove_owner_commit, prove_closed_during_fix, prove_hand_merge, prove_split_scope)
 
 if __name__ == "__main__":
     only = os.environ.get("PROVE", "").split(",")

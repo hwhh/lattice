@@ -30,7 +30,7 @@ def seed(gh: Path, origin: Path, login: str, prs: list[dict] | None = None, move
     open PR's branch right after the check runs are read), "bad_count" (the faults below hold for the first that many commits the PR is read at; a fix is a
     new commit, which reads as green after that; absent, they hold at every commit), the faults being failing checks, "mergeable" (what `pr view` reads as
     `mergeable`; default MERGEABLE) and "view_merge_state" (as `mergeStateStatus`), "review_decision" (as `reviewDecision`), "pr_age" (seconds since the PR
-    last changed and merged, which `pr view` reads as `updatedAt` and `mergedAt`), "restricted" (`pr merge` without `--admin` is refused), "jobs"
+    last changed and merged, which `pr view` reads as `updatedAt` and `mergedAt`), "restricted" (`pr merge` without `--admin` is refused), "lost_merges" (the first that many `pr merge` calls fail with HTTP 502), "jobs"
     ({job id: {"age", "runner_id"}} for `actions/jobs/<id>`), "files" (the pages of the PR's changed files, each a list of paths), "main_runs" (the base
     branch's workflow runs, newest first, each {id, head_sha, head_branch, event, status, conclusion}, a head_sha of "@main" being main's head when asked;
     the default is one finished green push run at the base head), "workflow_text" (a workflow file's text), "workflows_fail" (the workflow runs read fails),
@@ -198,6 +198,8 @@ def merge(state: dict, argv: list[str]) -> int:
     pr = find(state, argv[2])
     config = Path(os.environ.get("GH_CONFIG_DIR", "")).name
     state.setdefault("attempts", []).append([config, argv])
+    if len(state["attempts"]) <= state["merge"].get("lost_merges", 0):
+        return fail("HTTP 502: Bad Gateway (https://api.github.com/graphql)")
     if state["merge"].get("restricted") and "--admin" not in argv:  # restrict-updates: every PR is BLOCKED, and gh refuses client side
         return fail("the base branch policy prohibits the merge; use `--admin` to bypass it")
     pin = argv[argv.index("--match-head-commit") + 1] if "--match-head-commit" in argv else None

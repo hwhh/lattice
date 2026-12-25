@@ -16,7 +16,7 @@ from typing import Any, overload
 from lattice.domain.scrub import one_line, unpathed
 from lattice.runner.askbranch import deliver, holding
 from lattice.runner.github import (
-    CheckRun, GithubError, PublishedPull, SignedOut, branch_pulls, changed_files, check_detail, check_head, check_job, check_runs, create_pull, default_branch, evidence_comment,
+    CheckRun, GithubError, PublishedPull, SignedOut, Unanswered, branch_pulls, changed_files, check_detail, check_head, check_job, check_runs, create_pull, default_branch, evidence_comment,
     evidence_description, evidenced, has_workflows, merge, open_threads, post_comment, post_status, published_pull, push_run, resolve_thread, verdict_comment, why_closed, workflow_texts,
 )
 from lattice.runner.replay import replay
@@ -28,6 +28,7 @@ from lattice.stages.outcome import Advance, Attempt, Done, Outcome, Park, Retry
 from lattice.stages.results import owner_park, question
 from lattice.state.deliveries import part_branch
 from lattice.state.park import OVERDUE, PUBLISH_CHECKS
+from lattice.worker.ladder import UNREACHED
 from lattice.worker.queue_models import EvidenceRow, Issue
 from lattice.worker.profile import RepoProfile
 
@@ -43,7 +44,6 @@ _PUSH_WORKFLOW = re.compile(r"refusing to allow .* to create or update workflow 
 REGISTER_SECONDS = 600  # how long a repo with workflow files may show no check at all before that is taken for a workflow that will not run
 TRIES = 3
 GATE_SHOWN = 5  # the changed files a stop names; it says how many more there are
-UNREACHED = "GitHub did not answer"  # a failed run's reason, with its try number: runs that differ are never "the same failure" to the ladder
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,7 +384,7 @@ class Publish:
 
     def _refused(self, opened: Opened, head: str, branch: str, error: GithubError) -> Outcome:
         """GitHub turned the merge away: it merged after all, or the pull request is no longer what was pushed, or it needs a fix Lattice makes (a conflict, a
-        branch to bring up to date, a red check, a note), else a rule only the owner can settle, which the stop names."""
+        branch to bring up to date, a red check, a note), else a rule only the owner can settle, which the stop names. An answer that was lost is no refusal."""
         pr = published_pull(self.controller, opened.github, opened.number)
         if (done := _landed(pr, opened, head, branch)) is not None:
             return done
@@ -392,6 +392,8 @@ class Publish:
             return _pulled(stop, opened.github, opened.number)
         if (again := self._waiting(opened.github, opened.number, pr, head, opened.base) or _pulled(_unreviewed(pr, opened.number), opened.github, opened.number)) is not None:
             return again
+        if isinstance(error, Unanswered):
+            raise error
         return _pulled(_halted(f"GitHub refused to merge pull request {opened.number}: {self._clean(one_line(str(error), 300))}."), opened.github, opened.number)
 
     def _main(self, done: Done, final: bool) -> Outcome:
