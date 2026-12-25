@@ -15,6 +15,7 @@ from lattice.runner.askbranch import ask_branch, put_back
 from lattice.runner.phase import cleanup_phase
 from lattice.runner.rundir import is_folder, run_at, shown_origin
 from lattice.state.assignments import Landed, LeafAssignment
+from lattice.state.park import PUT_BACK, chose
 from lattice.state.worker_history import owner_pairs
 from lattice.worker.agent_user import AgentUser
 from lattice.worker.queue_models import Stage as StageName
@@ -26,11 +27,11 @@ from .verify import VerifyStage
 
 
 async def _for_ask(stage: Any, attempt: Attempt) -> Any:
-    """The member's stage, with the ask's own branch as the base of its folder. The owner's answer to a park that named it deleted has the
-    branch put back."""
+    """The member's stage, with the ask's own branch as the base of its folder, put back first when the owner chose that at a park that named
+    it deleted."""
     branch = ask_branch(attempt.job)
     before = next((run for run in reversed(attempt.runs) if run["id"] != attempt.claim_id), {})
-    if before.get("endReason") == BRANCH_GONE and owner_pairs(before.get("result")):
+    if before.get("endReason") == BRANCH_GONE and any(chose(answer, PUT_BACK) for *_, answer in owner_pairs(before.get("result"))):
         await asyncio.to_thread(put_back, stage.root, stage.controller, stage.profile.origin, branch)
     return replace(stage, profile=replace(stage.profile, base_branch=branch))
 

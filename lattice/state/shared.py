@@ -8,7 +8,7 @@ from typing import Any
 from lattice.domain.scrub import one_line
 
 from .ownership import workflows
-from .park import TRY_AGAIN
+from .park import TRY_AGAIN, chose
 from .rows import get_issue, load_graph
 from .worker_history import owner_pairs, redirect_of
 from .workflow import Context
@@ -55,7 +55,7 @@ def _owner_said(run: Mapping[str, Any], asked: bool) -> Iterator[str]:
     except (LookupError, TypeError, AttributeError):  # a record of an older shape
         return
     for _, question, answer in pairs:
-        if answer.strip(" .").casefold() != TRY_AGAIN.casefold():
+        if not chose(answer, TRY_AGAIN):
             yield _short(answer, WORDS_CHARS) + (f" (asked: {_short(question, TEXT_CHARS // 2)})" if asked else "")
 
 

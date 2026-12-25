@@ -243,7 +243,8 @@ def prove_replaced_before_live(scratch):
 
 
 def prove_deleted_during_live(scratch):
-    """The owner deletes the ask's branch while its last check runs, and git drops its commits: the ask is not done, and the answer puts the branch back and finishes it."""
+    """The owner deletes the ask's branch while its last check runs, and git drops its commits: the ask is not done, an answer that says no leaves
+    the branch deleted, and the option puts it back and finishes the ask."""
     world, root, folder = asked(scratch, "deleted", SCOPED, BUILD, CHECK, CHECK)
     lat, branch = root.identifier, branch_of(root, root.identifier)
     delete = [f"git -C {folder} update-ref -d refs/heads/{branch}", f"git -C {folder} prune --expire=now"]
@@ -252,10 +253,14 @@ def prove_deleted_during_live(scratch):
     require(root.ticks(5)[-1] == f"park {lat} verify", f"done without its branch: {root.claims()}")
     head = next(result["merge"] for stage, following, result in results(root, lat) if stage == "merge")
     require_parked_last(root, lat, f"Lattice left it at {head}")
-    answer(root, lat)
+    require_exit(root.run("answer", lat, "No. Leave it deleted."), 0, "answer")
+    require_words(root.worker(), f"park {lat} verify", "idle")
+    require_parked_last(root, lat, f"Lattice left it at {head}")
+    require(not git(world.home, folder, "for-each-ref", "--format=%(refname)", "refs/heads/lattice"), "the branch is back though the owner said no")
+    require_exit(root.run("answer", lat, "put it back."), 0, "answer")
     require_words(root.worker(), f"done {lat} verify", "idle")
     require_done(world, root, folder, branch, left)
-    print("PASS an ask whose branch the owner deletes while its last check runs parks, and the answer puts it back though the folder's git dropped its commits")
+    print("PASS an ask whose branch the owner deletes while its last check runs parks, a no leaves it deleted, and the option puts it back though the folder's git dropped its commits")
 
 
 def prove_rework_and_failed_check(scratch):
