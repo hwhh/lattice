@@ -32,6 +32,7 @@ EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+@(?:(?:[A-Za-z0-9-]{1,63}\.){1,10}[A-
 TOKEN = re.compile(
     r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w*|sk-ant-[\w-]*|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
 )
+APP_TOKEN = re.compile(r"ghs_[\w.-]{36,}")  # GitHub's App installation token since October 2026: `ghs_<app id>_<JWT>`
 PRIVATE_IP = re.compile(
     r"(?<![\d.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
     r"|192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?!\d|\.\d)"
@@ -46,9 +47,10 @@ PATTERNS = (
     ("private-ip", PRIVATE_IP),
     ("home-path", re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+/")),
     ("token", TOKEN),
+    ("token", APP_TOKEN),
 )
 # Every rule that can match a private value, case-insensitively: all of them mask printed text.
-REDACTED = [re.compile(p.pattern, re.I) for p in (TOKEN, EMAIL, PRIVATE_IP, TICKET, LINEAR, HOME_USER)]
+REDACTED = [re.compile(p.pattern, re.I) for p in (TOKEN, APP_TOKEN, EMAIL, PRIVATE_IP, TICKET, LINEAR, HOME_USER)]
 SELF_HOSTED = re.compile(r"self-hosted\b|[\[\]]")
 RUNS_ON = re.compile(r"runs[-_]on\b")
 LIST_ITEM = re.compile(r"\s*-\s*[\"']?self-hosted\b")

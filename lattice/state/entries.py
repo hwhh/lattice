@@ -4,6 +4,7 @@ import json
 from uuid import uuid4
 
 from .events import iso_timestamp
+from .ownership import workflows
 from .queue import DispatchConfig, QueueScope, _assert_scoped_live, find_scoped_claim
 from .queue_inputs import refuse
 from .rows import get_issue, load_graph
@@ -68,3 +69,11 @@ def assemble_brief(ctx: Context, ref: str, kinds: tuple[str, ...]) -> list[dict]
     sources = [*graph.ancestors(issue["id"]), *graph.blockers(issue["id"])]
     rows = ctx.db.execute(_BRIEF, (json.dumps(sources), issue["projectId"], json.dumps(kinds)))
     return [_entry(row) for row in rows]
+
+
+def written_by(ctx: Context, ref: str) -> set[str]:
+    """The runs of the ask the issue is part of: a note one of them left says how its author sees the very change a checker is about to judge."""
+    issue = get_issue(ctx.db, ref)["id"]
+    roots, groups = workflows(ctx.db, *load_graph(ctx.db))
+    root = roots[issue]
+    return {claim for claim, in ctx.db.execute("SELECT id FROM claims WHERE issue_id IN (SELECT value FROM json_each(?))", (json.dumps([root, *groups.get(root, ())]),))}

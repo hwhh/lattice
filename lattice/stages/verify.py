@@ -408,7 +408,7 @@ class VerifyStage(GuardedStage):
         if (reason := _unproven(claim, head, [row["id"] for row in checked_criteria])) is not None:
             return Retry(f"verify result not proven: {reason}")
         if attempt.audit and attempt.job.children and not attempt.job.ancestors and not audit_obligations(attempt.runs):
-            audit = await attempt.audit(attempt, head)
+            audit = await attempt.audit(attempt, head, scope)
             if not isinstance(audit, list):
                 return audit
             if audit:
