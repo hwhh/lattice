@@ -194,7 +194,7 @@ def _launched(runs: Sequence[Mapping[str, Any]]) -> tuple[Sequence[str], str | N
     return models, "high" if any(is_top_model(model) for model in models) else None
 
 
-LEAST_TURNS = 30  # a planner gives a small change as few as 9; running the version before beside it took real checks up to 21
+LEAST_TURNS = 60  # a planner gives a small change as few as 9; running the version before beside it stopped a real check at 24
 
 
 def _verify_choice(scope: Scope, difficulty: str | None) -> Choice:
