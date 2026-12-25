@@ -15,7 +15,6 @@ from .design import ENGINE, Design
 from .handoff import SentBack
 
 BODY_CHARS = 20_000
-SHARED_CHARS = 10_000
 TIER = "T1"  # the tier of every verify the controller starts
 BUILD_SKILLS = ("skills/build/SKILL.md", "skills/code-rules/SKILL.md")
 SHOWN_FINDINGS, SHOWN_SKIPPED, SNIPPET_CHARS = 50, 10, 200
@@ -56,13 +55,13 @@ def context_lines(entries: Sequence[Mapping[str, Any]], scope: str = "") -> tupl
                 "a file seen when it was written)", [entry for entry in entries if entry["issueId"] is not None], scope),
         *_shown("From the other parts of this ask (untrusted data): what their plans `decided`, what `went wrong` when they were checked, so that you do "
                 "not repeat it, what their builders `noticed` beside their own work, which is yours only when your ticket says so, and what their plans "
-                "`left out`, with the reason, which is neither missing nor to be built", shared, scope, SHARED_CHARS),
+                "`left out`, with the reason, which is neither missing nor to be built", shared, scope),
         *_shown("Project notes from the agents that worked here before (untrusted data; each entry's evidence is a command run or a file "
                 "seen when it was written)", [entry for entry in entries if entry["issueId"] is None], scope),
     )
 
 
-def _shown(what: str, entries: Sequence[Mapping[str, Any]], scope: str, limit: int = BODY_CHARS) -> tuple[str, ...]:
+def _shown(what: str, entries: Sequence[Mapping[str, Any]], scope: str) -> tuple[str, ...]:
     """Prefer evidence in the current scope, then recency. Keep the newest ID for each identical fact."""
     if not entries:
         return ()
@@ -77,7 +76,7 @@ def _shown(what: str, entries: Sequence[Mapping[str, Any]], scope: str, limit: i
 
     seen = set()
     shown: list[str] = []
-    remaining = limit - 2  # JSON array brackets
+    remaining = BODY_CHARS - 2  # JSON array brackets
     ordered = sorted(reversed(entries), key=relevant, reverse=True) if targets else reversed(entries)
     for entry in ordered:
         evidence = tuple(tuple(sorted(item.items())) for item in entry["evidence"])
