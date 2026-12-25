@@ -7,7 +7,7 @@ from typing import Any
 
 from lattice.domain.scrub import one_line
 from lattice.state.worker_history import redirect_of
-from lattice.worker.ladder import failure_window, is_replan, spent
+from lattice.worker.ladder import failure_signature, failure_window, is_replan, spent
 
 from .handoff import sent_back, to_verify
 from .outcome import Advance, Attempt, Outcome, Park, Retry
@@ -91,8 +91,10 @@ def told(failed: Run) -> str:
 
 
 def exhausted(attempt: Attempt, outcome: Outcome) -> Outcome:
-    """A build's plain retry that is failure number BACKSTOP_CAP closes the ask in `failed_run`: whichever kind of failure comes
-    sixth, the ticket is planned again first."""
-    if not isinstance(outcome, Retry) or outcome.pause is not None or spent(attempt.runs, attempt.claim_id) is None:
+    """A build's plain retry that `failed_run` would end, the same failure again or failure number BACKSTOP_CAP of any kind: the ticket is planned
+    again first. A failure that strikes the worker is not the plan's."""
+    if not isinstance(outcome, Retry) or outcome.pause is not None:
+        return outcome
+    if spent(attempt.runs, attempt.claim_id, failure_signature(attempt.job.issue.stage, outcome.reason)) is None:
         return outcome
     return replan(attempt, outcome, FAILURES)

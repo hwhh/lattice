@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from lattice.domain.scrub import cut, scrub, scrub_all
+from lattice.state.park import STUCK
 from lattice.state.worker_history import STANDING, decided_pairs, owner_pairs, redirect_of
 from lattice.team.decide import Decider
 from lattice.worker.ladder import OWNER_ONLY_VERDICT, UNDECIDED, answered_before, asked_before
@@ -93,8 +94,10 @@ def for_owner(park: Park, reason: str) -> Park:
 
 
 def _limit(attempt: Attempt, park: Park) -> Park:
-    """A question asked again after a stop is the owner's: only the work that needs its answer waits."""
-    return for_owner(park, f"{attempt.job.issue.stage} reached its question limit")
+    """A question asked again after a stop: the agent cannot get past it, so it is stuck. Only the work that needs it waits, and it is tried again once
+    other work of its ask has landed. A plan kept for its answer is the owner's."""
+    said = f"{attempt.job.issue.stage} reached its question limit"
+    return for_owner(park, said) if park.record is not None else replace(park, code=STUCK, reason=f"{STUCK}:{said}")
 
 
 def standing(attempt: Attempt, park: Park, answer: str, reason: str) -> Park:
@@ -102,7 +105,7 @@ def standing(attempt: Attempt, park: Park, answer: str, reason: str) -> Park:
     limit, the question is the owner's."""
     stage = attempt.job.issue.stage
     if answered_before(attempt.runs, attempt.claim_id, stage, answer) or asked_before(attempt.runs, attempt.claim_id, stage, [item["q"] for item in park.questions]):
-        return _limit(attempt, park)
+        return for_owner(park, reason)
     return replace(park, oracle={"verdict": "answered", "answers": [{"index": index, "answer": answer, "evidence": [STANDING, reason]}
                                                                     for index in range(len(park.questions))]})
 

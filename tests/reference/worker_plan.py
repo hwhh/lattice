@@ -440,8 +440,8 @@ def prove_child_question_limit(scratch):
     require_exit(result, 0, "child-questions")
     require(result.stdout.splitlines() == ["advance LAT-1 plan", "advance LAT-3 build", "retry LAT-3 verify",
                                           "park LAT-3 verify", "park LAT-2 build", "idle"], f"unexpected dispatch: {result.stdout} {root.claims()}")
-    ((verdict, stored),) = rows(root, "SELECT oracle_verdict, result FROM claims WHERE stage='verify' AND kind='owner'")
-    require(verdict == "owner-only" and json.loads(stored)["questions"] == [question], "the verifier's question was lost or answered")
+    ((code, stored),) = rows(root, "SELECT code, result FROM claims WHERE stage='verify' AND kind='owner'")
+    require(code == "stuck" and json.loads(stored)["questions"] == [question], "the verifier's question was lost or answered")
     require(rows(root, "SELECT number, status FROM issues ORDER BY number") == [(1, "todo"), (2, "backlog"), (3, "backlog"), (4, "todo")],
             "a child block closed the ask or its siblings")
     root.require_clean("child-questions")
@@ -1465,7 +1465,7 @@ def prove_asked(scratch):
     require(taken(world) == 5, f"the questions took {taken(world)} sessions, not two scopes, two planners and one decision")
     require(root.claims()[0][:3] == ("released", "retry", None) and root.claims()[0][3].startswith("undecided question: "), f"claims {root.claims()}")
     ((code, asked),) = rows(root, "SELECT code, json_extract(result, '$.questions[0].q') FROM claims WHERE kind = 'owner'")
-    require(code == "needs-input" and "which platform first" in asked, f"the owner is asked {code} {asked!r}")
+    require(code == "stuck" and "which platform first" in asked, f"the owner is asked {code} {asked!r}")
     require_hidden(root, token, "undecided question")
     require(token[:30] not in prompt(world, 2), "the decide prompt holds the token")
     root.require_clean("asked")

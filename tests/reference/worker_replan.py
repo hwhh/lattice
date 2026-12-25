@@ -289,7 +289,9 @@ ROWS = [
     ("a sixth plain failure is planned again", lambda: kind(exhausted(attempt(*[sent("verify", f"v{n}") for n in range(5)]), Retry("turn-limit:20"))), "Advance"),
     ("a fifth is retried", lambda: kind(exhausted(attempt(*[sent("verify", f"v{n}") for n in range(4)]), Retry("turn-limit:20"))), "Retry"),
     ("a failure that strikes the worker is not planned again", lambda: kind(exhausted(attempt(*[sent("verify", f"v{n}") for n in range(5)]), Retry("x", "infra-streak"))), "Retry"),
-    ("the same failure twice is no backstop", lambda: kind(exhausted(attempt(stopped()), Retry("gate-red:x"))), "Retry"),
+    ("the same failure twice is planned again", lambda: kind(exhausted(attempt(stopped()), Retry("gate-red:x"))), "Advance"),
+    ("two different failures are not", lambda: kind(exhausted(attempt(stopped()), Retry("gate-red:y"))), "Retry"),
+    ("the same failure of the worker's twice is not planned again", lambda: kind(exhausted(attempt(stopped()), Retry("gate-red:x", "infra-streak"))), "Retry"),
     ("a sixth failure of a ticket planned again once closes", lambda: kind(exhausted(attempt(REPLANNED, *[stopped(f"e{n}") for n in range(5)]), Retry("e9"))), "Retry"),
 ]
 
