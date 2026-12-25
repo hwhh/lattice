@@ -12,6 +12,7 @@ ordinary issue's cancel leaves its dependents as they were."""
 import asyncio
 from contextlib import closing
 from datetime import UTC, datetime
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -38,14 +39,14 @@ from lattice.worker.scope import parent_scope
 from lattice.state import wake
 from lattice.state.database import open_db
 from lattice.state.result_json import MAX_RESULT_BYTES
-from lattice.state.comments import NOT_CHANGED, TOO_LATE, notify_backlog_overlap
+from lattice.state.comments import NOT_CHANGED, TOO_LATE, apply_triage, notify_backlog_overlap
 from lattice.state.dependencies import add_dependency
 from lattice.state.issues import create_issue, delete_issue, update_issue
 from lattice.state.dropped import NOTE
 from lattice.localqueue.queue import LOCAL_AGENT
 from lattice.worker.wire import Fenced
 from lattice.worker.scope import SCOPE_TOOLS
-from lattice.state.park import answer_park
+from lattice.state.park import answer_park, owner_answer_input
 from lattice.state.workflow import Context
 
 SCRIPT = Path(__file__).resolve()
@@ -332,12 +333,17 @@ def prove_message_on_a_question(scratch):
     require(local_queue(root).backlog_due("LAT") == [], "the owner's message alone put the parked ask to the PM")
     owner(root, notify_backlog_overlap, "LAT", ["insights"], "PR #9")
     require([item["identifier"] for item in local_queue(root).backlog_due("LAT")] == ["LAT-1"], "a merge overlap notice no longer reaches the PM")
+    require(owner(root, partial(apply_triage, action="promote", reason="Due."), "LAT-1")["action"] == "stale" and issue_row(root, 1)[:2] == ("plan", "backlog"),
+            "the PM sent a parked ask back without the owner's answer")
     require_exit(root.worker(), 0, "a message and an overlap notice on a question")
     prompt = Path(f"{world.claude}.prompt-2").read_text()
     require("PR #9" in prompt and not any(text in prompt for text in ("Go with web?", "Still web?", "Use the buttons")),
             "the PM lacks the notice, or reads the owner's messages or their replies")
     ((parked,),) = query(root, "SELECT id FROM claims WHERE kind = 'owner'")
-    owner(root, answer_park, "LAT-1", parked, [{"index": 0, "answer": "web\ud800"}])  # the API stores an answer's lone surrogate
+    token = "gh" + "p_" + "A1b2" * 9
+    _, given = owner_answer_input({"claimId": parked, "answers": [{"index": 0, "answer": f"web\ud800 {token}"}]})  # the API stores an answer's lone surrogate
+    owner(root, answer_park, "LAT-1", parked, given)
+    require(token not in str(query(root, "SELECT result FROM claims WHERE kind = 'owner'")), "a token in an answer is stored")
     owner(root, update_issue, "LAT-1", {"status": "backlog"})
     require_exit(root.run("comment", "LAT-1", "And now?"), 0, "comment after the answer")
     require_exit(root.worker(), 0, "a message after an answer with a lone surrogate")

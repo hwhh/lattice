@@ -310,7 +310,8 @@ def apply_triage(
         issue = get_issue(tx.db, ref)
         _refuse_owner(tx, issue, action, author_role)
         stale = {"issue": issue, "action": "stale", "comment": None, "promoted": False}
-        if load_graph(tx.db)[0].readiness(issue["id"]).state == "paused":  # paused itself or by an ancestor ask, possibly mid-grooming
+        # Paused, itself or by an ancestor ask, possibly mid-grooming; or parked, whose question is the owner's: sent back without an answer it would ask again.
+        if load_graph(tx.db)[0].readiness(issue["id"]).state == "paused" or action == "promote" and current_park(tx, issue):
             return stale
         if expected_updated_at is not None and (issue["status"] != "backlog" or issue["updatedAt"] != expected_updated_at):
             return stale
