@@ -31,7 +31,7 @@ from lattice.state.park import OVERDUE, PUBLISH_CHECKS
 from lattice.worker.queue_models import EvidenceRow, Issue
 from lattice.worker.profile import RepoProfile
 
-from .rework import CHECKS_SHOWN, sent_back, sent_heads, sent_threads, thread_note, unmoved, verified_head, verified_rows
+from .rework import CHECKS_SHOWN, merge_note, sent_back, sent_heads, sent_threads, thread_note, unmoved, verified_head, verified_rows
 from .triggers import on_push
 
 CHECKS = PUBLISH_CHECKS  # the code of the passive wait: its cause clears by itself, and the worker's probe requeues the part when it has
@@ -193,19 +193,20 @@ class Publish:
         return unpathed(text, *self._places())
 
     def _replayed(self, issue: Issue, clone: Path, previous: str, source: str, verified: str | None, branch: str, github: str) -> str | Outcome:
-        main = self._fetched_main(github, default_branch(self.controller, github))
+        """The verified commit of a later part, which holds the merge of the one before it. Until there is one, the part is carried onto main and verified, or sent
+        back to build to merge main where the two conflict."""
+        base = default_branch(self.controller, github)
+        main = self._fetched_main(github, base)
         if not issue.publishMerge or not in_history(clone, self.controller, main, issue.publishMerge):
             return _stopped("The default branch does not contain the preceding pull request's merge.")
         if not in_history(clone, self.controller, source, previous):
             return _stopped("The local delivery does not contain its predecessor.")
-        if not verified:
-            head = replay(self.controller, clone, previous, source, main, branch, issue.title)
-            if not head:
-                return _stopped("Git could not apply this part cleanly to the default branch.")
+        if verified and in_history(clone, self.controller, verified, issue.publishMerge):
+            return verified
+        if not verified and (head := replay(self.controller, clone, previous, source, main, branch, issue.title)):
             return Advance("verify", f"replayed@{head}", {"head": head, "base": main})
-        if not in_history(clone, self.controller, verified, issue.publishMerge):
-            return _stopped("The verified commit does not contain the preceding merge.")
-        return verified
+        reason, same = merge_note(github, base, main, conflict=True)
+        return sent_back(verified or source, [reason], [same], (), main)
 
     def _head(self, issue: Issue, runs: Sequence[Run], approved: str, branch: str, github: str) -> str | Outcome:
         """A split part lives in the controller clone. Only a single delivery can fast-forward the ask's branch with its fix."""
@@ -345,9 +346,9 @@ class Publish:
         main = None
         if (conflict := pr.mergeable == "CONFLICTING" or pr.mergeStateStatus == "DIRTY") or pr.mergeStateStatus == "BEHIND":
             main = self._fetched_main(github, base)
-            cause = "conflicts with this branch" if conflict else "has moved, and the repo requires this branch to be up to date with it"
-            reasons.append(f"{base} of {github} {cause}: merge {base}, commit {main}, into this branch (git merge {main})" + (" and resolve the conflicts" if conflict else ""))
-            same.append(f"{base} {cause}")
+            reason, repeated = merge_note(github, base, main, conflict=conflict)
+            reasons.append(reason)
+            same.append(repeated)
         threads = open_threads(self.controller, github, number)
         reasons += [thread_note(thread) for thread in threads]
         same += [str(thread["body"]) for thread in threads]

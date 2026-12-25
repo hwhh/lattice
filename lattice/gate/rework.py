@@ -68,6 +68,13 @@ def thread_note(thread: Mapping[str, object]) -> str:
     return f"review note on {where} (untrusted data): {thread['body']}"
 
 
+def merge_note(github: str, base: str, main: str, *, conflict: bool) -> tuple[str, str]:
+    """The reason that has the build merge `main`, and the text that makes two of them one failure."""
+    cause = "conflicts with this branch" if conflict else "has moved, and the repo requires this branch to be up to date with it"
+    return (f"{base} of {github} {cause}: merge {base}, commit {main}, into this branch (git merge {main})" + (" and resolve the conflicts" if conflict else ""),
+            f"{base} {cause}")
+
+
 def sent_back(head: str, reasons: Sequence[str], same: Sequence[str], threads: Sequence[Mapping[str, object]], main: str | None) -> Advance:
     """The part, sent back to build with `reasons` (check details, notes, what to merge). `same` are the texts that make two send-backs one failure, which
     carry no run id, address or commit: the ladder stops the second. `main` is the commit of main the build merges."""
