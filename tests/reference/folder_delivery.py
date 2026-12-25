@@ -263,6 +263,9 @@ def prove_redirect(scratch):
     world, root, folder = asked(scratch, "redirect", SCOPED, BUILD, SCOPED, {"commands": AGAIN, "output": OPENED}, CHECK, CHECK)
     lat, branch = root.identifier, branch_of(root, root.identifier)
     require(root.ticks(2)[-1] == f"advance {lat} build", f"not built: {root.claims()}")
+    clone, = (root.path / "clones").glob("local-*")
+    accepted = git(world.home, clone, "for-each-ref", "--format=%(refname)", "refs/lattice/work/lat-1-*")
+    git(world.home, clone, "update-ref", "-d", accepted)  # an older Lattice kept it under another name: the ask's runs say what it built
     git(world.home, folder, "checkout", "-q", "-b", "feature")
     commit(world, folder, "the owner's own work")
     left = as_left(folder, branch)
@@ -270,7 +273,42 @@ def prove_redirect(scratch):
     require_words(root.worker(), f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
     require_done(world, root, folder, branch, left)
     require(names_at(world, folder, branch) == {"note.txt", "change.txt"}, "the redirected change took in the branch the owner switched to")
-    print("PASS a built change redirected after the owner switched branch stays on the commit it started from")
+    require(git(world.home, folder, "show", f"{branch}:change.txt") == "one\ntwo", "the redirected change lost what the ask had built")
+    print("PASS a built change redirected after the owner switched branch stays on the commit it started from, and on what the ask had built")
+
+
+def prove_opened_again(scratch):
+    """A folder's project is removed and the folder opened again, so an ask has the number of a deleted one. Redirected as it builds, it starts from the
+    folder, not from the change of the deleted ask, whose branch the owner threw away."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder = worked_in(world, "again")
+    api = FolderApi(root)
+
+    def filed():
+        project = api.open(folder)
+        issue = api.send("POST", "/api/issues", 201, {"projectId": project["id"], "title": "Add it", "description": "Add it", "stage": "plan"})["issue"]
+        return project, issue["identifier"], ("worker", "--repo", project["repo"], "--until-idle")
+
+    def built(name):
+        return [block(name)[0], verified(name), verified(name), PM]
+
+    with api.running():
+        project, old, worker = filed()
+        sessions(world, SCOPED, *built("old.txt"))
+        require_exit(root.run(*worker), 0, "the first ask")
+        thrown = branch_of(root, old)
+        require("old.txt" in names_at(world, folder, thrown), f"the first ask was not delivered: {root.claims()}")
+        api.send("DELETE", f"/api/projects/{project['key']}", 204)
+        git(world.home, folder, "branch", "-D", thrown)
+        _, new, worker = filed()
+    require(new == old, f"{new} has another number than {old}: this proves nothing")
+    sessions(world, SCOPED, {**BUILD, "usage_limit": True}, SCOPED, *built("new.txt"))
+    require(f"usage {new} build" in root.run(*worker).stdout, f"the build was not stopped: {root.claims()}")
+    require_exit(root.run("redirect", new, "Keep it small."), 0, "redirect")
+    require_exit(root.run(*worker), 0, "the second ask")
+    require(names_at(world, folder, branch_of(root, new)) == {"note.txt", "new.txt"}, "the new ask was built on another's change")
+    print("PASS an ask with the number of one deleted with its project is built from the folder and delivers its own change alone")
 
 
 def split_case(scratch, name, plan, *entries, linked=False):
@@ -620,7 +658,7 @@ def prove_held(scratch):
     print("PASS a message sent before delivery held the move of the ask's branch until its reply, which asked for nothing, and the change was then delivered")
 
 
-PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_none_delivered, prove_split, prove_killed, prove_no_git)
+PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_opened_again, prove_none_delivered, prove_split, prove_killed, prove_no_git)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-delivery-") as scratch:

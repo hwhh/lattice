@@ -121,9 +121,29 @@ def prove_redirected(scratch):
     print("PASS a redirected ask builds afresh and its old files are deleted")
 
 
+def prove_unusable(scratch):
+    """The session broke its own directory before it stopped: no other session could start in it, or work there."""
+    outside = scratch / "outside"
+    outside.mkdir()
+    (outside / "sentinel").write_text("keep")
+    ran = scratch / "planted-ran"
+    planted = f"printf '#!/bin/sh\\ntouch {ran}\\n' > ../build.git/hooks/post-checkout && chmod +x ../build.git/hooks/post-checkout"
+    for name, broken in {
+        "no-checkout": "cd .. && rm -rf repo", "linked-checkout": f"cd .. && rm -rf repo && ln -s {outside} repo",
+        "linked-cache": f"rm -rf ../cache && ln -s {outside} ../cache", "own-repository": "rm .git && git init -q .", "no-repository": "rm -rf ../build.git",
+    }.items():
+        world, root = case(scratch, name, [{"commands": ["mkdir -p ../build.git/hooks", planted, broken], "usage_limit": True}, {"commands": FIRST, "output": OPENED}])
+        root.ticks(2)
+        require(root.ticks(1) == [f"advance {root.identifier} build"], f"{name}: the next build did not start: {root.claims()}")
+        require(RESUME not in prompt(world, 2), f"{name}: the next build was told to resume")
+        require([path.name for path in outside.iterdir()] == ["sentinel"] and not ran.exists(), f"{name}: a link was followed, or a planted hook ran")
+        root.require_clean(name)
+    print("PASS a build that broke its own directory is let go, no link in it followed and nothing in it run, and the next build starts fresh")
+
+
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_killed, prove_limit_and_refused, prove_let_go, prove_replaced, prove_redirected):
+    for prove in (prove_killed, prove_limit_and_refused, prove_let_go, prove_unusable, prove_replaced, prove_redirected):
         prove(scratch)
 
 
