@@ -2,7 +2,7 @@
 two members with no settings is initialised and served, a folder of members takes an override block, a bad file anywhere in the root stops `init` before it writes, and the API names a
 project by its file's stem.
 
-No model runs; the commands that start a worker only reach an idle queue."""
+No model runs."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -11,24 +11,26 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
-from time import time
+from time import sleep, time
 from pathlib import Path
 from unittest.mock import patch
 
 from http_oracle import require
 from lattice.api.folders import Folders
-from lattice.cli.worker import RESTART_EXIT
 from lattice.worker.project import project_named
 from lattice.state.workflow import Context
+from process_adapter import group_alive
 from support.api_server import OWNER, api_start, available_port, get, request, serve
-from support.worker_world import Root, World, git, require_exit
+from support.worker_world import QUESTION, Root, World, git, require_exit
 from support.worker_world import project_file as file_of
 
 
+ANSWER = Path(__file__).resolve().parent / "fixtures/stand-in/answer-real.jsonl"
 MEMBER = {"local": "/x/lattice", "baseBranch": "main", "installCmd": "true", "pathPrepend": []}  # the one member of a project file
 OLD = {"github": "example-owner/lattice", "baseBranch": "main", "installCmd": "true", "gateCheck": "ci / gate", "pathPrepend": []}  # the removed one-repo form
 
@@ -504,43 +506,62 @@ def prove_local_members(root):
                     and "Traceback" not in result.stderr, f"{argv[0]}: the gateCmd was not refused by name: {result.stderr!r}")
 
 
-def prove_restart_on_new_profile(world):
-    """A worker serving every profile goes on while `repos/` is as it loaded it, and once a profile file appears it finishes the step it
-    is on and exits RESTART_EXIT, which the service relaunches."""
-    root = Root(world, "restart", kind=None)
-    worker = subprocess.Popen(root.command("worker", "--service"), cwd=world.scratch, env=root.env(), stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+def prove_new_profile_while_busy(world):
+    """A project whose file appears while a session of another runs is served at once by a free slot, by the same worker, and the session
+    runs on; so is one whose file then names another folder. A file that does not load is told once and changes nothing."""
+    root = Root(world, "appears")
+    host = root.path / "host.json"
+    host.write_text(json.dumps({**json.loads(host.read_text()), "slots": 2}))
+    other = world.scratch / "folder-new"
+    git(world.home, world.scratch, "clone", "-q", str(world.folder), str(other))
+    git(world.home, other, "remote", "remove", "origin")
+    errors = world.scratch / "appears.err"
+    held = world.stand_in(ANSWER, hold=True)
+
+    def reach(done, why):
+        deadline = time() + 60
+        while not done():
+            require(worker.poll() is None and time() < deadline, f"{why}: exit {worker.poll()}, {errors.read_text()!r}")
+            sleep(0.05)
+
+    with errors.open("w") as stderr:
+        worker = subprocess.Popen(root.command("worker", "--service"), cwd=world.scratch, env=root.env(), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=stderr)
     try:
-        # Two idle ticks, a wait between them: nothing changed, so it is still serving.
-        ticks = [worker.stdout.readline().strip() for _ in range(2)]
-        require(ticks == ["idle", "idle"] and worker.poll() is None, f"the worker did not idle on an unchanged repos/: {ticks} {worker.poll()}")
-        # Bad input: a hand edit that is no JSON does not restart it into a relaunch loop; it goes on serving.
+        reach(held.exists, "the first session never started")
+        world.stand_in(ANSWER)
         write(root, "bad", "{not json")
-        ticks = [worker.stdout.readline().strip() for _ in range(3)]
-        require(ticks == ["idle"] * 3 and worker.poll() is None, f"the worker did not keep serving after a bad profile: {ticks} {worker.poll()}")
-        other = world.scratch / "folder-new"
-        git(world.home, world.scratch, "clone", str(world.origin), str(other))
-        git(world.home, other, "config", "remote.origin.url", "https://github.com/example-owner/other.git")
-        # A valid profile that does not load yet, as `_write` leaves it for a moment: two names for one file. Once the spare name goes,
+        reach(lambda: "bad.json" in errors.read_text(), "a file that is no JSON was not told")
+        # A valid file that does not load yet, as `_write` leaves it for a moment: two names for one file. Once the spare name goes,
         # its size and mtime stay the same, and the worker still notices that it loads now.
         spare, named = root.path / "repos/.spare.tmp", root.path / "repos/.named.tmp"
         spare.touch(0o600)
-        spare.write_text(json.dumps({"project": "OTH", "branchPrefix": "lattice", "paths": [str(other)]}))
+        spare.write_text(json.dumps({"project": "OTH", "branchPrefix": "lattice", "members": {"other": {"local": str(other)}}}))
         named.hardlink_to(spare)
-        named.replace(root.path / "repos/bad.json")
-        ticks = [worker.stdout.readline().strip() for _ in range(3)]
-        require(ticks == ["idle"] * 3 and worker.poll() is None, f"the worker did not keep serving on a half-made profile: {ticks} {worker.poll()}")
+        named.replace(root.path / "repos/other.json")
+        (root.path / "repos/bad.json").unlink()
+        reach(lambda: "other.json" in errors.read_text(), "a half-made file was not told")
         spare.unlink()
-        code = worker.wait(timeout=30)
-        require(code == RESTART_EXIT, f"the worker exited {code} after a new profile appeared, not {RESTART_EXIT}")
-        errors = [line for line in worker.stderr.read().splitlines() if line.startswith("error:")]
-        require(len(errors) == 2 and all("bad.json" in line for line in errors), f"the bad profiles were reported {errors}")
+        require_exit(root.run("init", "--repo", "other"), 0, "init of the new project")
+        root.run("question", "--repo", "other", QUESTION)
+        reach(lambda: [claim[0] for claim in root.claims()] == ["active", "completed"], "the new project's ask waits for the other's session")
+        # Its file names another folder now: the next claim is on that one, though the free slot was already waiting for its turn.
+        moved = world.scratch / "folder-moved"
+        git(world.home, world.scratch, "clone", "-q", str(world.folder), str(moved))
+        git(world.home, moved, "commit", "-q", "--allow-empty", "-m", "moved")
+        seen = world.stand_in(ANSWER)
+        write(root, "other", {"project": "OTH", "branchPrefix": "lattice", "members": {"other": {"local": str(moved)}}})
+        root.run("question", "--repo", "other", QUESTION)
+        reach(seen.exists, "the moved project's ask was not worked on")
+        require(git(world.home, moved, "rev-parse", "HEAD") in json.loads(seen.read_text())["prompt"], "the ask was read in the folder its project had before")
+        told = [line for line in errors.read_text().splitlines() if line.startswith("error:")]
+        require(len(told) == 2, f"the files that do not load were told {told}")
     finally:
         worker.kill()
         worker.wait()
-        worker.stdout.close()
-        worker.stderr.close()
-    print("PASS a worker serving every profile restarts when a profile appears and loads, and goes on while one does not load")
+        if held.exists() and group_alive(group := json.loads(held.read_text())["pgid"]):
+            os.killpg(group, signal.SIGKILL)
+    print("PASS a project that appears while another's session runs is served at once by a free slot; a file that does not load is told once")
 
 
 class FolderApi:
@@ -843,7 +864,7 @@ def main():
         prove_open_again(world)
         prove_failed_commit(world)
         prove_turns(world)
-        prove_restart_on_new_profile(world)
+        prove_new_profile_while_busy(world)
 
 
 if __name__ == "__main__":

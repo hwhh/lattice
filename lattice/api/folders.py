@@ -181,7 +181,7 @@ def _profile_of(repos_dir: Path, key: str) -> Path | None:
 
 
 def _retired(repos_dir: Path, folder: Path | None) -> tuple[set[str], set[str]]:
-    """The keys and file names of the projects removed, but those of `folder` alone. A worker serves what it loaded until it restarts, so a
+    """The keys and file names of the projects removed, but those of `folder` alone. A run in flight goes on with the project it started on, so a
     project of another folder that took one of them would have its asks answered from the removed folder."""
     keys, stems = set(), set()
     for path in repos_dir.glob("*.removed"):
@@ -220,8 +220,8 @@ class Folders:
             return create_project(ctx, fields)
 
     def open(self, ctx: Context, path: str) -> dict:
-        """The project of the folder at `path`: the one that has it already, else a new one. A worker serving every profile sees the
-        new file between runs and restarts."""
+        """The project of the folder at `path`: the one that has it already, else a new one. The worker sees the new
+        file before its next claim."""
         root = self.root()
         folder = Path(located(path))
         _allow(root, folder)
