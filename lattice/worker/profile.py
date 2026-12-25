@@ -178,3 +178,8 @@ def member_profile(data: dict, name: str, project: str, branch_prefix: str, ask_
 
 def branch_for(profile: RepoProfile, identifier: str) -> str:
     return profile.branch_prefix + identifier.lower()
+
+
+def accepted_name(profile: RepoProfile, identifier: str, issue_id: str) -> str:
+    """What the controller's clone keeps an issue's accepted work as. An identifier comes back when a project is removed and opened again; the id never does."""
+    return f"{branch_for(profile, identifier)}-{issue_id}"
