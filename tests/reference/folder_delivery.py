@@ -181,9 +181,15 @@ def prove_unsplit(scratch):
 
 
 def prove_owner_made_branch(scratch):
-    """The branch is there before Lattice has delivered anything: at a commit of another history, then at one the change stands on."""
-    world, root, folder = asked(scratch, "made", SCOPED, BUILD, CHECK, CHECK)
+    """A branch `lattice`, beside which git makes no other below that name, stops the ask before it is built. Then the ask's branch is there before Lattice has delivered
+    anything: at a commit of another history, then at one the change stands on."""
+    world, root, folder = asked(scratch, "made", SCOPED, SCOPED, BUILD, CHECK, CHECK)
     lat, branch = root.identifier, branch_of(root, root.identifier)
+    git(world.home, folder, "branch", "lattice")
+    require_words(root.worker(), f"park {lat} plan", "idle")
+    require_parked_last(root, lat, "git branch -m lattice")
+    git(world.home, folder, "branch", "-m", "lattice", "tools")
+    answer(root, lat)
     require(root.ticks(3)[-1] == f"advance {lat} verify", f"not verified: {root.claims()}")
     tree = git(world.home, folder, "rev-parse", "HEAD^{tree}")
     for at in (git(world.home, folder, "commit-tree", "-m", "unrelated", tree), git(world.home, folder, "rev-parse", "HEAD")):

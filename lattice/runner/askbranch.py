@@ -36,6 +36,11 @@ def branch_name(identifier: str, issue_id: str) -> str:
     return f"lattice/{identifier.lower()}-{issue_id[:4]}"
 
 
+def namesake(controller: Controller, clone: Path) -> bool:
+    """Whether the folder has a branch `lattice`: git then takes no `lattice/<ask>` beside it."""
+    return bool(_tip(controller, clone, "refs/heads/lattice"))
+
+
 def ask_branch(job: Job) -> str:
     """The branch of the whole ask: every part of a split one builds on it, and so does a prerequisite a part found missing, and so does the repair of its failed live check, and so does its publish part."""
     root = job.issue.publishFor or job.issue.prerequisiteOf or (job.ancestors[0] if job.ancestors else job.issue)
