@@ -34,15 +34,16 @@ PROOF_SECONDS = 60
 
 async def prove_shared_lease(queue, issue_db, root):
     queue.ensure_project("Lease fixture", "LAT")
-    for case in ("complete", "cancel", "fenced", "unavailable", "unsafe cleanup"):
+    whole = lease.LEASE_SECONDS
+    for case in ("complete", "cancel", "fenced", "busy", "lapsed", "unsafe cleanup"):
         queue.file("LAT", stage="plan", title=case, description=case)
         entered, finish, lost, armed, deliver_loss, cleaned = (asyncio.Event() for _ in range(6))
         beats = asyncio.Queue()
 
         class ObserveHeartbeat:
-            async def heartbeat(self, *args):
+            async def heartbeat(self, issue_id, token, _):
                 try:
-                    receipt = await queue.heartbeat(*args)
+                    receipt = await queue.heartbeat(issue_id, token, whole)
                 except (Fenced, QueueTransportError):
                     lost.set()
                     if armed.is_set():
@@ -85,6 +86,8 @@ async def prove_shared_lease(queue, issue_db, root):
             else:
                 raise AssertionError("answer recovery touched a plan lease")
 
+            if case == "lapsed":
+                lease.LEASE_SECONDS = 2  # less than the queue waits for a busy database, so nothing is left of it after one wait
             attempt = asyncio.create_task(
                 run_with_lease(ObserveHeartbeat(), run, work=work, cleanup=cleanup, heartbeat_seconds=.02)
             )
@@ -105,13 +108,13 @@ async def prove_shared_lease(queue, issue_db, root):
                         require(stored >= during.leaseExpiresAt, "cleanup heartbeat was not durable")
                         if case in ("fenced", "unsafe cleanup"):
                             db.execute("UPDATE claims SET state = 'revoked' WHERE id = ?", (run["claimId"],))
-                    if case == "unavailable":
-                        # Hold the write lock until the renewal gives up on the database's busy timeout.
+                    if case in ("busy", "lapsed"):
+                        # Hold the write lock until a renewal gives up on the database's busy timeout.
                         with closing(sqlite3.connect(issue_db, autocommit=True)) as holder:
                             holder.execute("BEGIN IMMEDIATE")
                             armed.set()
                             await lost.wait()
-                    if case in ("fenced", "unavailable", "unsafe cleanup"):
+                    if case in ("fenced", "busy", "lapsed", "unsafe cleanup"):
                         await lost.wait()
                     require(not attempt.done() and read_journal(path)["run"] == run,
                             "cleanup released work or discarded the journal early")
@@ -120,7 +123,7 @@ async def prove_shared_lease(queue, issue_db, root):
             finally:
                 finish.set()
                 try:
-                    if case == "unavailable":
+                    if case == "lapsed":
                         # Cleanup returns while the renewal failure is still in flight; only then deliver it.
                         async with asyncio.timeout(5):
                             await cleaned.wait()
@@ -128,7 +131,7 @@ async def prove_shared_lease(queue, issue_db, root):
                 finally:
                     deliver_loss.set()
                 expected = {"cancel": asyncio.CancelledError, "fenced": Fenced,
-                            "unavailable": QueueBusy, "unsafe cleanup": WorkerCleanupError}
+                            "lapsed": QueueBusy, "unsafe cleanup": WorkerCleanupError}
                 try:
                     async with asyncio.timeout(5):
                         result = await attempt
@@ -136,11 +139,12 @@ async def prove_shared_lease(queue, issue_db, root):
                     require(case in expected and type(error) is expected[case],
                             f"{case}: incorrect fence or cleanup priority")
                 else:
-                    require(case == "complete" and result == "prepared", f"{case}: unsafe work escaped its fence")
-            if case == "complete":
+                    require(case in ("complete", "busy") and result == "prepared", f"{case}: unsafe work escaped its fence")
+            lease.LEASE_SECONDS = whole
+            if case in ("complete", "busy"):
                 receipt = await queue.complete(run["issueId"], run["token"], "advanced", "fixture", {}, next_stage="build")
                 require(receipt.issue.stage == "build", "confirmed cleanup did not allow plan settlement")
-            elif case in ("cancel", "unavailable"):
+            elif case in ("cancel", "lapsed"):
                 await recover_stage(path, read_journal(path), queue, stage="plan", agent=LOCAL_AGENT, repo="lattice",
                                     cleanup=lambda *_: cleanup(), release={"kind": "retry", "reason": "fixture"})
                 # Do not let the released plan become the next test's selected job.
@@ -148,10 +152,10 @@ async def prove_shared_lease(queue, issue_db, root):
                     db.execute("UPDATE issues SET status = 'backlog' WHERE id = ?", (run["issueId"],))
             with closing(sqlite3.connect(issue_db, autocommit=True)) as db:
                 claim_state, = db.execute("SELECT state FROM claims WHERE id = ?", (run["claimId"],)).fetchone()
-            expected_state = {"complete": "completed", "cancel": "released", "unavailable": "released"}.get(case, "revoked")
+            expected_state = {"complete": "completed", "busy": "completed", "cancel": "released", "lapsed": "released"}.get(case, "revoked")
             require(claim_state == expected_state, f"{case}: an unsafe settlement changed the real lease")
             write_journal(path, idle)
-    print("PASS shared plan lease renews through cleanup, fences loss, and retains cancellation or unsafe cleanup")
+    print("PASS shared plan lease renews through cleanup, outlives a renewal that met a busy database, fences loss, and retains cancellation or unsafe cleanup")
 
 
 class Waketime:

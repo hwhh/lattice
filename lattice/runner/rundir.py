@@ -1,7 +1,7 @@
 """The run directory of one phase: a throwaway clone, an empty GitHub config directory and room for settings."""
 
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from enum import Enum
 import errno
@@ -27,7 +27,7 @@ from lattice.worker.project import clone_name, folder_hash
 from .app_token import AppTokenError
 from .inrun import InRunError, make_dir, open_dir, read_file, write_file
 from .kept import is_kept
-from .session import Controller, controller_env
+from .session import EVIDENCE_DIR, Controller, controller_env
 from .snapshot import SnapshotError, copy_folder, identities, within
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -39,9 +39,12 @@ _GIT_OUTPUT_BYTES = 1024 * 1024
 _NAMES_BYTES = 64 * 1024 * 1024  # a list of paths, which grows with the repository: a change may touch every file of a large one
 _POINTER_BYTES = 4096  # four times the longest path macOS opens
 _BUNDLE_BYTES = 64 * 1024 * 1024
+_DELIVERY_ROOM = 2 * _BUNDLE_BYTES  # a delivery and what git unpacks of it
 _CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a folder has checked out
 _CAPTURED = "captured"  # under `clones`: the copies of the folders that have no git
 _STAGING = "staging"  # beside them: what is being copied
+_REBUILD = "rebuild-"  # beside the clones: one being made again
+_UNFINISHED = ("clones/check-*", f"clones/{_REBUILD}*", "clones/tmp*", "state/*.json.*.tmp", "state/slots/*/*.json.*.tmp", f"{EVIDENCE_DIR}/*/*.json.*.tmp")
 _LEFT_OUT_SHOWN = 20  # paths a capture's message names
 _CAPTURE_KEPT_S = 24 * 60 * 60  # longer than any run, so no session still reads a capture deleted after it
 PM_PREFIX = "pm-"  # the PM names its run directory this; no slot owns one
@@ -55,6 +58,10 @@ class RunDirError(RuntimeError):
 
 class ControllerGitError(RunDirError):
     """Controller git could not start, or its disk is full: the worker's trouble, whatever it was about to read."""
+
+
+class GitFailed(RunDirError):
+    """Git ran to its end and refused: what it was asked or what it read is why."""
 
 
 class MergeConflict(RunDirError):
@@ -213,6 +220,38 @@ def github_url(github: str) -> str:
     return f"https://github.com/{github}.git"
 
 
+@contextmanager
+def _at_work(repository: Path | None) -> Generator[tuple[int, ...]]:
+    """A shared lock on the directory of a repository for the git that writes there, which inherits it: it outlives a killed worker as that git does."""
+    if repository is None:
+        yield ()
+        return
+    try:
+        descriptor = os.open(repository, os.O_RDONLY)
+    except OSError as error:
+        raise RunDirError(f"a repository cannot be opened: {error.strerror}") from error
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_SH)
+        yield (descriptor,)
+    finally:
+        os.close(descriptor)
+
+
+def _abandoned(clone: Path) -> bool:
+    """Whether no git writes in the clone any more, a killed worker's included. The caller holds the clones' lock, so none starts."""
+    try:
+        descriptor = os.open(clone, os.O_RDONLY)
+    except OSError:  # git says why
+        return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(descriptor)
+    return True
+
+
 def _git(
     controller: Controller, cwd: Path, verb: str, *args: str, git_dir: Path | None = None, work_tree: Path | None = None,
     config: Sequence[str] = (), env: Mapping[str, str] | None = None, strip: bool = True, deadline_ms: int = _GIT_DEADLINE_MS, login: bool = False,
@@ -224,9 +263,11 @@ def _git(
     where = tuple(part for entry in config for part in ("-c", entry))
     where += () if git_dir is None else (f"--git-dir={git_dir}",)
     where += () if work_tree is None else (f"--work-tree={work_tree}",)
+    written = {"clone": cwd, "fetch": git_dir, "update-ref": git_dir}.get(verb)  # by the verbs that lock files there
     try:
-        result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env={**controller_env(controller, login=login), **(env or {})},
-                             deadline_ms=deadline_ms, max_output_bytes=max_bytes)
+        with _at_work(written) as held:
+            result = run_bounded((*_GIT, *where, verb, *args), cwd=cwd, env={**controller_env(controller, login=login), **(env or {})},
+                                 deadline_ms=deadline_ms, max_output_bytes=max_bytes, pass_fds=held)
     except AppTokenError as error:
         raise GitLoginError(f"git {verb} could not run: {error}") from error
     except ProcessSpawnError as error:
@@ -242,7 +283,7 @@ def _git(
             raise ControllerGitError(f"git {verb} failed: {full}")
         reason = "\n".join(line for line in told if not line.removeprefix("remote: ").startswith("warning: "))  # a partial clone's failure starts with one
         why = f"it was not done in {deadline_ms // 1000} seconds" if result.timed_out else cut(reason, 300)
-        raise RunDirError(f"git {verb} failed: {why}")
+        raise (GitFailed if result.status else RunDirError)(f"git {verb} failed: {why}")
     return result.stdout.strip() if strip else result.stdout
 
 
@@ -304,6 +345,14 @@ def takes_files(place: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+def disk_full(folder: str) -> bool:
+    """Whether the disk that holds the objects of the owner's folder has no room for a delivery. Not when it cannot be read: a delivery says why."""
+    try:
+        return shutil.disk_usage(_git_dirs(Path(folder))[1]).free < _DELIVERY_ROOM
+    except (OSError, IndexError, RunDirError):
+        return False
 
 
 @contextmanager
@@ -456,16 +505,119 @@ def is_capture(clone: Path) -> bool:
     return _COMMIT.fullmatch(clone.name) is not None  # no clone of a repo or a git folder has such a name (clone_name)
 
 
+def _clear_locks(clone: Path) -> None:
+    """Delete the lock files a killed git left in the controller's clone, which git never does. The clone is `_abandoned`."""
+    for lock in clone.rglob("*.lock"):
+        lock.unlink()
+
+
+def _clone(controller: Controller, url: str, clone: Path) -> None:
+    # Quiet, so the first line of a failure is its reason. A folder is read as a remote is: linking its objects takes what was never committed
+    # too, and fails on one the folder's own maintenance packs away meanwhile, as it does after a large commit.
+    try:
+        clone.mkdir()  # first, for git to hold its lock on
+    except OSError as error:
+        raise RunDirError(f"git clone failed: {error.strerror}") from error
+    try:
+        _git(controller, clone, "clone", "--quiet", "--bare", "--no-local", url, ".", login=not is_folder(url))
+    except BaseException:
+        shutil.rmtree(clone, ignore_errors=True)
+        raise
+
+
 def _fetch(controller: Controller, url: str, clone: Path) -> None:
+    """The caller holds the clones' lock."""
     if not clone.exists():
-        # Quiet, so the first line of a failure is its reason. A folder is read as a remote is: linking its objects takes what was never committed
-        # too, and fails on one the folder's own maintenance packs away meanwhile, as it does after a large commit.
-        _git(controller, clone.parent, "clone", "--quiet", "--bare", "--no-local", url, clone.name, login=not is_folder(url))
+        _clone(controller, url, clone)
         return
-    remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
-    if remote != url and (is_folder(url) or remote.lower() != url.lower()):
+    abandoned = _abandoned(clone)
+    if abandoned:
+        _clear_locks(clone)
+    try:
+        remote = _git(controller, clone, "config", "--get", "remote.origin.url", git_dir=clone, strip=False).removesuffix("\n")  # a folder's name may end in a space
+        ours = remote == url or (not is_folder(url) and remote.lower() == url.lower())
+        if ours:
+            _git(controller, clone, "fetch", "--update-shallow", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone, login=not is_folder(url))  # else git keeps the old commit of a shallow folder, and says nothing
+    except ControllerGitError:
+        raise
+    except RunDirError as error:
+        if not abandoned or not is_folder(url):
+            raise
+        try:
+            _rebuild(controller, url, clone, error)
+        except OSError as failed:
+            raise ControllerGitError(f"a clone cannot be made again: {failed.strerror}") from failed
+        return
+    if not ours:
         raise RunDirError(f"clone {clone} has origin {remote}, not {url}")
-    _git(controller, clone, "fetch", "--update-shallow", "--prune", "origin", "+refs/heads/*:refs/heads/*", git_dir=clone, login=not is_folder(url))  # else git keeps the old commit of a shallow folder, and says nothing
+
+
+def _rebuild(controller: Controller, folder: str, clone: Path, failure: RunDirError) -> None:
+    """Make the clone again after `failure`, which was its own when the folder can be cloned afresh and is the folder's when not. It is a copy of the
+    folder but for Lattice's refs: each one that can still be read is kept, else the clone stays as it was; work that is lost is built again (`results.rebuilt`)."""
+    with tempfile.TemporaryDirectory(dir=clone.parent, prefix=_REBUILD) as scratch:
+        fresh = Path(scratch) / clone.name
+        try:
+            _clone(controller, folder, fresh)
+        except ControllerGitError:
+            raise
+        except RunDirError:
+            raise failure from None
+        print(f"making {clone.name} again: {cut(str(failure), 300)}", file=sys.stderr, flush=True)
+        _keep_refs(controller, _readable(clone, fresh, Path(scratch) / "readable"), fresh)
+        clone.rename(Path(scratch) / "damaged")
+        fresh.rename(clone)
+
+
+def _readable(damaged: Path, fresh: Path, view: Path) -> Path:
+    """A view of the damaged clone with the fresh one's HEAD and config, so damage to those two alone loses nothing."""
+    view.mkdir()
+    for name in ("objects", "refs", "packed-refs", "shallow"):
+        if (damaged / name).exists():
+            (view / name).symlink_to(damaged / name)
+    for name in ("HEAD", "config"):
+        shutil.copyfile(fresh / name, view / name)
+    return view
+
+
+def _keep_refs(controller: Controller, damaged: Path, fresh: Path) -> None:
+    """Fetch Lattice's refs, together or else one by one. One is left behind only when the damaged clone cannot walk it: any other failure ends this."""
+
+    def fetch(refs: str) -> None:
+        _git(controller, fresh, "fetch", "--quiet", "--update-shallow", "--no-tags", "--no-write-fetch-head", str(damaged), f"+{refs}:{refs}", git_dir=fresh)
+
+    try:
+        fetch("refs/lattice*")
+        return
+    except ControllerGitError:
+        raise
+    except RunDirError:
+        pass
+    try:
+        listed = _git(controller, damaged, "for-each-ref", "--format=%(refname)", git_dir=damaged).splitlines()
+    except GitFailed:
+        return  # it holds no ref that git can name
+    for ref in listed:
+        if not ref.startswith("refs/lattice"):
+            continue
+        try:
+            fetch(ref)
+        except ControllerGitError:
+            raise
+        except RunDirError as error:
+            if _walks(controller, damaged, ref):
+                raise ControllerGitError(f"a clone cannot be made again: {error}") from error
+
+
+def _walks(controller: Controller, clone: Path, ref: str) -> bool:
+    """Whether the clone holds every object of `ref`, whole. Git names a damaged one but may still exit 0, or crash on it; a walk that ran out of time, or
+    was killed with nothing said, tells nothing against it."""
+    argv = (*_GIT, f"--git-dir={clone}", "rev-list", "--objects", "--verify-objects", "--quiet", ref)
+    try:
+        result = run_bounded(argv, cwd=clone, env=controller_env(controller, login=False), deadline_ms=_GIT_DEADLINE_MS, max_output_bytes=_GIT_OUTPUT_BYTES)
+    except ProcessError as error:
+        raise ControllerGitError(f"git rev-list could not run: {error}") from error
+    return result.timed_out or not (result.status or result.stderr)
 
 
 def refresh_clone(root: Path, controller: Controller, origin: str, *, checked_out: bool = False) -> Path:
@@ -606,10 +758,15 @@ def history(clone: Path, controller: Controller, head: str) -> tuple[str, ...]:
     return (log,) if is_capture(clone) else tuple(line[:200] for line in log.split("\n"))
 
 
+def has_commit(clone: Path, controller: Controller, commit: str) -> bool:
+    """Whether the controller's clone holds `commit`."""
+    # A missing sha, or an object that is not a commit, prints nothing and exits 0.
+    return _git(controller, clone, "rev-list", "--ignore-missing", "--no-walk", commit, git_dir=clone) == commit
+
+
 def in_history(clone: Path, controller: Controller, head: str, commit: str) -> bool:
     """Whether `commit` is `head` or an ancestor of it, asked of the controller's clone."""
-    # A missing sha, or an object that is not a commit, prints nothing and exits 0.
-    if _git(controller, clone, "rev-list", "--ignore-missing", "--no-walk", commit, git_dir=clone) != commit:
+    if not has_commit(clone, controller, commit):
         return False
     return _git(controller, clone, "rev-list", "--count", f"{head}..{commit}", git_dir=clone) == "0"
 
@@ -1032,6 +1189,20 @@ async def sweep(root: Path, runs: Path, agent: AgentUser, state_dir: Path, keep:
     the PM removes it itself, and `sweep_pm` removes one a crash left."""
     await _remove_owned(root, runs, agent, state_dir, lambda name: (
         name != keep and request_slot(name) == slot and not name.startswith(PM_PREFIX) and not is_kept(root, name)))
+
+
+def sweep_unfinished(root: Path) -> None:
+    """Delete what a killed process of Lattice's was still writing, by the names only its temporary files have (a clone's holds `local-` or `@`),
+    once it is too old for one that lives."""
+    for pattern in _UNFINISHED:
+        for left in root.glob(pattern):
+            with suppress(OSError):  # one that cannot be read or deleted stops no start
+                if "@" in left.name or left.lstat().st_mtime >= time() - _CAPTURE_KEPT_S:
+                    continue
+                if left.is_dir(follow_symlinks=False):
+                    shutil.rmtree(left, ignore_errors=True)
+                else:
+                    left.unlink()
 
 
 async def sweep_pm(root: Path, runs: Path, agent: AgentUser, state_dir: Path) -> None:

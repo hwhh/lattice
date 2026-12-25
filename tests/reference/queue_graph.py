@@ -462,12 +462,13 @@ def prove_summary(api, project):
 
 def prove_park_priority():
     # A per-case code is a deliberate change here; a general mechanism parks under an existing one.
-    require(set(PARKS) == {"needs-input", "blocked", "over-budget", "stuck", "closed", "approve-merge", "full-ci-not-green", "publish-checks"},
+    require(set(PARKS) == {"needs-input", "blocked", "over-budget", "stuck", "closed", "approve-merge", "full-ci-not-green", "publish-checks", "disk-full"},
             f"the park codes changed: {sorted(PARKS)}")
     require(all(park_priority(code, "build") in ("P0", "P1", "P3") for code in PARKS), "a park code has no priority")
     require(park_priority("stale-base", "build") == "P0" and park_priority(None, None) == "P0", "an unknown code is not P0")
     require((park_priority("blocked", "merge"), park_priority("blocked", "build")) == ("P0", "P1"), "blocked ignores its stage")
     require(park_priority("full-ci-not-green", "merge") == "P3", "a CI wait is not P3")
+    require((park_priority("disk-full", "merge"), PARKS["disk-full"].cls) == ("P0", "cause-clears"), "the owner, who alone can free the disk, is not told, or the wait does not clear by itself")
     print("PASS every park code has a priority, an unknown code is P0 and a blocked merge is P0")
 
 

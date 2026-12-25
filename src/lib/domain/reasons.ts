@@ -54,6 +54,7 @@ const PARK_CODES: Record<string, [string, string]> = {
   "pr-closed": ["PR was closed", "Review PR"],
   "head-moved": ["PR head moved during merge", "Review PR"],
   "full-ci-not-green": ["CI is not green", "Check CI"],
+  "disk-full": ["waiting for disk space", "Free disk space"],
   "checks-timeout": ["checks timed out", "Check CI"],
   "main-red": ["main went red after the merge", "Check CI"],
   "too-many-threads": ["too many open review threads", "Review PR"],

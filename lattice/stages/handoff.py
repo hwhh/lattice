@@ -77,7 +77,7 @@ def sent_back(runs: Sequence[Run]) -> SentBack | None:
     if not done or done[-1].get("stage") not in ("verify", "merge") or done[-1].get("nextStage") != "build":
         return None
     result, notes = done[-1]["result"], _kept_back(done)
-    if done[-1]["stage"] == "merge":
+    if "reasons" in result:  # merge's, or either's where the built commit was lost
         return SentBack([{"claim": reason} for reason in result["reasons"]], result.get("main"), notes=notes)
     if "integrate" in result:
         return SentBack([], integration=(result["head"], result["integrate"]), notes=notes)

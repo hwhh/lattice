@@ -232,26 +232,23 @@ async def prove_killed_guardian(root):
     print("PASS the next run in the same slot starts after a killed guardian")
 
 
-async def prove_unproven_group_refused(root):
-    # Bad input: a record naming a live group this worker did not start.
-    foreign = subprocess.Popen((sys.executable, "-I", "-B", "-c", "import time; time.sleep(60)"),
-                               start_new_session=True, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        start = "darwin:1:0" if sys.platform == "darwin" else "linux:00000000-0000-0000-0000-000000000000:1"
-        path = record(root, "foreign")
-        path.write_text(json.dumps({"pid": foreign.pid, "uid": os.geteuid(), "start": start}))
-        path.chmod(0o600)
+async def prove_reused_number(root):
+    # Bad input: a record whose number another program has since a reboot, as the leader of a session or, like a shell's job or
+    # another user's daemon, not one Lattice could have started.
+    start = "darwin:1:0" if sys.platform == "darwin" else "linux:00000000-0000-0000-0000-000000000000:1"
+    for name, own in (("session", {"start_new_session": True}), ("job", {"process_group": 0})):
+        other = subprocess.Popen(("/bin/sleep", "60"), **own)
         try:
-            await cleanup_oracle_process(root, "foreign")
-        except OracleCleanupError:
-            require(path.exists() and foreign.poll() is None, "foreign: an unproven group was signalled or forgotten")
-        else:
-            raise AssertionError("foreign: recovery accepted a group with a different leader")
-    finally:
-        foreign.kill()
-        foreign.wait(timeout=5)
-    print("PASS recovery refuses, and does not signal, a group whose recorded identity it cannot prove")
+            path = record(root, name)
+            path.write_text(json.dumps({"pid": other.pid, "uid": os.geteuid(), "start": start}))
+            path.chmod(0o600)
+            await cleanup_oracle_process(root, name)
+            require(not path.exists(), f"{name}: a run whose number another program has was not proven gone")
+            require(other.poll() is None, f"{name}: another program was signalled")
+        finally:
+            other.kill()
+            other.wait(timeout=5)
+    print("PASS a recorded number that another program has now proves the run gone, and that program is not signalled")
 
 
 async def prove_slow_process_list(root):
@@ -265,7 +262,7 @@ async def prove_slow_process_list(root):
     oracle_process.run_bounded = slow
     try:
         for name, leader in leaders.items():
-            record(root, name).write_text(json.dumps(asdict(oracle_process._process_identity(leader.pid))))
+            record(root, name).write_text(json.dumps(asdict(oracle_process._process(leader.pid))))
             record(root, name).chmod(0o600)
         cleanups = asyncio.gather(*(cleanup_oracle_process(root, name) for name in leaders), return_exceptions=True)
         await asyncio.sleep(0.3)  # both cleanups have found their group and are waiting for the slow list
@@ -294,7 +291,7 @@ async def main():
         await prove_term_ignoring_grandchild(root)
         await prove_agent_kill_after_owner_refused(root)
         await prove_worker_dies(root)
-        await prove_unproven_group_refused(root)
+        await prove_reused_number(root)
         await prove_slow_process_list(root)
 
 

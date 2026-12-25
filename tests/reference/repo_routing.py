@@ -1,5 +1,5 @@
 """A leaf bound to member b is built, verified and delivered on b with b's profile, never a's: as the ask's branch in b's folder alone with no gh call
-(a leaf rebound to the folder that lacks its commit, or whose branch the owner holds in its folder, parks naming that folder and delivers nothing; a removed or
+(a leaf rebound to the folder that lacks its commit is built again, one whose branch the owner holds in its folder parks naming it, and neither delivers; a removed or
 repointed member is stuck naming its folder).
 Through the real LocalQueue, dispatcher step, member router, BuildStage, VerifyStage and BranchMergeStage over a project of members a
 and b whose plans bound the leaves, with the claude stand-in building and verifying (the worker and the CLI still refuse a project of several,
@@ -172,8 +172,8 @@ def landed(fixture, folder):
 
 
 def prove_merge_folders(fixture, leaf, routers):
-    """alpha lands as the ask's branch in a's folder alone, and beta in b's; gamma, rebound to a, whose clone lacks its commit, parks naming
-    that folder and a's branch stays at alpha's commit. zeta, whose ask branch the owner has made in b, parks naming b with b's branch
+    """alpha lands as the ask's branch in a's folder alone, and beta in b's; gamma, rebound to a, whose clone lacks its commit, goes back
+    to build and a's branch stays at alpha's commit. zeta, whose ask branch the owner has made in b, parks naming b with b's branch
     untouched. A leaf whose member is removed after it was verified closes naming the folder, before any delivery."""
     word, calls, _ = fixture.run(routers["merge"])
     require(word == "done" and not calls and "only-a.txt" in landed(fixture, fixture.primary) and not landed(fixture, fixture.other), f"alpha was not delivered to a alone: {word} {calls}")
@@ -182,8 +182,9 @@ def prove_merge_folders(fixture, leaf, routers):
     fixture.sql("UPDATE leaf_assignments SET github = ? WHERE leaf = ?", fixture.primary, fixture.queue.show(leaf["gamma"])["id"])  # gamma's commit is in b's clone, not a's
     before = asked_in(fixture, fixture.primary)
     word, calls, _ = fixture.run(routers["merge"])
-    require(word == "park" and fixture.parked(leaf["gamma"]) == "blocked" and Path(fixture.primary).name in said(fixture, leaf["gamma"]) and asked_in(fixture, fixture.primary) == before,
-            f"gamma was delivered to the folder that lacks its commit, or not parked naming it: {word} {said(fixture, leaf['gamma'])}")
+    require(word == "advance" and fixture.queue.show(leaf["gamma"])["stage"] == "build" and asked_in(fixture, fixture.primary) == before,
+            f"gamma was delivered to the folder that lacks its commit, or not built again: {word} {said(fixture, leaf['gamma'])}")
+    fixture.sql("UPDATE issues SET status = 'backlog' WHERE id = ?", fixture.queue.show(leaf["gamma"])["id"])  # not the next build to claim
     word, _, _ = fixture.run(routers["verify"], HONEST)
     require(word == "advance", f"zeta was not verified: {word}")
     ((branch,),) = fixture.sql("SELECT 'lattice/' || lower(p.key) || '-' || a.number || '-' || substr(a.id, 1, 4) FROM issues i JOIN issues a ON a.id = i.parent_id JOIN projects p ON p.id = a.project_id WHERE i.id = ?",
@@ -194,7 +195,7 @@ def prove_merge_folders(fixture, leaf, routers):
     require(word == "park" and not calls and fixture.parked(leaf["zeta"]) == "blocked" and f"{Path(fixture.other).name} already has a branch {branch}" in said(fixture, leaf["zeta"])
             and asked_in(fixture, fixture.other) == {**others, branch: asked_in(fixture, fixture.other)[branch]} and "calc.py" not in asked_in(fixture, fixture.other)[branch], f"zeta: {word} {said(fixture, leaf['zeta'])}")
     git(fixture.world.home, Path(fixture.other), "checkout", "-q", "main")
-    print("PASS each leaf lands as the ask's branch in its own folder alone with no gh call; a leaf rebound to the folder that lacks its commit, and one whose branch the owner holds in its folder, park naming the folder and deliver nothing")
+    print("PASS each leaf lands as the ask's branch in its own folder alone with no gh call; a leaf rebound to the folder that lacks its commit goes back to build, one whose branch the owner holds in its folder parks naming it, and neither delivers")
 
 
 def prove_merge_folders_removed(fixture):

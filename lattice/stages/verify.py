@@ -13,7 +13,7 @@ from lattice.domain.scrub import cut, named, scrub
 from lattice.runner.askbranch import accept, holding
 from lattice.runner.replay import join
 from lattice.runner.rundir import (
-    Run, blob_lines, clone_path, composite_head, diff_text, in_history, prepare, prepare_members, refresh_clone, tree_changes,
+    Run, blob_lines, clone_path, composite_head, diff_text, has_commit, in_history, prepare, prepare_members, refresh_clone, tree_changes,
 )
 from lattice.state.deliveries import audit_obligations
 from lattice.state.model_tiers import is_top_model
@@ -32,7 +32,7 @@ from .handoff import landed, latest, to_verify
 from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Repair, Retry
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .request import whole
-from .results import Finding, Place, VerifyResult, admitted, branch_park, on_branch, park, placed, places_of, stuck, summarized
+from .results import Finding, Place, VerifyResult, admitted, branch_park, on_branch, park, placed, places_of, rebuilt, stuck, summarized
 
 
 def _discoveries_ok(claim: VerifyResult) -> bool:
@@ -295,11 +295,13 @@ class VerifyStage(GuardedStage):
 
     async def _refresh(self, attempt: Attempt, head: str) -> Advance | None:
         """Another part of the ask was delivered since this one was built: what is checked is the two together. The controller merges them itself and
-        the merged commit is checked next; only a conflict costs a build session. Delivery still owns a branch the owner moved."""
+        the merged commit is checked next; only a conflict costs a build session, or a `head` that was lost with the clone. Delivery still owns a branch the owner moved."""
         if attempt.job.issue.publishFor:
             return None
         profile, clone = self.profile, clone_path(self.root, self.profile.origin)
         found = await asyncio.to_thread(holding, self.root, self.controller, profile.origin, profile.base_branch, ())
+        if not await asyncio.to_thread(has_commit, clone, self.controller, head):
+            return rebuilt(head)
         if not found.tip or found.tip != found.ours or await asyncio.to_thread(in_history, clone, self.controller, head, found.tip):
             return None
         joined = await asyncio.to_thread(join, self.controller, clone, head, found.tip, accepted_name(profile, attempt.job.issue.identifier, attempt.job.issue.id))

@@ -17,7 +17,7 @@ from lattice.worker.ladder import TURN_LIMIT, turn_limit_hit
 from lattice.worker.profile import RepoProfile
 
 from .anchors import Line, first_anchors, refusal, rejected
-from .outcome import Outcome, Park, Retry
+from .outcome import Advance, Outcome, Park, Retry
 
 
 class Question(BaseModel):
@@ -210,6 +210,12 @@ def folder_park(reason: str, folder: str) -> Park:
 def on_branch(profile: RepoProfile) -> dict[str, str]:
     """What a delivery to the ask's own branch records beside its head."""
     return {"branch": profile.base_branch, "gate": "none ran"}
+
+
+def rebuilt(head: str) -> Advance:
+    """Back to build: only Lattice's own clone held `head`, and it was lost or damaged."""
+    reason = "the commit built before was lost with Lattice's own copy of the repository, not for anything wrong in it: make the change again"
+    return Advance("build", f"rework@{head}:{reason}", {"reasons": [reason], "threads": [], "head": head})
 
 
 Place = tuple[str, str, str]  # a folder's name, the ask's branch there and the commit it holds
