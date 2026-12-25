@@ -15,8 +15,9 @@ from lattice.domain.summary import DISPLAY_FORMAT_RULE
 from lattice.runner.phase import LaunchDeadline, SessionRunner, cleanup_phase
 from lattice.runner.rundir import empty_run
 from lattice.runner.service import LAUNCH_FLOOR_MS, AgentCall, AgentService
-from lattice.worker.oracle import OracleProtocolError, Session
-from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError
+from lattice.worker.fault import SessionFault
+from lattice.worker.oracle import Session
+from lattice.worker.oracle_process import OracleCleanupError
 
 from .log import append
 
@@ -98,11 +99,11 @@ class Decider:
 
     async def raw(
         self, state_dir: Path, name: str, prompt: str, schema: dict, sessions: list[Session], *,
-        issue: str, role: str, difficulty: str, deadline: float | None = None,
+        issue: str, role: str, difficulty: str, deadline: float | None = None, raising: bool = False,
     ) -> tuple[bytes, str | None]:
         """One decision in an empty run directory `name` (left none): its raw output, or no output and the failure that
         ended it (its class name, with a failed session's message as one line of at most 300 characters); a cleanup failure
-        is raised. With a `deadline` (wall-clock seconds) the session gets the time left, and none is launched with under a
+        is raised, and with `raising` so is any failure that is not the work's own. With a `deadline` (wall-clock seconds) the session gets the time left, and none is launched with under a
         second left."""
         run = await asyncio.to_thread(empty_run, self.root, self.runner.controller.runs, name)
         try:
@@ -119,7 +120,9 @@ class Decider:
             return b"", LATE
         except OracleCleanupError:
             raise
-        except (OracleProtocolError, OracleProcessError) as error:
+        except SessionFault as error:
+            if raising and error.whose != "work":
+                raise
             return b"", f"{type(error).__name__}: {one_line(str(error), 300)}"
         finally:
             await cleanup_phase(run, state_dir, self.runner.controller.agent)
@@ -128,10 +131,11 @@ class Decider:
         self, state_dir: Path, name: str, question: str, options: Sequence[str], state: str, sessions: list[Session],
         issue: str, *, deadline: float | None = None,
     ) -> tuple[str, Verdict]:
-        """The log id of this decision and its verdict. The session runs in run directory `name` and leaves none."""
+        """The log id of this decision and its verdict. The session runs in run directory `name` and leaves none. A provider that did not
+        decide is raised as from any session of the stage: the question was never judged."""
         raw, failure = await self.raw(
             state_dir, name, prompt(question, options, state), decision_schema(options), sessions,
-            issue=issue, role="pm", difficulty="low", deadline=deadline,
+            issue=issue, role="pm", difficulty="low", deadline=deadline, raising=True,
         )
         decided = verdict(options, raw)
         record = {"kind": "decide", "run": name, "question": question, "options": list(options), "raw": raw.decode("utf-8"),

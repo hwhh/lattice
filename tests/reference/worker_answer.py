@@ -300,6 +300,25 @@ def prove_failed_result(world):
           "straddling that cut is hidden")
 
 
+def prove_refused_asks(world):
+    """Asks whose session the model refuses in words end by themselves, quoting it, and never stop the worker from answering the next."""
+    *whole, result = REAL.read_bytes().splitlines(True)
+    event = {**json.loads(result), "result": "I can't help with this request."}
+    del event["structured_output"]
+    path = world.scratch / "answer-refused.jsonl"
+    path.write_bytes(b"".join(whole) + json.dumps(event).encode() + b"\n")
+    root = Root(world, "refused-asks")
+    second = root.run("question", "--repo", "lattice", QUESTION).stdout.strip()
+    seen = world.stand_in(path)
+    result = root.worker()
+    require_exit(result, 0, "refused-asks")
+    require("paused" not in result.stdout and root.journal() == {"infraStreak": 0}, f"a refusal struck the worker: {result.stdout!r} {root.journal()}")
+    for issue in (root.identifier, second):
+        require("I can't help with this request." in root.run("show", issue).stdout, f"{issue} does not say what the model said")
+    root.require_clean("refused-asks", seen)
+    print("PASS two asks the model refuses each end in the model's words, with no strike of the worker")
+
+
 def citing(scratch, name, *evidence):
     """The real recording whose answer cites exactly this evidence."""
     event = json.loads(REAL.read_bytes().splitlines()[-1])
@@ -447,7 +466,7 @@ def prove_probe_down(world):
     words = root.ticks(1)
     claims = root.claims()
     require(len(claims) == 1 and claims[0][:2] == ("released", "usage"), f"the failed claim was {claims}, words {words}")
-    require(root.journal().get("pauseReason") == "infra-streak:provider" and not root.journal().get("infraStreak"),
+    require(root.journal().get("pauseReason", "").startswith("infra-streak:provider claude high: ") and not root.journal().get("infraStreak"),
             f"the journal holds {root.journal()}")
     root.require_clean("probe-down", seen)
     print("PASS a failed session process whose probe gets no answer is held as a usage hold with no strike, and the worker pauses "
@@ -495,7 +514,7 @@ def prove_probe_pinned(world, *, tool_call=False):
     require(Path(f"{codex}.calls").read_text().splitlines() == ["answer", "probe"]
             and seen.is_file() and not claude_probe.exists(), f"{name}: the failed Codex was not diagnosed on Codex")
     if tool_call:
-        require(root.journal().get("pauseReason") == "infra-streak:provider", f"{name}: accepted a tool-bearing probe")
+        require(root.journal().get("pauseReason", "").startswith("infra-streak:provider codex "), f"{name}: accepted a tool-bearing probe")
     else:
         require(root.journal() == {"infraStreak": 0}, f"{name}: the probe did not retain its usage hold")
     root.require_clean(name, seen)
@@ -613,6 +632,9 @@ def prove_usage_hold(world):
     require(result.stdout == f"usage {root.identifier} answer\n", f"the worker printed {result.stdout!r}")
     require([claim[:3] for claim in root.claims()] == [("released", "usage", None)], f"claims {root.claims()}")
     require(root.journal() == {"infraStreak": 0}, f"a usage limit left {root.journal()}")
+    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db:
+        ((until,),) = db.execute("SELECT hold_until FROM dispatcher_status WHERE state = 'usage-hold'").fetchall()
+    require(until == "2030-03-17T17:46:40.000Z", f"the hold does not say when the limit ends: {until!r}")
     root.require_clean("usage", seen)
     print("PASS a rate-limited session releases a usage hold: no strike, no pause, the worker exits 4 for the window")
 
@@ -639,7 +661,7 @@ def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     require(shutil.which("node", path=str(Path(sys.executable).parent)) is None, "a Node tool is on PATH")
     world = World(scratch)
-    for case in (prove_answer, prove_silent_session, prove_codex_only_answer, prove_uncited, prove_refused_stop_keeps_words, prove_refusal_retried, prove_session_unknown, prove_broken_stream, prove_failed_result, prove_probe_down, prove_probe_pinned, prove_killed_worker, prove_plain_show, prove_unusable_session_paths, prove_one_worker_per_slot, prove_usage_hold):
+    for case in (prove_answer, prove_silent_session, prove_codex_only_answer, prove_uncited, prove_refused_stop_keeps_words, prove_refusal_retried, prove_session_unknown, prove_broken_stream, prove_failed_result, prove_refused_asks, prove_probe_down, prove_probe_pinned, prove_killed_worker, prove_plain_show, prove_unusable_session_paths, prove_one_worker_per_slot, prove_usage_hold):
         case(world)
     prove_probe_pinned(world, tool_call=True)
     side_root, side = side_world(scratch / "commits")

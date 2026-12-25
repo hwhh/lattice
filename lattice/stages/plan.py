@@ -451,6 +451,17 @@ def plan_path(controller: Controller) -> str:
     return f"{controller.gh_bin.parent}:/usr/bin:/bin"
 
 
+def _uncorrected(refused: Exception) -> str:
+    """Why a citation correction gave no review, for its question; a fault of its provider is raised, not asked about."""
+    if isinstance(refused, PlanRefused):
+        return f" ({refused})"
+    if not isinstance(refused, OracleSessionFailed):
+        return ""
+    if refused.whose in ("provider", "owner"):
+        raise refused
+    return " (the session failed to deliver a usable result)"
+
+
 class PlanStage:
     def __init__(self, session: ReadOnlySession, tool_path: str):
         """`tool_path` is the PATH plan-check runs with (bash, awk and jq by name). The critic's session is the planner's with the review schema."""
@@ -573,9 +584,7 @@ class PlanStage:
             artifact = await read(correction_text(review, dropped, digest))
             resubmitted, corrected = _parsed(artifact.output, candidate[1], allowed)
         except (InvalidOracleOutput, OracleSessionFailed, OracleTurnLimit, PlanRefused) as refused:
-            detail = f" ({refused})" if isinstance(refused, PlanRefused) else ""
-            if isinstance(refused, OracleSessionFailed):
-                detail = " (the session failed to deliver a usable result)"
+            detail = _uncorrected(refused)
             raise PlanQuestion(incomplete_question(digest, round_, [first], [dropped],
                                f"The citation correction did not return a valid review{detail}.")) from None
         if _rendered(*candidate[:2]) != rendered or corrected.claims() != review.claims():

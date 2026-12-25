@@ -17,6 +17,7 @@ from lattice.runner.check import ADDED, CANARY_FILE, ECHO, FACT, FACT_FILE, LINK
 from lattice.runner.guarded import TOOLS
 from lattice.state.executors import read_executor_tiers, write_quota_cache
 from lattice.worker.control import locked_state
+from worker_answer import REAL
 
 HEAD = "@HEAD"
 
@@ -163,15 +164,15 @@ def prove_worker_drift(scratch):
         "print('{\"type\":\"item.started\",\"item\":{\"type\":\"private-marker\"}}')\n"
     )
     write_quota_cache(root.path, [{"provider": "codex", "state": "connected", "windows": [{"window": "weekly", "usedPercent": 10}]}])
+    seen = world.stand_in(REAL)
     result = root.worker()
     require_exit(result, 0, "worker after CLI change")
     require(calls.read_text().splitlines() == ["--version", "exec"], "worker launched a probe or repeated the unsupported call")
-    require([claim[:3] for claim in root.claims()] == [("released", "owner", "needs-input")], "protocol drift did not park the affected ask")
-    shown = root.show()
-    require("provider check codex" in shown and "provider check codex" in result.stderr, "missing check command in warning or park")
-    require("private-marker" not in result.stdout + result.stderr + shown, "worker printed untrusted version or event data")
-    root.require_clean("protocol drift")
-    print("PASS a changed Codex version warns, and an unsupported item parks once without a probe or payload")
+    require([claim[0] for claim in root.claims()] == ["completed"], f"Claude did not take the ask over: {root.claims()}")
+    require(result.stdout.count("codex needs you") == 1 and "provider check codex" in result.stderr, f"the owner was not told once: {result.stdout!r}")
+    require("private-marker" not in result.stdout + result.stderr + root.show(), "worker printed untrusted version or event data")
+    root.require_clean("protocol drift", seen)
+    print("PASS a changed Codex version warns, and one whose stream has an unsupported item is set aside without a probe or payload: Claude answers and the owner is told once")
 
 
 def prove_skipped_step(scratch):

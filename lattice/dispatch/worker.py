@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import shlex
 import sys
+from typing import Any
 
 from lattice.worker.agent_user import AgentUser
 
@@ -17,8 +18,10 @@ class Worker:
     lock a streak decision holds from reading the streak to writing it, and whether slots may still claim: `admitting`
     is cleared when the loop records a stop or a failure, and by a usage settle once its release is accepted (under
     `settling`, which every claim also holds from its check to its receipt); only the loop sets it again, when a pause
-    heals or the hold ends. `provider` is the probe that holds the claim of a failed session process when the provider does
-    not answer, when the host asks for one."""
+    heals or the hold ends. `provider` is the probe that says whether the provider answers when a failed session's CLI did not say
+    whose fault it was, when the host asks for one. `health` is what the stages' sessions found of each provider. The last four describe the
+    time since the last success: the pauses that claims were held on, the seconds waited in pauses, whether the owner was told of
+    them, and when the spent usage window opens again."""
 
     journal: Path
     root: Path
@@ -27,6 +30,11 @@ class Worker:
     settling: asyncio.Lock = field(default_factory=asyncio.Lock)
     admitting: bool = True
     provider: ProviderProbe | None = None
+    health: dict[str, Any] = field(default_factory=dict)
+    holds: int = 0
+    waited: float = 0.0
+    told: bool = False
+    hold_until: str | None = None
 
 
 def command(root: Path, *words: str) -> str:

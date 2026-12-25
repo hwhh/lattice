@@ -20,6 +20,7 @@ from time import monotonic
 from typing import Protocol
 
 from lattice.worker.oracle import OracleArtifact
+from .fault import SessionFault
 from .agent_user import GUARDIAN_ENV, AgentUser, agent_argv, kill_agent_group
 from .journal import REQUEST_ID, _write_durable
 from .oracle import _distinct_keys
@@ -30,19 +31,24 @@ _CHUNK = 65536
 _CLEANUP_SECONDS = 4
 _QUIET_SECONDS = 300
 _EXIT_SECONDS = 5
+_SILENT_SECONDS = 60 * 60
 _PS_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC"}
 _PS_OUTPUT_BYTES = 1024 * 1024
 _STATUS = struct.Struct("!ci")
 
 
-class OracleProcessError(RuntimeError):
+class OracleProcessError(SessionFault, RuntimeError):
     """The owned native process could not produce a usable result."""
 
-    provider: str | None = None
+
+class OracleDeadlineError(OracleProcessError):
+    """The process ran out of its call's time."""
 
 
 class OracleExecutableStartError(OracleProcessError):
     """The guardian confirmed that the provider executable never started."""
+
+    whose = "owner"
 
 
 class OracleCleanupError(OracleProcessError):
@@ -380,7 +386,7 @@ async def supervised_process(
                 raise OracleProcessError("Native process guardian did not confirm executable launch")
             yield OracleProcessSession(child.stdin, child.stdout, status_read)
     except TimeoutError:
-        raise OracleProcessError("Native process exceeded its deadline") from None
+        raise OracleDeadlineError("Native process exceeded its deadline") from None
     except OSError:
         raise OracleProcessError("Native process launch or transport failed") from None
     finally:
@@ -406,10 +412,45 @@ async def supervised_process(
 class ProcessStream(Protocol):
     last_event: float | None
     terminal: bool
+    answered: bool
+    worked: bool
 
     def feed(self, chunk: bytes, *, observed_at: datetime) -> None: ...
 
     def finish(self, exit_code: int | None) -> OracleArtifact: ...
+
+
+async def _converse(child: OracleProcessSession, prompt: str, stream: ProcessStream) -> OracleArtifact:
+    """Send the prompt and read the stream to its result."""
+    started = monotonic()
+    loop = asyncio.get_running_loop()
+
+    def check_quiet() -> None:
+        nonlocal warning
+        quiet = monotonic() - (stream.last_event or started)
+        if quiet < _QUIET_SECONDS:
+            warning = loop.call_later(_QUIET_SECONDS - quiet, check_quiet)
+            return
+        print(f"warning: no provider event for {int(quiet)} seconds. Session still running.", file=sys.stderr, flush=True)
+
+    warning = loop.call_later(_QUIET_SECONDS, check_quiet)
+    try:
+        await child.write(prompt.encode("utf-8"))
+        child.close_stdin()
+        # Bound both draining stdout and waiting for a natural exit, from the last event: blank output is none. A Claude result
+        # may precede another turn.
+        async with asyncio.timeout(_SILENT_SECONDS) as guard:
+            while chunk := await child.read_chunk():
+                stream.feed(chunk, observed_at=datetime.now(UTC))
+                guard.reschedule((stream.last_event or started) + (_EXIT_SECONDS if stream.terminal else _SILENT_SECONDS))
+            code = await child.exit_code()
+        return stream.finish(code)
+    except TimeoutError:
+        if stream.answered:  # its result is whole: only the exit is missing, and the group is ended here
+            return stream.finish(0)
+        raise OracleProcessError(f"The CLI gave no event for {_SILENT_SECONDS // 60} minutes", whose="provider") from None
+    finally:
+        warning.cancel()
 
 
 async def run_readonly_process(
@@ -417,34 +458,13 @@ async def run_readonly_process(
     env: Mapping[str, str], prompt: str, deadline_ms: int, stream: ProcessStream, agent: AgentUser | None = None,
 ) -> OracleArtifact:
     """Feed the same owned transport to a phase's strict parser."""
-    async with supervised_process(state_dir, request_id, argv=argv, cwd=cwd, env=env, deadline_ms=deadline_ms, agent=agent) as child:
-        started = monotonic()
-        loop = asyncio.get_running_loop()
-
-        def check_quiet() -> None:
-            nonlocal warning
-            quiet = monotonic() - (stream.last_event or started)
-            if quiet < _QUIET_SECONDS:
-                warning = loop.call_later(_QUIET_SECONDS - quiet, check_quiet)
-                return
-            print(f"warning: no provider event for {int(quiet)} seconds. Session still running.", file=sys.stderr, flush=True)
-
-        warning = loop.call_later(_QUIET_SECONDS, check_quiet)
-        try:
-            await child.write(prompt.encode("utf-8"))
-            child.close_stdin()
-            # Bound both draining stdout and waiting for a natural exit. A Claude result may precede another turn.
-            async with asyncio.timeout(None) as exit_guard:
-                while chunk := await child.read_chunk():
-                    stream.feed(chunk, observed_at=datetime.now(UTC))
-                    if stream.terminal and exit_guard.when() is None:
-                        exit_guard.reschedule(loop.time() + _EXIT_SECONDS)
-                code = await child.exit_code()
-            return stream.finish(code)
-        except TimeoutError:
-            raise OracleProcessError("Native process did not exit after its terminal event") from None
-        finally:
-            warning.cancel()
+    try:
+        async with supervised_process(state_dir, request_id, argv=argv, cwd=cwd, env=env, deadline_ms=deadline_ms, agent=agent) as child:
+            return await _converse(child, prompt, stream)
+    except OracleDeadlineError as error:
+        if not stream.worked:
+            error.whose = "provider"  # all its time went by with no word from the model
+        raise
 
 
 def _guardian(control: int, status: int, argv: Sequence[str]) -> None:

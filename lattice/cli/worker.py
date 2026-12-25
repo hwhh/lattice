@@ -13,7 +13,8 @@ from typing import Any, Literal, NamedTuple
 from lattice.cli.host import HostConfig, Refused, agent_user, hidden_paths, session_runner
 from lattice.cli.printable import ERROR_CHARS, printable_line
 from lattice.cli.push import Outbox, digest, message
-from lattice.dispatch.probe import PROVIDER_PAUSE, ProviderDown, ProviderProbe
+from lattice.dispatch.fault import PROVIDER_PAUSE, paused_on, said
+from lattice.dispatch.probe import ProviderDown, ProviderProbe
 from lattice.dispatch.tick import CLAIM_ORDER, Tick, may_claim, recover, step
 from lattice.dispatch.worker import Worker, command
 from lattice.eval.evidence import TIME_FORMAT, write_evidence
@@ -32,7 +33,7 @@ from lattice.stages.members import MemberRouter
 from lattice.stages.critic import critic_rules
 from lattice.stages.design import DesignCheckError
 from lattice.stages.fault import FaultStage
-from lattice.stages.outcome import Audit, Closed, Stage
+from lattice.stages.outcome import INFRA_STREAK, Audit, Closed, Stage
 from lattice.stages.plan import PlanStage, ToolMissing, plan_path, plan_schema
 from lattice.stages.readonly import ReadOnlySession, Target, member_targets, solo
 from lattice.stages.scope import ScopeStage
@@ -62,9 +63,9 @@ from lattice.worker.wire import HttpStatusError, QueueBusy, QueueTransportError,
 
 SLOT = 0
 # Nothing to do now: no work, or the provider's window is spent (the queue does not hold the issue, so claiming
-# again at once would only hit the limit again). After a retry the cause may be a blip; paused is the probe interval.
-# A reply that finds every executor cooling down (two minutes, after process failures) looks again at the `cooling` interval.
-WAIT_SECONDS = {"idle": 5, "usage": 300, "retry": 5, "paused": 10, "cooling": 30}
+# again at once would only hit the limit again). After a retry the cause may be a blip. A pause, or a reply that is held, waits
+# `paused`, twice as long each time it has not helped, `longest` at most; once `told` has been waited the owner hears of it.
+WAIT_SECONDS = {"idle": 5, "usage": 300, "retry": 5, "paused": 10, "longest": 300, "told": 1800}
 # How often the worker re-runs the check that parked each cause-clearing park (`PARKS`).
 PARK_PROBE_SECONDS = 60
 # Minimum interval between idle PM backlog grooming sweeps per repo when no work just completed.
@@ -73,8 +74,8 @@ GROOM_SECONDS = 300.0
 REPORT_SECONDS = 15
 # The dispatcher state each tick word leaves the worker in; any other word is work done, so the worker is running.
 REPORTED_STATE = {"idle": "idle", "paused": "paused", "usage": "usage-hold"}
-# Pauses the worker clears by itself without a success in between; the streak is durable, so a restart cannot reset it.
-MAX_AUTO_RESUMES = 3
+# Resumes without a success in between after which the owner is told of a pause that counted failures, and --until-idle stops.
+MAX_QUICK_RESUMES = 3
 ELSEWHERE = "elsewhere"  # what a park's probe answers when its cause did not clear but its member is no longer one the project delivers to: a fresh claim judges it
 FAILED_EXIT = 1
 # Exit after `deploy` moved the `current` link: any non-zero exit restarts the service, now through the new environment.
@@ -236,32 +237,64 @@ def _git_probe(root: Path, controller: Controller) -> None:
             raise RunDirError(f"{place} takes no files")
 
 
-async def _probe(root: Path, controller: Controller, provider: ProviderProbe | None, state: Path, reason: str) -> None:
-    """Ask what failed: the provider for the pause that names it (when the host runs a provider probe), else git."""
-    if reason == PROVIDER_PAUSE and provider is not None:
-        await provider.require(state, f"{new_request_id(SLOT)}-p")
+async def _probe(root: Path, controller: Controller, worker: Worker, state: Path, reason: str) -> None:
+    """Ask what failed: the provider a pause names (when the host runs a provider probe; a usage limit is an answer), else git. A provider
+    that may be tried again has no cooldown left to wait out."""
+    if not reason.startswith(PROVIDER_PAUSE):
+        await asyncio.to_thread(_git_probe, root, controller)
         return
-    await asyncio.to_thread(_git_probe, root, controller)
+    name, difficulty = paused_on(reason)
+    if worker.provider is not None:
+        met = await worker.provider.asked(state, f"{new_request_id(SLOT)}-p", name, difficulty)
+        if met is not None and met.whose != "usage":
+            raise ProviderDown(f"{met.provider or name or 'the provider'}: {said(met)}")
+    worker.health.pop(name, None)
 
 
-async def _healed(path: Path, probe: Callable[[str], Awaitable[None]], until_idle: bool) -> bool:
-    """Clear an infra pause once what failed answers (see `_probe`). Not healed: the pause is not one to clear by itself,
-    its budget is spent, or with until_idle the probe still fails. A failed probe adds no strike."""
-    journal = read_journal(path)
-    reason = journal.get("pauseReason")
-    if recovery_for(reason) != "infra" or journal["infraStreak"] >= INFRA_PAUSE_STREAK + MAX_AUTO_RESUMES:
-        return False
-    while True:
-        await asyncio.sleep(WAIT_SECONDS["paused"])
+def _growing(tries: int) -> float:
+    """How long to wait after `tries` waits that did not help."""
+    return min(WAIT_SECONDS["paused"] * 2 ** min(tries, 20), WAIT_SECONDS["longest"])
+
+
+async def _waited_out(path: Path, seconds: float) -> bool:
+    """Wait, looking for a deploy and the owner's pause request all the while; False when the owner paused."""
+    while seconds > 0:
+        await asyncio.sleep(min(seconds, WAIT_SECONDS["paused"]))
+        seconds -= WAIT_SECONDS["paused"]
         require_current()
         if take_pause_request(path):
             return False
+    return True
+
+
+async def _healed(worker: Worker, probe: Callable[[str], Awaitable[None]], until_idle: bool, owner: "_Owner") -> bool:
+    """Clear an infra pause once what failed answers (see `_probe`), however long that takes. Not healed: the pause is not one to clear by
+    itself, the owner paused, or with until_idle the probe still fails or the resumes do not help. A failed probe adds no strike."""
+    path = worker.journal
+    journal = read_journal(path)
+    reason = journal.get("pauseReason") or ""
+    if recovery_for(reason) != "infra":
+        return False
+    counted = reason == INFRA_STREAK
+    tries = max(0, journal["infraStreak"] - INFRA_PAUSE_STREAK if counted else worker.holds - 1)
+    if until_idle and tries >= MAX_QUICK_RESUMES:
+        return False
+    while True:
+        if not worker.told and paused_on(reason)[0] not in owner.known and (counted and tries >= MAX_QUICK_RESUMES or worker.waited >= WAIT_SECONDS["told"]):
+            worker.told = True
+            await owner.tell(f"still paused: {printable_line(reason, ERROR_CHARS)}; the worker keeps trying by itself")
+        wait = _growing(tries)
+        if not await _waited_out(path, wait):
+            return False
+        worker.waited += wait
+        tries += 1
         try:
-            await probe(reason)  # ty: ignore[invalid-argument-type]
+            await probe(reason)
         except (RunDirError, ProviderDown) as error:
             print(f"probe failed: {printable_line(str(error), ERROR_CHARS)}", flush=True)
             if until_idle:
                 return False
+            await owner.asked()
             continue
         return resume_if(path, reason)
 
@@ -274,12 +307,36 @@ def _line(tick: Tick) -> str:
     return printable_line(f"{tick.word} {run['identifier']} {run['stage']}")
 
 
+class _Owner:
+    """What the worker says to the owner beside its ticks: each line is printed, and pushed when a push URL is set."""
+
+    def __init__(self, outbox: Outbox | None, healths: Sequence[dict[str, Any]]):
+        self.outbox, self.healths = outbox, healths
+        self.known = set[str]()
+
+    async def tell(self, line: str) -> None:
+        print(line, flush=True)
+        if self.outbox is not None:
+            self.outbox.add(line)
+            await self.outbox.flush()
+
+    async def asked(self) -> None:
+        """Name each provider that only the owner can put right, once until a session on it succeeds."""
+        broken = {name: state.failure for health in self.healths for name, state in health.items()
+                  if state.failure is not None and state.failure.whose == "owner"}
+        new = [name for name in broken if name not in self.known]
+        self.known = set(broken)
+        for name in new:
+            await self.tell(printable_line(f"{name} needs you and is set aside: {said(broken[name])}", ERROR_CHARS))
+
+
 async def _report(queue: LocalQueue, last: list[str], lock: asyncio.Lock, uptime: Uptime) -> None:
     """Liveness is advisory: a busy database skips this report, the next one is the retry."""
     async with lock:  # one report at a time, each reading the state as its turn comes: an old state never lands after a new one
         await asyncio.to_thread(uptime.beat, datetime.now(UTC))
+        until = {"holdUntil": last[1]} if last[0] == "usage-hold" and last[1] else {}
         try:
-            await asyncio.to_thread(queue.report, DispatcherReport(agent=LOCAL_AGENT, state=last[0], intervalSeconds=REPORT_SECONDS))  # ty: ignore[invalid-argument-type]
+            await asyncio.to_thread(queue.report, DispatcherReport(agent=LOCAL_AGENT, state=last[0], intervalSeconds=REPORT_SECONDS, **until))  # ty: ignore[invalid-argument-type]
         except QueueTransportError:
             pass
 
@@ -313,16 +370,13 @@ async def _queue_pushes(outbox: Outbox, root: Path, queue: LocalQueue, tick: Tic
         outbox.add(await digest(root, queue))
 
 
-async def _paused(root: Path, state: Path, probe: Callable[[str], Awaitable[None]], until_idle: bool, outbox: Outbox | None) -> bool:
+async def _paused(root: Path, worker: Worker, probe: Callable[[str], Awaitable[None]], until_idle: bool, owner: _Owner) -> bool:
     """True when the pause healed; else say the worker gives up on it, and queue that line as a push."""
-    if await _healed(state / "journal.json", probe, until_idle):
+    if await _healed(worker, probe, until_idle, owner):
         print("resumed", flush=True)
         return True
-    reason = read_journal(state / "journal.json").get("pauseReason")
-    line = f"paused: {printable_line(str(reason))}; clear it with: {resume_command(root)}"
-    print(line, flush=True)
-    if outbox is not None:
-        outbox.add(line)
+    reason = read_journal(worker.journal).get("pauseReason")
+    await owner.tell(f"paused: {printable_line(str(reason))}; clear it with: {resume_command(root)}")
     return False
 
 
@@ -340,11 +394,11 @@ class Served(NamedTuple):
 async def _keep_replying(
     state: Path, worker: Worker, served: list[Served], until_idle: bool, idle: asyncio.Event,
 ) -> int | None:
-    """Answer the owner's messages one at a time beside the stages. Ends with a STOP_EXIT: usage, at a usage limit or with
-    every executor cooling down, under `until_idle`; idle, once the stages are `idle` and no message is owed. Ends with None after a
+    """Answer the owner's messages one at a time beside the stages. Ends with a STOP_EXIT: usage, at a usage limit or a fault of the
+    provider's, under `until_idle`; idle, once the stages are `idle` and no message is owed. Ends with None after a
     reply or a pause once they are `idle`, or when a reply ran before: the stages look again."""
     sessions = {repo.pm.project: repo.replies for repo in served if repo.pm is not None and repo.replies is not None}
-    ran = False
+    ran, held = False, 0
     while True:
         try:
             word, line = await reply.reply_next(state, worker, served[0].queue, sessions)
@@ -353,11 +407,12 @@ async def _keep_replying(
             continue
         if line is not None:
             print(line, flush=True)
-        if until_idle and word in ("usage", "cooling"):
+        if until_idle and word in ("usage", "held"):
             return STOP_EXIT["usage"]
         if word not in STOP_EXIT:
             ran = True
-            await asyncio.sleep(WAIT_SECONDS.get(word, 0))
+            await asyncio.sleep(_growing(held) if word == "held" else WAIT_SECONDS.get(word, 0))
+            held = held + 1 if word == "held" else 0
             if idle.is_set():
                 return None
             continue
@@ -385,7 +440,7 @@ async def _loop(
     served: list[Served], until_idle: bool, probe: Callable[[str], Awaitable[None]], push_url: str | None, uptime: Uptime,
 ) -> int:
     queue = served[0].queue  # liveness is the worker's, not a repo's: any queue on this root's database reports it
-    last, lock = ["running"], asyncio.Lock()
+    last, lock = ["running", ""], asyncio.Lock()
     await _report(queue, last, lock, uptime)
     keeper = asyncio.create_task(_keep_reporting(queue, last, lock, uptime))
     ticks = asyncio.create_task(_ticks(root, state, controller, worker, stranded, lanes, served, until_idle, probe, push_url, last, lock, uptime))
@@ -580,10 +635,10 @@ class _Slots:
 
 
 async def _drained(
-    slots: _Slots, root: Path, state: Path, probe: Callable[[str], Awaitable[None]], outbox: Outbox | None,
+    slots: _Slots, root: Path, probe: Callable[[str], Awaitable[None]], outbox: Outbox | None, owner: _Owner,
 ) -> int | None:
     """Nothing is in flight: give a pause its chance to heal, and say the exit code once the worker is done; None when it goes on."""
-    healed = slots.stop == STOP_EXIT["paused"] and await _paused(root, state, probe, slots.until_idle, outbox)
+    healed = slots.stop == STOP_EXIT["paused"] and await _paused(root, slots.worker, probe, slots.until_idle, owner)
     if outbox is not None and slots.stop is not None:
         await outbox.flush()
     if healed:
@@ -628,8 +683,8 @@ async def _pm_events(slots: _Slots, served: list[Served], ticked: Served, tick: 
 
 
 async def _finished(
-    slots: _Slots, task: asyncio.Task, root: Path, served: list[Served], outbox: Outbox | None, last: list[str], lock: asyncio.Lock,
-    uptime: Uptime,
+    slots: _Slots, task: asyncio.Task, root: Path, served: list[Served], outbox: Outbox | None, owner: _Owner, last: list[str],
+    lock: asyncio.Lock, uptime: Uptime,
 ) -> None:
     """One slot's step is done: report what it did, then ask the PM for follow-ups."""
     slot = slots.running.pop(task)
@@ -641,8 +696,10 @@ async def _finished(
     slots.note(slot, tick.word)  # first: a stop closes admission before any await below lets a peer claim
     state = REPORTED_STATE.get(tick.word, "running")
     last[0] = "running" if slots.awake else "usage-hold" if slots.holding and state != "paused" else state
+    last[1] = slots.worker.hold_until or ""
     await _report(ticked.queue, last, lock, uptime)
     await _announce(tick, ticked.queue, outbox, root)
+    await owner.asked()
     if outbox is not None and tick.word != "paused":  # a pause's push goes out with the heal's, in one flush
         await outbox.flush()  # the one flush of the tick, so a stalled receiver holds it for one timeout
     parent_done = await _parent_done(tick, ticked.queue)
@@ -670,7 +727,7 @@ async def _probe_parks(slots: _Slots, root: Path, served: list[Served]) -> None:
 
 
 async def _advance(
-    slots: _Slots, root: Path, served: list[Served], outbox: Outbox | None, lock: asyncio.Lock, uptime: Uptime,
+    slots: _Slots, root: Path, served: list[Served], outbox: Outbox | None, owner: _Owner, lock: asyncio.Lock, uptime: Uptime,
 ) -> None:
     """Start due slots and wait for a completion or the next queue check."""
     if slots.worker.admitting and (slots.pending or slots.quiet):
@@ -686,7 +743,7 @@ async def _advance(
         if not done:
             slots.wake()
         for task in done:
-            await _finished(slots, task, root, served, outbox, slots.last, lock, uptime)
+            await _finished(slots, task, root, served, outbox, owner, slots.last, lock, uptime)
     if slots.worker.admitting and slots.ended():
         await _probe_parks(slots, root, served)
 
@@ -702,6 +759,7 @@ async def _ticks(
     a pause is given the chance to heal. With until_idle the worker ends when every slot has been idle since the last
     tick that did work and the last reply, and no reply is owed."""
     outbox = Outbox(state, push_url) if push_url is not None else None
+    owner = _Owner(outbox, [worker.health, *(repo.replies.runner.health for repo in served if repo.replies is not None)])
     starts = await _recover_stranded(root, [(SLOT, state), *stranded], worker, served, outbox)
     await sweep_pm(root, controller.runs, controller.agent, state)  # no PM or reply session runs yet: a PM directory now is a crashed one's
     slots = _Slots({SLOT: state, **dict(lanes)}, worker, until_idle, starts, last)
@@ -715,7 +773,7 @@ async def _ticks(
     replies = reply_beside()
     try:
         while True:
-            [error] = await asyncio.gather(_advance(slots, root, served, outbox, lock, uptime), return_exceptions=True)
+            [error] = await asyncio.gather(_advance(slots, root, served, outbox, owner, lock, uptime), return_exceptions=True)
             if isinstance(error, Exception):  # the loop's own work failed like a step: the runs in flight finish and settle, not cancelled
                 slots.fail(error)
             if slots.running:
@@ -723,7 +781,7 @@ async def _ticks(
             if slots.failure is not None:
                 raise slots.failure
             # A pause or a usage window is waited out here, so a reply that fails meanwhile ends the wait.
-            code = await _finish(asyncio.create_task(_drained(slots, root, state, probe, outbox)), replies)
+            code = await _finish(asyncio.create_task(_drained(slots, root, probe, outbox, owner)), replies)
             if code is None:
                 continue
             idle.set()
@@ -743,15 +801,16 @@ async def _ticks(
 
 def drive(root: Path, state: Path, controller: Controller, served: list[Served], until_idle: bool,
           push_url: str | None, service: bool, stranded: Sequence[tuple[int, Path]] = (),
-          lanes: Sequence[tuple[int, Path]] = (), provider: ProviderProbe | None = None) -> int:
+          lanes: Sequence[tuple[int, Path]] = (), provider: ProviderProbe | None = None, health: dict[str, Any] | None = None) -> int:
     """The worker loop for the slot whose lock the caller holds and for each of `lanes` (a higher slot's number and state
     directory, its lock held too), after recovering each `stranded` slot's run, likewise; STOP_EXIT of the tick that
     stopped it, RESTART_EXIT when a deploy replaced its environment. `service` is recorded as the evidence of an unattended run (`lattice.eval.uptime`)."""
     controller.home.mkdir(mode=0o700, exist_ok=True)
-    probe = partial(_probe, root, controller, provider, state)
+    worker = Worker(state / "journal.json", root, controller.runs, controller.agent, provider=provider, health={} if health is None else health)
+    probe = partial(_probe, root, controller, worker, state)
     uptime = Uptime(root, service, bool(read_journal(state / "journal.json").get("paused")), datetime.now(UTC))
     try:
-        code = asyncio.run(_loop(root, state, controller, Worker(state / "journal.json", root, controller.runs, controller.agent, provider=provider), stranded, lanes, served, until_idle, probe, push_url, uptime))
+        code = asyncio.run(_loop(root, state, controller, worker, stranded, lanes, served, until_idle, probe, push_url, uptime))
         uptime.end(datetime.now(UTC), next(word for word, stop in STOP_EXIT.items() if stop == code))
         return code
     except Superseded:
@@ -812,7 +871,7 @@ def run_worker(
             stranded, lanes = _lock_slots(locks, root, host.slots)
             if warning := provider_warning(runner):
                 print(warning, file=sys.stderr)
-            return drive(root, state, controller, served, until_idle, host.pushUrl, service, stranded, lanes, provider)
+            return drive(root, state, controller, served, until_idle, host.pushUrl, service, stranded, lanes, provider, health)
     except STOPPED as error:
         return stopped(error)
 

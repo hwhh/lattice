@@ -13,8 +13,10 @@ import secrets
 
 from jsonschema import Draft202012Validator
 
+from lattice.domain.scrub import one_line
 from lattice.domain.summary import tidied
 from lattice.worker.agent_user import GUARDIAN_ENV, AgentUser, agent_argv
+from lattice.worker.fault import cli_error
 from lattice.worker.oracle import (
     LineStream, NativeContinuation, OracleArtifact, OracleProtocolError, OracleSessionFailed, OracleUsageLimit, SessionUsage, is_session_id,
 )
@@ -301,7 +303,6 @@ class AntigravityStream(LineStream):
         self._active_tools: set[int] = set()
         self._ready = False
         self._ended = False
-        self._output: bytes | None = None
 
     def finish(self, exit_code: int | None) -> OracleArtifact:
         if self._closed:
@@ -310,13 +311,13 @@ class AntigravityStream(LineStream):
         if self._pending:
             self._line()
         if self._ready and not self._active_tools and type(exit_code) is int and exit_code > 0:
-            raise OracleSessionFailed("Antigravity did not complete with structured output")
+            raise OracleSessionFailed("Antigravity did not complete with structured output", whose="unclear")
         if type(exit_code) is not int or exit_code != 0 or not self._ready:
             raise OracleProtocolError("Antigravity did not complete with structured output")
         if self._active_tools:
             raise OracleProtocolError("Antigravity did not confirm all tool attempts were denied")
         if self._output is None:
-            raise OracleSessionFailed("Antigravity did not provide a structured result")
+            raise OracleSessionFailed("Antigravity did not provide a structured result", whose="unclear")
         return OracleArtifact(self._output, (), self._model, self._native_id)
 
     def _line(self) -> None:
@@ -349,6 +350,7 @@ class AntigravityStream(LineStream):
         self.model = self._model
 
     def _step(self, step: dict) -> None:
+        self.worked = True
         if not isinstance(step.get("step_type"), str) or step.get("subagent_info"):
             raise OracleProtocolError("Unexpected Antigravity step")
         if step["step_type"] != "tool":
@@ -381,10 +383,8 @@ class AntigravityStream(LineStream):
             limit = OracleUsageLimit()
             limit.before_work = not self._ready  # no init, so nothing ran: a write may fail over
             raise limit
-        if status == "ERROR" and isinstance(error, str) and re.search(
-            r"authentication (?:required|failed)|not authenticated|unauthenticated", error, re.I,
-        ):
-            raise OracleProtocolError("Antigravity authentication required")
+        if status == "ERROR" and isinstance(error, str) and (whose := cli_error(error)) != "unclear":
+            raise OracleProtocolError(one_line(f"Antigravity: {error}", 300), whose=whose)
         if not self._ready or status != "SUCCESS" or error or result.get("json_schema") != self._schema:
             raise OracleProtocolError("Antigravity did not complete the schema-constrained request")
         if self._continuation and result.get("conversation_id") != self._native_id:

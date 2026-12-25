@@ -9,17 +9,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lattice.cli.printable import ERROR_CHARS, printable_line
+from lattice.dispatch.fault import judged, said
 from lattice.dispatch.worker import Worker
 from lattice.domain.scrub import scrub_all
 from lattice.domain.summary import DISPLAY_FORMAT_RULE
 from lattice.runner.rundir import PM_PREFIX, RunDirError
-from lattice.runner.service import ExecutorsCoolingDown
 from lattice.stages.readonly import ReadOnlySession, placeholder_attempt
 from lattice.state.comments import MAX_CHANGE_CHARS
 from lattice.state.errors import DomainError
 from lattice.state.events import sqlite_text
-from lattice.worker.oracle import InvalidOracleOutput, OracleProtocolError, OracleUsageLimit
-from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError
+from lattice.worker.fault import SessionFault
+from lattice.worker.oracle import InvalidOracleOutput, OracleUsageLimit
+from lattice.worker.oracle_process import OracleCleanupError
 from lattice.worker.processes import ProcessError
 from lattice.worker.wire import QueueBusy
 
@@ -193,9 +194,16 @@ async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: 
         text, change = _reply(artifact.output)
         if await _landed(lambda: queue.reply(message["id"], text, author_role="pm", change=change)) is None:
             raise Held  # the ask was paused or stopped while the session ran: the reply is refused and its try goes back
-    except (Held, OracleUsageLimit, ExecutorsCoolingDown):
+    except Held:
         await _landed(give_back)
         raise
+    except OracleCleanupError:
+        raise
+    except SessionFault as error:
+        fault = await judged(worker.provider, state, f"{attempt.request_id}-p", error)
+        if fault.whose in ("usage", "provider", "owner"):
+            await _landed(give_back)
+        raise fault from None
     except asyncio.CancelledError:
         with suppress(QueueBusy):  # once: the worker is stopping
             await asyncio.to_thread(give_back)
@@ -226,10 +234,12 @@ async def reply_next(
         return "paused", None
     except OracleUsageLimit:
         return "usage", f"{name} usage"
-    except ExecutorsCoolingDown:
-        return "cooling", f"{name} cooling down"
     except OracleCleanupError:
         raise
-    except (OracleProtocolError, OracleProcessError, RunDirError, ProcessError, DomainError) as error:
+    except SessionFault as error:
+        if error.whose in ("provider", "owner"):
+            return "held", printable_line(f"{name} held by {error.provider or 'the provider'}: {said(error)}", ERROR_CHARS)
+        return "retry", printable_line(f"{name} failed: {type(error).__name__}: {error}", ERROR_CHARS)
+    except (RunDirError, ProcessError, DomainError) as error:
         return "retry", printable_line(f"{name} failed: {type(error).__name__}: {error}", ERROR_CHARS)
     return "done", f"{name} answered"

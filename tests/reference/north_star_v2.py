@@ -29,6 +29,7 @@ from support.api_server import OWNER
 from support.plan_world import chunk, plan, review
 from support.project_http import install_wheel
 from support.worker_world import Root, World, require_exit
+from folder_projects import receiver
 from worker_answer import REAL
 from worker_build import blocked, case as build_case
 from worker_plan import building, deciding, local_queue, planning, scope, scripted
@@ -272,7 +273,7 @@ def prove_worker_groom_and_wake(scratch: Path) -> None:
 QUICK_WORKER = """
 from lattice.cli import main, worker
 from lattice.runner import service
-worker.WAIT_SECONDS.update(idle=0.2, usage=1, retry=0, paused=0.2, cooling=0.2)
+worker.WAIT_SECONDS.update(idle=0.2, usage=1, retry=0, paused=0.2, longest=0.4, told=1)
 service.COOLDOWN_SECONDS = {cooldown}
 main.main()
 """
@@ -420,7 +421,7 @@ def prove_reply_cooldown(scratch: Path) -> None:
     wait_for(lambda: len(replies(root)) == 2, "the second message was not answered")
     require_exit(root.run("pause"), 0, "pause")
     out = ended_with(worker, 3, "a cooldown")
-    require(f"reply {ask} cooling down" in out.partition(f"reply {ask} answered")[0], f"the second message never met the cooldown: {out}")
+    require(f"reply {ask} held by claude" in out.partition(f"reply {ask} answered")[0], f"the second message never met the cooldown: {out}")
     require(replies(root) == [("first", "system", GAVE_UP), ("second", "pm", "After the wait.")] and tries(root)[1] == ("second", 1),
             f"after the cooldown the replies are {replies(root)}, the tries {tries(root)}")
     require_exit(root.run("resume"), 0, "resume")
@@ -433,6 +434,49 @@ def prove_reply_cooldown(scratch: Path) -> None:
     require(replies(root)[3:] == [("fourth", "pm", "By the next worker.")], f"the next worker left {replies(root)}")
     root.require_clean("reply-cooldown")
     print("PASS replies: the runner's cooldown spends no try: a worker waits it out, and --until-idle exits 4 with the reply owed")
+
+
+def prove_outage(scratch: Path) -> None:
+    """However long the provider answers with its own error, a stage, the PM's decision and a reply wait with nothing counted, the worker goes
+    on by itself and the owner hears once; a login only the owner can renew is told at once. A session that always dies still ends its ask."""
+    world, root = build_case(scratch, "outage", [])
+    (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
+    scoped = {"match": "You scope one ticket", **scoped}
+    build = {"match": "git bundle create", **building({"output": blocked(1)})}
+    decide = {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)}
+    down = {"api_error": "API Error: 529 overloaded_error"}
+    host = root.path / "host.json"
+    with receiver() as (url, pushed):
+        host.write_text(json.dumps({**json.loads(host.read_text()), "providerProbe": True, "pushUrl": url}))
+        reply_script(world, *[{**scoped, **down}] * 8, scoped, build, {**decide, **down}, build, decide,
+                     *[replying("", **down)] * 5, replying("After the outage."))
+        worker = quick_worker(root)
+        wait_for(lambda: worker.poll() is not None or [claim[1] for claim in root.claims()][-1:] == ["owner"], "the ask did not get past the outage")
+        require(worker.poll() is None, "the outage ended the worker")
+        kinds = [claim[1] for claim in root.claims()]
+        require(kinds == ["usage"] * 8 + [None, "usage", "owner"] and root.claims()[-1][2] == "blocked", f"the claims are {root.claims()}")
+        require("529 overloaded_error" in root.claims()[0][3], f"the hold does not say what the provider said: {root.claims()[0]}")
+        require(sum("529 overloaded_error" in body for body in pushed) == 1, f"a long outage pushed {pushed}")
+        asyncio.run(post_messages(root, "LAT-1", "Where is it?"))
+        wait_for(lambda: worker.poll() is not None or replies(root), "the message was not answered")
+        require(replies(root) == [("Where is it?", "pm", "After the outage.")] and tries(root) == [("Where is it?", 1)], f"{replies(root)} {tries(root)}")
+        require_exit(root.run("pause"), 0, "pause")
+        ended_with(worker, 3, "outage")
+
+        pushed.clear()
+        require_exit(root.run("resume"), 0, "resume")
+        reply_script(world, {**scoped, "api_error": "API Error: 401 OAuth token has been revoked. Please run /login"}, *[{**scoped, "die": True}] * 5)
+        root.run("change", "--repo", "lattice", "Rename another helper.")
+        worker = quick_worker(root)
+        wait_for(lambda: worker.poll() is not None or root.claims()[-1][2] == "stuck", "a session that always dies never ended its ask")
+        require_exit(root.run("pause"), 0, "pause")
+        ended_with(worker, 3, "a revoked login, then a dying session")
+    kinds = [claim[1] for claim in root.claims()][11:]
+    require(kinds[0] == "usage" and kinds.count("retry") == 3 and kinds[-1] == "owner", f"the claims are {root.claims()[11:]}")
+    require(sum("/login" in body for body in pushed) == 1, f"the revoked login pushed {pushed}")
+    root.require_clean("outage")
+    print("PASS an outage of any length holds a stage, the PM's decision and a reply with nothing counted, and pushes once; a revoked login is "
+          "pushed at once; a session that dies while the provider answers still ends its ask")
 
 
 def prove_reply_holds(scratch: Path) -> None:
@@ -1729,7 +1773,7 @@ def _installed(scratch: Path) -> None:
     require_pinned_skills()
     asyncio.run(_run_pillar2(scratch))
     prove_worker_groom_and_wake(scratch)
-    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_cooldown, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
+    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_cooldown, prove_outage, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
                   prove_reply_about_an_answer, prove_reply_offers_a_change):
         prove(scratch)
     prove_pillar3_scope_and_timeline(scratch)

@@ -150,7 +150,7 @@ def classify_run(run: dict) -> dict:
     elif run["kind"] == "owner":
         return _park_reason({"code": run["code"], "result": _stored_result(run), "end_reason": reason})
     elif run["kind"] == "usage":
-        cls, label = "usage-hold", "Usage hold"
+        cls, label = "usage-hold", _hold(reason)
     elif run["kind"] == "blocked":
         label = "Live check failed · waiting on its repair" if reason == LIVE_CHECK_FAILED else "Blocked · waiting on a prerequisite"
     elif run["kind"] == "wait":
@@ -158,6 +158,11 @@ def classify_run(run: dict) -> dict:
     else:
         cls, label = "infra", reason
     return {"class": cls, "label": _clean(label), "action": None}
+
+
+def _hold(reason: str | None) -> str:
+    """A usage limit, or what else held the claim: the reason says which."""
+    return "Usage hold" if not reason or reason.startswith("usage") else f"Waiting · {reason}"
 
 
 def _first_finding(run) -> object:
