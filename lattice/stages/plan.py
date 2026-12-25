@@ -35,7 +35,7 @@ from .critic import (
 from .outcome import Attempt
 from .prompts import context_lines, transport
 from .readonly import ReadOnlyBase, ReadOnlySession
-from .request import Request, Source, honest, keeps, source, unsaid
+from .request import Request, Source, honest, kept_words, source, unsaid
 from .resume import Kept, kept
 
 MAX_BLOCKS = DEFAULT_MAX_BLOCKS
@@ -416,12 +416,20 @@ def _refuse_inherited(raw: dict, plan: _Plan, parent: Parent) -> None:
 
 def _locked(before: tuple, after: tuple, scope: set[str], exempt: set[str] | frozenset[str] = frozenset()) -> set[str]:
     """The parts `after` changed from `before`, PlanRefused when one is outside `scope` and `exempt` (the parts a fresh run's own fix
-    for a controller refusal changed). `request` may follow any repair, but a chunk outside them loses none of the owner's words it serves."""
-    touched = changed(parts(*before[:2]), parts(*after[:2]))
-    silenced = {chunk["id"] for chunk in before[1]["chunks"] if not keeps(before[1], after[1], chunk["criteria"])}
-    if outside := (touched - {"request"} | silenced) - scope - exempt:
+    for a controller refusal changed). `request` may follow any repair, and a plan kept from before plans had one gains it."""
+    touched = changed(parts(*before[:2]), parts(*after[:2])) - (set() if "request" in before[1] else {"request"})
+    if outside := touched - {"request"} - scope - exempt:
         raise PlanRefused(f"the repair changed {', '.join(sorted(outside))}, which no finding names")
     return touched
+
+
+def _with_words(candidate: tuple, before: dict, scope: set[str]) -> tuple:
+    """A revision in which each chunk outside `scope` still serves the owner's words it served `before`, unless `request` itself is to be repaired."""
+    if "request" in scope:
+        return candidate
+    prose, raw, plan, *rest = candidate
+    account = kept_words(before, raw, (name for chunk in before["chunks"] if chunk["id"] not in scope for name in chunk["criteria"]))
+    return prose, {**raw, "request": account}, plan.model_copy(update={"request": Request.model_validate(account)}), *rest
 
 
 def _chunks_only(plan: _Plan, scope: set[str]) -> bool:
@@ -606,16 +614,16 @@ class PlanStage:
         keep = partial(resume_record, _heads(base), json.dumps([attempt.job.issue.title, ask]), policy.as_dict(),
                        _lineage(parent), allowed=found.scope if isinstance(found, Kept) else None)
 
-        async def revise(extra: str, before: tuple, findings: list) -> tuple:
+        async def revise(extra: str, before: tuple, findings: list, scope: set[str]) -> tuple:
             try:
-                return await self._candidate(attempt, base, repo, planner("\n" + extra), policy, parent, given)
+                return _with_words(await self._candidate(attempt, base, repo, planner("\n" + extra), policy, parent, given), before[1], scope)
             except PlanQuestion as asked:
                 # A question during a revision belongs to the last reviewed plan, including its locks.
                 raise PlanQuestion(*asked.args, resume=keep(*before[:2], findings)) from None
 
         if isinstance(found, Kept):
             before = (found.prose, found.plan)
-            current = await revise(resume_text(found.findings, found.scope, *before), before, found.findings)
+            current = await revise(resume_text(found.findings, found.scope, *before), before, found.findings, found.scope)
             if not _locked(before, current, found.scope):
                 raise PlanQuestion(open_question(found.findings, []), resume=keep(*before, found.findings))
         else:
@@ -661,7 +669,7 @@ class PlanStage:
                 raise unresolved(current, findings, history)
             seen.append(parts(*current[:2]))
             try:
-                revised = await revise(repair_text(findings, scope, *current[:2]), current, findings)
+                revised = await revise(repair_text(findings, scope, *current[:2]), current, findings, scope)
                 # Only the first fresh repair can also fix a controller refusal outside the findings' parts.
                 touched = _locked(current, revised, scope, revised[5] if number == 1 and not park else frozenset())
             except PlanRefused as refused:

@@ -1,6 +1,6 @@
 """How a plan accounts for the request it serves, in the request's own words: what is asked and the criteria that prove it, what is
-left out and why, and what asks for nothing. Code drops what is false in it and finds the sentences it passes over; the critic judges those, and
-whether a criterion is as strong as the words. It never stops a plan by itself."""
+left out and why, and what asks for nothing. Code finds the entries that are not the owner's words and the sentences passed over; the critic
+judges those, and whether a criterion is as strong as the words. It never stops a plan by itself."""
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -50,7 +50,7 @@ def _plain(text: str) -> str:
 
 def _sentences(text: str) -> tuple[str, ...]:
     """The lines' sentences, a one-word order too, without headings, code fences and list numbers."""
-    found = (part.strip() for line in text.splitlines() if not line.lstrip().startswith(("#", "```")) for part in _SENTENCE_END.split(line))
+    found = (part.strip() for line in text.splitlines() if not re.match(r"\s*(#{1,6}\s|```)", line) for part in _SENTENCE_END.split(line))
     return tuple(part for part in found if not part.endswith(":") and re.search(r"[^\W\d_]", part))
 
 
@@ -84,22 +84,21 @@ def _passage(text: str, quote: str) -> tuple[int, int] | None:
 
 
 def honest(request: Request | None, given: Source, criteria: Iterable[str]) -> Request:
-    """The account without what is false in it: words nobody wrote, and an entry no criterion of the plan proves. Nothing here refuses a plan: a sentence
-    that loses its entry is `unsaid`, and the critic judges it."""
+    """The account, where an `asked` entry whose words are not the owner's proves nothing: it keeps no criterion, so that no part is given the words and the
+    critic sees the entry as it is. Nothing here refuses a plan or removes what it says."""
     if request is None:
         return Request(asked=[], left_out=[], background=[])
     text, known = _plain(given.text), set(criteria)
-    asked = [one.model_copy(update={"criteria": [name for name in one.criteria if name in known]}) for one in request.asked if _span(text, one.quote)]
-    return Request(asked=[one for one in asked if one.criteria], left_out=[one for one in request.left_out if _span(text, one.quote)],
-                   background=request.background)
+    return request.model_copy(update={"asked": [
+        one.model_copy(update={"criteria": [name for name in one.criteria if name in known] if _span(text, one.quote) else []}) for one in request.asked]})
 
 
 def unsaid(request: Request | None, given: Source) -> list[str]:
-    """The owed sentences no entry touches, each cut for a prompt, then how many more there are."""
+    """The owed sentences no entry touches (one that proves nothing does not count), each cut for a prompt, then how many more there are."""
     if request is None:
         return []
     text = _plain(given.text)
-    spans = [span for span in (*(_span(text, one.quote) for one in (*request.asked, *request.left_out)),
+    spans = [span for span in (*(_span(text, one.quote) for one in request.asked if one.criteria), *(_span(text, one.quote) for one in request.left_out),
                                *(_passage(text, quote) for quote in request.background)) if span is not None]
     missed, after = [], 0
     for sentence in given.owed:
@@ -118,11 +117,23 @@ def served(plan: Mapping[str, Any], criteria: Iterable[str]) -> list[dict[str, A
     return [{**one, "criteria": proven} for one in (plan.get("request") or {}).get("asked", ()) if (proven := [name for name in one["criteria"] if name in cited])]
 
 
-def keeps(before: Mapping[str, Any], after: Mapping[str, Any], criteria: Iterable[str]) -> bool:
-    """Whether a revised plan still has these criteria prove every word they proved before."""
-    criteria = tuple(criteria)
-    now = [(_plain(one["quote"]), set(one["criteria"])) for one in served(after, criteria)]
-    return all(any(_plain(one["quote"]) in quote and set(one["criteria"]) <= proven for quote, proven in now) for one in served(before, criteria))
+def kept_words(before: Mapping[str, Any], after: Mapping[str, Any], locked: Iterable[str]) -> dict[str, Any]:
+    """The revised plan's account, in which every word the `locked` criteria proved before is still theirs: a repair of other parts may not take it, and a
+    copy that slipped does not lose it."""
+    present = {criterion["id"] for criterion in after["criteria"]}
+    asked = [dict(one) for one in after["request"]["asked"]]
+    back = set()
+    for one in served(before, present.intersection(locked)):
+        words = _plain(one["quote"])
+        same = [new for new in asked if words in _plain(new["quote"]) and new["criteria"]]
+        if any(set(one["criteria"]) <= set(new["criteria"]) for new in same):
+            continue
+        if same:
+            same[0]["criteria"] = list(dict.fromkeys((*same[0]["criteria"], *one["criteria"])))
+        else:
+            asked.append(one)
+        back.add(words)
+    return {**after["request"], "asked": asked, "left_out": [one for one in after["request"]["left_out"] if _plain(one["quote"]) not in back]}
 
 
 def whole(plan: Mapping[str, Any]) -> tuple[str, ...]:
