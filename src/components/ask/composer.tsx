@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { inlineError, useAddComment, type IssueComment } from "@/lib/api";
 import { entersSubmit } from "@/lib/enter-submits";
-import { readStored, store, useStored } from "@/lib/stored";
+import { draftKey, readStored, store, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
 /** The box's shell and its text field, shared by every box under an ask. */
@@ -15,7 +15,7 @@ export const FIELD = "max-h-[30vh] min-h-9 resize-none rounded-none border-0 bg-
 
 /** The owner's message box. The draft is kept per ask in this browser until its message is saved. */
 export function Composer({ issueRef, onSent }: { issueRef: string; onSent: (comment: IssueComment) => void }) {
-  const key = `lattice.draft.${issueRef}`;
+  const key = draftKey(issueRef);
   const draft = useStored(key) ?? "";
   const box = useRef<HTMLTextAreaElement>(null);
   const add = useAddComment();

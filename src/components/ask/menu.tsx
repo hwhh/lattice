@@ -106,7 +106,8 @@ export function AskMenu({ trace }: { trace: Trace }) {
   // The menu item that opened a dialog is gone when it closes, so focus goes back to the menu button.
   const content = { onCloseAutoFocus: (event: Event) => { event.preventDefault(); trigger.current?.focus(); } };
   // A member only reads; a finished or canceled ask has nothing left to change (a follow-up is a new ask).
-  if (!owner || isResolvedStatus(issue.status)) return null;
+  // An open Stop dialog stays on an ask that has just finished, to say why the press was refused.
+  if (!owner || (isResolvedStatus(issue.status) && dialog !== "stop")) return null;
   return <>
     <DropdownMenu open={open} onOpenChange={(next) => { setOpen(next); pause.reset(); }}>
       <DropdownMenuTrigger asChild><Button ref={trigger} variant="ghost" size="icon" aria-label="More"><MoreHorizontal aria-hidden /></Button></DropdownMenuTrigger>

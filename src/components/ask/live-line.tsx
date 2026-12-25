@@ -73,13 +73,13 @@ function Running({ items, now, owner }: { items: Working[]; now: string; owner: 
 }
 
 /** The line above the message box. With nothing running it says how the ask stands, unless that only repeats what is above it: the ask is done, or a question waits. */
-export function LiveLine({ trace, owner }: { trace: Trace; owner: boolean }) {
+export function LiveLine({ trace, owner, halted }: { trace: Trace; owner: boolean; halted: string | null }) {
   const titles = useTitles(trace);
   const items = workingNow(trace);
   if (items.length > 0) return <Running items={items} now={trace.now} owner={owner} />;
   if (trace.issue.status === "done" || trace.parks.some((park) => park.questions.length > 0 && parkWord(park) !== "Waiting")) return null;
   return <p role="status" aria-label="Now" className="flex items-start gap-2.5 px-2 text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
     <StationGlyph state={partGlyph(trace, trace.leaf)} className="mt-1 size-3" />
-    {askStatus(trace, titles)}
+    {askStatus(trace, titles)}{halted && trace.leaf.state === "queued" && ` ${halted}`}
   </p>;
 }

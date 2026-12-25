@@ -140,6 +140,8 @@ def update_issue_in_transaction(tx: Context, ref: str, fields: UpdateIssueInput)
 
 
 def _change_status(tx: Context, issue: dict, status: Status) -> None:
+    if status == "canceled" and issue["status"] == "done":
+        raise conflict("issue_resolved", f'{issue["identifier"]} is done and cannot be canceled')
     graph, issues = load_graph(tx.db)
     open_descendants = [
         child for child in graph.descendants(issue["id"]) if issues[child]["status"] not in RESOLVED_STATUSES

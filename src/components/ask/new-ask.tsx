@@ -10,11 +10,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { MAX_ATTACHMENTS } from "@/contract/attachments";
 import { inlineError, useAsk, useHydrated, useProjects } from "@/lib/api";
 import { SKILLS, type SkillName } from "@/lib/domain/model";
-import { isPicture, PICTURE_ACCEPT } from "@/lib/picture";
+import { PICTURE_ACCEPT, takePictures } from "@/lib/picture";
 import { entersSubmit } from "@/lib/enter-submits";
 import { folderHint } from "@/lib/folder-hint";
 import { useOpenIssue } from "@/lib/use-search-param";
-import { store, useStored } from "@/lib/stored";
+import { draftKey, readStored, store, useStored } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
 /** The API refuses a longer description (lattice/api/issue_inputs.py); the count shows from COUNT_FROM. */
@@ -23,6 +23,9 @@ const COUNT_FROM = 45_000;
 const number = (n: number) => n.toLocaleString("en-US");
 
 const LAST_PROJECT = "lattice.project";
+// One draft for every folder's New ask page: the folder can change while it is written.
+const DRAFT = draftKey("new");
+const DRAFT_MODE = `${DRAFT}.mode`;
 
 const SKILL_HINTS: Record<SkillName, string> = {
   debug: "Find the cause of a bug and fix it",
@@ -68,13 +71,17 @@ function Composer({ projectKey }: { projectKey?: string }) {
   // The API upper-cases a project reference before it looks it up, so the address may carry any case.
   const wanted = projectKey?.toUpperCase();
   const last = useStored(LAST_PROJECT);
-  const [text, setText] = useState("");
+  const text = useStored(DRAFT) ?? "";
+  const setText = (value: string) => store(DRAFT, value);
   const [chosen, setChosen] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
-  const [skill, setSkill] = useState<SkillName | null>(null);
+  const mode = useStored(DRAFT_MODE);
+  const skill = SKILL_NAMES.find((name) => name === mode) ?? null;
+  const setSkill = (name: SkillName | null) => store(DRAFT_MODE, name ?? "");
   const [active, setActive] = useState(0);
   const [menuClosed, setMenuClosed] = useState(false);
   const [pictures, setPictures] = useState<{ key: string; file: File }[]>([]);
+  const [leftOut, setLeftOut] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderButton = useRef<HTMLButtonElement>(null);
   // Until the page has hydrated the projects are unknown, so Send stays disabled and no notice shows.
@@ -99,22 +106,29 @@ function Composer({ projectKey }: { projectKey?: string }) {
 
   const addPictures = (files: Iterable<File>) => {
     if (ask.isPending) return;
-    const added = [...files].filter(isPicture).map((file) => ({ key: crypto.randomUUID(), file }));
-    setPictures((current) => [...current, ...added].slice(0, MAX_ATTACHMENTS));
+    const { taken, left } = takePictures(files, MAX_ATTACHMENTS - pictures.length);
+    const added = taken.map((file) => ({ key: crypto.randomUUID(), file }));
+    setPictures((current) => [...current, ...added]);
+    setLeftOut(left);
   };
 
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (disabled || !project) return;
+    // Cleared as the ask is sent, also after the owner left the page; what they wrote since stays.
+    const onSaved = () => {
+      if (readStored(DRAFT) !== text) return;
+      setText("");
+      setSkill(null);
+    };
     once((done) =>
       ask.mutate(
-        { projectId: project.id, text, files: pictures.map((picture) => picture.file), skill },
+        { projectId: project.id, text, files: pictures.map((picture) => picture.file), skill, onSaved },
         {
           onSuccess: (issue) => {
             store(LAST_PROJECT, project.id);
-            setText("");
             setPictures([]);
-            setSkill(null);
+            setLeftOut(null);
             openIssue(issue.identifier);
           },
           onSettled: done,
@@ -218,7 +232,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
                       aria-label={`Remove ${file.name}`}
                       disabled={ask.isPending}
                       className="absolute -top-1.5 -right-1.5 rounded-full border bg-background p-0.5"
-                      onClick={() => setPictures((current) => current.filter((picture) => picture.key !== key))}
+                      onClick={() => { setPictures((current) => current.filter((picture) => picture.key !== key)); setLeftOut(null); }}
                     >
                       <X size={12} aria-hidden />
                     </button>
@@ -226,6 +240,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
                 ))}
               </ul>
             )}
+            {leftOut && <p role="alert" className="px-2 text-sm [overflow-wrap:anywhere] text-destructive">{leftOut}</p>}
             {text.length >= COUNT_FROM && (
               <p id={`${id}-count`} className={tooLong ? "px-2 text-xs text-destructive" : "px-2 text-xs text-muted-foreground"}>
                 {number(text.length)} / {number(MAX_CHARS)} characters

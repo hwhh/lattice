@@ -1,10 +1,10 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId } from "react";
 import { QuestionText } from "@/components/issue/question-card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { answerDraft, answerError, useAnswer, useAnswerRefusal } from "@/lib/answers";
+import { answerDraft, answerError, useAnswer, useAnswerRefusal, useParkDraft } from "@/lib/answers";
 import type { OpenQuestion, TracePark } from "@/lib/api-types";
 import { useSingleFlight } from "@/lib/use-single-flight";
 import { cn } from "@/lib/utils";
@@ -27,8 +27,8 @@ export function ParkAnswer({ park, stale, onAnswered }: { park: TracePark; stale
   const [question] = park.questions;
   return <div className="flex flex-col gap-3">
     {park.questions.length === 1 && question.options.length > 0
-      ? <Choices question={question} locked={locked} onSend={(text) => send([{ index: 0, answer: text }])} />
-      : <ParkForm questions={park.questions} locked={locked} onSend={send} />}
+      ? <Choices park={park} locked={locked} onSend={(text) => send([{ index: 0, answer: text }])} />
+      : <ParkForm park={park} locked={locked} onSend={send} />}
     {error && <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">{error}</p>}
   </div>;
 }
@@ -37,8 +37,9 @@ export function ParkAnswer({ park, stale, onAnswered }: { park: TracePark; stale
 const reveal = (form: HTMLFormElement | null) => form?.scrollIntoView({ block: "nearest" });
 
 /** A single question with options: one click answers. "Something else" opens a box for the owner's own words. */
-function Choices({ question, locked, onSend }: { question: OpenQuestion; locked: boolean; onSend: (text: string) => void }) {
-  const [other, setOther] = useState<string | null>(null);
+function Choices({ park, locked, onSend }: { park: TracePark; locked: boolean; onSend: (text: string) => void }) {
+  const [{ other = "", open = false }, keep] = useParkDraft(park.identifier, park.claimId);
+  const [question] = park.questions;
   const recommended = question.recommendation.trim();
   const pill = "h-9 rounded-full px-4 text-[13px]";
   return <>
@@ -47,25 +48,27 @@ function Choices({ question, locked, onSend }: { question: OpenQuestion; locked:
         variant={option === recommended ? "default" : "outline"} className={pill}>
         {option}{option === recommended && " · recommended"}
       </Button>)}
-      <Button variant="outline" disabled={locked} aria-expanded={other !== null} onClick={() => setOther(other === null ? "" : null)} className={pill}>Something else</Button>
+      <Button variant="outline" disabled={locked} aria-expanded={open} onClick={() => keep({ open: !open })} className={pill}>Something else</Button>
     </div>
     {recommended && !question.options.includes(recommended) && <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">Recommended: {recommended}</p>}
-    {other !== null && <form ref={reveal} className="flex scroll-mb-32 flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (!locked && other.trim()) onSend(other.trim()); }}>
-      <Textarea aria-label="Your own answer" rows={3} value={other} disabled={locked} placeholder="Describe what should happen" onChange={(event) => setOther(event.target.value)} />
+    {open && <form ref={reveal} className="flex scroll-mb-32 flex-col gap-2" onSubmit={(event) => { event.preventDefault(); if (!locked && other.trim()) onSend(other.trim()); }}>
+      <Textarea aria-label="Your own answer" rows={3} value={other} disabled={locked} placeholder="Describe what should happen" onChange={(event) => keep({ other: event.target.value })} />
       <Button type="submit" disabled={locked || !other.trim()} className="self-end">Send</Button>
     </form>}
   </>;
 }
 
 /** Every question of the park, answered together with one submit. A single question with no options is just its box. */
-function ParkForm({ questions, locked, onSend }: { questions: OpenQuestion[]; locked: boolean; onSend: (answers: Body) => void }) {
+function ParkForm({ park, locked, onSend }: { park: TracePark; locked: boolean; onSend: (answers: Body) => void }) {
+  const { questions } = park;
+  const [kept, keep] = useParkDraft(park.identifier, park.claimId);
   // The recommended option starts picked; a recommendation that is none of the options picks nothing.
-  const [picks, setPicks] = useState<(number | null)[]>(() => questions.map((question) => {
+  const picks = questions.map((question, index) => {
     if (!question.options.length) return ELSE;
     const recommended = question.options.indexOf(question.recommendation.trim());
-    return recommended >= 0 ? recommended : null;
-  }));
-  const [texts, setTexts] = useState<string[]>(() => questions.map(() => ""));
+    return kept.picks?.[index] ?? (recommended >= 0 ? recommended : null);
+  });
+  const texts = questions.map((_, index) => kept.texts?.[index] ?? "");
   const given = questions.map((question, index) => {
     const pick = picks[index];
     return pick === null ? "" : pick === ELSE ? texts[index] : question.options[pick];
@@ -75,8 +78,8 @@ function ParkForm({ questions, locked, onSend }: { questions: OpenQuestion[]; lo
     <form className="flex flex-col gap-6" onSubmit={(event) => { event.preventDefault(); if (!locked && draft.canSubmit) onSend(draft.body); }}>
       {questions.map((question, index) => (
         <Question key={index} question={question} bare={questions.length === 1} locked={locked} pick={picks[index]} text={texts[index]}
-          onPick={(pick) => setPicks((old) => old.map((value, at) => at === index ? pick : value))}
-          onText={(text) => setTexts((old) => old.map((value, at) => at === index ? text : value))} />
+          onPick={(pick) => keep({ picks: picks.map((value, at) => at === index ? pick : value) })}
+          onText={(text) => keep({ texts: texts.map((value, at) => at === index ? text : value) })} />
       ))}
       <Button type="submit" disabled={locked || !draft.canSubmit} className="self-end">{questions.length === 1 ? "Submit" : "Answer and continue"}</Button>
     </form>

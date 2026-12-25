@@ -1,7 +1,8 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { type AnswerRequest, type RunHistoryEntry } from "@/contract/dispatch";
-import { ApiError, request, useApiMutation } from "@/lib/api";
+import { ApiError, request, useApiMutation, type Trace } from "@/lib/api";
+import { draftKey, store, unstore, useStored } from "@/lib/stored";
 
 export interface QuestionAnswer {
   answer: string;
@@ -46,6 +47,35 @@ export function answerDraft(questions: readonly unknown[], texts: readonly strin
   return { canSubmit, body: canSubmit ? body : [] };
 }
 
+const answersPrefix = (ref: string) => `${draftKey(ref)}.answer.`;
+const answerKey = (ref: string, claimId: string) => answersPrefix(ref) + claimId;
+
+/** What the owner has picked and typed for one park and not yet sent; a stored value of any other shape reads as nothing. */
+const parkDraft = z.object({ picks: z.array(z.number().int().nullable()), texts: z.array(z.string()), other: z.string(), open: z.boolean() }).partial();
+type ParkDraft = z.infer<typeof parkDraft>;
+
+function readDraft(raw: string | null): ParkDraft {
+  if (!raw) return {};
+  try {
+    return parkDraft.safeParse(JSON.parse(raw)).data ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** The draft of the park's answers, kept in this browser, and the write that changes part of it. */
+export function useParkDraft(ref: string, claimId: string): [ParkDraft, (change: ParkDraft) => void] {
+  const key = answerKey(ref, claimId);
+  const draft = readDraft(useStored(key));
+  return [draft, (change) => store(key, JSON.stringify({ ...draft, ...change }))];
+}
+
+/** A draft lasts as long as its park is open: answered elsewhere, sent back or stopped, it goes once the ask is seen again. */
+export function dropClosedDrafts({ issue, runParts, parks }: Trace) {
+  const open = new Set(parks.map((park) => answerKey(park.identifier, park.claimId)));
+  for (const { identifier } of [issue, ...runParts]) unstore(answersPrefix(identifier), open);
+}
+
 const ANSWER_ERRORS: Record<string, string> = {
   stale_run: "This issue has moved on since these questions were asked. Reload to see where it is now.",
   already_answered: "These questions were already answered differently.",
@@ -75,7 +105,9 @@ export function useAnswer() {
     const refusal = client.getQueryData<ApiError>(key);
     if (refusal) throw refusal;
     try {
-      return await request<{ replayed: boolean }>(`/issues/${ref}/answers`, { method: "POST", body: { claimId, answers } satisfies AnswerRequest });
+      const saved = await request<{ replayed: boolean }>(`/issues/${ref}/answers`, { method: "POST", body: { claimId, answers } satisfies AnswerRequest });
+      store(answerKey(ref, claimId), "");
+      return saved;
     } catch (error) {
       // Every view of this claim shares its terminal refusal, even if the submitting form unmounted.
       if (isRefused(error)) client.setQueryData(key, error);
