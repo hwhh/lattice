@@ -498,7 +498,7 @@ class PlanStage:
             _refuse_inherited(raw, plan, parent)
 
     async def _planned(self, attempt: Attempt, base: ReadOnlyBase, prompt, given: Source) -> tuple[str, dict, _Plan, str | None, str | None]:
-        """A planner session's candidate, its account of the ask without what is false in it, its provider and its summary."""
+        """A planner session's candidate, its account of the ask in the owner's words, its provider and its summary."""
         artifact = await self._artifact(attempt, base, self._session, prompt)
         prose, raw, plan, said = _accepted(artifact.output)
         account = honest(plan.request, given, (one.id for one in plan.criteria))
@@ -600,7 +600,7 @@ class PlanStage:
         told = f"{ask}\n\n{reading}" if reading else ask
         rules = critic_rules()
         base = base or await asyncio.to_thread(self._session.capture_base)
-        given = source(parent.asked if parent else (ask,), attempt.runs)
+        given = source(parent.asked if parent else (ask,), attempt.runs, told)
         planner = partial(_asked, repo, told, policy, parent, base, attempt.context)
         found = resumable(attempt, base, ask, policy, parent)
         if isinstance(found, Kept):

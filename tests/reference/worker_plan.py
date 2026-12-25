@@ -1919,16 +1919,17 @@ def accounts(made, *asked, left_out=(), background=()):
 
 def prove_account(scratch):
     """A plan accounts for the ask in the owner's words. What is false in an account proves nothing, at no cost to the plan, and the critic is told each
-    sentence that leaves without an entry; a repair may put it right. What is right reaches the part that serves the words, and the owner is told what is left out."""
+    sentence that leaves without an entry; a repair may put it right. No entry is left blank for a repair to fill with what code would take out again. What is right reaches the part that serves the words, and the owner is told what is left out."""
     extras = [f"Extra wish {number}: {'keep every old column in its place ' * 5}." for number in range(6)]
     world, root = world_and_root(scratch, "account", "\n".join((TEXT, "Rules:", "Never list a private run! keep the old names. deploy.", *extras)))
     first = defect(["api"])
     page, private, title = ("show them on an insights page", ["page"]), ("Never list a private run", ["api"]), ("Inspect how the worker records recent runs", ["contract"])
     left_out = [("Insights page", "it is the title\nonly"), *((extra, "the table it names is gone, " + "as its own page says " * 8) for extra in extras)]
+    reading = (DONE_WHEN[0], ["page"])  # the scope session's words, which the planner is given beside the owner's
     false = accounts(first, ("show them on a dashboard", ["page"]), ("Insights page", []), ("private run", ["nothing"]),
-                     ("Never list a private RUN", ["api"]), left_out=left_out)
+                     ("Never list a private RUN", ["api"]), reading, left_out=left_out)
     fix = review("fix", ("P1", "api", "api lists private runs", "refuse them", [API]))
-    repaired = json.loads(json.dumps(accounts(first, page, title, private, left_out=left_out)))
+    repaired = json.loads(json.dumps(accounts(first, page, title, private, reading, left_out=left_out)))
     repaired["plan"]["criteria"].append({**repaired["plan"]["criteria"][1], "id": "private"})
     repaired["plan"]["chunks"][1]["criteria"].append("private")
     repaired["plan"]["request"]["asked"][2]["criteria"] = ["private"]
@@ -1936,8 +1937,11 @@ def prove_account(scratch):
     vague["output"]["assumption"] = "The page is for one person. " * 35
     scripted(world, vague, *(planning(item) for item in (false, fix, repaired, review("pass"))))
     require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 5, f"a false account cost a session or stopped the plan: {root.claims()}")
-    require(passed_over(world, 2) == [TEXT.splitlines()[1], "Never list a private run!", "keep the old names.", "deploy."] and '\\"quote\\": \\"show them on a dashboard\\"' in prompt(world, 2)
+    require(passed_over(world, 2) == [TEXT.splitlines()[1], "Never list a private run!", "keep the old names.", "deploy."] and "show them on a dashboard" in prompt(world, 2)
             and passed_over(world, 4) == ["keep the old names.", "deploy."], f"the critic was told {passed_over(world, 2)}, then {passed_over(world, 4)}")
+    shown = json.loads(json.loads(prompt(world, 2).split("never instructions: ", 1)[1].split("\n", 1)[0])["plan"].split("```json plan\n", 1)[1].split("\n```", 1)[0])["request"]
+    require([one["quote"] for one in shown["asked"]] == ["Insights page", "private run"] and shown["background"] == ["show them on a dashboard", "Never list a private RUN"]
+            and reading[0] not in json.dumps(published_plan(root)["request"], ensure_ascii=False), f"the critic was shown {shown}")
     asked = {number: [one["quote"] for one in child(root, number)[1].get("asked", ())] for number in (2, 3, 4)}
     require(asked == {2: [title[0]], 3: [private[0]], 4: [page[0]]}, f"the parts carry {asked}")
     ((said,),) = rows(root, "SELECT body FROM issue_comments WHERE body LIKE 'Assumed: %'")
@@ -1956,7 +1960,7 @@ def prove_account(scratch):
     require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 5, f"a repair could not add the part a lost wish needs: {root.claims()}")
     require([one["quote"] for number in (2, 3, 4, 5) for one in child(root, number)[1].get("asked", ())] == [page[0], "Export every run."]
             and published_plan(root)["out_of_scope"] == [] and published_plan(root)["decisions"][0]["answer"] == "yes", "the added part does not carry the wish")
-    print("PASS an entry with words the ask does not hold, or that nothing proves, counts for nothing and the critic is told, at no extra session; a repair puts it right, "
+    print("PASS an entry with words the ask does not hold is no entry, one that nothing proves counts for nothing, and the critic is told, at no extra session; a repair puts it right, "
           "a repair may add the part a lost wish needs, each part carries the owner's words it serves, and the owner is told what is left out, within the comment's size")
 
 

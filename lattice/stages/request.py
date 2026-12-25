@@ -38,9 +38,10 @@ class Request(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class Source:
-    """`text` is everything a quote may be copied from, `owed` the sentences a plan must account for."""
+    """`text` is everything a quote may be copied from, `owed` the sentences a plan must account for, `read` all the planner is told of the ask."""
     text: str
     owed: tuple[str, ...]
+    read: str
 
 
 def _plain(text: str) -> str:
@@ -54,14 +55,14 @@ def _sentences(text: str) -> tuple[str, ...]:
     return tuple(part for part in found if not part.endswith(":") and re.search(r"[^\W\d_]", part))
 
 
-def source(words: Iterable[str], runs: Sequence[Mapping[str, Any]] = ()) -> Source:
+def source(words: Iterable[str], runs: Sequence[Mapping[str, Any]], read: str) -> Source:
     """`words` are the ask's description, or the quotes a part was given. The owner's later answers and directions can be quoted too, and a direction
     outranks the ask: only the newest one is then owed."""
     given = tuple(words)
     directions = [direction for run in runs if (direction := redirect_of(run)) is not None]
     answers = [answer for run in runs if run.get("kind") == "owner" for _, _, answer in owner_pairs(run.get("result"))]
     return Source("\n".join((*given, *directions, *answers)),
-                  tuple(sentence for text in (directions[-1:] or given) for sentence in _sentences(text)))
+                  tuple(sentence for text in (directions[-1:] or given) for sentence in _sentences(text)), read)
 
 
 def _span(text: str, quote: str) -> tuple[int, int] | None:
@@ -84,13 +85,15 @@ def _passage(text: str, quote: str) -> tuple[int, int] | None:
 
 
 def honest(request: Request | None, given: Source, criteria: Iterable[str]) -> Request:
-    """The account, where an `asked` entry whose words are not the owner's proves nothing: it keeps no criterion, so that no part is given the words and the
-    critic sees the entry as it is. Nothing here refuses a plan or removes what it says."""
+    """The account in the owner's words alone. An `asked` entry that quotes something else the planner was given, such as the scope session's reading, goes:
+    what that text demands is checked as itself. One that quotes nothing it was given is a miscopy, which proves nothing: it stands in `background`, where
+    the critic sees it. Neither is left as an entry to fill in, which no repair could. Nothing here refuses a plan."""
     if request is None:
         return Request(asked=[], left_out=[], background=[])
-    text, known = _plain(given.text), set(criteria)
-    return request.model_copy(update={"asked": [
-        one.model_copy(update={"criteria": [name for name in one.criteria if name in known] if _span(text, one.quote) else []}) for one in request.asked]})
+    text, read, known = _plain(given.text), _plain(given.read), set(criteria)
+    own = [one.model_copy(update={"criteria": [name for name in one.criteria if name in known]}) for one in request.asked if _span(text, one.quote)]
+    miscopied = [one.quote for one in request.asked if not _span(text, one.quote) and not _span(read, one.quote)]
+    return Request(asked=own, left_out=request.left_out, background=list(dict.fromkeys((*request.background, *miscopied))))
 
 
 def unsaid(request: Request | None, given: Source) -> list[str]:
