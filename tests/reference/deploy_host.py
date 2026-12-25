@@ -126,10 +126,10 @@ def projects(scratch, root, repository, tools):
 
 
 def unimportable(root, repository, tools, host):
-    """A build whose API or command line cannot be imported is refused: run through env/current, it could not even deploy the old one."""
+    """A build whose server or command line cannot be imported is refused: run through env/current, it could not even deploy the old one."""
     before = os.readlink(root / "env/current")
     (root / "host.json").write_text(json.dumps(host))
-    for module in ("lattice.api.app", "lattice.cli.worker"):
+    for module in ("uvicorn", "lattice.cli.worker"):
         (repository / "unimportable").write_text(module)
         git("add", "unimportable", cwd=repository)
         git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "broken", cwd=repository)
