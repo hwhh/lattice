@@ -203,6 +203,12 @@ def _policy(
         f"Assess the ask's size and scope first and choose the natural block count up to {policy.max_blocks} chunks"
         if policy.mode == "auto" else f"Cut the ask into at most {policy.max_blocks} chunks"
     )
+    # An ask that must be cut in two or more is one a single builder has already failed at.
+    whole = "" if policy.min_blocks > 1 else (
+        "Each cut costs a build and a check of its own, so cut for what it buys: chunks that can be built side by side, a spike, or work "
+        "too big for one builder (more than about 1,000 changed lines). Chunks that only follow one another and stay under that size "
+        "together are one chunk with all their criteria. "
+    )
     where = (
         f"the repository is {repo!r} at commit {head}; `repos` is [{repo!r}] and every chunk's `repo` is {repo!r}."
         if keys is None else
@@ -214,7 +220,7 @@ def _policy(
     return (
         f"{where} {lineage}{carried} {sizing}{f', at least {policy.min_blocks}' if policy.min_blocks > 1 else ''}, "
         "and fewer when the ask is smaller. Give each chunk accurate `est_loc` and `size` (`S`/`M`/`L`/`XL`) for timeline "
-        f"projection. Each leaf must fit one independently mergeable PR. {split_rule} "
+        f"projection. Each leaf must fit one independently mergeable PR. {whole}{split_rule} "
         "An interface that siblings share is its own first chunk the others depend on. Chunks that edit one file "
         "depend on each other. If the ask cannot be cut within these bounds, return needs-input with the question. "
         "Keep every criterion and `bad_input` to the inputs the ask, or the owner's answer or direction, names or plainly "
