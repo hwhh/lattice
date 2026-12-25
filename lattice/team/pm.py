@@ -30,7 +30,7 @@ from lattice.worker.skills import SKILLS, PinError, recheck_pinned_skills
 from lattice.worker.wire import WorkerQueueError
 
 from .decide import Decider
-from .known import goal, outcome
+from .known import ITEMS, goal, noticed, outcome
 from .log import append
 
 if TYPE_CHECKING:
@@ -141,11 +141,11 @@ def judge(raw: bytes, identifiers: set[str]) -> list[Judged] | None:
     return judged
 
 
-def summary(parent: Mapping[str, Any], parent_goal: dict[str, Any], children: list[dict[str, Any]]) -> dict[str, Any]:
+def summary(parent: Mapping[str, Any], parent_goal: dict[str, Any], children: list[dict[str, Any]], beside: list[str]) -> dict[str, Any]:
     """What the session may know: the parent by identifier, title, goal and done_when (`parent_goal`), and each direct child
-    by identifier, title, status, merge commit, done_when and verified outcome. Texts are clipped (see `known`); a field
+    by identifier, title, status, merge commit, done_when and verified outcome, and the work builders at any depth noticed `beside` their own. Texts are clipped (see `known`); a field
     that could not be read is null or empty. Never a description, a diff or a log."""
-    return {"parent": {"identifier": parent["identifier"], "title": parent["title"], **parent_goal}, "children": children}
+    return {"parent": {"identifier": parent["identifier"], "title": parent["title"], **parent_goal}, "children": children, "noticed": beside}
 
 
 def groom_prompt(due: list[dict[str, Any]]) -> str:
@@ -317,11 +317,13 @@ class ProjectManager:
             record.update(outcome="skipped", reason=held)
             return run["identifier"]
         children = await self._children(queue, run["identifier"])
-        known = summary(parent, await self._goal(queue, parent), children)
+        found = {entry["text"]: entry for entry in reversed(await queue.shared(run["identifier"], "pm"))}
+        beside = [*found.values()][:ITEMS]  # the newest, each once; only a part the PM is shown may be cited
+        known = summary(parent, await self._goal(queue, parent), children, noticed(beside))
         if (held := hold(worker)) is not None:
             record.update(outcome="skipped", reason=held)
             return run["identifier"]
-        titles = {issue["identifier"]: issue["title"] for issue in (parent, *children)}
+        titles = {**dict(entry["part"].split(" ", 1) for entry in beside), **{issue["identifier"]: issue["title"] for issue in (parent, *children)}}
         await self._propose(state, queue, run["issueId"], known, titles, f"after {named(parent['title'])} was done", record)
         return run["identifier"]
 

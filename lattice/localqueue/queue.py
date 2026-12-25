@@ -45,6 +45,7 @@ from lattice.state.telemetry import record_telemetry, telemetry_input
 from lattice.state.trace import get_trace
 from lattice.state.try_again import try_again
 from lattice.state.ownership import OWNED
+from lattice.state.shared import shared
 from lattice.state.workflow import Actor, Context, closing_verdict
 from lattice.worker import wire
 from lattice.worker.dispatcher_models import DispatcherReport
@@ -215,9 +216,13 @@ class LocalQueue:
         return await self._call(lambda ctx: record_entry(ctx, self._config, self._scope, issue_id, token, fields))
 
     async def brief(self, issue: str, role: str) -> list[dict]:
-        """The context entries the role reads for the issue."""
+        """The context entries the role reads for the issue, then what the other parts of its ask have learned."""
         kinds = _checked(role_kinds, role)
-        return await self._call(lambda ctx: assemble_brief(ctx, issue, kinds))
+        return await self._call(lambda ctx: [*assemble_brief(ctx, issue, kinds), *shared(ctx, issue, role)])
+
+    async def shared(self, issue: str, role: str) -> list[dict]:
+        """What the other parts of the issue's ask have learned, of the kinds the role reads."""
+        return await self._call(lambda ctx: shared(ctx, issue, role))
 
     def report(self, report: DispatcherReport) -> None:
         """Record that the worker is alive: the dispatcher status every other view reads."""
