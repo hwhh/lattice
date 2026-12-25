@@ -73,8 +73,13 @@ function Composer({ projectKey }: { projectKey?: string }) {
   const last = useStored(LAST_PROJECT);
   // A folder picked with nothing written is not worth opening with again: the address and the last ask say where to start.
   const draft = useDraftFields(draftKey("new"), DRAFT, (fields) => !!(fields.text || fields.mode));
-  const { text = "", folder: chosen = null, mode } = draft.fields;
-  const setChosen = (folder: string) => draft.keep({ folder });
+  const { text = "", folder: kept = null, mode } = draft.fields;
+  const [picked, setPicked] = useState<string | null>(null);
+  const chosen = picked ?? (wanted ? null : kept); // an address that names a folder was pressed after the kept one was picked
+  const setChosen = (folder: string) => {
+    setPicked(folder);
+    draft.keep({ folder });
+  };
   const [opening, setOpening] = useState(false);
   const skill = SKILL_NAMES.find((name) => name === mode) ?? null;
   const [active, setActive] = useState(0);

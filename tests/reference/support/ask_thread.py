@@ -1391,6 +1391,26 @@ def two_tabs(tab, chrome, world, ferry):
     tab.evaluate("localStorage.clear()")
 
 
+def chosen_folder(tab):
+    """A folder picked for an ask is back with its words, but not on the page of a folder pressed since."""
+    menu = "document.querySelector('button[aria-label^=\"Folder: \"]')"
+    visit(tab, "/", NEW_ASK, "")
+    until(tab, f"!!{menu} && !{menu}.disabled", True, "the folder menu never opened for use")
+    tab.evaluate(f"{menu}.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, button: 0 }}))")
+    item = "[...document.querySelectorAll('[role=menuitemradio]')].find((item) => item.innerText.includes('Pier'))"
+    until(tab, f"!!{item}", True, "the folder menu did not list Pier")
+    tab.evaluate(f"{item}.click()")
+    put(tab, NEW_ASK, "Words for the pier")
+    title = "document.querySelector('h1')?.innerText ?? ''"
+    visit(tab, "/", NEW_ASK, "Words for the pier")
+    until(tab, title, "What should we build in Pier?", "a reload kept the words and lost their folder")
+    press = "document.querySelector('a[aria-label=\"New ask in Ferry\"]')"
+    until(tab, f"!!{press}", True, "the sidebar never listed Ferry")
+    tab.evaluate(f"{press}.click()")
+    until(tab, f"[location.pathname, {title}]", ["/projects/FERRY", "What should we build in Ferry?"], "New ask in Ferry opened on another folder")
+    tab.evaluate("localStorage.clear()")
+
+
 def slow_new_ask(tab, world, ferry, other, proxy):
     """Back on New ask while the ask is on its way, the box is empty; one that then fails puts its words back."""
     def filed():
@@ -1500,6 +1520,7 @@ def kept(tab, chrome, world, proxy, shoot):
     answer_drafts(tab, world, ferry)
     cached_page(tab, chrome, world)
     two_tabs(tab, chrome, world, ferry)
+    chosen_folder(tab)
     standing = world.seed.ask(ferry, "Mend the sail", "build", status="backlog")
     stopped_draft(tab, world, ferry, standing)
     slow_new_ask(tab, world, ferry, standing, proxy)

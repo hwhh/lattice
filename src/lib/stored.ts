@@ -64,7 +64,7 @@ export function useDraft(key: string) {
       return {
         sent: () => setHeld({ key, value: "" }),
         /** Puts it back, also after the box closed, unless something newer is stored. */
-        failed: () => { if (readStored(key) === null) store(key, value); },
+        failed: () => { if (!readStored(key)) store(key, value); },
       };
     },
   };
