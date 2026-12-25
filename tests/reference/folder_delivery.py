@@ -236,6 +236,20 @@ def prove_replaced_before_live(scratch):
     print("PASS a branch replaced or deleted between delivery and the live check parks with no session, untouched; put back, the answer finishes the ask, though the controller's clone was deleted")
 
 
+def prove_deleted_during_live(scratch):
+    """The owner deletes the ask's branch while its last check runs, and git drops its commits: the ask is not done."""
+    world, root, folder = asked(scratch, "deleted", SCOPED, BUILD, CHECK, CHECK)
+    lat, branch = root.identifier, branch_of(root, root.identifier)
+    delete = [f"git -C {folder} update-ref -d refs/heads/{branch}", f"git -C {folder} prune --expire=now"]
+    sessions(world, SCOPED, BUILD, CHECK, {**CHECK, "commands": [*CHECK["commands"], *delete]}, CHECK, PM)
+    left = as_left(folder, branch)
+    require(root.ticks(5)[-1] == f"park {lat} verify", f"done without its branch: {root.claims()}")
+    head = next(result["merge"] for stage, following, result in results(root, lat) if stage == "merge")
+    require_parked_last(root, lat, f"Lattice left it at {head}")
+    require(as_left(folder, branch) == left, "something else moved")
+    print("PASS an ask whose branch the owner deletes while its last check runs parks and is not reported done")
+
+
 def prove_rework_and_failed_check(scratch):
     """The owner switches to a branch of another history while a verify sends the change back: it is neither compared with that nor rebuilt on it. A live check that finds
     a defect files one repair, which the owner is not asked for."""
@@ -622,7 +636,7 @@ def prove_held(scratch):
     print("PASS a message sent before delivery held the move of the ask's branch until its reply, which asked for nothing, and the change was then delivered")
 
 
-PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_rework_and_failed_check, prove_redirect, prove_none_delivered, prove_split, prove_killed, prove_no_git)
+PROOFS = (prove_held, prove_push, prove_unsplit, prove_shallow, prove_prerequisite, prove_chain, prove_odd_hook, prove_owner_made_branch, prove_replaced_before_live, prove_deleted_during_live, prove_rework_and_failed_check, prove_redirect, prove_none_delivered, prove_split, prove_killed, prove_no_git)
 
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="lattice-folder-delivery-") as scratch:
