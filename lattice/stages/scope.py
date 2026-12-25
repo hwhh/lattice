@@ -19,7 +19,7 @@ from lattice.worker.skills import READ_ONLY
 
 from . import mixed
 from .bounds import line, questions as bounded
-from .consult import consulted, standing
+from .consult import consulted, for_owner, standing
 from .critic import PlanQuestion, PlanRefused
 from .handoff import redirected
 from .outcome import Advance, Attempt, Closed, Outcome, Park, Retry
@@ -163,7 +163,8 @@ class ScopeStage:
             record = {"resume": resume} if kept else None
             park = Park("needs-input", "parked:needs-input:plan", questions, record=record)
             if resume is not None and not any("options" in question for question in asked.args):  # an open finding, not a question the planner asked
-                return standing(attempt, park, RESOLVE, "The plan still has an open must-fix finding.")
+                why = "The plan still has an open must-fix finding."
+                return standing(attempt, park, RESOLVE, why) if kept else for_owner(park, why)  # with no plan kept, the next scope could skip the review
             return await consulted(Decider(self._session.root, self._session.runner), attempt, park, scope)
         return outcome
 

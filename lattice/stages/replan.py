@@ -10,7 +10,7 @@ from lattice.state.worker_history import redirect_of
 from lattice.worker.ladder import failure_window, is_replan, spent
 
 from .handoff import sent_back, to_verify
-from .outcome import Advance, Attempt, Outcome, Retry
+from .outcome import Advance, Attempt, Outcome, Park, Retry
 from .plan import split_parent
 
 TURN_LIMIT = "turn-limit"
@@ -49,10 +49,11 @@ def replan(attempt: Attempt, stopped: Outcome, trigger: str) -> Outcome:
         return stopped
     back = sent_back(attempt.runs)
     claims = [item["claim"] for item in back.findings if item.get("severity") != "P2" and isinstance(item.get("claim"), str)] if back else []
-    failures = dict.fromkeys(str(run["endReason"]) for run in failure_window(attempt.runs, attempt.claim_id) if run.get("endReason"))
+    last = stopped.reason if isinstance(stopped, Retry) else "; ".join(asked["q"] for asked in stopped.questions) if isinstance(stopped, Park) else ""
+    failures = [*([last] if last else ()), *(str(run["endReason"]) for run in failure_window(attempt.runs, attempt.claim_id) if run.get("endReason"))]
     pr = (to_verify(attempt.runs) or {}).get("pr")
     result = {"trigger": trigger, "reason": REASONS[trigger], "findings": [one_line(claim, FINDING_CHARS) for claim in claims[:MAX_FINDINGS]],
-              "failures": [one_line(text, FINDING_CHARS) for text in list(failures)[:MAX_FINDINGS]],
+              "failures": [one_line(text, FINDING_CHARS) for text in list(dict.fromkeys(failures))[:MAX_FINDINGS]],
               "pr": pr if type(pr) is int else None}
     return Advance("plan", REASONS[trigger], result)
 

@@ -325,7 +325,7 @@ def prove_keep(scratch):
     big = {**defect(), "prose": "# Plan: insights\n" + "x" * 50_000}
     world, root = world_and_root(scratch, "keep-big")
     scripted(world, scope(), planning(big), planning(fix), planning(big))
-    require(for_owner(root) == ["park LAT-1 plan"], f"a candidate too large to keep did not park: {root.claims()}")
+    require(root.ticks(1) == ["park LAT-1 plan"] and root.claims()[-1][3].endswith("owner-only"), f"a candidate too large to keep did not park: {root.claims()}")
     ((stored,),) = rows(root, "SELECT result FROM claims")
     require(json.loads(stored).keys() == {"questions"}, f"the park holds {stored[:300]}")
     root.require_clean("keep-big")

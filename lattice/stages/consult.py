@@ -87,13 +87,14 @@ def _asked(question: str) -> str:
     return cut(scrub(question), ASKED_CHARS)
 
 
-def _for_owner(park: Park, reason: str) -> Park:
+def for_owner(park: Park, reason: str) -> Park:
+    """The park as a question only the owner can settle."""
     return replace(park, reason=f"{park.reason}:{OWNER_ONLY_VERDICT}", oracle={"verdict": OWNER_ONLY_VERDICT, "reason": reason})
 
 
 def _limit(attempt: Attempt, park: Park) -> Park:
     """A question asked again after a stop is the owner's: only the work that needs its answer waits."""
-    return _for_owner(park, f"{attempt.job.issue.stage} reached its question limit")
+    return for_owner(park, f"{attempt.job.issue.stage} reached its question limit")
 
 
 def standing(attempt: Attempt, park: Park, answer: str, reason: str) -> Park:
@@ -133,6 +134,6 @@ async def consulted(decider: Decider, attempt: Attempt, park: Park, scope: Scope
         if decided.refused is not None:
             return Retry(f"{UNDECIDED}: {_asked(question['q'])} ({decided.refused})")
         if decided.option == OWNER_ONLY:
-            return _for_owner(replace(park, questions=questions), f"decide:{logged}: {decided.reason}")
+            return for_owner(replace(park, questions=questions), f"decide:{logged}: {decided.reason}")
         answers.append({"index": index, "answer": decided.option, "evidence": [f"decide:{logged}", decided.reason]})
     return replace(park, questions=questions, oracle={"verdict": "answered", "answers": answers})
