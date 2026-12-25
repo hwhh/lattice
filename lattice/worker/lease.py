@@ -3,13 +3,14 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
+from time import monotonic
 
 from lattice.localqueue.queue import LocalQueue
 
 from .journal import Journal, RunRecord, new_request_id, read_journal, update
 from .oracle_process import _shield_cleanup
 from .queue_models import Job, Stage
-from .wire import Fenced
+from .wire import Fenced, QueueBusy
 
 LEASE_SECONDS = 300
 HEARTBEAT_SECONDS = 60
@@ -60,21 +61,41 @@ async def heartbeat(queue: LocalQueue, run: RunRecord) -> None:
         raise WorkerLeaseError("Heartbeat did not renew the recorded claim")
 
 
+def _renewals(queue: LocalQueue, run: RunRecord, every: float) -> Callable[[], Awaitable[None]]:
+    """What renews the lease each time it is called. A busy database is a missed renewal, not a lost lease, while the lease outlasts
+    the wait for the next one. The first call must renew: nothing is known of the lease before it."""
+    renewed = float("-inf")
+
+    async def beat() -> None:
+        nonlocal renewed
+        began = monotonic()
+        try:
+            await heartbeat(queue, run)
+        except QueueBusy:
+            if monotonic() + every >= renewed + LEASE_SECONDS:
+                raise
+        else:
+            renewed = began
+
+    return beat
+
+
 async def run_with_lease[T](
     queue: LocalQueue, run: RunRecord, *, work: Callable[[], Awaitable[T]],
     cleanup: Callable[[], Awaitable[None]], heartbeat_seconds: float = HEARTBEAT_SECONDS,
 ) -> T:
     """Fence work before launch and after cleanup, retaining renewals throughout both."""
     ready, stop = asyncio.Event(), asyncio.Event()
+    beat = _renewals(queue, run, heartbeat_seconds)
 
     async def renew() -> None:
-        await heartbeat(queue, run)
+        await beat()
         ready.set()
         while True:
             try:
                 await asyncio.wait_for(stop.wait(), heartbeat_seconds)
             except TimeoutError:
-                await heartbeat(queue, run)
+                await beat()
             else:
                 return
 
@@ -107,7 +128,7 @@ async def run_with_lease[T](
         await _shield_cleanup(asyncio.create_task(finish()))
         # A lost renewal during cleanup is sticky even if another heartbeat could succeed.
         renewal.result()
-    await heartbeat(queue, run)
+    await beat()
     return result
 
 
