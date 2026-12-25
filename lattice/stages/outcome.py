@@ -127,7 +127,7 @@ class TurnLimit(Exception):
 
 type Outcome = Advance | Done | Retry | Usage | Held | Park | Blocked | Closed | Repair
 
-type Audit = Callable[[Attempt, str], Awaitable[list[str] | Retry | Park | Held]]
+type Audit = Callable[[Attempt, str, Scope], Awaitable[list[str] | Retry | Park | Held]]
 
 REPLY_PAUSE = 10  # seconds between asks to land while the owner waits for a reply
 

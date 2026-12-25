@@ -24,7 +24,8 @@ TOKEN = "gh" + "p_" + "A" * 36  # synthesized so this file holds no literal toke
 GIT_ENV = {
     **os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
 }
-SECRETS = [*TERMS, TOKEN]
+APP_TOKEN = "gh" + "s_1234567_" + ".".join(("eyJhbGciOi", "eyJpc3MiOi", "s-i_g" * 60))
+SECRETS = [*TERMS, TOKEN, APP_TOKEN]
 
 
 def git(repo, *args, env=None):
@@ -93,6 +94,7 @@ def check_findings(root):
         ("ip", {"a.cfg": "host=10.1.2.3\n"}, {}, "private-ip", "a.cfg:1"),
         ("home", {"a.sh": "cd /Users/alice/x\n"}, {}, "home-path", "a.sh:1"),
         ("token", {"a.env": f"T={TOKEN}\n"}, {}, "token", "a.env:1"),
+        ("App token", {"a.env": f"T={APP_TOKEN}\n"}, {}, "token", "a.env:1"),
         ("term-content", {"a.txt": "x\nuse zq-private-host here\n"}, {}, "term", "a.txt:2"),
         ("term-filename", {"zq-private-host.txt": "x\n"}, {}, "term", "[term].txt"),
         ("term-dirname", {"zq-secret-name/a.txt": "x\n"}, {}, "term", "[term]:0"),

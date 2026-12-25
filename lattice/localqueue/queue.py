@@ -14,7 +14,7 @@ from lattice.domain.scrub import scrub_all
 from lattice.domain.timeline import ScopePolicy, parse_execution_settings, resolve_policy
 from lattice.state.assignments import Landed, LeafAssignment, NativeCompletion, for_stage, landed_members
 from lattice.state.attachments import pictures_for
-from lattice.state.board import history_by_issue, parked_at, result_object
+from lattice.state.board import history_by_issue, parked_at, paused_stages, result_object
 from lattice.state.budget import AskSpend, ask_spend
 from lattice.state.comments import (
     add_comment, apply_triage, backlog_due_for_pm, changeable, claim_backlog_for_pm, count_reply_try, list_comments, notify_backlog_overlap,
@@ -28,6 +28,7 @@ from lattice.state.completion_inputs import completion_input
 from lattice.state.entries import assemble_brief, record_entry
 from lattice.state.entry_inputs import entry_input, role_kinds
 from lattice.state.errors import DomainError
+from lattice.state.executors import list_executors, set_executor_tier
 from lattice.state.issue_detail import stage_answers
 from lattice.state.issue_runs import list_runs
 from lattice.state.landing import begin_landing
@@ -46,7 +47,7 @@ from lattice.state.trace import get_trace
 from lattice.state.try_again import try_again
 from lattice.state.ownership import OWNED
 from lattice.state.shared import shared
-from lattice.state.workflow import Actor, Context, closing_verdict
+from lattice.state.workflow import Actor, Context, closing_verdict, write
 from lattice.worker import wire
 from lattice.worker.dispatcher_models import DispatcherReport
 from lattice.worker.queue_models import (
@@ -216,9 +217,10 @@ class LocalQueue:
         return await self._call(lambda ctx: record_entry(ctx, self._config, self._scope, issue_id, token, fields))
 
     async def brief(self, issue: str, role: str) -> list[dict]:
-        """The context entries the role reads for the issue, then what the other parts of its ask have learned."""
+        """The context entries the role reads for the issue, then what the other parts of its ask have learned. A checker gets no project note
+        from the ask it checks."""
         kinds = _checked(role_kinds, role)
-        return await self._call(lambda ctx: [*assemble_brief(ctx, issue, kinds), *shared(ctx, issue, role)])
+        return await self._call(lambda ctx: [*assemble_brief(ctx, issue, kinds, apart=role == "verifier"), *shared(ctx, issue, role)])
 
     async def shared(self, issue: str, role: str) -> list[dict]:
         """What the other parts of the issue's ask have learned, of the kinds the role reads."""
@@ -320,8 +322,26 @@ class LocalQueue:
         """The issues in the root that are done."""
         return self._run(lambda ctx: sum(row["status"] == "done" for row in load_graph(ctx.db)[1].values()))
 
+    def executors(self) -> list[dict]:
+        return self._run(lambda ctx: list_executors(ctx.db))
+
+    def switch_provider(self, name: str, enabled: bool) -> None:
+        """Turn a provider on or off for the command line, as Settings -> Models does."""
+        self._run(lambda ctx: write(ctx, lambda tx: set_executor_tier(tx, name, None, None, None, enabled)), "owner")
+
+    def paused_stages(self) -> set[str]:
+        return self._run(lambda ctx: paused_stages(ctx.db))
+
+    def is_paused(self, identifier: str) -> bool:
+        """Whether the issue's ask is paused, so nothing of it is claimed."""
+        def read(ctx: Context) -> bool:
+            graph, _ = load_graph(ctx.db)
+            return graph.readiness(get_issue(ctx.db, identifier)["id"]).state == "paused"
+        return self._run(read)
+
     def open_issues(self) -> list[dict]:
-        """Every issue not done or canceled, by project, then number, with the run that parked it when it is parked, and
+        """Every issue not done or canceled, by project, then number, with the run that parked it when it is parked, `paused` when
+        its ask is paused, and
         `waiting` when it is open work that cannot be claimed until another issue resolves (a parent on its children, a block on
         its dependency), with `waitingOn`: the identifiers of the open dependencies, empty for a parent waiting on its children; and
         `held` for a parent that would close cancelled now, why it cannot."""
@@ -339,6 +359,8 @@ class LocalQueue:
                     issue["park"] = {"claimId": latest["id"], "code": latest["code"], "endReason": latest["end_reason"], "result": result_object(latest["result"]),  # ty: ignore[not-subscriptable]
                                      "class": kind.cls, "remedy": kind.remedy}
                 readiness = graph.readiness(id_)
+                if readiness.state == "paused":
+                    issue["paused"] = True
                 if readiness.state in ("blocked", "waiting_on_children"):
                     issue["waiting"] = True
                     issue["waitingOn"] = [name[blocker] for blocker in readiness.blocker_ids]

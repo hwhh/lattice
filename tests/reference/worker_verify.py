@@ -41,7 +41,7 @@ TWO = {**SCOPE, "done_when": ["double(2) is 4", "the package imports"]}
 FLOORED = {**TWO, "build": {"difficulty": "high", "maxTurns": 20}, "verify": {"difficulty": "low", "maxTurns": 20}}
 MEDIUM = {**TWO, "build": {"difficulty": "medium", "maxTurns": 20}, "verify": {"difficulty": "medium", "maxTurns": 20}}
 OPUS, SONNET = "claude-opus-5-5", "claude-sonnet-5-5"
-TOKEN = "ghp_" + "Ab1" * 12  # a synthetic GitHub token shape, which `scrub` redacts
+TOKEN = "gh" + "s_1234567_" + ".".join(("eyJhbGciOiJSUzI1NiJ9", "eyJpc3MiOiJhcHAifQ", "s-i_g" * 60))  # the shape of an App token, which `scrub` redacts
 PY = shlex.quote(sys.executable)
 DOUBLES, IMPORTS = f"{PY} -c 'import calc; assert calc.double(2) == 4'", f"{PY} -c 'import lattice, calc'"
 CLAIM = "calc.double(2) is 6, not 4. " + "x" * 4972

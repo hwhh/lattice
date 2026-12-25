@@ -11,7 +11,7 @@ from lattice.domain.scrub import one_line, scrub, scrub_all
 from lattice.domain.summary import summary_of
 from lattice.runner.askbranch import AskBranch
 from lattice.runner.rundir import without_paths
-from lattice.state.park import STUCK
+from lattice.state.park import STUCK, TRY_AGAIN
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.ladder import TURN_LIMIT, turn_limit_hit
 from lattice.worker.profile import RepoProfile
@@ -198,7 +198,7 @@ def owner_park(code: str, ask: str, record: Mapping[str, Any] | None = None) -> 
 
 def stuck(why: str, said: str) -> Park:
     """Recovery is spent: this part waits with its work kept, and the rest of its ask runs on. `said` tells the owner what stopped it."""
-    return Park(STUCK, f"{STUCK}:{why}", question(said, "Try again"))
+    return Park(STUCK, f"{STUCK}:{why}", question(said, TRY_AGAIN))
 
 
 def folder_park(reason: str, folder: str) -> Park:

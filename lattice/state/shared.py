@@ -8,20 +8,25 @@ from typing import Any
 from lattice.domain.scrub import one_line
 
 from .ownership import workflows
+from .park import TRY_AGAIN
 from .rows import get_issue, load_graph
+from .worker_history import owner_pairs, redirect_of
 from .workflow import Context
 
 TEXT_CHARS = 500
-# A checker that read another agent's reasons or findings would inherit its blind spots: it is told only what the ask's plans leave out.
-_WORKING = ("left out", "decided", "went wrong", "noticed")
-_KINDS = {"planner": _WORKING, "builder": _WORKING, "verifier": ("left out",), "pm": ("noticed",)}
+WORDS_CHARS = 1000  # of what the owner said, or a plan chose
+SETTLED = ("owner said", "left out", "decided")
+# A checker that read another agent's reasons or findings would inherit its blind spots: it is told only the owner's words and what the ask's plans leave out.
+_WORKING = (*SETTLED, "went wrong", "noticed")
+_KINDS = {"planner": _WORKING, "builder": _WORKING, "verifier": ("owner said", "left out"), "pm": ("noticed",)}
 
-# The newest plan of each part, its send-backs and its builds, since the owner last redirected the part or its ask.
-_RUNS = """SELECT c.issue_id, c.stage, c.next_stage, c.result FROM claims c
-WHERE c.issue_id IN (SELECT value FROM json_each(:parts)) AND c.state = 'completed' AND json_valid(c.result) AND c.stage IN ('plan', 'build', 'verify')
+# What the owner said on each part, its newest plan, its send-backs and its builds, since the owner last redirected the part or its ask.
+_RUNS = """SELECT c.issue_id, c.stage, c.next_stage, c.state, c.kind, c.result FROM claims c
+WHERE c.issue_id IN (SELECT value FROM json_each(:parts)) AND json_valid(c.result)
+  AND (c.state = 'completed' AND c.stage IN ('plan', 'build', 'verify') OR c.state = 'released' AND c.kind = 'owner')
   AND NOT EXISTS (SELECT 1 FROM claims r WHERE r.issue_id IN (c.issue_id, :root) AND r.rowid > c.rowid
                   AND r.kind = 'owner' AND CASE WHEN json_valid(r.result) THEN json_type(r.result, '$.redirect') = 'text' END)
-  AND NOT (c.stage = 'plan' AND EXISTS (SELECT 1 FROM claims n WHERE n.issue_id = c.issue_id AND n.rowid > c.rowid
+  AND NOT (c.state = 'completed' AND c.stage = 'plan' AND EXISTS (SELECT 1 FROM claims n WHERE n.issue_id = c.issue_id AND n.rowid > c.rowid
                                         AND n.stage = 'plan' AND n.state = 'completed'))
 ORDER BY c.rowid"""
 
@@ -32,6 +37,26 @@ def _dict(value: object) -> Mapping[str, Any]:
 
 def _dicts(value: object) -> list[Mapping[str, Any]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _short(text: object, limit: int) -> str:
+    """The text on one line, with a mark where it was cut: a choice can turn on its last words."""
+    line = one_line(str(text), limit + 1)
+    return line if len(line) <= limit else f"{line[:limit - 1].rstrip()}…"
+
+
+def _owner_said(run: Mapping[str, Any], asked: bool) -> Iterator[str]:
+    """The owner's direction or their answers, with what was `asked`; one that only sends a stopped part back says nothing."""
+    if (direction := redirect_of(run)) is not None:
+        yield _short(direction, WORDS_CHARS)
+        return
+    try:
+        pairs = owner_pairs(run["result"])
+    except (LookupError, TypeError, AttributeError):  # a record of an older shape
+        return
+    for _, question, answer in pairs:
+        if answer.strip(" .").casefold() != TRY_AGAIN.casefold():
+            yield _short(answer, WORDS_CHARS) + (f" (asked: {_short(question, TEXT_CHARS // 2)})" if asked else "")
 
 
 def _cited(evidence: object) -> list[dict[str, Any]]:
@@ -46,18 +71,19 @@ def _said(stage: str, next_stage: str | None, result: Mapping[str, Any]) -> Iter
     """The (kind, text, evidence) one completed run leaves for the other parts."""
     if stage == "plan":
         for item in _dicts(result.get("decisions")):
-            yield "decided", f"{item.get('question')} {item.get('answer')} Recommended: {item.get('recommendation')}", []  # an answer is often only "As recommended."
+            question, answer = _short(item.get("question"), TEXT_CHARS // 2), _short(item.get("answer"), WORDS_CHARS)
+            yield "decided", f"{question} {answer} Recommended: {_short(item.get('recommendation'), WORDS_CHARS)}", []  # an answer is often only "As recommended."
         for item in _dicts(_dict(result.get("request")).get("left_out")):
-            yield "left out", f"“{one_line(str(item.get('quote')), TEXT_CHARS // 2)}”: {item.get('reason')}", []
+            yield "left out", f"“{_short(item.get('quote'), TEXT_CHARS // 2)}”: {_short(item.get('reason'), TEXT_CHARS)}", []
         return
     output = _dict(result.get("output"))
     if stage == "build":
         for item in _dicts(output.get("discovered")):
             if cited := _cited(item.get("evidence")):  # without any it is a guess, which the build's own rules drop
-                yield "noticed", f"{item.get('title')}. Done when: {item.get('done_when')}", cited
+                yield "noticed", _short(f"{item.get('title')}. Done when: {item.get('done_when')}", TEXT_CHARS), cited
     elif next_stage == "build" and "integrate" not in result:
         for item in _dicts(output.get("findings")):  # its P2 notes too: one part's note has been the next part's defect
-            yield "went wrong", str(item.get("claim")), _cited(item.get("lines"))
+            yield "went wrong", _short(item.get("claim"), TEXT_CHARS), _cited(item.get("lines"))
 
 
 def shared(ctx: Context, ref: str, role: str) -> list[dict[str, Any]]:
@@ -77,7 +103,11 @@ def shared(ctx: Context, ref: str, role: str) -> list[dict[str, Any]]:
     if not parts:
         return []
     told = []
-    for part, stage, next_stage, stored in ctx.db.execute(_RUNS, {"parts": json.dumps(parts), "root": root}):
-        told += [{"part": f"{graph.label(part)} {one_line(rows[part]['title'], 100)}", "kind": kind, "text": one_line(text, TEXT_CHARS), "evidence": cited}
-                 for kind, text, cited in _said(stage, next_stage, _dict(json.loads(stored))) if kind in kinds]
+    asked = role != "verifier"  # a question can hold the reasons or findings of the agent that asked it
+    for part, stage, next_stage, state, kind, stored in ctx.db.execute(_RUNS, {"parts": json.dumps(parts), "root": root}):
+        result = _dict(json.loads(stored))
+        said = ([("owner said", text, []) for text in _owner_said({"state": state, "kind": kind, "result": result}, asked)] if state == "released"
+                else _said(stage, next_stage, result))
+        told += [{"part": f"{graph.label(part)} {one_line(rows[part]['title'], 100)}", "kind": what, "text": text, "evidence": cited}
+                 for what, text, cited in said if what in kinds]
     return told
