@@ -6,6 +6,8 @@ import os
 import re
 from typing import Any
 
+# An App's installation token since October 2026: `ghs_<app id>_<JWT>`, about 520 characters.
+_APP_TOKEN = re.compile(r"ghs_\d+_eyJ[A-Za-z0-9._-]{30,}")
 _GITHUB_TOKEN = re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}")
 NAMED_CHARS = 80
 _SYSTEM_PATH = re.compile(r"(?<![\w.:/-])/(?:Users|home|private|var|tmp|opt|Volumes|Library)(?:/[^\s'\"`<>|)\]}]*)?")
@@ -13,7 +15,7 @@ _SYSTEM_PATH = re.compile(r"(?<![\w.:/-])/(?:Users|home|private|var|tmp|opt|Volu
 
 def scrub(text: str) -> str:
     """The text with each GitHub token shape replaced by `[hidden]`. Any other secret in it stays."""
-    return _GITHUB_TOKEN.sub("[hidden]", text)
+    return _GITHUB_TOKEN.sub("[hidden]", _APP_TOKEN.sub("[hidden]", text))
 
 
 def cut(text: str, limit: int) -> str:

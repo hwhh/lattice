@@ -100,13 +100,14 @@ def issue_lines(issues: Sequence[Mapping], parked_only: bool) -> list[str]:
     for issue in issues:
         park = issue.get("park")
         title = f'"{printable_line(issue["title"])}"'
+        paused = " paused" if "paused" in issue else ""
         if park is None:
             if not parked_only:
-                lines.append(f"{printable_line(issue['identifier'])} {printable_line(issue['status'])} {printable_line(issue['stage'] or 'none')} {title}{waiting_text(issue)}")
+                lines.append(f"{printable_line(issue['identifier'])} {printable_line(issue['status'])} {printable_line(issue['stage'] or 'none')} {title}{waiting_text(issue)}{paused}")
                 lines.extend(f"  held: {printable_line(reason)}" for reason in issue.get("held", ()))
             continue
         code = printable_line(park["code"] or "none")
-        lines.append(f"{printable_line(issue['identifier'])} parked {printable_line(issue['stage'] or 'none')} {code} {title}")
+        lines.append(f"{printable_line(issue['identifier'])} parked {printable_line(issue['stage'] or 'none')} {code} {title}{paused}")
         lines.append(f"  park: {printable_line(park['endReason'] or '')}")
         lines.append(f"  remedy: {printable_line(park['remedy'])} ({printable_line(park['class'])})")
         lines.extend(question_lines(park["result"].get("questions", ()), "  "))

@@ -18,9 +18,10 @@ from support.agent_host import host_keys
 from support.project_http import install_wheel
 
 from lattice.localqueue import queue as local
-from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
+from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue, capacity_for
 from lattice.state.database import open_db
 from lattice.state.migrations import MIGRATIONS
+from lattice.state.pause import set_paused
 from lattice.state.projects import create_project
 from lattice.state.result_json import MAX_RESULT_BYTES
 from lattice.state.queue import DispatchConfig, QueueScope
@@ -358,7 +359,63 @@ def prove_provider(scratch, root):
     for argv, fragment in ((("gemini", "on"), "gemini"), (("codex", "maybe"), "on or off"), (("codex",), "on or off"), (("codex", "on", "extra"), "extra")):
         refused(lattice(scratch, root, "provider", *argv), fragment)
     require(dump(database) == before, "a refused provider command changed the database")
-    print("PASS provider lists each provider on or paused, sets one on or off in the stored table (Claude included), and refuses an unknown provider, a word other than on/off and a missing word with exit 2, empty stdout and no change")
+    with closing(sqlite3.connect(database, autocommit=True)) as holder:
+        holder.execute("BEGIN IMMEDIATE")
+        refused(lattice(scratch, root, "provider", "codex", "on"), "busy")
+        holder.execute("ROLLBACK")
+        holder.execute(f"PRAGMA user_version = {len(MIGRATIONS) + 1}")
+        for argv in ((), ("codex", "on")):
+            refused(lattice(scratch, root, "provider", *argv), str(len(MIGRATIONS) + 1))
+        holder.execute(f"PRAGMA user_version = {len(MIGRATIONS)}")
+    print("PASS provider lists each provider on or paused, sets one on or off in the stored table (Claude included), and refuses an unknown provider, a word other than on/off and a missing word, a busy database and a newer schema with exit 2, empty stdout and no change")
+
+
+def prove_triage_and_pause(scratch, host):
+    """`triage` does what it says or refuses with exit 2 and no change: nothing on a paused ask, and only a backlog issue is
+    promoted or deferred. `list` and `show` say what is paused."""
+    root = private_root(scratch, "triage", host)
+    require(lattice(scratch, root, "init", "--repo", "lattice").returncode == 0, "init failed")
+    database = root / "db" / "lattice.sqlite"
+    queue = LocalQueue(database, DispatchConfig(capacity_for(2), {"LAT": "lattice"}, "lattice"), QueueScope(LOCAL_AGENT, "lattice"))
+
+    def file(title, status="todo"):
+        return queue.file("LAT", stage="answer", title=title, description=title, status=status)
+
+    def claim():
+        return asyncio.run(queue.claim("answer", LOCAL_AGENT, 300, uuid4().hex, repo="lattice"))
+
+    done = file("Done")
+    claimed = claim()
+    asyncio.run(queue.complete(claimed.job.issue.id, claimed.claim.token, "done", "answered", {}))
+    running = file("Running")
+    claim()
+    parked = file("Parked")
+    claimed = claim()
+    asyncio.run(queue.release(claimed.job.issue.id, claimed.claim.token, {"kind": "owner", "reason": "asking", "code": "needs-input",
+                              "questions": [{"q": "Which?", "options": [], "recommendation": "", "blocking": True}]}))
+    todo, paused, later = file("Todo"), file("Paused"), file("Later", "backlog")
+    with closing(open_db(database)) as db:
+        set_paused(Context(db, lambda: datetime.now(UTC), "owner"), paused, True)
+        db.execute("UPDATE stages SET paused = 1 WHERE name IN ('plan', 'answer')")
+
+    before = dump(database)
+    for identifier, action, fragment in ((done, "promote", "followup"), (running, "promote", "in_progress"), (parked, "promote", "answer"),
+                                         (parked, "defer", "answer"), (todo, "defer", "todo"), (todo, "promote", "todo"),
+                                         (paused, "close", "resume"), (paused, "comment", "resume"), (paused, "promote", "resume"),
+                                         (paused, "defer", "resume")):
+        refused(lattice(scratch, root, "triage", identifier, "--action", action), identifier, fragment)
+    require(dump(database) == before, "a refused triage changed the database")
+
+    listed = lattice(scratch, root, "list").stdout.splitlines()
+    require(listed[:2] == ["paused stage: answer", "paused stage: plan"] and f'{paused} todo answer "Paused" paused' in listed
+            and f'{todo} todo answer "Todo"' in listed, f"list printed {listed}")
+    require("paused: yes" in lattice(scratch, root, "show", paused).stdout.splitlines()
+            and "paused" not in lattice(scratch, root, "show", todo).stdout, "show does not say which ask is paused")
+    for identifier, action, status in ((later, "defer", "backlog"), (later, "promote", "todo"), (todo, "close", "canceled")):
+        result = lattice(scratch, root, "triage", identifier, "--action", action)
+        require(result.returncode == 0 and result.stdout == f"{action} {identifier} -> {status}\n", f"triage {action}: {result}")
+    print("PASS triage refuses a done, running, parked or queued issue's promote or defer and every action on a paused ask with no change, "
+          "triages a backlog issue, and list and show say what is paused")
 
 
 def prove_local_queue(scratch):
@@ -387,6 +444,7 @@ def installed(scratch):
     prove_show_and_list_edges(scratch, root)
     prove_codex_usage(scratch, root)
     prove_provider(scratch, root)
+    prove_triage_and_pause(scratch, host)
     prove_local_queue(scratch)
 
 

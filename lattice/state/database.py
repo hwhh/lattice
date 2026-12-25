@@ -10,13 +10,16 @@ from .migrations import MIGRATIONS, apply_migrations
 _STAMP_SCHEMA_VERSION = "PRAGMA user_version = 33"
 if _STAMP_SCHEMA_VERSION != f"PRAGMA user_version = {len(MIGRATIONS)}":
     raise RuntimeError("SQLite schema version stamp must match the migration count")
+# The files this process has opened at a version it supports.
+_opened: set[str] = set()
 
 
 def _schema_version(db: sqlite3.Connection, file: str) -> int:
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version < 0:
         raise ValueError(f"{file} has invalid schema version {version}")
-    if version > len(MIGRATIONS):
+    # Upgraded under a running worker (a deploy): migrations are expand-only, and refusing it here would lose the finished run's result.
+    if version > len(MIGRATIONS) and file not in _opened:
         raise ValueError(f"{file} has schema version {version}; this build supports {len(MIGRATIONS)}")
     return version
 
@@ -40,6 +43,7 @@ def open_db(path: str | os.PathLike[str]) -> sqlite3.Connection:
             apply_migrations(db, version)
             db.execute(_STAMP_SCHEMA_VERSION)
         db.execute("COMMIT")
+        _opened.add(file)
     except BaseException:
         try:
             if db.in_transaction:
