@@ -1,4 +1,4 @@
-"""How work that gives up is left: closed with its whole ask, or parked when other work needs it."""
+"""How work that gives up is left: closed as failed when it is a whole ask nothing waits for, else stuck while the rest of its ask runs on."""
 
 from collections.abc import Collection
 import sqlite3
@@ -52,7 +52,8 @@ def giving_up(tx: Context, issue_id: str, code: str) -> str:
 
 
 def close_failed(tx: Context, issue_id: str, reply: str) -> None:
-    """The ask and its open tree go to canceled, with `reply` as its closure comment. A publish part takes the later parts of its ask along. The builds
+    """The issue `giving_up` closed (a whole ask, a stopped publish part, a repair or a refused prerequisite) and its open tree go to canceled,
+    with `reply` as its closure comment. A publish part takes the later parts of its ask along. The builds
     that reported it as a prerequisite no longer wait: each of those runs becomes a failed one with `reply` as its reason, which the next is told."""
     _, rows = load_graph(tx.db)
     for reporter, claim_id in _reporters(tx, issue_id).items():

@@ -128,7 +128,7 @@ class BlockedRelease(_ReleaseBase):
 
 class RepairRelease(_ReleaseBase):
     kind: Literal["repair"]
-    repair: dict[str, JSONValue]  # a failed live check's `listed` findings, how many were `omitted`, and the `reply` that closes the ask
+    repair: dict[str, JSONValue]  # a failed live check's `listed` findings, how many were `omitted`, and the `reply` that says what the check found
 
 
 type StageReleaseRequest = RetryRelease | WaitRelease | OwnerRelease | BlockedRelease | RepairRelease

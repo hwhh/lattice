@@ -83,8 +83,10 @@ class Park:
 
 @dataclass(frozen=True, slots=True)
 class Closed:
-    """Recovery is spent: the ask closes as failed. `why` is the short reason the claim is released with, `reply` what the owner
-    reads: what was tried and why Lattice stopped. Nothing waits on the owner, who may follow up to try again."""
+    """Recovery is spent. `why` is the short reason the claim is released with, `reply` what the owner reads: what was tried and why
+    Lattice stopped. A whole ask that no other work waits for closes as failed, so nothing waits on the owner, who may follow up to try
+    again. A part of an ask, or a prerequisite other work needs, is left stuck instead (`giving_up`). A stopped publish part and a repair
+    close; so does a prerequisite Lattice refuses when only the builds that reported it wait for it."""
 
     why: str
     reply: str
@@ -104,7 +106,7 @@ class Blocked:
 class Repair:
     """A live check found the merged change broken: the queue files one change that repairs it, makes the ask wait on it and
     checks again once it is done. `listed` are the admitted findings that fit and `omitted` how many did not; `reply` is what the
-    owner reads if the ask later closes."""
+    check found, in words for the owner."""
 
     listed: Sequence[str]
     omitted: int
