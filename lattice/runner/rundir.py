@@ -28,7 +28,7 @@ from lattice.worker.project import clone_name, folder_hash
 from .app_token import AppTokenError
 from .inrun import make_dir, open_dir, write_file
 from .kept import is_kept
-from .session import Controller, controller_env
+from .session import EVIDENCE_DIR, Controller, controller_env
 from .snapshot import SnapshotError, copy_folder, identities, within
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -44,6 +44,7 @@ _CHECKED_OUT = "refs/lattice/HEAD"  # in the controller's clone: the commit a fo
 _CAPTURED = "captured"  # under `clones`: the copies of the folders that have no git
 _STAGING = "staging"  # beside them: what is being copied
 _REBUILD = "rebuild-"  # beside the clones: one being made again
+_UNFINISHED = ("clones/check-*", f"clones/{_REBUILD}*", "clones/tmp*", "state/*.json.*.tmp", "state/slots/*/*.json.*.tmp", f"{EVIDENCE_DIR}/*/*.json.*.tmp")
 _LEFT_OUT_SHOWN = 20  # paths a capture's message names
 _CAPTURE_KEPT_S = 24 * 60 * 60  # longer than any run, so no session still reads a capture deleted after it
 PM_PREFIX = "pm-"  # the PM names its run directory this; no slot owns one
@@ -1071,6 +1072,19 @@ async def sweep(root: Path, runs: Path, agent: AgentUser, state_dir: Path, keep:
     the PM removes it itself, and `sweep_pm` removes one a crash left."""
     await _remove_owned(root, runs, agent, state_dir, lambda name: (
         name != keep and request_slot(name) == slot and not name.startswith(PM_PREFIX) and not is_kept(root, name)))
+
+
+def sweep_unfinished(root: Path) -> None:
+    """Delete what a killed process of Lattice's was still writing, by the names only its temporary files have (a clone's holds `local-` or `@`),
+    once it is too old for one that lives."""
+    for pattern in _UNFINISHED:
+        for left in root.glob(pattern):
+            if "@" in left.name or left.lstat().st_mtime >= time() - _CAPTURE_KEPT_S:
+                continue
+            if left.is_dir(follow_symlinks=False):
+                shutil.rmtree(left, ignore_errors=True)
+            else:
+                left.unlink(missing_ok=True)
 
 
 async def sweep_pm(root: Path, runs: Path, agent: AgentUser, state_dir: Path) -> None:

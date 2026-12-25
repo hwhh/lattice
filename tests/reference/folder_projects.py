@@ -539,6 +539,12 @@ def prove_cut_fetch(scratch):
     cited = commit(world, folder, "second")
     owners = folder / ".git/refs/heads/theirs.lock"
     owners.touch()
+    unfinished = [root.path / name for name in ("clones/check-old", "clones/tmpold.bundle", "state/journal.json.old.tmp")]
+    kept = [root.path / name for name in ("clones/check-new", "clones/check-org@repo")]  # one still being written, and a clone
+    for path in (*unfinished, *kept):
+        path.mkdir() if "check" in path.name else path.touch()
+        if path != kept[0]:
+            os.utime(path, (0, 0))
     question, issue = ask(root, "cut")
     script(world, (question, cited, {}))
     config, mark = root.state / "controller-home/.gitconfig", world.scratch / "moving"
@@ -570,7 +576,8 @@ def prove_cut_fetch(scratch):
                 os.killpg(os.getpgid(int(mark.read_text())), signal.SIGKILL)
     require(worker.returncode == 0 and f"done {issue} answer" in out and "park" not in out, f"{worker.returncode} {out!r} {err!r}")
     require(not lock.exists() and owners.exists(), "the clone's lock was left, or the owner's own was deleted")
-    print("PASS the lock of a git killed with its worker is cleared once no git holds it, the ask is answered, and a lock in the folder is left alone")
+    require([path.exists() for path in (*unfinished, *kept)] == [False] * 3 + [True] * 2, "the start did not delete just what a killed process left")
+    print("PASS the lock of a git killed with its worker is cleared once no git holds it, the ask is answered, a lock in the folder is left alone, and what a killed process was writing a day ago is gone")
 
 
 def prove_rollback(scratch):
