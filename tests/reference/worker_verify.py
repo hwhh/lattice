@@ -49,17 +49,18 @@ TRACKED = "lattice/state/database.py"
 
 
 def case(scratch, name, builds, **kwargs):
-    """A build case whose repository also holds the two files a naive tree check flags in an untouched checkout: one
-    committed although `.gitignore` matches it, and a CRLF file committed before `text=auto` was set."""
+    """A build case whose repository also holds the files a naive tree check flags in an untouched checkout: one
+    committed although `.gitignore` matches it, and CRLF files committed before `text=auto` and `text` were set, the last of which git itself always shows as changed."""
     world, root = build_case(scratch, name, builds, **kwargs)
     work = world.folder
     (work / ".gitignore").write_text("ignored.log\n")
     (work / "ignored.log").write_text("ignored\n")
     (work / "crlf.txt").write_bytes(b"one\r\ntwo\r\n")
-    git(world.home, work, "add", ".gitignore", "crlf.txt")
+    (work / "App.sln").write_bytes(b"one\r\ntwo\r\n")
+    git(world.home, work, "add", ".gitignore", "crlf.txt", "App.sln")
     git(world.home, work, "add", "-f", "ignored.log")
     git(world.home, work, "commit", "-m", "quirks")
-    (work / ".gitattributes").write_text("* text=auto\n")
+    (work / ".gitattributes").write_text("* text=auto\n*.sln text\n")
     git(world.home, work, "add", ".gitattributes")
     git(world.home, work, "commit", "-m", "text=auto")
     world.head = git(world.home, work, "rev-parse", "HEAD")
@@ -459,12 +460,13 @@ def prove_hidden_edits(scratch):
     tricks = {
         "trick-skip": ([edit, f"git update-index --skip-worktree {TRACKED}"], TRACKED),
         "trick-filter": ([edit, f"git config filter.x.clean {filter_}", f"printf '{TRACKED} filter=x\\n' > .git/info/attributes"], TRACKED),
+        "trick-endings": (["tr -d '\\r' < App.sln > ../App.sln", "mv ../App.sln App.sln"], "App.sln"),
         "trick-unreadable": ([edit, "printf 'x\\n' > lattice/state/evil.py", "chmod 000 lattice/state"], TRACKED),
     }
     for name, (hide, ending) in tricks.items():
         retried(scratch, name, {"commands": [*hide, DOUBLES, IMPORTS], "output": report("verified", PROOF)}, ending)
     require(not canary.exists(), "the planted filter ran")
-    print("PASS a verify that edits a tracked file and hides it with skip-worktree, plants a clean filter in .git/config, or makes "
+    print("PASS a verify that edits a tracked file and hides it with skip-worktree, plants a clean filter in .git/config, changes only the line endings of a file git always shows as changed, or makes "
           "the directory of an edited file unreadable, is retried naming the path, the filter never runs, and the worker keeps running")
 
 

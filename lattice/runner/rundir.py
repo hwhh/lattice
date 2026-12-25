@@ -809,8 +809,16 @@ def _publish(controller: Controller, clone: Path, bundle: str, incoming: str, br
     return None
 
 
+def _staged(controller: Controller, check: Path, cwd: Path, tree: Path, head: str) -> str:
+    """The tree git makes of the files in a work tree, staged through `check` with its index starting as `head`'s."""
+    _git(controller, cwd, "read-tree", head, git_dir=check)
+    # The work tree may belong to another user: git is told this one path is safe, and no other. Without `safecrlf` it warns of every file it converts.
+    _git(controller, cwd, "add", "-A", git_dir=check, work_tree=tree, config=(f"safe.directory={tree}", "core.safecrlf=false"))
+    return _git(controller, cwd, "write-tree", git_dir=check)
+
+
 def tree_changes(controller: Controller, clone: Path, run: Run, head: str, key: str | None = None) -> list[str]:
-    """The paths whose mode or content in the run's work tree differ from the commit `head` of the controller's clone.
+    """The paths whose mode or content in the run's work tree differ from the commit `head` of the controller's clone as git checks it out.
 
     The session's own `.git` (index, `info/exclude`, `info/attributes`, config, hooks) is never read: the work tree is
     staged through a fresh bare git directory the controller makes now, whose index starts as `head`'s tree (its objects
@@ -819,8 +827,10 @@ def tree_changes(controller: Controller, clone: Path, run: Run, head: str, key: 
     private HOME for config, runs no hook and no fsmonitor, and defines no filter. It lives in the controller's own `clones`
     folder, never in the run, where every new entry is open to an agent and a concurrent session could write its config
     (a filter command would run as the controller). Git reaches the work tree by path, so a swapped `run.repo` link can
-    make it list path names elsewhere, names only. `diff-index --name-status` with `--no-ext-diff --no-textconv` only names
-    paths: it never opens a diff driver, and `--no-renames` lists a moved file as both paths. A member of a project of
+    make it list path names elsewhere, names only. The two trees are compared by name alone, which opens no diff driver, and a moved
+    file is listed as both paths. Git shows some files as changed the moment it checks them out (a CRLF file committed before its `text`
+    attribute, a name in decomposed Unicode), so where there is a difference the controller checks the commit out beside the run, by the commit's
+    own attributes, and keeps the paths whose bytes, with every conversion off, are not those of that fresh checkout. A member of a project of
     several (`key`) is the clone at run.repo/<key>, checked through its own fresh git directory, and its paths are named `<key>/path`."""
     tree = run.repo if key is None else run.repo / key
     _open_work_tree(run, tree, controller.agent)
@@ -828,12 +838,16 @@ def tree_changes(controller: Controller, clone: Path, run: Run, head: str, key: 
         check = Path(scratch) / "check.git"
         _git(controller, clone.parent, "init", "--bare", "--quiet", str(check))
         (check / "objects/info/alternates").write_text(f"{clone / 'objects'}\n")
-        _git(controller, run.path, "read-tree", head, git_dir=check)
-        # The tree may belong to another user: git is told this one path is safe, and no other.
-        _git(controller, run.path, "add", "-A", git_dir=check, work_tree=tree, config=(f"safe.directory={tree}",))
-        changed = _git(controller, run.path, "diff-index", "--cached", "--name-status", "--no-renames", "--no-ext-diff",
-                       "--no-textconv", "-z", head, git_dir=check)
-    return sorted(path if key is None else f"{key}/{path}" for path in changed.split("\0")[1::2])
+        changed = files_between(controller, check, head, _staged(controller, check, run.path, tree, head))
+        if changed:
+            fresh = Path(scratch) / "fresh"
+            fresh.mkdir()
+            _git(controller, run.path, "checkout", "--quiet", "--force", "--detach", head, git_dir=check, work_tree=fresh)
+            (check / "info").mkdir(exist_ok=True)
+            (check / "info/attributes").write_text("* -text !eol !ident !filter !working-tree-encoding\n")  # outranks every .gitattributes
+            edited = files_between(controller, check, *(_staged(controller, check, run.path, at, head) for at in (fresh, tree)))
+            changed = set(changed).intersection(edited)
+    return sorted(path if key is None else f"{key}/{path}" for path in changed)
 
 
 def _past_agent(run: Run, agent: AgentUser, act: Callable[[], None]) -> None:
