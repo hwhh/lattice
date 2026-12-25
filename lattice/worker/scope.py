@@ -33,10 +33,12 @@ _SKILL_RULE = (
 )
 _PLAN_RULE = (
     "Set plan true when the work is too big for one builder in one PR (more than about 1,000 changed lines), when its approach is "
-    "unknown, or when it changes sign-in, permissions or another security control. A list of fixes and additions is one change while "
-    "together they stay under that size, however long the list. Stored data, money, a public API, a new dependency or service, and processes or "
-    "stores that must agree make a small change risky, which is no reason to plan it: rate its verify high instead. Judge what the "
-    "change does, not where it is: a wording, style or test-only edit beside such code is not risky. Otherwise plan false."
+    "unknown, or when a mistake in its design would lose data or let someone in: it moves data people already have to a new layout, must "
+    "keep concurrent processes or separate stores (a database and a file, say) consistent, or changes sign-in, permissions or another "
+    "security control. A list of fixes and additions is one change while together they stay under that size, however long the list. "
+    "Money, a public API, a new dependency or service, or a new field in stored data make a small change risky, which is no reason to "
+    "plan it: rate its verify high instead. Judge what the change does, not where it is: a wording, style or test-only edit beside such "
+    "code is not risky. Otherwise plan false."
 )
 _SCOPE_KEYS = ("goal", "done_when", "scope", "out_of_scope", "plan", "build", "verify")
 _HEADING_SPACE = re.escape(_JS_SPACE)

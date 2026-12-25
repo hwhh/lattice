@@ -98,7 +98,7 @@ def prove_flagged(scratch):
             "flagged: the verify prompt still sends a required style to the owner")
     *_, last = completed(root)
     require(last[2]["design"] == {**SETTLED, "scanned": 1, "skipped": 0, "new": 1}, f"flagged: the result holds {last[2]}")
-    require([item["criterion"] for item in last[2]["output"]["evidence"]] == ["d1", "design"], "flagged: the evidence lacks the design row")
+    require([item["criterion"] for item in last[2]["output"]["evidence"]] == ["d1", "design", "before"], "flagged: the evidence lacks the design row")
     require(len(scans(world)) == 2, "flagged: the engine did not run once per verify attempt")
     scan = scans(world)[-1]
     paths = scan["argv"][5:]

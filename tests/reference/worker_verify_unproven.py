@@ -43,6 +43,7 @@ def prove_unproven(scratch):
         unproven[name] = ([DOUBLES, IMPORTS], {**honest, **change}, ending)
     for name, (commands, output, ending) in unproven.items():
         retried(scratch, name, {"commands": commands, "output": output}, ending)
+    retried(scratch, "version-before-not-run", {"commands": [DOUBLES, IMPORTS], "output": honest, "uncompared": True}, "evidence criteria")
     # A rework that reports a blocker is retried too: the blocker is not dropped on the way back to build.
     again = built(2)
     world, root = case(scratch, "rework-blocker", [built(3), {**REWORK, "output": {**REWORK["output"], "discovered": [BLOCKER]}}, REWORK, again, HONEST],
@@ -51,7 +52,7 @@ def prove_unproven(scratch):
     retries = [claim for claim in root.claims() if claim[:2] == ("released", "retry")]
     require(len(retries) == 1 and "discoveries" in retries[0][3], f"rework-blocker: claims {root.claims()}")
     root.require_clean("rework-blocker")
-    print("PASS a verified result that leaves a criterion without a row, whose head is not the build head, whose gate, cross-review, findings, "
+    print("PASS a verified result that leaves a criterion or the version before without a row, whose head is not the build head, whose gate, cross-review, findings, "
           "tests or questions do not bear it out, or that reports a blocker, is retried and never reaches merge; a rework that reports a "
           "blocker is retried too")
 

@@ -30,7 +30,7 @@ from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
 from .guarded import GuardedStage
 from .handoff import landed, latest, to_verify
 from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Repair, Retry
-from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
+from .prompts import BEFORE, MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .request import whole
 from .results import Finding, Place, VerifyResult, admitted, branch_park, on_branch, park, placed, places_of, rebuilt, stuck, summarized
 
@@ -194,10 +194,14 @@ def _launched(runs: Sequence[Mapping[str, Any]]) -> tuple[Sequence[str], str | N
     return models, "high" if any(is_top_model(model) for model in models) else None
 
 
+LEAST_TURNS = 30  # a planner gives a small change as few as 9; running the version before beside it took real checks up to 21
+
+
 def _verify_choice(scope: Scope, difficulty: str | None) -> Choice:
     """The scope's verify choice, never below its build, nor below the difficulty the checked build launched at (an
-    optional module can launch a build above its scope). A build that recorded none leaves the scope's rule."""
+    optional module can launch a build above its scope), nor below LEAST_TURNS. A build that recorded none leaves the scope's rule."""
     choice = choice_for(scope.build, scope.verify, "verify")
+    choice = replace(choice, maxTurns=max(choice.maxTurns, LEAST_TURNS))
     if difficulty is None:
         return choice
     return replace(at_least(choice, Choice(difficulty, 1)), maxTurns=choice.maxTurns)
@@ -225,10 +229,11 @@ def _landed_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: st
         claim = VerifyResult.model_validate(proof.get("output"))
     except ValidationError:
         return None
-    if claim.verdict != "verified" or _unproven(claim, head, [row["id"] for row in checked]):
+    if claim.verdict != "verified" or _unproven(claim, head, [*(row["id"] for row in checked), BEFORE]):
         return None
     output = dict(proof["output"])
-    return claim, output, output.pop("summary", None)
+    live = claim.model_copy(update={"evidence": [row for row in claim.evidence if row.criterion != BEFORE]})  # a live check owes its criteria alone
+    return live, output, output.pop("summary", None)
 
 
 def _already_verified(runs: Sequence[Mapping[str, Any]], head: str) -> dict[str, Any] | None:
@@ -459,10 +464,10 @@ class VerifyStage(GuardedStage):
             return Retry(UNBLOCKED, record={"dropped": dropped})
         result["output"] = {**result["output"], "findings": [item.model_dump() for item in kept]}
         first = next(item for item in kept if item.severity != "P2")
-        # The ladder compares admitted paths when these criteria repeat. "none" is no criterion, so when every
-        # blocker is filed under it the claims themselves identify the failure (the set of them, so a fixed one is progress).
+        # The ladder compares admitted paths when these criteria repeat. "none" is no criterion and `before` covers whatever worked,
+        # so when every blocker is filed under them the claims themselves identify the failure (the set of them, so a fixed one is progress).
         blocking = [item for item in kept if item.severity != "P2"]
-        named = [texts.get(item.criterion, item.criterion) for item in blocking if item.criterion and item.criterion != "none"]
+        named = [texts.get(item.criterion, item.criterion) for item in blocking if item.criterion not in (None, "", "none", BEFORE)]
         result["signature"] = criteria_signature(named or [item.claim for item in blocking])
         return Advance("build", f"rework@{head}:{first.claim}", {**result, "dropped": bounded_drops(dropped)})
 
@@ -483,7 +488,7 @@ class VerifyStage(GuardedStage):
         result: dict[str, Any] = {"output": output, "head": head}
         result["assignment"] = attempt.assignment.id if attempt.assignment is not None else None  # merge binds its approval and evidence to it
         result["design"] = {"engine": ENGINE, "scanned": design.scanned, "skipped": len(design.skipped), "new": len(design.new)}
-        ids = [*(row["id"] for row in criteria(scope)), *(["design"] if design.new else [])]
+        ids = [*(row["id"] for row in criteria(scope)), BEFORE, *(["design"] if design.new else [])]
         if proof.verdict == "rework":
             if claim.head != head:
                 return Retry("verify result not proven: head")

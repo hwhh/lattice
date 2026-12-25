@@ -217,7 +217,7 @@ def prove_repair(scratch):
 
     repair, parent = (results(root, issue)[-1][2] for issue in ("LAT-2", "LAT-1"))
     require(repair["head"] == parent["head"] == tip(world, folder, branch) and repair["branch"] == branch
-            and repair["output"]["evidence"] == verified("fix.txt")["output"]["evidence"] and parent["output"]["evidence"] == CHECK["output"]["evidence"],
+            and repair["output"]["evidence"][:-1] == verified("fix.txt")["output"]["evidence"] and parent["output"]["evidence"] == CHECK["output"]["evidence"],
             "the landed repair did not keep its own proof and get an independent parent check")
     print("PASS the unchanged local repair uses one verifier and its parent checks the whole ask again")
 

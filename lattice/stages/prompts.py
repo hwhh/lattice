@@ -242,12 +242,18 @@ def design_lines(design: Design | None) -> tuple[str, ...]:
     )
 
 
+BEFORE = "before"
+
+
 def _compared(base_head: str) -> str:
-    """Without it, no check of three real changes with known faults found one, whatever the model."""
-    return (f"Compare with the version before the change: put {base_head} in a scratch copy outside the work tree and give both versions the same "
-            "everyday uses of everything the diff touches, varied the way real use varies: how input arrives (typed, piped, slowly, empty, from a "
-            "file), how much of it, its spelling, and what older data already holds. A difference the request did not ask for is a defect. Then "
-            "follow each value or rule the change alters to every other place that uses it, and check that it holds there too.")
+    """The row every check of a change owes beside its criteria's. Asked for without a row to report, real sessions skipped it."""
+    return (f"One more criterion, id `{BEFORE}`: what worked before the change still works, whether or not the request mentions it. Put {base_head} "
+            "in a scratch copy outside the work tree and run both versions on the same inputs. It needs two evidence rows. One row for how input "
+            "arrives, for each entry point the diff touches: typed at a terminal, piped at once, piped after a pause, piped in several pieces, "
+            "larger than 64 KB, empty, from a file or data the version before wrote, wherever that entry point can take it. One row for reach: each "
+            "value, format or rule the diff alters, every other place that reads, compares or prints it, and what running that place gave. A "
+            "difference the request did not ask for is a defect. If the version before cannot be run here in a few minutes, the row says why and "
+            "what you compared instead.")
 
 
 def verify_prompt(
