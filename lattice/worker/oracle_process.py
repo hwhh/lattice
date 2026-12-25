@@ -431,7 +431,7 @@ async def run_readonly_process(
 
         warning = loop.call_later(_QUIET_SECONDS, check_quiet)
         try:
-            await child.write(prompt.encode("utf-8", "replace"))  # an owner's answer can hold half a character
+            await child.write(prompt.encode("utf-8"))
             child.close_stdin()
             # Bound both draining stdout and waiting for a natural exit. A Claude result may precede another turn.
             async with asyncio.timeout(None) as exit_guard:

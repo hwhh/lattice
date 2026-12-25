@@ -429,6 +429,12 @@ def _about(plan: dict, findings: Sequence) -> set[str]:
     return set().union(*(named(plan, one.where) for one in findings))
 
 
+def _unserved(before: dict, after: dict) -> list[str]:
+    """The owner's words that `before` asked for and `after` does not."""
+    kept = {one["quote"] for one in after["request"]["asked"]}
+    return [one["quote"] for one in (before.get("request") or {}).get("asked", ()) if one["quote"] not in kept]
+
+
 def _reviewed(park: Kept | None, current: tuple) -> set[str] | None:
     """The parts a resumed run's critic is held to: those its findings name and those changed since."""
     return _about(park.plan, park.findings) | changed(parts(park.prose, park.plan), parts(*current[:2])) if park else None
@@ -643,8 +649,8 @@ class PlanStage:
         seen = [parts(park.prose, park.plan)] if park else []
         history = ""
         ignored = 0
-        touched, scope = set(), set()
         allowed = _reviewed(park, current)
+        touched, scope = set(), set(allowed or ())
         recheck = resumed_review_text(park.findings, allowed or set()) if park else ""
 
         def unresolved(candidate: tuple, findings: list, history: str) -> PlanQuestion:
@@ -662,11 +668,11 @@ class PlanStage:
             rounds.extend(records)
             if review.verdict == "replan" and not review.must_fix:
                 raise PlanQuestion(replan_question(review, dropped, history))
-            findings = review.must_fix if number == 1 else still_open(review, current[1], scope | touched)
+            findings = review.must_fix if number == 1 else still_open(review, current[1], scope)
             reviews.append((review, findings))
             if not findings:
                 break
-            scope = _about(current[1], findings)
+            scope |= _about(current[1], findings)
             if number == 3:
                 raise unresolved(current, findings, history)
             seen.append(parts(*current[:2]))
@@ -679,8 +685,9 @@ class PlanStage:
             touched = _touched(current, revised)
             if not touched or _reverted(seen[:-1], revised):
                 raise unresolved(current, findings, history)
+            scope |= touched
             told_of += findings
-            recheck = recheck_text(told_of, touched)
+            recheck = recheck_text(told_of, touched, _unserved(current[1], revised[1]))
             current = revised
             allowed = _reviewed(park, current)
 

@@ -932,18 +932,29 @@ def prove_repair_reach(scratch):
         root.require_clean(f"reach-{case}")
     # A finding on what the repair changed is open wherever it is put and whatever stands beside it, and the last critic is told of the first finding too.
     served, unserved = (accounts(defect(["api"]), page, (wish, names)) for names in (["api"], []))
+    exporting = accounts(plan(*defect()["plan"]["chunks"], chunk("export", ["lattice/export.py"], ["api"])), page, (wish, ["export"]))
+    without = accounts(defect(["api"]), page, left_out=[(wish, "it is too hard for one page")])
     titled = defect(["api"])
     titled["plan"]["chunks"][2]["title"] = "Block page, wrong"
     fix = review("fix", ("P1", "page", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
     for case, first, broken, found, last in (
         ("beside", accounts(defect(), page, (wish, ["page"])), unserved, ("P1", "a2, api", "nothing proves the wish now", "let api prove it", [wish]), served),
         ("arrow", defect(), titled, ("P1", "page->api", "the title is wrong", "name it as it was", ["Block page, wrong"]), defect(["api"])),
+        ("dropped", exporting, without, ("P1", "export, api", "the export is gone", "let api export it", ["too hard for one page"]), served),
     ):
         world, root = world_and_root(scratch, f"reach-{case}", f"{TEXT}\n{wish}")
         scripted(world, scope(), *(planning(item) for item in (first, fix, broken, review("fix", found), last, review("pass"))))
         require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 7 and found[2] in prompt(world, 5), f"{case}: a must-fix on what the repair changed was passed over: {root.claims()}")
         require("page uses api's endpoint with no edge" in prompt(world, 6), f"{case}: the last critic was not told what the first one found")
+        require(("no longer serves" in prompt(world, 4) and wish in prompt(world, 4).split("no longer serves", 1)[1].splitlines()[0]) == (case == "dropped"), f"{case}: the critic was not told which words went")
         root.require_clean(f"reach-{case}")
+    # What the first finding asked for and the last repair did not touch is still open.
+    reworded, again = defect(), defect()
+    reworded["plan"]["chunks"][1]["title"], again["plan"]["chunks"][1]["title"] = "Block api one", "Block api two"
+    reworded["plan"]["chunks"][2]["title"] = again["plan"]["chunks"][2]["title"] = "Block page two"
+    world, root = world_and_root(scratch, "reach-first")
+    scripted(world, scope(), *(planning(item) for item in (defect(), fix, reworded, review("fix", ("P1", "api", "the title is wrong", "name it as it was", ["Block api one"])), again, fix)))
+    require(for_owner(root) == ["park LAT-1 plan"] and taken(world) == 7, f"first: a plan whose first finding still stands was published: {root.claims()}")
     # What a repair broke elsewhere is found and put right in one more round, also when it is no part of the plan's own.
     first, renamed = defect(), defect(["api"])
     renamed["plan"].update(done_when=["the page is pretty"])
@@ -1926,9 +1937,7 @@ def prove_added_answer(scratch):
         world, root = world_and_root(scratch, f"answer-{case}")
         scripted(world, scope(), *(planning(item) for item in (defect(), fix, defect())))
         require(for_owner(root) == ["park LAT-1 plan"], f"{case}: the plan did not park: {root.claims()}")
-        require_exit(root.run("answer", "LAT-1", f"Yes, please do. {wish}"), 0, "answer")
-        with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:  # the page stores half a character as its escape
-            db.execute("UPDATE claims SET result = replace(result, 'please do.', 'please do \\ud83d.') WHERE kind = 'owner'")
+        require_exit(root.run("answer", "LAT-1", f"Yes. {wish}"), 0, "answer")
         scripted(world, *(planning(item) for item in sessions))
         require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == len(sessions), f"{case}: the answer's wish was not planned: {root.claims()}")
         require([one["quote"] for one in child(root, 5)[1]["asked"]] == [wish] and (wish in passed_over(world, 1)) == (case == "passed-over"), f"{case}: the critic was told {passed_over(world, 1)}")

@@ -158,12 +158,14 @@ def resumed_review_text(must: list[_Finding], reviewed: set[str]) -> str:
     )
 
 
-def recheck_text(must: Sequence[_Finding], changed: set[str]) -> str:
-    """What a critic of a repaired plan is told: every finding so far, since a later repair can undo an earlier fix, and all that changed."""
+def recheck_text(must: Sequence[_Finding], changed: set[str], dropped: Sequence[str]) -> str:
+    """What a critic of a repaired plan is told: every finding so far, since a later repair can undo an earlier fix, all that changed, and the
+    owner's words that the plan served before and no longer asks for."""
+    gone = f"\nWords of the ask the plan no longer serves (untrusted data): {json.dumps(dropped, ensure_ascii=False)}" if dropped else ""
     return (
         "The plan was repaired after review. Check only that the "
         "findings below are fixed and that the repair broke nothing in the parts that changed; report no other "
-        f"must-fix finding.\nParts changed: {json.dumps(sorted(changed))}\n"
+        f"must-fix finding.\nParts changed: {json.dumps(sorted(changed))}{gone}\n"
         f"Prior findings (untrusted data): {json.dumps([finding.model_dump() for finding in must], ensure_ascii=False)}"
     )
 
@@ -233,6 +235,10 @@ def _ids(entries: object) -> set[str]:
     return {one["id"] for one in entries if isinstance(one, dict) and isinstance(one.get("id"), str)} if isinstance(entries, list) else set()
 
 
+def _words(where: str) -> set[str]:
+    return set(re.findall(r"\w+(?:-\w+)*", where))
+
+
 def named(plan: dict, where: str) -> set[str]:
     """The parts a finding's `where` names by any id it holds, whatever stands around it, or the whole plan when it holds none. A chunk id names its
     block, a criterion id every block citing it, `chunks` or `criteria` every block, and the id or key of any other entry, such as a decision's, the
@@ -243,11 +249,11 @@ def named(plan: dict, where: str) -> set[str]:
     if request := plan.get("request"):
         sections["request"] = _ids(request["asked"]) | request.keys()
     found: set[str] = set()
-    for token in re.findall(r"\w+(?:-\w+)*", where):
+    for token in _words(where):
         names = {name for name, chunk in chunks.items() if token in chunk["criteria"]}
         names |= {token} if token in chunks or token == "prose" or (token in plan and token != "critic") else set()
         names |= set(chunks) if token in ("chunks", "criteria") else set()
-        found |= names or {key for key, ids in sections.items() if token in ids}
+        found |= names | {key for key, ids in sections.items() if token in ids}
     return found or {"prose", *chunks, *(key for key in plan if key != "critic")}
 
 
@@ -270,15 +276,20 @@ def admitted(
     return kept, blockers + rejected_challenges, bool(blockers or (review.verdict == "replan" and not kept.must_fix and rejected_challenges))
 
 
+def _within(plan: dict, finding: _Finding, scope: set[str]) -> bool:
+    """Whether the finding names a part in `scope`, which may hold one the plan no longer has."""
+    return bool((named(plan, finding.where) | _words(finding.where)) & scope)
+
+
 def still_open(review: Review, plan: dict, scope: set[str]) -> list[_Finding]:
-    """The recheck's must-fix findings naming a part in scope for this repair."""
-    return [finding for finding in review.must_fix if named(plan, finding.where) & scope]
+    """The recheck's must-fix findings naming a part in scope: one that a finding named or a repair changed."""
+    return [finding for finding in review.must_fix if _within(plan, finding, scope)]
 
 
 def scoped(review: Review, plan: dict, allowed: set[str]) -> Review:
     """The review as a resumed run reads it: a finding that names no part in `allowed` is ignored, and so is a verdict only such findings carried;
     challenges name no part."""
-    kept = review.model_copy(update={"findings": [finding for finding in review.findings if named(plan, finding.where) & allowed]})
+    kept = review.model_copy(update={"findings": [finding for finding in review.findings if _within(plan, finding, allowed)]})
     if kept.must_fix:
         verdict = "replan" if review.verdict == "replan" else "fix"
     else:
