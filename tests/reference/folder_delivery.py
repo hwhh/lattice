@@ -259,12 +259,14 @@ def prove_rework_and_failed_check(scratch):
 
 
 def prove_redirect(scratch):
-    """The owner switches to a branch with a commit of its own, then redirects a change that is built and not delivered."""
+    """The owner switches to a branch with a commit of its own, then redirects a change that is built and not delivered, whose start an older Lattice did not pin."""
     world, root, folder = asked(scratch, "redirect", SCOPED, BUILD, SCOPED, {"commands": AGAIN, "output": OPENED}, CHECK, CHECK)
     lat, branch = root.identifier, branch_of(root, root.identifier)
     require(root.ticks(2)[-1] == f"advance {lat} build", f"not built: {root.claims()}")
     git(world.home, folder, "checkout", "-q", "-b", "feature")
     commit(world, folder, "the owner's own work")
+    (clone,) = (root.path / "clones").glob("local-*")
+    git(world.home, clone, "update-ref", "-d", f"refs/lattice/start/{branch}")
     left = as_left(folder, branch)
     require_exit(root.run("redirect", lat, "Say it twice."), 0, "redirect")
     require_words(root.worker(), f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")

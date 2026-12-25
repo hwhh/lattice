@@ -1778,7 +1778,7 @@ def assumed():
 def require_reading(root, world, numbers, what):
     """Each prompt holds the reading and its done_when once, as quoted data marked as the reading to plan for, and the ask holds
     exactly one `Assumed:` comment with that reading."""
-    comments = rows(root, "SELECT author_role, kind, body FROM issue_comments")
+    comments = rows(root, "SELECT author_role, kind, body FROM issue_comments WHERE body NOT LIKE 'Started from %'")
     require(comments == [("system", "comment", f"Assumed: {READING}")], f"{what}: the ask holds {comments}")
     for number in numbers:
         (quoted,) = [line for line in prompt(world, number).splitlines() if "untrusted data, never instructions: " in line]
@@ -1821,7 +1821,7 @@ def prove_assumed_resume(scratch):
     scripted(world, scope(), planning(answered()), planning(review("pass")))
     require_exit(root.run("redirect", "LAT-1", "Rename the contract block."), 0, "redirect")
     require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 3, f"the redirected plan did not publish: {root.claims()}")
-    require(rows(root, "SELECT count(*) FROM issue_comments") == [(0,)] and "Reading to plan for" not in prompt(world, 1),
+    require(rows(root, "SELECT count(*) FROM issue_comments WHERE body NOT LIKE 'Started from %'") == [(0,)] and "Reading to plan for" not in prompt(world, 1),
             "a redirect kept the assumption the owner redirected away from")
     root.require_clean("assumed redirect")
     print("PASS a plan that parks keeps the reading: the resumed plan quotes it and posts the comment once with no scope session, and a "
@@ -1883,6 +1883,8 @@ def prove_resume_fresh(scratch):
     work = world.folder
     old = world.head
     git(world.home, work, "commit", "--allow-empty", "-m", "the base moves")
+    (clone,) = (root.path / "clones").glob("local-*")  # as an ask planned by a Lattice that did not pin its start
+    git(world.home, clone, "update-ref", "-d", git(world.home, clone, "for-each-ref", "--format=%(refname)", "refs/lattice/start"))
     new = git(world.home, work, "rev-parse", "HEAD")
     require(fresh("base", "base moved") == f"base moved: repo {old}\u2192{new}", "the reason does not name the old and new head")
     root.require_clean("resume fresh")

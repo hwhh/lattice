@@ -1,4 +1,5 @@
-"""Where a change on a folder starts: the repository's default branch, freshly fetched, never the side branch the owner has checked out.
+"""Where a change on a folder starts: the repository's default branch, freshly fetched, never the side branch the owner has checked out. Only a
+folder with no remote, or no default branch to be found, starts from the commit it has checked out as the ask starts.
 
 For a change: the ask's own branch once the folder has it, else the start pinned for the ask, else the start resolved now and pinned. The pin is
 one ref in the controller's clone, a commit whose message is the record and whose parent is the start, so it is made whole or not at all and
@@ -186,7 +187,7 @@ def folder_github(controller: Controller, clone: Path, folder: str) -> str | Non
 
 
 def _resolve(controller: Controller, clone: Path, folder: str) -> dict | None:
-    """Where a folder's work starts by the rule; None for a folder with no remote or no default branch, which starts as it is checked out."""
+    """Where a folder's work starts by the rule; None for a folder with no remote or no default branch."""
     place = Path(folder)
     url = _origin_url(controller, clone, place)
     if not url:
@@ -208,20 +209,25 @@ def _resolve(controller: Controller, clone: Path, folder: str) -> dict | None:
     return _from_github(controller, clone, place, branch)
 
 
+def _as_checked_out(controller: Controller, clone: Path, folder: Path) -> dict:
+    """The commit the folder has checked out, which the refresh just brought into the clone."""
+    name = _git(controller, clone.parent, "rev-parse", "--abbrev-ref", "HEAD", git_dir=folder / ".git")
+    left, warning = _left_out(controller, clone, folder, name)
+    return _pin("a detached commit" if name == "HEAD" else name, _tip(controller, clone, _CHECKED_OUT), "as your folder has it checked out", left, warning=warning)
+
+
 def start_base(root: Path, controller: Controller, folder: str, branch: str | None) -> Base:
     """The folder's clone and the commit a change on it starts from; `branch` is the ask's, None for a question."""
     clone = refresh_clone(root, controller, folder, checked_out=True)
     with folder_failures(folder, clone.parent), _clones_locked(clone.parent):
-        checked = Base(clone, _tip(controller, clone, _CHECKED_OUT))
         if is_capture(clone):
-            return checked
+            return Base(clone, _tip(controller, clone, _CHECKED_OUT))
         if branch and (tip := branch_tip(controller, clone, branch)):
             pin = _read(controller, clone, branch)
             return Base(clone, tip) if pin is None else _based(clone, pin)._replace(head=tip)
         if branch and (pin := _read(controller, clone, branch)):
             return _based(clone, pin)
-        if (pin := _resolve(controller, clone, folder)) is None:
-            return checked
+        pin = _resolve(controller, clone, folder) or _as_checked_out(controller, clone, Path(folder))
         if branch:
             _write(controller, clone, branch, pin)
         return _based(clone, pin)
