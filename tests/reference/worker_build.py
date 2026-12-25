@@ -365,9 +365,9 @@ def prove_decided(scratch):
     first, second = query(root, "SELECT result FROM claims WHERE state = 'released' AND kind = 'owner' ORDER BY rowid")
     decided, closing = json.loads(first[0]), json.loads(second[0])
     require(token[:30] not in repr(root.claims()) + first[0] + second[0], f"decided: a park stored the token: {first[0]}")
-    require(root.claims()[-1][:3] == ("released", "owner", "stuck") and "Use A or B?" in closing["questions"][0]["q"] and "answers" not in closing,
+    require(root.claims()[-1][:3] == ("released", "owner", "needs-input") and "Use A or B?" in closing["questions"][0]["q"] and "answers" not in closing,
             f"decided: the repeat did not reach the owner with its question: {closing}")
-    require(owner_parks(root) == [("stuck", None)], f"decided: the owner is asked {owner_parks(root)}")
+    require(owner_parks(root) == [("needs-input", "owner-only")], f"decided: the owner is asked {owner_parks(root)}")
     require("The decision is binding" in Path(f"{world.claude}.prompt-3").read_text() and "Answer: B" in Path(f"{world.claude}.prompt-3").read_text(),
             "decided: the rebuild's prompt lacks the binding decision")
     require(decided["answeredBy"] == "oracle" and decided["answers"] == [{"index": 0, "answer": "B"}], f"decided: the park holds {decided}")
@@ -390,7 +390,7 @@ def prove_undecided(scratch):
     require(Path(f"{world.claude}.taken").read_text() == "4", "undecided: not scope, build, one decision and the second build")
     rebuild = Path(f"{world.claude}.prompt-3").read_text()
     require("lattice-decision" not in rebuild and "production deploy credentials" not in rebuild and "binding" not in rebuild, "undecided: the next prompt holds a decision block")
-    require(root.claims()[1][1] == "retry" and root.claims()[1][3].startswith("undecided question: ") and owner_parks(root) == [("stuck", None)], f"undecided: claims {root.claims()}")
+    require(root.claims()[1][1] == "retry" and root.claims()[1][3].startswith("undecided question: ") and owner_parks(root) == [("needs-input", "owner-only")], f"undecided: claims {root.claims()}")
     root.require_clean("undecided")
     print("PASS k5: a question decided below 0.8 is a retry with no decision block, and a second question at the stage waits for the owner")
 
@@ -411,7 +411,7 @@ def prove_owner_only(scratch):
     require_exit(resumed, 0, "owner-only resumed")
     require(resumed.stdout == f"park {lat} build\nidle\n" and Path(f"{world.claude}.taken").read_text() == "4", f"owner-only: the resumed worker printed {resumed.stdout!r}")
     require("owner-answer" in Path(f"{world.claude}.prompt-3").read_text(), "owner-only: the rebuild was not told the owner's answer")
-    require(owner_parks(root) == [("needs-input", "owner-only"), ("stuck", None)], f"owner-only: claims {root.claims()}")
+    require(owner_parks(root) == [("needs-input", "owner-only")] * 2, f"owner-only: claims {root.claims()}")
     root.require_clean("owner-only")
     print("PASS k6: the owner-only option parks with oracle verdict owner-only, the owner's answer re-runs the build, and the same request "
           "again is the owner's with no second decision")

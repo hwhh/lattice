@@ -39,6 +39,12 @@ from lattice.state.workflow import Context
 SCRIPT = Path(__file__).resolve()
 CLOSURES = "SELECT i.number, c.author_role, c.kind, c.body FROM issue_comments c JOIN issues i ON i.id = c.issue_id ORDER BY i.number, c.rowid"
 STATUSES = "SELECT number, status FROM issues ORDER BY number"
+# A build that needs a prerequisite, and the scope of that prerequisite, which would break a rule of the repo.
+NEEDS = {"commands": [], "output": {**OPENED, "status": "blocked", "head": None, "discovered": [
+    {"kind": "blocker", "title": "Exempt the helper from lint", "done_when": "lint skips the helper",
+     "evidence": [{"kind": "file", "path": "tracked.txt", "line": 1, "observation": "lint refuses the helper's name"}]}]}}
+RULE = "AGENTS.md says lint findings are fixed, never suppressed. Suppress this one?"
+REFUSAL = {**SCOPED, "output": {**SCOPE, "done_when": [], "question": RULE}}
 
 
 def database(root):
@@ -255,22 +261,42 @@ def prove_missing_work(scratch):
 
 def prove_refused_prerequisite(scratch):
     """A build files a prerequisite that would break a rule of the repo. Lattice refuses it and tells the build that asked, which finishes without it. The owner is asked nothing."""
-    rule = "AGENTS.md says lint findings are fixed, never suppressed. Suppress this one?"
-    needs = {"commands": [], "output": {**OPENED, "status": "blocked", "head": None, "discovered": [
-        {"kind": "blocker", "title": "Exempt the helper from lint", "done_when": "lint skips the helper",
-         "evidence": [{"kind": "file", "path": "tracked.txt", "line": 1, "observation": "lint refuses the helper's name"}]}]}}
-    refusal = {**SCOPED, "output": {**SCOPE, "done_when": [], "question": rule}}
-    world, root, folder = asked(scratch, "refused", SCOPED, needs, refusal, BUILD, CHECK, CHECK, PM)
+    world, root, folder = asked(scratch, "refused", SCOPED, NEEDS, REFUSAL, BUILD, CHECK, CHECK, PM)
     result = root.worker()
     require_exit(result, 0, "refused")
     said = result.stdout.splitlines()
     require(said[:3] == ["advance LAT-1 plan", "blocked LAT-1 build", "closed LAT-2 plan"] and "done LAT-1 verify" in said, f"refused: {result.stdout!r} {result.stderr!r} {root.claims()}")
     told = Path(f"{world.claude}.prompt-3").read_text()
-    require("the prerequisite this build filed was refused" in told and rule in told, "refused: the next build is not told why")
-    require(sql(root, STATUSES) == [(1, "done"), (2, "canceled")] and sql(root, "SELECT count(*) FROM dependencies") == [(0,)] and rule in sql(root, CLOSURES)[0][3],
+    require("the prerequisite this build filed was refused" in told and RULE in told, "refused: the next build is not told why")
+    require(sql(root, STATUSES) == [(1, "done"), (2, "canceled")] and sql(root, "SELECT count(*) FROM dependencies") == [(0,)] and RULE in sql(root, CLOSURES)[0][3],
             f"refused: {sql(root, STATUSES)} {sql(root, CLOSURES)}")
     require(sql(root, "SELECT count(*) FROM claims WHERE kind = 'owner' AND code != 'closed'") == [(0,)], f"refused: the owner was asked: {root.claims()}")
     print("PASS a prerequisite a build filed that would break a rule is refused with its reason given to the next build, which finishes the ask with no question to the owner")
+
+
+def prove_allowed_prerequisite(scratch):
+    """Bad input: a refused prerequisite another ask needs too is the owner's to settle. Once they have, a question about its rule never refuses it again."""
+    _, root, _ = asked(scratch, "allowed", SCOPED, NEEDS, REFUSAL, REFUSAL)
+    require(root.ticks(2) == ["advance LAT-1 plan", "blocked LAT-1 build"], f"allowed: {root.claims()}")
+    root.run("change", "--repo", "lattice", "It needs the exemption")
+    sql(root, """INSERT INTO dependencies (issue_id, depends_on_id, created_at)
+                 SELECT b.id, a.id, '2026-01-01T00:00:00.000Z' FROM issues a, issues b WHERE a.number = 2 AND b.number = 3""")
+    require(root.ticks(1) == ["park LAT-2 plan"] and root.claims()[-1][2] == "stuck", f"allowed: {root.claims()}")
+    require_exit(root.run("answer", "LAT-2", "Yes, suppress it"), 0, "answer")
+    require(root.ticks(1) == ["park LAT-2 plan"] and root.claims()[-1][1:3] == ("owner", "needs-input") and sql(root, CLOSURES) == [], f"allowed: refused after the owner's word: {root.claims()}")
+    print("PASS a refused prerequisite another ask needs too waits for the owner, whose answer is never overruled by a second refusal")
+
+
+def prove_asking_repair(scratch):
+    """The repair of a failed live check asks the same thing again: the owner is asked, and the repair is not thrown away with its question."""
+    wrong = {"commands": ["test -f change.txt"], "output": report("rework", findings=[finding("it says one line", lines=[("change.txt", 1)])])}
+    asks = {"commands": [], "output": asking_about("Which account?", ["The first", "The second"])}
+    _, root, _ = asked(scratch, "asking", SCOPED, BUILD, CHECK, wrong, SCOPED, asks, deciding("The first"), asks)
+    result = root.worker()
+    require_exit(result, 0, "asking")
+    require(result.stdout.splitlines()[-2:] == ["park LAT-2 build", "idle"] and root.claims()[-1][:3] == ("released", "owner", "needs-input")
+            and sql(root, "SELECT status FROM issues WHERE number = 2") == [("backlog",)] and sql(root, CLOSURES) == [], f"asking: {result.stdout!r} {result.stderr!r} {root.claims()}")
+    print("PASS a repair that asks the same question again keeps its work and asks the owner")
 
 
 def installed(scratch):
@@ -280,6 +306,8 @@ def installed(scratch):
     prove_split(scratch / "asks")
     prove_missing_work(scratch / "lacking")
     prove_refused_prerequisite(scratch / "prerequisite")
+    prove_allowed_prerequisite(scratch / "allowing")
+    prove_asking_repair(scratch / "repairs")
 
 
 if __name__ == "__main__":

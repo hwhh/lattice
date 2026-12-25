@@ -94,10 +94,12 @@ def for_owner(park: Park, reason: str) -> Park:
 
 
 def _limit(attempt: Attempt, park: Park) -> Park:
-    """A question asked again after a stop: the agent cannot get past it, so it is stuck. Only the work that needs it waits, and it is tried again once
-    other work of its ask has landed. A plan kept for its answer is the owner's."""
+    """A question asked again after a stop: the agent cannot get past it. A part of an ask is stuck on it, and is tried again once other work of the ask
+    has landed. A whole ask has no such work coming, so the question is the owner's, and so is one with a plan kept for its answer."""
     said = f"{attempt.job.issue.stage} reached its question limit"
-    return for_owner(park, said) if park.record is not None else replace(park, code=STUCK, reason=f"{STUCK}:{said}")
+    if park.record is not None or not attempt.job.ancestors:
+        return for_owner(park, said)
+    return replace(park, code=STUCK, reason=f"{STUCK}:{said}")
 
 
 def standing(attempt: Attempt, park: Park, answer: str, reason: str) -> Park:

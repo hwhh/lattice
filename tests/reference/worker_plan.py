@@ -1474,7 +1474,7 @@ def prove_asked(scratch):
     require(taken(world) == 5, f"the questions took {taken(world)} sessions, not two scopes, two planners and one decision")
     require(root.claims()[0][:3] == ("released", "retry", None) and root.claims()[0][3].startswith("undecided question: "), f"claims {root.claims()}")
     ((code, asked),) = rows(root, "SELECT code, json_extract(result, '$.questions[0].q') FROM claims WHERE kind = 'owner'")
-    require(code == "stuck" and "which platform first" in asked, f"the owner is asked {code} {asked!r}")
+    require(code == "needs-input" and "which platform first" in asked, f"the owner is asked {code} {asked!r}")
     require_hidden(root, token, "undecided question")
     require(token[:30] not in prompt(world, 2), "the decide prompt holds the token")
     root.require_clean("asked")
