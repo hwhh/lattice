@@ -25,7 +25,7 @@ from lattice.worker.profile import NAME
 from lattice.worker.project import clone_name, folder_hash
 
 from .app_token import AppTokenError
-from .inrun import make_dir, open_dir, write_file
+from .inrun import InRunError, make_dir, open_dir, read_file, write_file
 from .kept import is_kept
 from .session import Controller, controller_env
 from .snapshot import SnapshotError, copy_folder, identities, within
@@ -133,6 +133,28 @@ def owns_run(run: Run) -> bool:
         info = run.path.lstat()
         return stat.S_ISDIR(info.st_mode) and (run.root / "state" / "runs" / run.path.name).read_text() == f"{info.st_dev}:{info.st_ino}"
     except FileNotFoundError:
+        return False
+
+
+def carries_build(run: Run) -> bool:
+    """Whether a session can still work in a kept build's directory: its checkout is the one `prepare_branch` made, and no link or other entry is where
+    a folder belongs. Its sessions could write all of it, so it is read through descriptors that follow no link, and git is not run in it."""
+    linked = run.build_git / "worktrees" / run.repo.name
+    try:
+        for needed in (run.build_git / "objects", run.build_git / "refs"):
+            with open_dir(run.path, needed):
+                pass
+        for folder, name in ((run.repo, ".git"), (run.build_git, "HEAD"), (linked, "HEAD")):
+            with open_dir(run.path, folder) as fd:
+                if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    return False
+        for made in (run.path / "brief", run.gh, run.cache, run.path / "tmp", run.pictures):  # made again where they are missing
+            if os.path.lexists(made):
+                with open_dir(run.path, made):
+                    pass
+        pointer = read_file(run.path, run.repo / ".git", _POINTER_BYTES)
+        return pointer.strip() == f"gitdir: ../{linked.relative_to(run.path)}".encode() and not run.settings.is_dir(follow_symlinks=False)
+    except (InRunError, FileNotFoundError, PermissionError):  # any other failure is this Mac's, and says nothing of the work
         return False
 
 
@@ -657,16 +679,12 @@ def prepare_members(
 
 
 def prepare_branch(
-    root: Path, controller: Controller, origin: str, request_id: str, branch: str, base: str, *, resume_pushed: bool = True, also: Sequence[str] = (),
+    root: Path, controller: Controller, origin: str, request_id: str, branch: str, start: str, *, also: Sequence[str] = (),
 ) -> Run:
-    """A fresh run on `branch`, started from the controller clone's own `branch` when `resume_pushed` is True and it has one
-    (a folder's is `refs/lattice/<branch>`, the last bundle accepted), else from `base`: a first build of a fresh issue never
-    inherits a stale remote branch from an earlier reset or root. `also` are commits the clone has, which the run holds too (a folder's)."""
-    if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(base) or not all(map(_COMMIT.fullmatch, also)):
+    """A fresh run on `branch`, made at the commit `start` of the controller's clone. `also` are commits the clone has, which the run holds too (a folder's)."""
+    if not _BRANCH.fullmatch(branch) or not _COMMIT.fullmatch(start) or not all(map(_COMMIT.fullmatch, also)):
         raise RunDirError("branch or commit is not valid")
     clone = clone_path(root, origin)
-    ref = f"refs/lattice/{branch}" if is_folder(origin) else f"refs/heads/{branch}"
-    start = (_tip(controller, clone, ref) if resume_pushed else "") or base
     run = _run_dir(root, controller, request_id)
     _clone_to(root, controller, origin, clone, run.build_git, start, bare=True, also=also)
     # A paused build moves with its entire run. Both Git links must survive the rename without a controller repair.
@@ -679,6 +697,11 @@ def _tip(controller: Controller, clone: Path, ref: str) -> str:
     """The commit `ref` names in the clone, or "" when it has none."""
     # for-each-ref matches a pattern by path prefix; the `if:equals` keeps only the ref named exactly.
     return _git(controller, clone, "for-each-ref", f"--format=%(if:equals={ref})%(refname)%(then)%(objectname)%(end)", ref, git_dir=clone)
+
+
+def accepted_tip(controller: Controller, clone: Path, accepted: str) -> str:
+    """The last commit the clone took as `accepted` (see `take_bundle`), or "" when it has none."""
+    return _tip(controller, clone, f"refs/lattice/{accepted}")
 
 
 def branch_tip(controller: Controller, clone: Path, branch: str) -> str:
@@ -771,26 +794,26 @@ def _bundle_bytes(path: Path) -> bytes | None:
     return data if len(data) <= _BUNDLE_BYTES else None
 
 
-def take_bundle(controller: Controller, clone: Path, path: Path, branch: str, claimed_head: str, base: str, previous: str | None = None) -> str | None:
-    """Publish the bundle a session wrote as `refs/lattice/<branch>` in the controller's clone, or name why not: `bundle`
+def take_bundle(controller: Controller, clone: Path, path: Path, accepted: str, claimed_head: str, base: str, previous: str | None = None) -> str | None:
+    """Publish the bundle a session wrote as `refs/lattice/<accepted>` in the controller's clone, or name why not: `bundle`
     (not a readable bundle that passes fsck), `head` (its tip is not the claimed head), `baseCommit` or `previousHead`
     (missing history). The session's bytes are copied first and fetched without tags into a temporary ref, which is deleted on
     every path, so a refused bundle leaves every other ref as it was."""
     data = _bundle_bytes(path)
     if data is None:
         return "bundle"
-    incoming = f"refs/lattice-incoming/{branch}"
+    incoming = f"refs/lattice-incoming/{accepted}"
     with tempfile.NamedTemporaryFile(dir=clone.parent, suffix=".bundle") as copy:
         copy.write(data)
         copy.flush()
         with _clones_locked(clone.parent):
             try:
-                return _publish(controller, clone, copy.name, incoming, branch, claimed_head, base, previous)
+                return _publish(controller, clone, copy.name, incoming, accepted, claimed_head, base, previous)
             finally:
                 _git(controller, clone, "update-ref", "-d", incoming, git_dir=clone)
 
 
-def _publish(controller: Controller, clone: Path, bundle: str, incoming: str, branch: str, claimed_head: str, base: str, previous: str | None) -> str | None:
+def _publish(controller: Controller, clone: Path, bundle: str, incoming: str, accepted: str, claimed_head: str, base: str, previous: str | None) -> str | None:
     try:
         _git(controller, clone, "fetch", "--no-tags", bundle, f"+HEAD:{incoming}", git_dir=clone, config=("fetch.fsckObjects=true",))
     except RunDirError:
@@ -805,7 +828,7 @@ def _publish(controller: Controller, clone: Path, bundle: str, incoming: str, br
         return "baseCommit"
     if previous and not in_history(clone, controller, tip, previous):
         return "previousHead"
-    _git(controller, clone, "update-ref", f"refs/lattice/{branch}", tip, git_dir=clone)
+    _git(controller, clone, "update-ref", f"refs/lattice/{accepted}", tip, git_dir=clone)
     return None
 
 
