@@ -425,6 +425,15 @@ def prove_leaf_revision(scratch):
         require(kept["scope"] == ["api"] and kept["plan"] == (final if case == "still-open" else partial)["plan"]
                 and rows(root, "SELECT count(*) FROM issues") == [(1,)], f"{case}: published or lost the last reviewed plan")
         root.require_clean(case)
+    # The planner's own question that no one could decide keeps the reviewed plan and its finding for the owner: a fresh scope could skip them.
+    world, root = world_and_root(scratch, "undecided-revision")
+    scripted(world, scope(), *(planning(item) for item in (*prefix, asking())), deciding("web", 0.5))
+    require(root.ticks(1) == ["park LAT-1 plan"] and taken(world) == 7, f"undecided-revision: {root.claims()}")
+    ((code, verdict, stored),) = rows(root, "SELECT code, oracle_verdict, result FROM claims")
+    kept = json.loads(stored)["resume"]
+    require((code, verdict) == ("needs-input", "owner-only") and kept["plan"] == partial["plan"] and kept["findings"][0]["claim"] == fix["findings"][0]["claim"],
+            f"undecided-revision: {code} {verdict} kept {kept}")
+    root.require_clean("undecided-revision")
     print("PASS one remaining leaf gets one locked revision and independent recheck, no extra level or edge. "
           "An unchanged, reverted or still rejected repair stops without another review, PM decision or publication")
 

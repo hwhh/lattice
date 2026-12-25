@@ -18,7 +18,7 @@ from lattice.runner.rundir import Run, branch_tip, clone_path, files_between, ow
 from lattice.runner.session import Controller
 from lattice.state.file_rule import MAX_ENTRIES, WHOLE_REPO
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
-from lattice.worker.ladder import BACKSTOP_CAP, BUILD_INFRA_BLOCK, SAME_CAP, UNKNOWN, Stall, failure_evidence, refusals, stalled_send_back
+from lattice.worker.ladder import BACKSTOP_CAP, BUILD_INFRA_BLOCK, SAME_CAP, UNKNOWN, Stall, failure_evidence, refusals, stalled_send_back, tried_again
 from lattice.worker.profile import branch_for
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope
@@ -47,9 +47,10 @@ def _earlier(attempt: Attempt) -> list[Mapping[str, Any]]:
 
 
 def _stopped(earlier: list[Mapping[str, Any]], claim: str) -> bool:
-    """Whether the run of build claim `claim` is among the builds the ask has only been at since: a scope, a verify or a redirect ends its work."""
+    """Whether the run of build claim `claim` is among the builds the ask has only been at since: a scope, a verify or a redirect ends its work, and so
+    does a try again after other work landed, which its files lack."""
     for item in reversed(earlier):
-        if item["stage"] != "build":
+        if item["stage"] != "build" or tried_again(item):
             return False
         if item["id"] == claim:
             return True

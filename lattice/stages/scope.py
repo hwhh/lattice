@@ -162,10 +162,13 @@ class ScopeStage:
             kept = resume is not None and result_size({"questions": questions, "resume": resume}) + RESUME_HEADROOM <= MAX_RESULT_BYTES
             record = {"resume": resume} if kept else None
             park = Park("needs-input", "parked:needs-input:plan", questions, record=record)
-            if resume is not None and not any("options" in question for question in asked.args):  # an open finding, not a question the planner asked
-                why = "The plan still has an open must-fix finding."
-                return standing(attempt, park, RESOLVE, why) if kept else for_owner(park, why)  # with no plan kept, the next scope could skip the review
-            return await consulted(Decider(self._session.root, self._session.runner), attempt, park, scope)
+            why = "The plan still has an open must-fix finding."
+            if resume is not None and not kept:
+                return for_owner(park, why)  # with no plan kept, the next scope could skip the review
+            if kept and not any("options" in question for question in asked.args):  # the finding itself, not a question the planner asked
+                return standing(attempt, park, RESOLVE, why)
+            decided = await consulted(Decider(self._session.root, self._session.runner), attempt, park, scope)
+            return for_owner(park, f"{why} {decided.reason}") if kept and isinstance(decided, Retry) else decided
         return outcome
 
     async def run(self, attempt: Attempt) -> Outcome:
