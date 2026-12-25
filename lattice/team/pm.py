@@ -317,7 +317,8 @@ class ProjectManager:
             record.update(outcome="skipped", reason=held)
             return run["identifier"]
         children = await self._children(queue, run["identifier"])
-        beside = [*reversed(await queue.shared(run["identifier"], "pm"))][:ITEMS]  # the newest; only a part the PM is shown may be cited
+        found = {entry["text"]: entry for entry in reversed(await queue.shared(run["identifier"], "pm"))}
+        beside = [*found.values()][:ITEMS]  # the newest, each once; only a part the PM is shown may be cited
         known = summary(parent, await self._goal(queue, parent), children, noticed(beside))
         if (held := hold(worker)) is not None:
             record.update(outcome="skipped", reason=held)

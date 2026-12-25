@@ -18,12 +18,16 @@ _KINDS = {"planner": _WORKING, "builder": _WORKING, "verifier": ("left out",), "
 
 # The newest plan of each part, its send-backs and its builds, since the owner last redirected the part or its ask.
 _RUNS = """SELECT c.issue_id, c.stage, c.next_stage, c.result FROM claims c
-WHERE c.issue_id IN (SELECT value FROM json_each(:parts)) AND c.state = 'completed' AND c.stage IN ('plan', 'build', 'verify')
+WHERE c.issue_id IN (SELECT value FROM json_each(:parts)) AND c.state = 'completed' AND json_valid(c.result) AND c.stage IN ('plan', 'build', 'verify')
   AND NOT EXISTS (SELECT 1 FROM claims r WHERE r.issue_id IN (c.issue_id, :root) AND r.rowid > c.rowid
-                  AND r.kind = 'owner' AND json_type(r.result, '$.redirect') = 'text')
+                  AND r.kind = 'owner' AND CASE WHEN json_valid(r.result) THEN json_type(r.result, '$.redirect') = 'text' END)
   AND NOT (c.stage = 'plan' AND EXISTS (SELECT 1 FROM claims n WHERE n.issue_id = c.issue_id AND n.rowid > c.rowid
                                         AND n.stage = 'plan' AND n.state = 'completed'))
 ORDER BY c.rowid"""
+
+
+def _dict(value: object) -> Mapping[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 def _dicts(value: object) -> list[Mapping[str, Any]]:
@@ -43,12 +47,10 @@ def _said(stage: str, next_stage: str | None, result: Mapping[str, Any]) -> Iter
     if stage == "plan":
         for item in _dicts(result.get("decisions")):
             yield "decided", f"{item.get('question')} {item.get('answer')}", []
-        for item in _dicts((result.get("request") or {}).get("left_out")):
+        for item in _dicts(_dict(result.get("request")).get("left_out")):
             yield "left out", f"“{one_line(str(item.get('quote')), TEXT_CHARS // 2)}”: {item.get('reason')}", []
         return
-    output = result.get("output")
-    if not isinstance(output, dict):
-        return
+    output = _dict(result.get("output"))
     if stage == "build":
         for item in _dicts(output.get("discovered")):
             if cited := _cited(item.get("evidence")):  # without any it is a guess, which the build's own rules drop
@@ -76,7 +78,6 @@ def shared(ctx: Context, ref: str, role: str) -> list[dict[str, Any]]:
         return []
     told = []
     for part, stage, next_stage, stored in ctx.db.execute(_RUNS, {"parts": json.dumps(parts), "root": root}):
-        if isinstance(result := json.loads(stored), dict):
-            told += [{"part": f"{graph.label(part)} {one_line(rows[part]['title'], 100)}", "kind": kind, "text": one_line(text, TEXT_CHARS), "evidence": cited}
-                     for kind, text, cited in _said(stage, next_stage, result) if kind in kinds]
+        told += [{"part": f"{graph.label(part)} {one_line(rows[part]['title'], 100)}", "kind": kind, "text": one_line(text, TEXT_CHARS), "evidence": cited}
+                 for kind, text, cited in _said(stage, next_stage, _dict(json.loads(stored))) if kind in kinds]
     return told

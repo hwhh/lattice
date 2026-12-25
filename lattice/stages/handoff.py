@@ -61,12 +61,13 @@ def _kept_back(done: Sequence[Run]) -> tuple[Mapping[str, Any], ...]:
     since = next((at for at in range(len(done) - 1, -1, -1) if done[at].get("stage") == "plan" or (done[at].get("stage"), done[at].get("nextStage")) == ("verify", "merge")), -1)
     notes = {}
     for run in done[since + 1:]:
-        output = (run.get("result") or {}).get("output") if run.get("stage") == "build" else None
+        result = run.get("result") if run.get("stage") == "build" else None
+        output = result.get("output") if isinstance(result, Mapping) else None
         found = output.get("notes") if isinstance(output, Mapping) else None
         for note in found if isinstance(found, list) else []:
-            if isinstance(note, Mapping) and isinstance(text := note.get("text"), str):
-                notes.pop(text, None)
-                notes[text] = note
+            if isinstance(note, Mapping) and all(isinstance(note.get(key), str) and note[key] for key in ("text", "command", "result")):
+                notes.pop(note["text"], None)
+                notes[note["text"]] = note
     return tuple(notes.values())[-MAX_NOTES:]
 
 

@@ -218,6 +218,8 @@ def require_shared(world, root):
     require(brief(1, "pm") == {"noticed"} and brief(2, "pm") == set(), f"integration: the PM is not told what a part of a part noticed: {brief(1, 'pm')}")
     edit(root, "UPDATE issues SET status = 'canceled' WHERE number = 3")
     require(brief(4) == {"left out", "decided"} and brief(1, "pm") == set(), f"integration: a canceled part still tells {brief(4)}")
+    edit(root, "UPDATE claims SET result = CASE stage WHEN 'plan' THEN json_set(result, '$.request', 'none') END WHERE state = 'completed'")
+    require(brief(4) == {"decided"}, f"integration: results that cannot be read tell {brief(4)}")
     edit(root, "INSERT INTO claims (id, issue_id, agent, token, state, claimed_at, lease_seconds, lease_expires_at, stage, kind, code, end_reason, result) "
                "SELECT 'redirected', id, ?, 'redirected', 'released', '2026-01-01T00:00:00.000Z', 60, '2026-01-01T00:01:00.000Z', 'plan', 'owner', 'needs-input', 'parked:needs-input:plan', ? "
                "FROM issues WHERE number = 1", (LOCAL_AGENT, json.dumps({"questions": [], "redirect": "Do it another way."})))
@@ -235,7 +237,7 @@ def prove_integration(scratch):
     command = "sh api.sh one && ! sh api.sh zero"
     broken, missing = block("api.sh")
     broken["commands"][0] = "echo 'exit 0' > api.sh"
-    broken["output"] = {**broken["output"], "notes": [None, NOTE], "discovered": [BESIDE, {**BESIDE, "title": "A hunch", "evidence": []},
+    broken["output"] = {**broken["output"], "notes": [None, {"text": "no command"}, NOTE], "discovered": [BESIDE, {**BESIDE, "title": "A hunch", "evidence": []},
                                                                                          {**BESIDE, "title": "A hunch", "evidence": [None, {"kind": "file", "path": ["api.sh"], "line": 1}, {"kind": "file", "path": "api.sh", "line": [1]}]}]}
     sent = {**FINDING, "criterion": "d3", "claim": "zero accepted", "evidence": "api.sh zero exited 0",
             "lines": [{"path": "api.sh", "line": 1}]}
