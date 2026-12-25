@@ -236,7 +236,8 @@ def _failed_session(error: SessionFault, worker: Worker, issue: str) -> Outcome:
     if isinstance(error, OracleUsageLimit):
         return Usage(error.resets_at)
     if error.whose in ("provider", "owner") and wait(worker, issue, error):
-        return Held(f"held by {error.provider or 'the provider'}: {said(error)}")
+        needs = ", which needs you" if error.whose == "owner" else ""
+        return Held(f"held by {error.provider or 'the provider'}{needs}: {said(error)}")
     if isinstance(error, OracleProcessError):
         return Retry("oracle process failed", INFRA_STREAK)
     if error.whose == "work":

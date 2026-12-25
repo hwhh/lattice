@@ -10,6 +10,7 @@ recording. Each case has its own private root, database and issue.
 """
 
 from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,10 @@ from support.project_http import install_wheel
 from support.worker_world import EXIT_USAGE, QUESTION, Root, World, git, require_exit
 
 from lattice.cli import worker as cli_worker
+from lattice.state.database import open_db
 from lattice.state.executors import write_quota_cache
+from lattice.state.trace import get_trace
+from lattice.state.workflow import Context
 
 SCRIPT = Path(__file__).resolve()
 FIXTURES = SCRIPT.parent / "fixtures"
@@ -357,7 +361,10 @@ def prove_other_work_goes_on(world):
     lines = result.stdout.splitlines()
     require(f"done {root.identifier} answer" in lines and f"held {pinned} answer" in lines, f"other work did not go on: {result.stdout!r} {root.claims()}")
     require("paused" not in lines and root.journal() == {"infraStreak": 0} and result.stdout.count("claude needs you") == 1, f"{result.stdout!r} {root.journal()}")
-    print("PASS with Claude's login gone, the ask that needs Claude waits, Codex answers the other, the owner is told once and --until-idle exits 3")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        leaf = get_trace(Context(db, lambda: datetime.now(UTC), "owner"), pinned)["leaf"]
+    require(leaf["reason"]["class"] == "usage-hold" and "needs you" in leaf["reason"]["label"] and "revoked" in leaf["reason"]["label"], f"the ask that waits says only {leaf}")
+    print("PASS with Claude's login gone, the ask that needs Claude waits and says why, Codex answers the other, the owner is told once and --until-idle exits 3")
 
 
 def citing(scratch, name, *evidence):

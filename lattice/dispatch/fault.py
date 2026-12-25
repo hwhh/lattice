@@ -48,7 +48,7 @@ def wait(worker: Worker, key: str, error: SessionFault) -> bool:
     provider has answered so often that the failure counts against it after all."""
     now = monotonic()
     hold = worker.held.setdefault(key, Hold(now))
-    hold.provider, hold.why = error.provider or "the provider", said(error)
+    hold.provider, hold.owner, hold.why = error.provider or "the provider", error.whose == "owner", said(error)
     hold.before = now if error.elsewhere else now + growing(hold.tries)
     hold.tries += not error.elsewhere
     hold.answered += error.answered

@@ -1496,7 +1496,13 @@ def late_stop(tab, world, ferry):
 
 
 def held_queue(tab, world, ferry):
-    """A queued ask's page says why nothing is taking it."""
+    """A queued ask's page says why nothing is taking it, and so does one whose part waits for a provider."""
+    waits = world.seed.ask(world.seed.project("JETTY", "Jetty"), "Rig the winch", "plan")
+    part = world.seed.publish(waits, builds("Grease the gears", "Paint the drum"))["p1"]
+    queue, claim = world.seed.claim(part, "build")
+    asyncio.run(queue.release(part["id"], claim.token, {"kind": "usage", "reason": "held by claude, which needs you: Not logged in"}))
+    opened(tab, waits, waits["title"])
+    until(tab, f"{THREAD}.querySelector('[aria-label=Now]')?.innerText.includes('needs you: Not logged in') ?? false", True, "a split ask did not say its part waits for a login")
     ask = world.seed.ask(ferry, "Count the lifebuoys", "plan")
     world.queue.report(DispatcherReport(agent=LOCAL_AGENT, state="usage-hold", intervalSeconds=BEAT,
                                         holdUntil=(datetime.now(UTC) + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")))

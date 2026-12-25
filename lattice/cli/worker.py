@@ -394,13 +394,13 @@ async def _keep_replying(
             continue
         if line is not None:
             print(line, flush=True)
-        if until_idle and word in ("usage", "held"):
+        if until_idle and (word == "usage" or word == "held" and held == MAX_QUICK_RESUMES):
             return STOP_EXIT["usage"]
         if word not in STOP_EXIT:
             ran = True
             await asyncio.sleep(growing(held) if word == "held" else WAIT_SECONDS.get(word, 0))
             held = held + 1 if word == "held" else 0
-            if idle.is_set():
+            if idle.is_set() and not held:
                 return None
             continue
         if idle.is_set():
@@ -570,6 +570,7 @@ class _Slots:
         self.running: dict[asyncio.Task, int] = {}
         self.pending, self.quiet = dict.fromkeys(paths, 0.0), set[int]()
         self.stop: int | None = None
+        self.waited = 0  # how often, since work was done, nothing but asks that wait for a provider was left
         self.failure: Exception | None = None
         self.holding = False
 
@@ -586,6 +587,8 @@ class _Slots:
 
     def note(self, slot: int, word: str) -> None:
         """Decide what a finished tick means: a stop (the first one counts), a slot with nothing to do, or a slot to step again."""
+        if word in ("done", "advance"):
+            self.waited = 0
         if word == "idle" and self.until_idle:
             self.quiet.add(slot)
         elif word in STOP_EXIT and (self.until_idle or word == "paused"):
@@ -622,7 +625,7 @@ class _Slots:
 
 
 async def _drained(
-    slots: _Slots, root: Path, probe: Callable[[], Awaitable[None]], outbox: Outbox | None, owner: _Owner,
+    slots: _Slots, root: Path, queue: LocalQueue, probe: Callable[[], Awaitable[None]], outbox: Outbox | None, owner: _Owner,
 ) -> int | None:
     """Nothing is in flight: give a pause its chance to heal, and say the exit code once the worker is done; None when it goes on."""
     healed = slots.stop == STOP_EXIT["paused"] and await _paused(root, slots.worker, probe, slots.until_idle, owner)
@@ -637,9 +640,17 @@ async def _drained(
         return None
     if slots.stop is not None or not slots.ended():
         return slots.stop
-    for line in {f"waiting for {hold.provider}: {hold.why}" for hold in slots.worker.held.values()}:
+    left = await asyncio.to_thread(queue.still_open, list(slots.worker.held))  # a canceled ask waits for nothing, and the replies see to their own
+    holds = [slots.worker.held[issue] for issue in left]
+    passing = [hold.before for hold in holds if not hold.owner]
+    if passing and slots.waited < MAX_QUICK_RESUMES:  # a short fault clears by itself
+        slots.waited += 1
+        await asyncio.sleep(max(0.0, min(passing) - monotonic()))
+        slots.reopen()
+        return None
+    for line in {f"waiting for {hold.provider}: {hold.why}" for hold in holds}:
         print(printable_line(line, ERROR_CHARS), flush=True)
-    return STOP_EXIT["paused"] if slots.worker.held else 0
+    return STOP_EXIT["paused"] if holds else 0
 
 
 async def _parent_done(tick: Tick, queue: LocalQueue) -> bool:
@@ -773,7 +784,7 @@ async def _ticks(
             if slots.failure is not None:
                 raise slots.failure
             # A pause or a usage window is waited out here, so a reply that fails meanwhile ends the wait.
-            code = await _finish(asyncio.create_task(_drained(slots, root, probe, outbox, owner)), replies)
+            code = await _finish(asyncio.create_task(_drained(slots, root, served[0].queue, probe, outbox, owner)), replies)
             if code is None:
                 continue
             idle.set()

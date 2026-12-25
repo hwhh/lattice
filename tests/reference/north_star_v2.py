@@ -428,14 +428,16 @@ def prove_reply_cooldown(scratch: Path) -> None:
             f"after the cooldown the replies are {replies(root)}, the tries {tries(root)}")
     require_exit(root.run("resume"), 0, "resume")
 
-    reply_script(world, *dead, replying("By the next worker."))
+    lost = replying("", api_error="API Error: Connection error.")
+    reply_script(world, lost, replying("After a blip."), *[lost] * 6)
     asyncio.run(post_messages(root, ask, "third", "fourth"))
-    ended_with(quick_worker(root, "--until-idle", cooldown=60), 4, "a cooldown under --until-idle")
-    require(replies(root)[2:] == [("third", "system", GAVE_UP)] and tries(root)[3] == ("fourth", 0), f"the replies are {replies(root)}, the tries {tries(root)}")
+    ended_with(quick_worker(root, "--until-idle", cooldown=60), 4, "a lost connection under --until-idle")
+    require(replies(root)[2:] == [("third", "pm", "After a blip.")] and tries(root)[3] == ("fourth", 0), f"the replies are {replies(root)}, the tries {tries(root)}")
+    reply_script(world, replying("By the next worker."))
     ended_with(quick_worker(root, "--until-idle"), 0, "the next worker")
     require(replies(root)[3:] == [("fourth", "pm", "By the next worker.")], f"the next worker left {replies(root)}")
     root.require_clean("reply-cooldown")
-    print("PASS replies: the runner's cooldown spends no try: a worker waits it out, and --until-idle exits 4 with the reply owed")
+    print("PASS replies: the runner's cooldown spends no try: a worker waits it out, and --until-idle waits out a blip and exits 4, the reply owed, on a fault that lasts")
 
 
 def prove_outage(scratch: Path) -> None:
@@ -447,10 +449,11 @@ def prove_outage(scratch: Path) -> None:
     build = {"match": "git bundle create", **building({"output": blocked(1)})}
     decide = {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)}
     down = {"api_error": "API Error: 529 overloaded_error"}
+    dropped = {"api_error": "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary — try again."}
     host = root.path / "host.json"
     with receiver() as (url, pushed):
         host.write_text(json.dumps({**json.loads(host.read_text()), "providerProbe": True, "pushUrl": url}))
-        reply_script(world, *[{**scoped, **down}] * 8, scoped, build, {**decide, **down}, build, decide,
+        reply_script(world, *[{**scoped, **down}] * 8, scoped, build, {**decide, **dropped}, build, decide,
                      *[replying("", **down)] * 5, replying("After the outage."))
         worker = quick_worker(root)
         wait_for(lambda: worker.poll() is not None or [claim[1] for claim in root.claims()][-1:] == ["owner"], "the ask did not get past the outage")
@@ -477,9 +480,16 @@ def prove_outage(scratch: Path) -> None:
     kinds = [claim[1] for claim in root.claims()][before:]
     require(kinds[0] == "usage" and kinds.count("retry") == 3 and kinds[-1] == "owner", f"the claims are {root.claims()[before:]}")
     require(sum("/login" in body for body in pushed) == 1, f"the revoked login pushed {pushed}")
+
+    before = len(root.claims())
+    root.run("resume")
+    reply_script(world, {**scoped, **dropped}, scoped, build, decide)
+    root.run("change", "--repo", "lattice", "Rename a third helper.")
+    ended_with(quick_worker(root, "--until-idle"), 0, "a blip under --until-idle")
+    require(root.claims()[-1][2] == "blocked", f"after a blip the claims are {root.claims()[before:]}")
     root.require_clean("outage")
     print("PASS an outage of any length holds a stage, the PM's decision and a reply with nothing counted, and pushes once; a revoked login is "
-          "pushed at once; a session that dies while the provider answers still ends its ask")
+          "pushed at once; a session that dies while the provider answers still ends its ask; --until-idle waits out a blip")
 
 
 def prove_ask_that_always_errors(scratch: Path) -> None:

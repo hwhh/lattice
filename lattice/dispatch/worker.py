@@ -29,6 +29,7 @@ class Hold:
     since: float
     before: float = 0.0
     provider: str = ""
+    owner: bool = False  # only the owner can end it
     why: str = ""
     tries: int = 0
     answered: int = 0  # its failures after which the provider answered the probe

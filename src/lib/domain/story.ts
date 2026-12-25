@@ -113,7 +113,8 @@ export function askStatus({ issue, leaf, children: all, parks, liveness }: Pick<
   if (children.length === 0) return own;
   const count = (state: WorkLeaf["state"]) => children.filter((part) => part.state === state).length;
   const done = count("done"), running = liveness === "live" ? count("running") : 0, waiting = parks.filter((park) => park.identifier !== leaf.identifier && parkWord(park) === "Needs you").length;
-  const tally = `${done} of ${children.length} ${children.length === 1 ? "part" : "parts"} done${running ? `, ${running} in progress` : ""}.${waiting ? ` ${waiting} waiting for you.` : ""}`;
+  const held = children.find((part) => part.reason.class === "usage-hold");
+  const tally = `${done} of ${children.length} ${children.length === 1 ? "part" : "parts"} done${running ? `, ${running} in progress` : ""}.${waiting ? ` ${waiting} waiting for you.` : ""}${held ? ` ${viewOutcome(held.reason)}.` : ""}`;
   // Once every part is done the ask itself moves: its own check, a question on it, then its close.
   return done === children.length && issue.status !== "done" ? `${tally} ${own}` : tally;
 }

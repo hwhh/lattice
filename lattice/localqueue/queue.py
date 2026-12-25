@@ -339,6 +339,10 @@ class LocalQueue:
             return graph.readiness(get_issue(ctx.db, identifier)["id"]).state == "paused"
         return self._run(read)
 
+    def still_open(self, ids: Collection[str]) -> set[str]:
+        """Which of these ids are issues neither done nor canceled."""
+        return self._run(lambda ctx: {id_ for id_, issue in get_issues_by_id(ctx.db, list(ids)).items() if issue["status"] not in RESOLVED_STATUSES})
+
     def open_issues(self) -> list[dict]:
         """Every issue not done or canceled, by project, then number, with the run that parked it when it is parked, `paused` when
         its ask is paused, and
