@@ -181,10 +181,11 @@ NOTE = {"text": "api.sh needs its argument quoted", "command": "sh api.sh", "res
 
 def shared_with(prompt):
     """What a prompt says the ask's other parts learned: {kind: texts}."""
-    found = [line for line in prompt.splitlines() if line.startswith("From the other parts of this ask")]
     told = {}
-    for entry in json.loads(found[0].split("nor to be built: ", 1)[1])["entries"] if found else ():
-        told.setdefault(entry["kind"], []).append(entry["text"])
+    for line in prompt.splitlines():
+        if line.startswith(("What holds across this ask", "What the other parts of this ask learned")):
+            for entry in json.loads(line[line.index('{"left_out"'):])["entries"]:
+                told.setdefault(entry["kind"], []).append(entry["text"])
     return told
 
 
@@ -208,24 +209,35 @@ def require_shared(world, root):
     def brief(number, role="builder"):
         ((issue,),) = rows(root, f"SELECT id FROM issues WHERE number = {number}")
         queue = LocalQueue(root.path / "db/lattice.sqlite", DispatchConfig(ONE_SLOT_EACH, {"LAT": "lattice"}, None), QueueScope(LOCAL_AGENT, "lattice"))
-        return {entry["kind"] for entry in asyncio.run(queue.shared(issue, role) if role == "pm" else queue.brief(issue, role)) if "part" in entry}
+        return {entry["kind"]: entry["text"] for entry in asyncio.run(queue.shared(issue, role) if role == "pm" else queue.brief(issue, role)) if "part" in entry}
 
-    require(brief(4) == {"left out", "decided", "went wrong", "noticed"} and brief(4, "critic") == set(), f"integration: the parts share {brief(4)}")
+    def owner(number, result):
+        edit(root, "INSERT INTO claims (id, issue_id, agent, token, state, claimed_at, lease_seconds, lease_expires_at, stage, kind, code, end_reason, result) "
+                   "SELECT 'owner-' || number, id, ?, 'owner-' || number, 'released', '2026-01-01T00:00:00.000Z', 60, '2026-01-01T00:01:00.000Z', 'plan', 'owner', 'needs-input', "
+                   "'parked:needs-input:plan', ? FROM issues WHERE number = ?", (LOCAL_AGENT, json.dumps(result), number))
+
+    require(brief(4).keys() == {"left out", "decided", "went wrong", "noticed"} and brief(4, "critic") == {}, f"integration: the parts share {brief(4)}")
+    owner(3, {"questions": [{"q": "Where does it live?", "options": []}], "answers": [{"index": 0, "answer": "Use the database, and add the heartbeat."}]})
+    edit(root, "INSERT INTO claims (id, issue_id, agent, token, state, claimed_at, lease_seconds, lease_expires_at, stage, next_stage, outcome, result) "
+               "SELECT 'planned-since', id, ?, 'planned-since', 'completed', '2026-01-02T00:00:00.000Z', 60, '2026-01-02T00:01:00.000Z', 'plan', 'build', 'advanced', '{}' FROM issues WHERE number = 3", (LOCAL_AGENT,))
+    said = "Use the database, and add the heartbeat."
+    require([brief(4, role).get("owner said") for role in ("planner", "builder", "verifier")] == [f"{said} (asked: Where does it live?)"] * 2 + [said]
+            and brief(4, "verifier").keys() == {"owner said", "left out"}, f"integration: what the owner told one part does not reach the next once it is planned again: {brief(4)}")
     require_exit(root.run("change", "--repo", "lattice", "Another ask"), 0, "another ask")
     ((other,),) = rows(root, "SELECT max(number) FROM issues")
-    require(brief(other) == set(), f"integration: another ask was told {brief(other)}")
+    require(brief(other) == {}, f"integration: another ask was told {brief(other)}")
     edit(root, "UPDATE issues SET parent_id = (SELECT id FROM issues WHERE number = 2) WHERE number = 3")
-    require(brief(1, "pm") == {"noticed"} and brief(2, "pm") == set(), f"integration: the PM is not told what a part of a part noticed: {brief(1, 'pm')}")
+    require(brief(1, "pm").keys() == {"noticed"} and brief(2, "pm") == {}, f"integration: the PM is not told what a part of a part noticed: {brief(1, 'pm')}")
     edit(root, "UPDATE issues SET status = 'canceled' WHERE number = 3")
-    require(brief(4) == {"left out", "decided"} and brief(1, "pm") == set(), f"integration: a canceled part still tells {brief(4)}")
+    require(brief(4).keys() == {"left out", "decided"} and brief(1, "pm") == {}, f"integration: a canceled part still tells {brief(4)}")
     edit(root, "UPDATE claims SET result = CASE stage WHEN 'plan' THEN json_set(result, '$.request', 'none') END WHERE state = 'completed'")
-    require(brief(4) == {"decided"}, f"integration: results that cannot be read tell {brief(4)}")
-    edit(root, "INSERT INTO claims (id, issue_id, agent, token, state, claimed_at, lease_seconds, lease_expires_at, stage, kind, code, end_reason, result) "
-               "SELECT 'redirected', id, ?, 'redirected', 'released', '2026-01-01T00:00:00.000Z', 60, '2026-01-01T00:01:00.000Z', 'plan', 'owner', 'needs-input', 'parked:needs-input:plan', ? "
-               "FROM issues WHERE number = 1", (LOCAL_AGENT, json.dumps({"questions": [], "redirect": "Do it another way."})))
-    require(brief(4) == set(), f"integration: a plan the owner overruled still tells {brief(4)}")
+    require(brief(4).keys() == {"decided"}, f"integration: results that cannot be read tell {brief(4)}")
+    owner(1, {"questions": [], "redirect": "Do it another way."})
+    require(brief(4) == {"owner said": "Do it another way."}, f"integration: a plan the owner overruled still tells {brief(4)}")
     many = [{"part": "LAT-3 api", "kind": "went wrong", "text": f"{number} " + "x" * 400, "evidence": []} for number in range(200)]
-    (line,) = context_lines(many)
+    decided = [{"part": "LAT-1 ask", "kind": "decided", "text": f"{number} " + "決" * 900, "evidence": []} for number in range(40)]
+    held, line = context_lines([{"part": "LAT-3 api", "kind": "owner said", "text": said, "evidence": []}, *decided, *many[1:], {**many[0], "text": "half a \ud83d pair"}])
+    require(said in held and "決" * 900 in held and line.encode(), "integration: later decisions crowd out the owner's words, findings what was decided, or a broken character cannot be sent")
     kept = json.loads(line[line.index('{"left_out"'):])
     require(len(line) < 20_600 and kept["left_out"] + len(kept["entries"]) == 200 and '"199 ' in line and '"0 x' not in line, f"200 findings make {len(line)} characters: {line[:600]}")
 
@@ -353,12 +365,13 @@ def prove_audit_repair(scratch):
     defect = {"claim": "Missing check", "part": "black-box", "correctness": True, "evidence": [{"path": "api.txt", "line": 1}]}
     bad = {**defect, "evidence": [{"path": "../api.txt"}]}
     other = {**defect, "part": "engineering", "correctness": False, "claim": "Missing regression test"}
-    incomplete = parent("verified")
-    incomplete["output"]["evidence"].append(row("d2", "test -f api.txt"))
-    plan = {**PLAN, "out_of_scope": ["src/semver.js"]}
+    whole, incomplete = parent("verified"), parent("verified")  # d2 is what the ask's own words ask for
+    whole["output"]["evidence"].append(row("d2", "test -f api.txt"))
+    incomplete["output"]["evidence"] += [row("d2", "test -f api.txt"), row("d3", "test -f api.txt")]
+    plan = {**PLAN, "out_of_scope": ["src/semver.js"], "request": {"asked": [], "left_out": [LEFT], "background": []}}
     world, root = prepared(scratch, "audit-repair", [
-        *api_block(), parent("verified"), {**AUDIT, "output": {"findings": [defect, bad]}},
-        parent("verified"), {**AUDIT, "output": {"findings": [defect, other]}}, {**AUDIT, "output": SCOPE},
+        *api_block(), whole, {**AUDIT, "output": {"findings": [defect, bad]}},
+        whole, {**AUDIT, "output": {"findings": [defect, other]}}, {**AUDIT, "output": SCOPE},
         incomplete, *[parent("rework", findings=[FINDING])] * 3,
     ], plan=plan)
     said = root.ticks(len(CHILDREN) + 3)
@@ -367,7 +380,7 @@ def prove_audit_repair(scratch):
     bounds = [*files, *plan["done_when"], *plan["out_of_scope"]]
     audit = Path(f"{world.claude}.prompt-7").read_text()
     repair = Path(f"{world.claude}.prompt-8").read_text()
-    require(all(item in audit for item in bounds), "the audit lost the parent scope")
+    require(all(item in audit for item in (*bounds, LEFT["reason"])), "the audit lost the parent scope or what the plan leaves out")
     require(all(item in repair for item in [*bounds, defect["claim"], other["claim"]]), "the repair lost the parent scope or a finding")
     require(rows(root, "SELECT number FROM issues ORDER BY number") == [(1,), (2,), (3,), (4,)], "audit filed another issue")
     edit(root, "UPDATE issues SET status = 'done' WHERE number = 4")
