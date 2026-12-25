@@ -8,7 +8,7 @@ from math import isfinite
 from .errors import invalid_request
 from .events import escape_json_surrogates
 
-MAX_RESULT_BYTES = 65_536
+MAX_RESULT_BYTES = 262_144  # a plan quotes the ask, which may be 50,000 characters
 
 
 def _number_text(value: int | float) -> str:

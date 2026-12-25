@@ -15,7 +15,7 @@ _CHILD_KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 MAX_CHANGE_TEXT = 20_000
 MAX_ASSUMPTION = 1_000  # of the reading a scope took of a vague ask, which settlement posts on the ask
 MAX_START = 1_000  # of the line saying where a folder's work starts from, which it posts too
-MAX_DESCRIPTION = 50_000  # of a published child
+MAX_DESCRIPTION = 100_000  # of a published child, which may quote a whole ask
 MAX_CHANGE_DESCRIPTION = MAX_CHANGE_TEXT + MAX_RESULT_BYTES + 1_000
 
 

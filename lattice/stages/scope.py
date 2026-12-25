@@ -197,7 +197,7 @@ class ScopeStage:
         issue = attempt.job.issue
         if (failed := pending(attempt.runs)) is not None:
             return await self._replanned(attempt, base, forced, failed)
-        if (parent := split_parent(issue.description)) is not None:
+        if attempt.job.ancestors and (parent := split_parent(issue.description)) is not None:  # an ask may quote a part's ticket
             return await self._planned(attempt, base, forced or _fitting("change", issue.inheritedSkill or ""), bool(forced),
                                        replace(parent, redirected=redirected(attempt.runs)))
         if isinstance(kept := resumable(attempt, base, issue.description, attempt.scope_policy, None), Kept):

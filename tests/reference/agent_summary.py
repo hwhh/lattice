@@ -91,7 +91,7 @@ def prove_build_bad(scratch):
     """A bad or oversized summary is dropped and the build still advances to verify, with the rest of its output."""
     cases = {name: {**OPENED, "summary": value} for name, value in BAD.items()} | {"absent": OPENED}
     # An output so near the cap that even a short summary would leave the stored result too little room.
-    cases["near the cap"] = {**OPENED, "discovered": [{"kind": "follow-up", "title": "x" * 64_400}], "summary": "I did it."}
+    cases["near the cap"] = {**OPENED, "discovered": [{"kind": "follow-up", "title": "x" * (MAX_RESULT_BYTES - 1_100)}], "summary": "I did it."}
     for name, output in cases.items():
         world, root = build_case(scratch, f"build-{slug(name)}", [{"commands": FIRST, "output": output, "effort": "medium"}])
         lat = root.identifier
@@ -184,7 +184,7 @@ def prove_mixed_near_cap(world):
     """A mixed scope adds its change and ask digest after the scope is written, so the summary must fit the whole record: with
     a summary or without, a record near the cap advances to answer, and the summary is stored only when it fits."""
     # tight leaves room for the routing record ({skill, skillForced} and scope.skill) but not the summary
-    for name, total, want in (("tight", 64_230, None), ("roomy", 30_000, CLEAN)):
+    for name, total, want in (("tight", MAX_RESULT_BYTES - 1_306, None), ("roomy", 30_000, CLEAN)):
         output = {**sized(total), "kind": "mixed", "done_when": [], "change": "Then rename it. " * 70, "summary": SAID}
         root = asked(world, f"mixed-{name}", output)
         ticks = root.ticks(1)
