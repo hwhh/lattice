@@ -30,7 +30,7 @@ from lattice.worker.skills import SKILLS, recheck_pinned_skills
 from .critic import (
     PlanQuestion, PlanRefused, Review, admitted, changed, correction_note, correction_text, critic_prompt, critic_rules,
     fix_text, incomplete_question, named, notes, open_question, parse_review, parts, recheck_text, repair_text, replan_question, resume_record,
-    resume_text, resumed_review_text, scoped, still_open,
+    resume_text, resumed_review_text, scoped, still_open, unlocked,
 )
 from .outcome import Attempt
 from .prompts import context_lines, transport
@@ -416,11 +416,9 @@ def _refuse_inherited(raw: dict, plan: _Plan, parent: Parent) -> None:
 
 def _locked(before: tuple, after: tuple, scope: set[str], exempt: set[str] | frozenset[str] = frozenset()) -> set[str]:
     """The parts `after` changed from `before`, PlanRefused when one is outside `scope` and `exempt` (the parts a fresh run's own fix
-    for a controller refusal changed). `request` may follow any repair, and a plan kept from before plans had one gains it. A finding that names `chunks`
-    may be met by a new one, as when nothing delivers a thing the ask holds."""
+    for a controller refusal changed). `request` may follow any repair, and a plan kept from before plans had one gains it."""
     touched = changed(parts(*before[:2]), parts(*after[:2])) - (set() if "request" in before[1] else {"request"})
-    added = {chunk["id"] for chunk in after[1]["chunks"]} if "chunks" in scope else set()
-    if outside := touched - {"request"} - scope - exempt - added:
+    if outside := touched - {"request"} - unlocked(scope, after[1]) - exempt:
         raise PlanRefused(f"the repair changed {', '.join(sorted(outside))}, which no finding names")
     return touched
 
@@ -639,10 +637,10 @@ class PlanStage:
         """Review once, repair and recheck. Findings confined to chunks may get a final locked revision in this claim.
         A resumed plan already has a locked revision to make. Never review an unchanged or reverted repair."""
         park = found if isinstance(found, Kept) else None
-        allowed = park.scope if park else None
+        allowed = unlocked(park.scope, current[1]) if park else None
         dropped, rounds, reviews = [], [], []
         seen = [parts(park.prose, park.plan)] if park else []
-        recheck = resumed_review_text(park.findings, park.scope) if park else ""
+        recheck = resumed_review_text(park.findings, unlocked(park.scope, current[1])) if park else ""
         history = ""
         ignored = 0
         touched, scope = set(), set()
@@ -682,10 +680,11 @@ class PlanStage:
                 raise unresolved(current, findings, history)
             recheck = recheck_text(findings, touched)
             current = revised
+            allowed = unlocked(park.scope, current[1]) if park else None
 
         resumed = {"fresh": found} if found else None
         if park:
-            resumed = {"from": park.source, "reviewed": sorted(park.scope), "ignored": ignored,
+            resumed = {"from": park.source, "reviewed": sorted(allowed or ()), "ignored": ignored,
                        "changed": sorted(changed(seen[0], parts(*current[:2])))}
         repairs = [", ".join(one["repaired"]) for one in rounds if one["repaired"]]
         verdict = "passed" + (" after repair of " + " then ".join(repairs) if repairs else "")

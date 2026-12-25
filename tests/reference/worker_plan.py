@@ -1958,6 +1958,24 @@ def prove_account(scratch):
           "a repair may add the part a lost wish needs, each part carries the owner's words it serves, and the owner is told what is left out, within the comment's size")
 
 
+def prove_resume_added(scratch):
+    """A part that a resumed plan adds, for a finding on `chunks`, is reviewed like the parts it kept: a must-fix on it is not ignored."""
+    lost, whole = defect(["api"]), plan(*defect(["api"])["plan"]["chunks"], chunk("export", ["lattice/export.py"], ["api"]))
+    safe = json.loads(json.dumps(whole))
+    safe["plan"]["chunks"][3]["title"] = "Export without deleting"
+    missing = review("fix", ("P1", "chunks", "nothing exports a run", "add a chunk for it", [PAGE]))
+    unsafe = review("fix", ("P1", "export", "it deletes each run it exports", "delete nothing", ['"title": "Block export"']))
+    world, root = world_and_root(scratch, "resume-added")
+    scripted(world, scope(), *(planning(item) for item in (lost, missing, lost)))
+    require(for_owner(root) == ["park LAT-1 plan"], f"the unrepaired finding did not park: {root.claims()}")
+    require_exit(root.run("answer", "LAT-1", REPLY), 0, "answer")
+    scripted(world, *(planning(item) for item in (whole, unsafe, safe, review("pass"))))
+    require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 4 and published_plan(root)["chunks"][3]["title"] == "Export without deleting",
+            f"a must-fix on the added part was ignored: {taken(world)} sessions, {root.claims()}")
+    root.require_clean("resume-added")
+    print("PASS a must-fix on a part that a resumed plan adds is repaired before the plan is published")
+
+
 def passed_over(world, number):
     """The sentences a critic was told no entry accounts for."""
     found = [line for line in prompt(world, number).splitlines() if "accounts for none of these sentences" in line]
@@ -1984,7 +2002,7 @@ def installed(scratch):
                  prove_budget, prove_display, prove_scrubbed,
                  prove_cuts, prove_asked, prove_asked_decided, prove_decide_sees_active_scope,
                  prove_same_rule_closes, prove_resume, prove_decided_resume, prove_resume_fresh, prove_redirect_fresh,
-                 prove_assumed_plan, prove_assumed_resume, prove_forced_debug_fixed, prove_account, prove_unsaid), scratch)
+                 prove_assumed_plan, prove_assumed_resume, prove_forced_debug_fixed, prove_account, prove_resume_added, prove_unsaid), scratch)
 
 
 if __name__ == "__main__":

@@ -237,6 +237,11 @@ def named(plan: dict, where: str, within: set[str] | None = None) -> set[str]:
     return found if within is None else found & within
 
 
+def unlocked(scope: set[str], plan: dict) -> set[str]:
+    """The parts of the plan a repair of `scope` may change: `chunks` opens every one, a chunk the repair adds too."""
+    return scope | {chunk["id"] for chunk in plan["chunks"]} if "chunks" in scope else scope
+
+
 def _passages(name: str, prose: str, plan: dict) -> list[str]:
     """The text the critic saw of one part, with the delimiters it has in `_rendered`'s whole plan: the prose; a chunk's block
     and each criterion it cites (a dangling one was never shown); any other top-level key with its key. A part that is not
@@ -348,7 +353,7 @@ def resume_record(
     """What a park keeps of the reviewed candidate: the bases it was reviewed on, the ask and policy, the candidate, the findings
     still open, scrubbed and cut, and the parts the next run may change: those the findings name, or
     in a resumed run (`allowed`) the parts it was held to."""
-    named_by = allowed if allowed is not None else set().union(*(named(plan, one.where) for one in opened))
+    named_by = unlocked(allowed, plan) if allowed is not None else set().union(*(named(plan, one.where) for one in opened))
     return {
         "v": 1, "heads": heads, "ask": sha256(ask.encode()).hexdigest(), "policy": policy, "parent": parent,
         "prose": scrub(prose), "plan": scrub_all(plan), "scope": sorted(named_by & parts(prose, plan).keys()),
