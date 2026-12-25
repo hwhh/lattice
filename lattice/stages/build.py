@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from lattice.domain.scrub import named
 from lattice.runner.askbranch import holding
 from lattice.runner.guarded import BUILD_TOOLS
+from lattice.runner.inrun import make_dir
 from lattice.runner.kept import Kept, drop, keep, move, records
 from lattice.runner.rundir import (
     Run, accepted_tip, branch_tip, carries_build, clone_path, files_between, in_history, owns_run, prepare_branch, remove, run_at, take_bundle,
@@ -94,13 +95,13 @@ class BuildStage(GuardedStage):
         return accepted_name(self.profile, issue.identifier, issue.id)
 
     def _own_work(self, issue: Issue, built: Mapping[str, Any] | None) -> str:
-        """The commit this very issue's builds came to, "" for none: the last the clone took for it, which a crash may have left out of its runs, else
-        the one its runs recorded, where the clone still has it."""
+        """The commit this very issue's builds came to, "" for none: the one its runs recorded, where the clone still has it, else the last the clone
+        took for it. A crash may have left what the clone took out of the runs, and it is then the newer one where it builds on theirs."""
         clone = clone_path(self.root, self.profile.origin)
-        if tip := accepted_tip(self.controller, clone, self._accepted(issue)):
+        tip, head = accepted_tip(self.controller, clone, self._accepted(issue)), built["head"] if built else ""
+        if not head or not in_history(clone, self.controller, head, head):
             return tip
-        head = built["head"] if built else ""
-        return head if head and in_history(clone, self.controller, head, head) else ""
+        return tip if tip and in_history(clone, self.controller, tip, head) else head
 
     def _prepare(
         self, attempt: Attempt, title: str, description: str, scope: Scope, branch: str, back: SentBack | None,
@@ -123,6 +124,8 @@ class BuildStage(GuardedStage):
         carried = carry_on(self.root, self.controller, attempt, branch)
         if carried is not None:
             run, base = run_at(self.root, self.controller.runs, attempt.request_id), carried.base
+            for made in (run.path / "brief", run.gh):
+                make_dir(run.path, made)
         else:
             start = integration[0] if integration else base if split else self._own_work(issue, built) or base
             also = [base] if integration else [back.main] if back is not None and back.main else []

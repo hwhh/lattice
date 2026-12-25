@@ -64,10 +64,10 @@ def prove_killed(scratch):
 
 
 def prove_limit_and_refused(scratch):
-    """A usage limit, then a result the controller refuses: both carry on. A resumed conversation that then fails is replaced, its files kept."""
+    """A usage limit, then a result the controller refuses: both carry on, though the session removed folders Lattice can make again. A resumed conversation that then fails is replaced, its files kept."""
     wrong = {**OPENED, "head": "0" * 40}
     world, root = case(scratch, "limit", [
-        {"commands": HALF, "usage_limit": True}, {"commands": ["test -f loose.txt"], "output": wrong}, {"commands": CARRIED, "output": OPENED}])
+        {"commands": [*HALF, "rm -rf ../brief ../gh"], "usage_limit": True}, {"commands": ["test -f loose.txt"], "output": wrong}, {"commands": CARRIED, "output": OPENED}])
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"usage {root.identifier} build"], f"the limit was not a hold: {root.claims()}")
     require(len(list(root.runs.iterdir())) == 1, "the held build's files are gone")
     require(root.ticks(2) == [f"retry {root.identifier} build", f"advance {root.identifier} build"], f"the build did not carry on: {root.claims()}")

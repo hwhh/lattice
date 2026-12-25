@@ -141,14 +141,14 @@ def carries_build(run: Run) -> bool:
     a folder belongs. Its sessions could write all of it, so it is read through descriptors that follow no link, and git is not run in it."""
     linked = run.build_git / "worktrees" / run.repo.name
     try:
-        for needed in (run.path / "brief", run.gh, run.build_git / "objects", run.build_git / "refs"):
+        for needed in (run.build_git / "objects", run.build_git / "refs"):
             with open_dir(run.path, needed):
                 pass
         for folder, name in ((run.repo, ".git"), (run.build_git, "HEAD"), (linked, "HEAD")):
             with open_dir(run.path, folder) as fd:
                 if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
                     return False
-        for made in (run.cache, run.path / "tmp", run.pictures):  # each session's launch makes these where they are missing
+        for made in (run.path / "brief", run.gh, run.cache, run.path / "tmp", run.pictures):  # made again where they are missing
             if os.path.lexists(made):
                 with open_dir(run.path, made):
                     pass

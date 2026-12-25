@@ -259,13 +259,20 @@ def prove_rework_and_failed_check(scratch):
 
 
 def prove_redirect(scratch):
-    """The owner switches to a branch with a commit of its own, then redirects a change that is built and not delivered."""
+    """The owner switches to a branch with a commit of its own, then redirects a change that is built and not delivered. What the clone keeps for the ask
+    is gone, or behind, as after another version of Lattice ran for a while: the ask's runs say what it built."""
+    for case in ("gone", "behind"):
+        redirected(scratch.with_name(f"{scratch.name}-{case}"), case)
+    print("PASS a built change redirected after the owner switched branch stays on the commit it started from, and on what the ask had built")
+
+
+def redirected(scratch, case):
     world, root, folder = asked(scratch, "redirect", SCOPED, BUILD, SCOPED, {"commands": AGAIN, "output": OPENED}, CHECK, CHECK)
     lat, branch = root.identifier, branch_of(root, root.identifier)
     require(root.ticks(2)[-1] == f"advance {lat} build", f"not built: {root.claims()}")
     clone, = (root.path / "clones").glob("local-*")
     accepted = git(world.home, clone, "for-each-ref", "--format=%(refname)", "refs/lattice/work/lat-1-*")
-    git(world.home, clone, "update-ref", "-d", accepted)  # an older Lattice kept it under another name: the ask's runs say what it built
+    git(world.home, clone, "update-ref", *(["-d", accepted] if case == "gone" else [accepted, f"{accepted}~1"]))
     git(world.home, folder, "checkout", "-q", "-b", "feature")
     commit(world, folder, "the owner's own work")
     left = as_left(folder, branch)
@@ -273,8 +280,7 @@ def prove_redirect(scratch):
     require_words(root.worker(), f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"done {lat} verify", "idle")
     require_done(world, root, folder, branch, left)
     require(names_at(world, folder, branch) == {"note.txt", "change.txt"}, "the redirected change took in the branch the owner switched to")
-    require(git(world.home, folder, "show", f"{branch}:change.txt") == "one\ntwo", "the redirected change lost what the ask had built")
-    print("PASS a built change redirected after the owner switched branch stays on the commit it started from, and on what the ask had built")
+    require(git(world.home, folder, "show", f"{branch}:change.txt") == "one\ntwo", f"{case}: the redirected change lost what the ask had built")
 
 
 def prove_opened_again(scratch):
