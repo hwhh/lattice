@@ -35,7 +35,7 @@ from .critic import (
 from .outcome import Attempt
 from .prompts import context_lines, transport
 from .readonly import ReadOnlyBase, ReadOnlySession
-from .request import Request, Source, owed_reason, refusals, source, unsaid
+from .request import Request, Source, honest, keeps, source, unsaid
 from .resume import Kept, kept
 
 MAX_BLOCKS = DEFAULT_MAX_BLOCKS
@@ -416,12 +416,10 @@ def _refuse_inherited(raw: dict, plan: _Plan, parent: Parent) -> None:
 
 def _locked(before: tuple, after: tuple, scope: set[str], exempt: set[str] | frozenset[str] = frozenset()) -> set[str]:
     """The parts `after` changed from `before`, PlanRefused when one is outside `scope` and `exempt` (the parts a fresh run's own fix
-    for a controller refusal changed). `request` follows any repair, as code checks it and a chunk is compared with the owner's words it serves; a plan
-    kept from before plans had one gains it."""
-    gained = "request" not in before[1]
-    revised = {key: value for key, value in after[1].items() if key != "request"} if gained else after[1]
-    touched = changed(parts(*before[:2]), parts(after[0], revised))
-    if outside := touched - scope - exempt - {"request"}:
+    for a controller refusal changed). `request` may follow any repair, but a chunk outside them loses none of the owner's words it serves."""
+    touched = changed(parts(*before[:2]), parts(*after[:2]))
+    silenced = {chunk["id"] for chunk in before[1]["chunks"] if not keeps(before[1], after[1], chunk["criteria"])}
+    if outside := (touched - {"request"} | silenced) - scope - exempt:
         raise PlanRefused(f"the repair changed {', '.join(sorted(outside))}, which no finding names")
     return touched
 
@@ -491,38 +489,33 @@ class PlanStage:
         if parent is not None:
             _refuse_inherited(raw, plan, parent)
 
-    async def _planned(self, attempt: Attempt, base: ReadOnlyBase, prompt) -> tuple[str, dict, _Plan, str | None, str | None]:
-        """A planner session's candidate, its provider and its summary."""
+    async def _planned(self, attempt: Attempt, base: ReadOnlyBase, prompt, given: Source) -> tuple[str, dict, _Plan, str | None, str | None]:
+        """A planner session's candidate, its account of the ask without what is false in it, its provider and its summary."""
         artifact = await self._artifact(attempt, base, self._session, prompt)
         prose, raw, plan, said = _accepted(artifact.output)
-        return prose, raw, plan, provider_of(artifact.model), said
+        account = honest(plan.request, given, (one.id for one in plan.criteria))
+        return prose, {**raw, "request": account.model_dump()}, plan.model_copy(update={"request": account}), provider_of(artifact.model), said
 
     async def _admit(
-        self, candidate: tuple, repo: str, policy: ScopePolicy, parent: Parent | None, base: ReadOnlyBase, given: Source,
+        self, candidate: tuple, repo: str, policy: ScopePolicy, parent: Parent | None, base: ReadOnlyBase,
     ) -> None:
         self._validate_bounds(candidate[1], candidate[2], repo, policy, parent, base)
-        if candidate[2].request is not None and (reasons := refusals(candidate[2].request, given, (one.id for one in candidate[2].criteria))):
-            raise PlanRefused(*reasons)
         await asyncio.to_thread(_check, *candidate[:2], self._tool_path)
 
     async def _candidate(
         self, attempt: Attempt, base: ReadOnlyBase, repo: str, prompt, policy: ScopePolicy,
-        parent: Parent | None, given: Source, *, first: bool = False,
+        parent: Parent | None, given: Source,
     ) -> tuple[str, dict, _Plan, str | None, str | None, set[str]]:
         """A planner session's candidate, its provider, its summary and the parts a fix changed, accepted only within
-        `policy` and plan-check. A candidate they refuse gets one more session, told why, to fix it. So does a `first` one that says nothing of
-        a sentence of the ask, but it is not refused for that: the critic is told what stays unsaid."""
-        candidate = await self._planned(attempt, base, prompt)
-        missed = unsaid(candidate[2].request, given) if first else []
-        reasons = (owed_reason(missed),) if missed else ()
+        `policy` and plan-check. A candidate they refuse gets one more session, told why, to fix it."""
+        candidate = await self._planned(attempt, base, prompt, given)
         try:
-            await self._admit(candidate, repo, policy, parent, base, given)
-        except PlanRefused as refused:
-            reasons = (*refused.args, *reasons)
-        if not reasons:
+            await self._admit(candidate, repo, policy, parent, base)
             return (*candidate, set())
-        fixed = await self._planned(attempt, base, lambda head: f"{prompt(head)}\n{fix_text(reasons, *candidate[:2])}")
-        await self._admit(fixed, repo, policy, parent, base, given)
+        except PlanRefused as refused:
+            reasons = refused.args
+        fixed = await self._planned(attempt, base, lambda head: f"{prompt(head)}\n{fix_text(reasons, *candidate[:2])}", given)
+        await self._admit(fixed, repo, policy, parent, base)
         return (*fixed, changed(parts(*candidate[:2]), parts(*fixed[:2])))
 
     async def _review(
@@ -604,7 +597,7 @@ class PlanStage:
         found = resumable(attempt, base, ask, policy, parent)
         if isinstance(found, Kept):
             try:
-                await self._admit((found.prose, found.plan, _Plan.model_validate(found.plan)), repo, policy, parent, base, given)
+                await self._admit((found.prose, found.plan, _Plan.model_validate(found.plan)), repo, policy, parent, base)
             except PlanRefused as refused:
                 found = f"invalid record: {cut('; '.join(refused.args), 500)}"
             except ValueError:
@@ -626,7 +619,7 @@ class PlanStage:
             if not _locked(before, current, found.scope):
                 raise PlanQuestion(open_question(found.findings, []), resume=keep(*before, found.findings))
         else:
-            current = await self._candidate(attempt, base, repo, planner(), policy, parent, given, first=True)
+            current = await self._candidate(attempt, base, repo, planner(), policy, parent, given)
         return await self._settled(attempt, base, rules, repo, told, policy, parent, given, current, revise, keep, found)
 
     async def _settled(

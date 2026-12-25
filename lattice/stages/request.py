@@ -1,11 +1,13 @@
 """How a plan accounts for the request it serves, in the request's own words: what is asked and the criteria that prove it, what is
-left out and why, and what asks for nothing. Code checks what code can be sure of; the critic judges whether a criterion is as strong as the words."""
+left out and why, and what asks for nothing. Code drops what is false in it and finds the sentences it passes over; the critic judges those, and
+whether a criterion is as strong as the words. It never stops a plan by itself."""
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import json
 import re
 from typing import Any
+import unicodedata
 
 from pydantic import BaseModel
 
@@ -13,9 +15,8 @@ from lattice.domain.scrub import cut, one_line
 from lattice.state.worker_history import owner_pairs, redirect_of
 
 SHOWN_SENTENCES, SENTENCE_CHARS = 20, 200
-_ELLIPSIS = re.compile(r"\s*(?:…|\.\.\.)\s*")
 _SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
-_PLAIN = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", "\u00a0": " "})
+_PLAIN = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", "…": "..."})
 
 
 class Asked(BaseModel):
@@ -43,13 +44,13 @@ class Source:
 
 
 def _plain(text: str) -> str:
-    """The text whatever its line breaks and its typographic quotes and dashes, which a copy often changes; its case may matter (`-n`)."""
-    return " ".join(text.translate(_PLAIN).split())
+    """The text whatever its line breaks, its typographic marks and how its accents are stored, which a copy often changes; its case may matter (`-n`)."""
+    return " ".join(unicodedata.normalize("NFC", text).translate(_PLAIN).split())
 
 
 def _sentences(text: str) -> tuple[str, ...]:
-    """The lines' sentences, a one-word order too, without headings and list numbers."""
-    found = (part.strip() for line in text.splitlines() for part in _SENTENCE_END.split(line))
+    """The lines' sentences, a one-word order too, without headings, code fences and list numbers."""
+    found = (part.strip() for line in text.splitlines() if not line.lstrip().startswith(("#", "```")) for part in _SENTENCE_END.split(line))
     return tuple(part for part in found if not part.endswith(":") and re.search(r"[^\W\d_]", part))
 
 
@@ -63,29 +64,34 @@ def source(words: Iterable[str], runs: Sequence[Mapping[str, Any]] = ()) -> Sour
                   tuple(sentence for text in (directions[-1:] or given) for sentence in _sentences(text)))
 
 
-def _span(text: str, quote: str, *, passage: bool = False) -> tuple[int, int] | None:
-    """Where the plain `text` holds the quote; a `passage` may be given by its first and last words around an ellipsis."""
-    whole = _plain(quote)
-    if whole and (at := text.find(whole)) >= 0:
-        return at, at + len(whole)
-    ends = [_plain(part) for part in _ELLIPSIS.split(quote.strip())] if passage else []
-    if len(ends) != 2 or not all(ends) or (at := text.find(ends[0])) < 0 or (last := text.find(ends[1], at + len(ends[0]))) < 0:
-        return None
-    return at, last + len(ends[1])
+def _span(text: str, quote: str) -> tuple[int, int] | None:
+    """Where the plain `text` holds the quote."""
+    words = _plain(quote)
+    at = text.find(words) if words else -1
+    return None if at < 0 else (at, at + len(words))
 
 
-def refusals(request: Request, given: Source, criteria: Iterable[str]) -> list[str]:
-    """What makes the account false: words nobody wrote, or an entry nothing proves."""
+def _passage(text: str, quote: str) -> tuple[int, int] | None:
+    """Where the plain `text` holds a passage, which may be given by its first and last words around an ellipsis."""
+    if (span := _span(text, quote)) is not None:
+        return span
+    words = _plain(quote)
+    for gap in re.finditer(r"\.\.\.", words):
+        first, last = words[:gap.start()].strip(), words[gap.end():].strip()
+        if first and last and (at := text.find(first)) >= 0 and (end := text.find(last, at + len(first))) >= 0:
+            return at, end + len(last)
+    return None
+
+
+def honest(request: Request | None, given: Source, criteria: Iterable[str]) -> Request:
+    """The account without what is false in it: words nobody wrote, and an entry no criterion of the plan proves. Nothing here refuses a plan: a sentence
+    that loses its entry is `unsaid`, and the critic judges it."""
+    if request is None:
+        return Request(asked=[], left_out=[], background=[])
     text, known = _plain(given.text), set(criteria)
-    reasons = [f"request: {what} quotes words the ask does not hold: {cut(quote, SENTENCE_CHARS)}" for what, quote in (
-        *((f"asked {one.id}", one.quote) for one in request.asked), *(("left_out", one.quote) for one in request.left_out),
-    ) if _span(text, quote) is None]
-    reasons += [f"request: background quotes words the ask does not hold: {cut(quote, SENTENCE_CHARS)}"
-                for quote in request.background if _span(text, quote, passage=True) is None]
-    reasons += [f"request: asked {one.id} names no criterion that proves it; add one or move it to left_out" for one in request.asked if not one.criteria]
-    reasons += [f"request: asked {one.id} cites unknown criterion {name}" for one in request.asked for name in one.criteria if name not in known]
-    ids = [one.id for one in request.asked]
-    return reasons + [f"request: asked {name} is listed twice" for name in sorted({name for name in ids if ids.count(name) > 1})]
+    asked = [one.model_copy(update={"criteria": [name for name in one.criteria if name in known]}) for one in request.asked if _span(text, one.quote)]
+    return Request(asked=[one for one in asked if one.criteria], left_out=[one for one in request.left_out if _span(text, one.quote)],
+                   background=request.background)
 
 
 def unsaid(request: Request | None, given: Source) -> list[str]:
@@ -93,9 +99,8 @@ def unsaid(request: Request | None, given: Source) -> list[str]:
     if request is None:
         return []
     text = _plain(given.text)
-    spans = [span for quote, passage in (
-        *((one.quote, False) for one in (*request.asked, *request.left_out)), *((quote, True) for quote in request.background),
-    ) if (span := _span(text, quote, passage=passage)) is not None]
+    spans = [span for span in (*(_span(text, one.quote) for one in (*request.asked, *request.left_out)),
+                               *(_passage(text, quote) for quote in request.background)) if span is not None]
     missed, after = [], 0
     for sentence in given.owed:
         plain = _plain(sentence)
@@ -107,15 +112,17 @@ def unsaid(request: Request | None, given: Source) -> list[str]:
     return missed if more <= 0 else [*missed[:SHOWN_SENTENCES], f"and {more} more"]
 
 
-def owed_reason(missed: Sequence[str]) -> str:
-    return (f"request: no entry covers these sentences of the ask: {json.dumps(list(missed), ensure_ascii=False)}. Give each what it asks for: an "
-            "`asked` entry with a criterion, `left_out` with the reason, or `background`")
-
-
 def served(plan: Mapping[str, Any], criteria: Iterable[str]) -> list[dict[str, Any]]:
     """The owner's words a part serves: each entry one of its criteria proves, with those criteria."""
     cited = set(criteria)
     return [{**one, "criteria": proven} for one in (plan.get("request") or {}).get("asked", ()) if (proven := [name for name in one["criteria"] if name in cited])]
+
+
+def keeps(before: Mapping[str, Any], after: Mapping[str, Any], criteria: Iterable[str]) -> bool:
+    """Whether a revised plan still has these criteria prove every word they proved before."""
+    criteria = tuple(criteria)
+    now = [(_plain(one["quote"]), set(one["criteria"])) for one in served(after, criteria)]
+    return all(any(_plain(one["quote"]) in quote and set(one["criteria"]) <= proven for quote, proven in now) for one in served(before, criteria))
 
 
 def whole(plan: Mapping[str, Any]) -> tuple[str, ...]:

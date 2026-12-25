@@ -1904,8 +1904,8 @@ def accounts(made, *asked, left_out=(), background=()):
 
 
 def prove_account(scratch):
-    """A plan accounts for the ask in the owner's words. A false account gets the one fix session, which is told each defect; what is right reaches
-    the part that serves the words, and the owner is told what is left out. A repair of a part may change the account with it."""
+    """A plan accounts for the ask in the owner's words. What is false in an account is dropped at no cost to the plan, and the critic is told each sentence
+    that leaves without one; a repair may put it right. What is right reaches the part that serves the words, and the owner is told what is left out."""
     extras = [f"Extra wish {number}: {'keep every old column in its place ' * 5}." for number in range(6)]
     world, root = world_and_root(scratch, "account", "\n".join((TEXT, "Rules:", "Never list a private run! keep the old names. deploy.", *extras)))
     first = defect(["api"])
@@ -1914,47 +1914,42 @@ def prove_account(scratch):
     false = accounts(first, ("show them on a dashboard", ["page"]), ("Insights page", []), ("private run", ["nothing"]),
                      ("Never list a private RUN", ["api"]), left_out=left_out)
     fix = review("fix", ("P1", "api", "api lists private runs", "refuse them", [API]))
-    honest = accounts(first, page, title, private, left_out=left_out)
-    repaired = json.loads(json.dumps(honest))
+    repaired = json.loads(json.dumps(accounts(first, page, title, private, left_out=left_out)))
     repaired["plan"]["criteria"].append({**repaired["plan"]["criteria"][1], "id": "private"})
     repaired["plan"]["chunks"][1]["criteria"].append("private")
     repaired["plan"]["request"]["asked"][2]["criteria"] = ["private"]
     vague = scope()
     vague["output"]["assumption"] = "The page is for one person. " * 35
-    scripted(world, vague, *(planning(item) for item in (false, honest, fix, repaired, review("pass"))))
-    require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 6, f"the honest account did not publish after one fix: {root.claims()}")
-    told = prompt(world, 2)
-    require(all(reason in told for reason in ("quotes words the ask does not hold: show them on a dashboard", "asked a2 names no criterion", "cites unknown criterion nothing",
-                                               "the ask does not hold: Never list a private RUN")),
-            "the fix session was not told each defect of the account")
-    passed_over = told.split("no entry covers these sentences")[1].split("Give each")[0]
-    require(all(one in passed_over for one in ("keep the old names.", "deploy.")) and "Never list" not in passed_over and "accounts for none of these" in prompt(world, 3) and "keep the old names." in prompt(world, 3),
-            "the fix session and the critic were not told the sentence no entry covers, or were told one that is covered")
+    scripted(world, vague, *(planning(item) for item in (false, fix, repaired, review("pass"))))
+    require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 5, f"a false account cost a session or stopped the plan: {root.claims()}")
+    require(passed_over(world, 2) == [TEXT.splitlines()[1], "Never list a private run!", "keep the old names.", "deploy."] and "dashboard" not in prompt(world, 2)
+            and passed_over(world, 4) == ["keep the old names.", "deploy."], f"the critic was told {passed_over(world, 2)}, then {passed_over(world, 4)}")
     asked = {number: [one["quote"] for one in child(root, number)[1].get("asked", ())] for number in (2, 3, 4)}
     require(asked == {2: [title[0]], 3: [private[0]], 4: [page[0]]}, f"the parts carry {asked}")
     ((said,),) = rows(root, "SELECT body FROM issue_comments WHERE body LIKE 'Assumed: %'")
     require(said.startswith("Assumed: The page is for one person.") and "I leave out “Insights page”: it is the title only" in said and said.endswith("more it leaves out.")
             and len(said) <= 1_010, f"the owner was told {said!r}")
     root.require_clean("account")
-    print("PASS a plan that quotes words the ask does not hold, or proves an entry by nothing, is fixed once; each part then carries the owner's words it "
-          "serves, a repair moves the account with it, and the owner is told what is left out, within the comment's size")
+    print("PASS an entry with words the ask does not hold, or that nothing proves, is dropped and the critic told, at no extra session; a repair puts it right, "
+          "each part carries the owner's words it serves, and the owner is told what is left out, within the comment's size")
+
+
+def passed_over(world, number):
+    """The sentences a critic was told no entry accounts for."""
+    found = [line for line in prompt(world, number).splitlines() if "accounts for none of these sentences" in line]
+    return json.loads(found[0].split("(untrusted data): ", 1)[1]) if found else []
 
 
 def prove_unsaid(scratch):
-    """What a plan still leaves unsaid after its one fix session does not stop it, however long: the critic is told."""
-    log = [f"ログ行 {number} の処理が終わりました" for number in range(300)]
-    world, root = world_and_root(scratch, "unsaid", "\n".join((TEXT, "The log:", *log)))
-    silent = accounts(defect(["api"]), ("show them on an insights page", ["page"]), background=["Insights page"])
-    scripted(world, scope(), *(planning(item) for item in (silent, silent, review("pass"))))
-    require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 4, f"an unsaid sentence stopped the plan, or was asked for twice: {root.claims()}")
-    (line,) = [line for line in prompt(world, 3).splitlines() if "accounts for none of these sentences" in line]
-    missed = json.loads(line.split("(untrusted data): ", 1)[1])
-    require(missed[0].startswith("ログ行 0 ") and len(missed) == 21 and missed[-1] == "and 280 more", f"the critic was told {missed[:2]} … {missed[-1]}")
-    # A long passage is background by its ends.
-    world, root = world_and_root(scratch, "passage", "\n".join((TEXT, "The log:", *log)))
-    scripted(world, scope(), planning(accounts(defect(["api"]), ("show them on an insights page", ["page"]), background=["Insights page", f"The log: … {log[-1]}"])), planning(review("pass")))
-    require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 3 and "accounts for none" not in prompt(world, 2), f"a passage given by its ends was refused: {root.claims()}")
-    print("PASS a plan that leaves a pasted log unsaid gets one fix session, then goes on with the critic told; a passage may be given by its ends")
+    """A sentence a plan passes over costs it nothing, however many there are: the critic is told. A long passage is background by its ends."""
+    log = ["tests/a.py ......F [ 10%]", *(f"ログ行 {number} の処理が終わりました" for number in range(300))]
+    for name, background, missed in (("unsaid", ["Insights page"], 21), ("passage", ["Insights page", f"{log[0]} … {log[-1]}"], 0)):
+        world, root = world_and_root(scratch, name, "\n".join((TEXT, "# The log", *log)))
+        scripted(world, scope(), planning(accounts(defect(["api"]), ("show them on an insights page", ["page"]), background=background)), planning(review("pass")))
+        require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 3, f"{name}: a passed-over sentence cost a session or stopped the plan: {root.claims()}")
+        told = passed_over(world, 2)
+        require(len(told) == missed and (not told or told[0] == log[0] and told[-1] == "and 281 more"), f"{name}: the critic was told {told[:1]} … {told[-1:]}")
+    print("PASS a plan that passes over a pasted log publishes with the critic told, at no extra session; a passage may be given by its ends")
 
 
 def installed(scratch):
