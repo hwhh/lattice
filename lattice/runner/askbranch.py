@@ -84,6 +84,18 @@ def receiving(controller: Controller, clone: Path, folder: str) -> tuple[str, di
     return f"GIT_CONFIG_COUNT={hooks['GIT_CONFIG_COUNT']} {_RECEIVE}", {"PATH": "/usr/bin:/bin", "HOME": "/var/empty", "GIT_NO_LAZY_FETCH": "1", **hooks}
 
 
+def put_back(root: Path, controller: Controller, folder: str, branch: str) -> None:
+    """Make the folder's `branch` again where Lattice left it, from the controller's clone, which still has the commits when the folder's git has dropped
+    them. Only where there is none: the push is leased on that."""
+    url, clone = _location(root, folder)
+    with _clones_locked(clone.parent), folder_failures(folder, clone.parent):
+        _protected(controller, folder)
+        _fetch(controller, url, clone)
+        ours = _tip(controller, clone, _DELIVERED + branch)
+        if ours and not branch_tip(controller, clone, branch):
+            push_branch(controller, clone, branch, ours, "", receive=receiving(controller, clone, folder))
+
+
 def deliver(root: Path, controller: Controller, folder: str, branch: str, head: str) -> AskBranch:
     """Move the folder's `branch` to the verified `head`, only forward and only from where Lattice left it. One lock holds from the read to
     the record, so two parts of one ask never overwrite each other's."""

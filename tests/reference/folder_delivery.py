@@ -221,7 +221,7 @@ def prove_replaced_before_live(scratch):
         git(world.home, folder, *change)
         replaced = tip(world, folder, branch)
         require_words(root.worker(), f"park {lat} verify", "idle")
-        require_parked_last(root, lat, f"Lattice left it at {head}", "check out another branch", f"git branch -f {branch} {head}")
+        require_parked_last(root, lat, f"Lattice left it at {head}", f"git branch -f {branch} {head}")
         require(tip(world, folder, branch) == replaced and as_left(folder, branch) == left, "the owner's branch was touched")
         answer(root, lat)
     require(Path(f"{world.claude}.taken").read_text() == "3", "a session checked a branch that does not hold the change")
@@ -237,7 +237,7 @@ def prove_replaced_before_live(scratch):
 
 
 def prove_deleted_during_live(scratch):
-    """The owner deletes the ask's branch while its last check runs, and git drops its commits: the ask is not done."""
+    """The owner deletes the ask's branch while its last check runs, and git drops its commits: the ask is not done, and the answer puts the branch back and finishes it."""
     world, root, folder = asked(scratch, "deleted", SCOPED, BUILD, CHECK, CHECK)
     lat, branch = root.identifier, branch_of(root, root.identifier)
     delete = [f"git -C {folder} update-ref -d refs/heads/{branch}", f"git -C {folder} prune --expire=now"]
@@ -246,8 +246,10 @@ def prove_deleted_during_live(scratch):
     require(root.ticks(5)[-1] == f"park {lat} verify", f"done without its branch: {root.claims()}")
     head = next(result["merge"] for stage, following, result in results(root, lat) if stage == "merge")
     require_parked_last(root, lat, f"Lattice left it at {head}")
-    require(as_left(folder, branch) == left, "something else moved")
-    print("PASS an ask whose branch the owner deletes while its last check runs parks and is not reported done")
+    answer(root, lat)
+    require_words(root.worker(), f"done {lat} verify", "idle")
+    require_done(world, root, folder, branch, left)
+    print("PASS an ask whose branch the owner deletes while its last check runs parks, and the answer puts it back though the folder's git dropped its commits")
 
 
 def prove_rework_and_failed_check(scratch):

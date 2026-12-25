@@ -5,26 +5,34 @@ leaf naming it, before any git or GitHub call. A one-member project sends an unb
 of several, or of one that cannot deliver, an unbound leaf has no member to go to. A parent's verify and park probe go to the members its landed leaves
 touched: one member's own stage, or, for several, one check over all of them."""
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
-from lattice.runner.askbranch import ask_branch
+from lattice.runner.askbranch import ask_branch, put_back
 from lattice.runner.phase import cleanup_phase
 from lattice.runner.rundir import is_folder, run_at, shown_origin
 from lattice.state.assignments import Landed, LeafAssignment
+from lattice.state.worker_history import owner_pairs
 from lattice.worker.agent_user import AgentUser
-from lattice.worker.queue_models import Job, Stage as StageName
+from lattice.worker.queue_models import Stage as StageName
 
 from .handoff import latest
 from .outcome import Attempt, Closed, Outcome, Stage
+from .results import BRANCH_GONE
 from .verify import VerifyStage
 
 
-def _for_ask(stage: Any, job: Job) -> Stage:
-    """The member's stage, with the ask's own branch as the base of its folder."""
-    return replace(stage, profile=replace(stage.profile, base_branch=ask_branch(job)))
+async def _for_ask(stage: Any, attempt: Attempt) -> Any:
+    """The member's stage, with the ask's own branch as the base of its folder. The owner's answer to a park that named it deleted has the
+    branch put back."""
+    branch = ask_branch(attempt.job)
+    before = next((run for run in reversed(attempt.runs) if run["id"] != attempt.claim_id), {})
+    if before.get("endReason") == BRANCH_GONE and owner_pairs(before.get("result")):
+        await asyncio.to_thread(put_back, stage.root, stage.controller, stage.profile.origin, branch)
+    return replace(stage, profile=replace(stage.profile, base_branch=branch))
 
 
 def _undeliverable(why: str) -> Closed:
@@ -87,15 +95,15 @@ class MemberRouter:
         if isinstance(found, Closed):
             return found
         if len(found) == 1:
-            return await _for_ask(next(iter(found.values())), attempt.job).run(attempt)
-        stages = cast("Mapping[str, VerifyStage]", {self.keys[origin]: _for_ask(stage, attempt.job) for origin, stage in found.items()})
+            return await (await _for_ask(next(iter(found.values())), attempt)).run(attempt)
+        stages = cast("Mapping[str, VerifyStage]", {self.keys[origin]: await _for_ask(stage, attempt) for origin, stage in found.items()})
         return await next(iter(stages.values())).live_members(attempt, plan, stages)
 
     async def run(self, attempt: Attempt) -> Outcome:
         if self.stage == "verify" and (plan := latest(attempt.runs, "plan", "close")) is not None:
             return await self._parent(attempt, plan)
         member = self.member(attempt.assignment)
-        return member if isinstance(member, Closed) else await _for_ask(member, attempt.job).run(attempt)
+        return member if isinstance(member, Closed) else await (await _for_ask(member, attempt)).run(attempt)
 
     async def cleanup(self, state, request_id: str) -> None:
         """Prove the journaled run's process group gone and remove its directory, as every member's stage does: by root, not by
