@@ -158,7 +158,8 @@ def resumed_review_text(must: list[_Finding], reviewed: set[str]) -> str:
     )
 
 
-def recheck_text(must: list[_Finding], changed: set[str]) -> str:
+def recheck_text(must: Sequence[_Finding], changed: set[str]) -> str:
+    """What a critic of a repaired plan is told: every finding so far, since a later repair can undo an earlier fix, and all that changed."""
     return (
         "The plan was repaired after review. Check only that the "
         "findings below are fixed and that the repair broke nothing in the parts that changed; report no other "
@@ -235,22 +236,19 @@ def _ids(entries: object) -> set[str]:
 def named(plan: dict, where: str) -> set[str]:
     """The parts a finding's `where` names by any id it holds, whatever stands around it, or the whole plan when it holds none. A chunk id names its
     block, a criterion id every block citing it, `chunks` or `criteria` every block, and the id or key of any other entry, such as a decision's, the
-    section holding it. An entry of `request` names `request` only when nothing else is named: a repair may change `request` anyway, and naming it
-    would let the repair take words from the other blocks."""
+    section holding it."""
     chunks = {chunk["id"]: chunk for chunk in plan["chunks"]}
     sections = {key: _ids(value) | (value.keys() if isinstance(value, dict) else set())
                 for key, value in plan.items() if key not in ("chunks", "criteria", "critic", "request")}
-    request = plan.get("request") or {}
-    tokens = set(re.findall(r"[\w-]+", where))
+    if request := plan.get("request"):
+        sections["request"] = _ids(request["asked"]) | request.keys()
     found: set[str] = set()
-    for token in tokens:
+    for token in re.findall(r"\w+(?:-\w+)*", where):
         names = {name for name, chunk in chunks.items() if token in chunk["criteria"]}
         names |= {token} if token in chunks or token == "prose" or (token in plan and token != "critic") else set()
         names |= set(chunks) if token in ("chunks", "criteria") else set()
         found |= names or {key for key, ids in sections.items() if token in ids}
-    if found:
-        return found
-    return {"request"} if tokens & (_ids(request.get("asked")) | request.keys()) else {"prose", *chunks, *(key for key in plan if key != "critic")}
+    return found or {"prose", *chunks, *(key for key in plan if key != "critic")}
 
 
 def _anchored[Claim: (_Finding, _Challenge)](one: Claim) -> Claim:

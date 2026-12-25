@@ -150,28 +150,6 @@ def served(plan: Mapping[str, Any], criteria: Iterable[str]) -> list[dict[str, A
     return [{**one, "criteria": proven} for one in (plan.get("request") or {}).get("asked", ()) if (proven := [name for name in one["criteria"] if name in cited])]
 
 
-def kept_words(before: Mapping[str, Any], after: Mapping[str, Any], locked: Iterable[str]) -> dict[str, Any]:
-    """The revised plan's account, in which every word the `locked` criteria proved before is still theirs: a repair of other parts may not take it, and a
-    copy that slipped does not lose it."""
-    present = {criterion["id"] for criterion in after["criteria"]}
-    asked = [dict(one) for one in after["request"]["asked"]]
-    back = set()
-    for one in served(before, present.intersection(locked)):
-        words = _plain(one["quote"])
-        same = [new for new in asked if words in _plain(new["quote"]) and new["criteria"]]
-        if any(set(one["criteria"]) <= set(new["criteria"]) for new in same):
-            continue
-        if same:
-            same[0]["criteria"] = list(dict.fromkeys((*same[0]["criteria"], *one["criteria"])))
-        else:
-            asked.append({**one, "id": f"{one['id']}-kept"})
-        back.add(words)
-    # What is delivered only in part is asked and left out at once: only an exclusion the repair brought may go.
-    already = {_plain(one["quote"]) for one in (before.get("request") or {}).get("left_out", ())}
-    return {**after["request"], "asked": asked,
-            "left_out": [one for one in after["request"]["left_out"] if (words := _plain(one["quote"])) not in back or words in already]}
-
-
 def whole(plan: Mapping[str, Any]) -> tuple[str, ...]:
     """What the last check of an ask reads beside the plan's done-when, which says only what the planner made of the ask. A split part's plan
     has none: the ask is not its own."""

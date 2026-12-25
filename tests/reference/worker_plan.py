@@ -552,7 +552,7 @@ def prove_split(scratch):
     require(playbooks(prompt(world, 0)) == [BUILD_SKILL, REFACTOR], f"the sub-plan's leaf build quotes {playbooks(prompt(world, 0))}")
     # An ask that quotes a part's ticket is an ask of its own.
     ((ticket,),) = rows(root, "SELECT description FROM issues WHERE number = 3")
-    require_exit(root.run("change", "--repo", "lattice", f"{ticket}\nAlso delete the old page."), 0, "a pasted ticket")
+    require_exit(root.run("change", "--repo", "lattice", json.dumps({**json.loads(ticket), "note": "Also delete the old page."})), 0, "a pasted ticket")
     scripted(world, scope(), planning(defect(["api"])), planning(review("pass")))
     require(root.ticks(1)[0].startswith("advance LAT-") and taken(world) == 3, f"a pasted ticket was planned as a part: {root.claims()}")
     root.require_clean("split")
@@ -929,6 +929,20 @@ def prove_repair_reach(scratch):
         require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 5 and told in prompt(world, 3), f"{case}: the repair did not publish: {root.claims()}")
         require('Parts changed: ["api", "request"]' in prompt(world, 4) and [one["quote"] for one in child(root, 3)[1]["asked"]] == [wish],
                 f"{case}: the recheck was not told what changed, or the part lost the wish")
+        root.require_clean(f"reach-{case}")
+    # A finding on what the repair changed is open wherever it is put and whatever stands beside it, and the last critic is told of the first finding too.
+    served, unserved = (accounts(defect(["api"]), page, (wish, names)) for names in (["api"], []))
+    titled = defect(["api"])
+    titled["plan"]["chunks"][2]["title"] = "Block page, wrong"
+    fix = review("fix", ("P1", "page", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
+    for case, first, broken, found, last in (
+        ("beside", accounts(defect(), page, (wish, ["page"])), unserved, ("P1", "a2, api", "nothing proves the wish now", "let api prove it", [wish]), served),
+        ("arrow", defect(), titled, ("P1", "page->api", "the title is wrong", "name it as it was", ["Block page, wrong"]), defect(["api"])),
+    ):
+        world, root = world_and_root(scratch, f"reach-{case}", f"{TEXT}\n{wish}")
+        scripted(world, scope(), *(planning(item) for item in (first, fix, broken, review("fix", found), last, review("pass"))))
+        require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 7 and found[2] in prompt(world, 5), f"{case}: a must-fix on what the repair changed was passed over: {root.claims()}")
+        require("page uses api's endpoint with no edge" in prompt(world, 6), f"{case}: the last critic was not told what the first one found")
         root.require_clean(f"reach-{case}")
     # What a repair broke elsewhere is found and put right in one more round, also when it is no part of the plan's own.
     first, renamed = defect(), defect(["api"])
@@ -1616,26 +1630,20 @@ def resume_reach(world, root, saved):
 
 
 def resume_account(world, root, saved, park):
-    """A repair takes no word from a locked chunk, whether it moves the words out, proves them otherwise or copies them badly: code puts them back, and the
-    repair stands. A plan kept from before plans accounted for the ask still resumes and gains the account; unchanged but for that, it parks."""
-    title, second = TEXT.splitlines()
-    partly = {"quote": second, "reason": "Only the runs since the last release"}
-    moved, swapped, slipped = (as_planned(answered()) for _ in range(3))
+    """A repair that leaves out or miscopies words a part served is reviewed for it, and a must-fix there counts, whatever part stands beside it. A plan
+    kept from before plans accounted for the ask still resumes and gains the account; unchanged but for that, it parks."""
+    second = TEXT.splitlines()[1]
+    moved, slipped = (as_planned(answered()) for _ in range(2))
     moved["plan"]["request"].update(asked=moved["plan"]["request"]["asked"][:1], left_out=[{"quote": second, "reason": "Too hard"}])
-    swapped["plan"]["request"]["asked"][1]["criteria"] = ["page", "contract"]  # contract still serves the words, by one of its two criteria
     slipped["plan"]["request"]["asked"][1]["quote"] = second.replace("runs", "run")
-    for case, revised in (("moved", moved), ("swapped", swapped), ("slipped", slipped)):
+    for case, revised, where in (("moved", moved, "left_out, api"), ("slipped", slipped, "request, contract")):
         restored(root, saved)
-        if case == "slipped":  # the kept plan already leaves part of those words out, and so does its repair
-            revised["plan"]["request"]["left_out"] = [partly]
-            with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
-                db.execute("UPDATE claims SET result = json_set(result, '$.resume.plan.request.left_out', json(?)) WHERE id = ?", (json.dumps([partly]), park))
-        scripted(world, planning(revised), planning(review("pass")))
-        require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 2, f"{case}: the account stopped the repair: {root.claims()}")
-        account = published_plan(root)["request"]
-        served = {name for one in account["asked"] if one["quote"] == second for name in one["criteria"]}
-        require({"contract", "extra", "api"} <= served and account["left_out"] == ([partly] if case == "slipped" else []) and [one["quote"] for one in child(root, 2)[1]["asked"]] == [title, second],
-                f"{case}: a locked chunk lost the owner's words: {account}")
+        lost = review("fix", ("P1", where, "the words were served before", "serve them again", [second]))
+        scripted(world, *(planning(item) for item in (revised, lost, answered(), review("pass"))))
+        require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 4, f"{case}: a must-fix on the owner's words was passed over: {root.claims()}")
+        require('"request"' in prompt(world, 1).split("Parts to review: ", 1)[1].split("]", 1)[0] and (second in passed_over(world, 1)) == (case == "slipped"),
+                f"{case}: the critic was not told of it: {passed_over(world, 1)}")
+        require([one["quote"] for one in published_plan(root)["request"]["asked"]] == TEXT.splitlines(), f"{case}: the words are not back: {published_plan(root)['request']}")
     for revised, words in ((answered(), "advance"), (two(defect()), "park")):
         restored(root, saved)
         with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
@@ -1913,17 +1921,30 @@ def prove_added_answer(scratch):
     fix = review("fix", ("P1", "page", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
     wish = "Also export every run to a CSV file."
     made = accounts(plan(*defect(["api"])["plan"]["chunks"], chunk("export", ["lattice/export.py"], ["api"])), ("show them on an insights page", ["page"]), (wish, ["export"]))
-    missing = review("fix", ("P1", "chunks", "nothing exports a run", "add a part for it", [PAGE]))
+    missing = review("fix", ("P1", "chunks", "nothing exports a run", "add a part for it", [wish]))
     for case, sessions in (("added", (made, review("pass"))), ("passed-over", (defect(["api"]), missing, made, review("pass")))):
         world, root = world_and_root(scratch, f"answer-{case}")
         scripted(world, scope(), *(planning(item) for item in (defect(), fix, defect())))
         require(for_owner(root) == ["park LAT-1 plan"], f"{case}: the plan did not park: {root.claims()}")
-        require_exit(root.run("answer", "LAT-1", f"Yes. {wish}"), 0, "answer")
+        require_exit(root.run("answer", "LAT-1", f"Yes, please do. {wish}"), 0, "answer")
+        with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:  # the page stores half a character as its escape
+            db.execute("UPDATE claims SET result = replace(result, 'please do.', 'please do \\ud83d.') WHERE kind = 'owner'")
         scripted(world, *(planning(item) for item in sessions))
         require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == len(sessions), f"{case}: the answer's wish was not planned: {root.claims()}")
         require([one["quote"] for one in child(root, 5)[1]["asked"]] == [wish] and (wish in passed_over(world, 1)) == (case == "passed-over"), f"{case}: the critic was told {passed_over(world, 1)}")
         root.require_clean(f"answer-{case}")
     title, second = TEXT.splitlines()
+    page = ("show them on an insights page", ["page"])
+    fuller, less = (accounts(defect(edge), page, (second, ["api"])) for edge in ([], ["api"]))
+    less["plan"]["request"].update(asked=less["plan"]["request"]["asked"][:1], left_out=[{"quote": second, "reason": "the owner said it can wait"}])
+    less["plan"]["criteria"][1]["check"] = "api answers without it"
+    world, root = world_and_root(scratch, "answer-less")
+    scripted(world, scope(), *(planning(item) for item in (fuller, fix, fuller)))
+    require(for_owner(root) == ["park LAT-1 plan"], f"less: the plan did not park: {root.claims()}")
+    require_exit(root.run("answer", "LAT-1", "Yes, and the second line can wait."), 0, "answer")
+    scripted(world, planning(less), planning(review("pass")))
+    require(root.ticks(1) == ["advance LAT-1 plan"] and published_plan(root)["request"] == less["plan"]["request"], f"less: what the owner put off was put back: {published_plan(root)['request']}")
+    root.require_clean("answer-less")
     first, right = (accounts(defect(edge), (title, ["contract"]), (second, ["page"])) for edge in ([], ["api"]))
     dropped = accounts(defect(["api"]), (title, ["contract"]), left_out=[(second, "it is too hard for one page")])
     lost = review("fix", ("P1", "request", "the reason is false", "plan it", ["it is too hard for one page"]))

@@ -35,7 +35,7 @@ from .critic import (
 from .outcome import Attempt
 from .prompts import context_lines, transport
 from .readonly import ReadOnlyBase, ReadOnlySession
-from .request import Request, Source, honest, kept_words, source, unsaid
+from .request import Request, Source, honest, source, unsaid
 from .resume import Kept, kept
 
 MAX_BLOCKS = DEFAULT_MAX_BLOCKS
@@ -434,15 +434,6 @@ def _reviewed(park: Kept | None, current: tuple) -> set[str] | None:
     return _about(park.plan, park.findings) | changed(parts(park.prose, park.plan), parts(*current[:2])) if park else None
 
 
-def _with_words(candidate: tuple, before: dict, scope: set[str]) -> tuple:
-    """A revision in which each chunk outside `scope` still serves the owner's words it served `before`, unless `request` itself is to be repaired."""
-    if "request" in scope:
-        return candidate
-    prose, raw, plan, *rest = candidate
-    account = kept_words(before, raw, (name for chunk in before["chunks"] if chunk["id"] not in scope for name in chunk["criteria"]))
-    return prose, {**raw, "request": account}, plan.model_copy(update={"request": Request.model_validate(account)}), *rest
-
-
 def _passed(rounds: Sequence[Mapping[str, Any]]) -> str:
     repairs = [", ".join(one["repaired"]) for one in rounds if one["repaired"]]
     return "passed" + (" after repair of " + " then ".join(repairs) if repairs else "")
@@ -557,7 +548,7 @@ class PlanStage:
 
         async def admit(artifact: OracleArtifact, submitted: Review, review: Review) -> tuple[Review, list[dict], dict]:
             kept, dropped, incomplete = await asyncio.to_thread(
-                admitted, review, (rendered, ask), self._session.line_counts(base), round_,
+                admitted, review, (rendered, ask, given.text), self._session.line_counts(base), round_,
             )
             record = {
                 "round": round_, "candidateDigest": digest, "submittedVerdict": submitted.verdict,
@@ -627,7 +618,7 @@ class PlanStage:
 
         async def revise(extra: str, before: tuple, findings: list) -> tuple:
             try:
-                return _with_words(await self._candidate(attempt, base, repo, planner("\n" + extra), policy, parent, given), before[1], _about(before[1], findings))
+                return await self._candidate(attempt, base, repo, planner("\n" + extra), policy, parent, given)
             except PlanQuestion as asked:
                 # A question during a revision belongs to the last reviewed plan.
                 raise PlanQuestion(*asked.args, resume=keep(*before[:2], findings)) from None
@@ -648,7 +639,7 @@ class PlanStage:
         """Review, repair and recheck, in at most three reviews. A repair may change what it must, and each recheck reads all that changed; a resumed
         plan is reviewed on what its findings name and its revisions changed. Never review an unchanged or reverted repair."""
         park = found if isinstance(found, Kept) else None
-        dropped, rounds, reviews = [], [], []
+        dropped, rounds, reviews, told_of = [], [], [], [*park.findings] if park else []
         seen = [parts(park.prose, park.plan)] if park else []
         history = ""
         ignored = 0
@@ -688,7 +679,8 @@ class PlanStage:
             touched = _touched(current, revised)
             if not touched or _reverted(seen[:-1], revised):
                 raise unresolved(current, findings, history)
-            recheck = recheck_text(findings, touched)
+            told_of += findings
+            recheck = recheck_text(told_of, touched)
             current = revised
             allowed = _reviewed(park, current)
 
