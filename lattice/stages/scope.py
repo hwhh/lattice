@@ -27,6 +27,7 @@ from .plan import Parent, Planned, PlanStage, resumable, split_parent
 from .publication import published
 from .readonly import ReadOnlyBase, ReadOnlySession
 from .prompts import context_lines
+from .request import left_out_text
 from .replan import must_split, pending, told
 from .resume import Kept
 from .results import displayed, owner_park, routed, summarized
@@ -81,6 +82,16 @@ def _posted(outcome: Outcome, assumed: dict | None) -> Outcome:
     if not isinstance(outcome, Advance) or assumed is None:
         return outcome
     return replace(outcome, publication={**(outcome.publication or {}), "assumption": assumed["reading"]})
+
+
+def _left_out(outcome: Outcome) -> Outcome:
+    """An advance that publishes a plan says what the plan leaves out of the ask, after the reading when there is one."""
+    if not isinstance(outcome, Advance) or not isinstance(outcome.result, Mapping):
+        return outcome
+    published_with = outcome.publication or {}
+    reading = published_with.get("assumption", "")
+    told = left_out_text(outcome.result, MAX_ASSUMPTION - len(reading) - 1)
+    return replace(outcome, publication={**published_with, "assumption": f"{reading} {told}".strip()}) if told else outcome
 
 
 def _started(outcome: Outcome, base: ReadOnlyBase) -> Outcome:
@@ -178,7 +189,7 @@ class ScopeStage:
         if forced in READ_ONLY:
             return _forced_answer(issue, forced)
         base = await asyncio.to_thread(self._session.capture_base, ask_branch(attempt.job))
-        return _started(await self._advanced(attempt, base, forced), base)
+        return _started(_left_out(await self._advanced(attempt, base, forced)), base)
 
     async def _advanced(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
         issue = attempt.job.issue

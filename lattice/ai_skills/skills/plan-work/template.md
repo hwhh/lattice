@@ -14,6 +14,8 @@ be the one `json plan` fence in the file. Replace every value; keep every key.
   with `disposition` `accepted`, `rejected` (needs `reason`) or `asked`. An empty list needs
   `challenges_checked`.
 - `decisions[]`: `{id, question, recommendation, answer}`; every one is answered before plan-check.
+- `request`: `{asked: [{id, quote, criteria}], left_out: [{quote, reason}], background: [quote]}`: the request
+  in its own words, each thing asked with the criteria that prove it.
 - `criteria[]`: `{id, check, fails_at_base, bad_input, runtime}`; `runtime` is true when the check
   needs the app running. Every criterion is used by a chunk.
 - `chunks[]`: at most 7. `id` matches `[a-z0-9][a-z0-9-]*`; `repo` is in `repos`; `files` holds
@@ -39,6 +41,11 @@ be the one `json plan` fence in the file. Replace every value; keep every key.
   "challenges": [],
   "challenges_checked": "existing code, maintained packages, scope, bad inputs",
   "decisions": [{"id": "d1", "question": "A choice only the user can make?", "recommendation": "The recommended answer.", "answer": "The user's answer."}],
+  "request": {
+    "asked": [{"id": "a1", "quote": "Words copied exactly from the request.", "criteria": ["k1"]}],
+    "left_out": [],
+    "background": []
+  },
   "criteria": [
     {"id": "k1", "check": "`example --flag` prints the expected result", "fails_at_base": "base exits 2: unrecognized arguments: --flag", "bad_input": "an empty input file exits 1 with a message naming it", "runtime": false}
   ],

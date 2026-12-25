@@ -35,6 +35,7 @@ from .critic import (
 from .outcome import Attempt
 from .prompts import context_lines, transport
 from .readonly import ReadOnlyBase, ReadOnlySession
+from .request import Request, Source, owed_reason, refusals, source, unsaid
 from .resume import Kept, kept
 
 MAX_BLOCKS = DEFAULT_MAX_BLOCKS
@@ -67,6 +68,7 @@ class _Plan(BaseModel):
     repos: list[str]
     criteria: list[_Criterion]
     chunks: list[_Chunk]
+    request: Request | None = None  # None only on a plan a park kept from before plans had one
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +83,7 @@ class Parent:
     blocking: bool = False
     redirected: bool = False
     extra_checks: tuple[str, ...] = ()  # published after the demo and criterion checks on a leaf
+    asked: tuple[str, ...] = ()  # the owner's words the chunk serves; none on one published before plans carried them
 
 
 def _listed(value: object) -> list:
@@ -115,6 +118,7 @@ def split_parent(description: str, replan: bool = False) -> Parent | None:
         tuple((name, tuple(str(path) for path in _listed(files))) for name, files in siblings.items()),
         bool(_listed(data.get("blocking"))),
         extra_checks=scope.done_when[len(original):] if scope else (),
+        asked=tuple(one["quote"] for one in _listed(data.get("asked")) if isinstance(one, dict) and isinstance(one.get("quote"), str)),
     )
 
 
@@ -182,6 +186,8 @@ def _policy(
            " `done_when` carries the check of each of the ask's `criteria` verbatim: the parent's verify reads only it.")
         + (" The ask's `blocking` lists critic findings its parent plan could not settle: answer them, a spike chunk may come "
            "first, and still deliver every listed criterion." if parent.blocking else "")
+        + " `request` accounts for the quotes in the ask's `asked`, the owner's own words that this part serves, and for any direction of the "
+          "owner's below, never for the rest of the ask. With neither, its lists are empty."
     )
     carried = (f" `done_when` carries each of these checks verbatim, as an entry of its own: {json.dumps(list(policy.carry))}."
                if policy.carry else "")
@@ -410,15 +416,15 @@ def _refuse_inherited(raw: dict, plan: _Plan, parent: Parent) -> None:
 
 def _locked(before: tuple, after: tuple, scope: set[str], exempt: set[str] | frozenset[str] = frozenset()) -> set[str]:
     """The parts `after` changed from `before`, PlanRefused when one is outside `scope` and `exempt` (the parts a fresh run's own fix
-    for a controller refusal changed)."""
+    for a controller refusal changed). `request` follows any repair: it names the criteria that prove each thing asked, and code checks it."""
     touched = changed(parts(*before[:2]), parts(*after[:2]))
-    if outside := touched - scope - exempt:
+    if outside := touched - scope - exempt - {"request"}:
         raise PlanRefused(f"the repair changed {', '.join(sorted(outside))}, which no finding names")
     return touched
 
 
 def _chunks_only(plan: _Plan, scope: set[str]) -> bool:
-    return bool(scope) and scope <= {chunk.id for chunk in plan.chunks}
+    return bool(scope) and scope <= {"request", *(chunk.id for chunk in plan.chunks)}
 
 
 def _parsed(output: bytes, plan: dict, allowed: set[str] | None) -> tuple[Review, Review]:
@@ -489,41 +495,48 @@ class PlanStage:
         return prose, raw, plan, provider_of(artifact.model), said
 
     async def _admit(
-        self, candidate: tuple, repo: str, policy: ScopePolicy, parent: Parent | None, base: ReadOnlyBase,
+        self, candidate: tuple, repo: str, policy: ScopePolicy, parent: Parent | None, base: ReadOnlyBase, given: Source,
     ) -> None:
         self._validate_bounds(candidate[1], candidate[2], repo, policy, parent, base)
+        if candidate[2].request is not None and (reasons := refusals(candidate[2].request, given, (one.id for one in candidate[2].criteria))):
+            raise PlanRefused(*reasons)
         await asyncio.to_thread(_check, *candidate[:2], self._tool_path)
 
     async def _candidate(
         self, attempt: Attempt, base: ReadOnlyBase, repo: str, prompt, policy: ScopePolicy,
-        parent: Parent | None,
+        parent: Parent | None, given: Source, *, first: bool = False,
     ) -> tuple[str, dict, _Plan, str | None, str | None, set[str]]:
         """A planner session's candidate, its provider, its summary and the parts a fix changed, accepted only within
-        `policy` and plan-check. A candidate they refuse gets one more session, told why, to fix it."""
+        `policy` and plan-check. A candidate they refuse gets one more session, told why, to fix it. So does a `first` one that says nothing of
+        a sentence of the ask, but it is not refused for that: the critic is told what stays unsaid."""
         candidate = await self._planned(attempt, base, prompt)
+        missed = unsaid(candidate[2].request, given) if first else []
+        reasons = (owed_reason(missed),) if missed else ()
         try:
-            await self._admit(candidate, repo, policy, parent, base)
-            return (*candidate, set())
+            await self._admit(candidate, repo, policy, parent, base, given)
         except PlanRefused as refused:
-            reasons = refused.args
+            reasons = (*refused.args, *reasons)
+        if not reasons:
+            return (*candidate, set())
         fixed = await self._planned(attempt, base, lambda head: f"{prompt(head)}\n{fix_text(reasons, *candidate[:2])}")
-        await self._admit(fixed, repo, policy, parent, base)
+        await self._admit(fixed, repo, policy, parent, base, given)
         return (*fixed, changed(parts(*candidate[:2]), parts(*fixed[:2])))
 
     async def _review(
         self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, ask: str, candidate: tuple,
-        policy: ScopePolicy, parent: Parent | None, round_: int, recheck: str = "", *, prior_correction: str = "",
+        policy: ScopePolicy, parent: Parent | None, given: Source, round_: int, recheck: str = "", *, prior_correction: str = "",
         allowed: set[str] | None = None,
     ) -> tuple[Review, list[dict], list[dict], int]:
         """The review of a candidate, and how many of its findings a resumed run (`allowed`) ignored: it reads only findings that
         name those parts, before it checks their citations or takes its verdict."""
         rendered = _rendered(*candidate[:2])
         digest = sha256(rendered.encode()).hexdigest()
+        missed = unsaid(candidate[2].request, given)
 
         async def read(extra: str = "") -> OracleArtifact:
             return await self._artifact(attempt, base, self._critic, lambda head: critic_prompt(
                 rules=rules, policy=_policy(repo, head, policy, parent, _keys(base)), ask=ask, rendered=rendered,
-                recheck="\n".join(part for part in (recheck, extra) if part),
+                recheck="\n".join(part for part in (recheck, extra) if part), unsaid=missed,
             ), writer=candidate[3])
 
         async def admit(artifact: OracleArtifact, submitted: Review, review: Review) -> tuple[Review, list[dict], dict]:
@@ -583,11 +596,12 @@ class PlanStage:
         told = f"{ask}\n\n{reading}" if reading else ask
         rules = critic_rules()
         base = base or await asyncio.to_thread(self._session.capture_base)
+        given = source(parent.asked if parent else (ask,), attempt.runs)
         planner = partial(_asked, repo, told, policy, parent, base, attempt.context)
         found = resumable(attempt, base, ask, policy, parent)
         if isinstance(found, Kept):
             try:
-                await self._admit((found.prose, found.plan, _Plan.model_validate(found.plan)), repo, policy, parent, base)
+                await self._admit((found.prose, found.plan, _Plan.model_validate(found.plan)), repo, policy, parent, base, given)
             except PlanRefused as refused:
                 found = f"invalid record: {cut('; '.join(refused.args), 500)}"
             except ValueError:
@@ -598,7 +612,7 @@ class PlanStage:
 
         async def revise(extra: str, before: tuple, findings: list) -> tuple:
             try:
-                return await self._candidate(attempt, base, repo, planner("\n" + extra), policy, parent)
+                return await self._candidate(attempt, base, repo, planner("\n" + extra), policy, parent, given)
             except PlanQuestion as asked:
                 # A question during a revision belongs to the last reviewed plan, including its locks.
                 raise PlanQuestion(*asked.args, resume=keep(*before[:2], findings)) from None
@@ -609,12 +623,12 @@ class PlanStage:
             if not _locked(before, current, found.scope):
                 raise PlanQuestion(open_question(found.findings, []), resume=keep(*before, found.findings))
         else:
-            current = await self._candidate(attempt, base, repo, planner(), policy, parent)
-        return await self._settled(attempt, base, rules, repo, told, policy, parent, current, revise, keep, found)
+            current = await self._candidate(attempt, base, repo, planner(), policy, parent, given, first=True)
+        return await self._settled(attempt, base, rules, repo, told, policy, parent, given, current, revise, keep, found)
 
     async def _settled(
         self, attempt: Attempt, base: ReadOnlyBase, rules: str, repo: str, told: str, policy: ScopePolicy,
-        parent: Parent | None, current: tuple, revise: Callable[..., Awaitable[tuple]], keep: Callable[..., dict], found: Kept | str | None,
+        parent: Parent | None, given: Source, current: tuple, revise: Callable[..., Awaitable[tuple]], keep: Callable[..., dict], found: Kept | str | None,
     ) -> Planned:
         """Review once, repair and recheck. Findings confined to chunks may get a final locked revision in this claim.
         A resumed plan already has a locked revision to make. Never review an unchanged or reverted repair."""
@@ -632,7 +646,7 @@ class PlanStage:
 
         for number in (1, 2, 3):
             review, more, records, skipped = await self._review(
-                attempt, base, rules, repo, told, current, policy, parent, number, recheck,
+                attempt, base, rules, repo, told, current, policy, parent, given, number, recheck,
                 prior_correction=history, allowed=allowed,
             )
             dropped.extend(more)

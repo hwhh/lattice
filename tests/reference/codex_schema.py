@@ -127,7 +127,7 @@ VERIFY = {"summary": None, "verdict": "verified", "head": HEAD, "tier": "T1", "g
 BUILD = {"summary": None, "status": "pr-opened", "pr": None, "head": HEAD, "threads": None, "questions": [], "discovered": None, "replan": None}
 QUESTION = {"q": "q", "options": ["a", "b"], "recommendation": "a", "blocking": True}
 HONEST_PLAN = {"summary": None, "status": "needs-input", "prose": None, "plan": None, "questions": [QUESTION], "reason": None}
-PLAN = {**HONEST_PLAN, "status": "candidate", "prose": "# Plan: s", "plan": plan(chunk("c1", ["a.py"]))["plan"], "questions": []}
+PLAN = {**HONEST_PLAN, "status": "candidate", "prose": "# Plan: s", "plan": {**plan(chunk("c1", ["a.py"]))["plan"], "request": {"asked": [{"id": "a1", "quote": "q", "criteria": ["c1"]}], "left_out": [], "background": []}}, "questions": []}
 HONEST = {
     "scope": {"goal": "g", "done_when": ["d"], "scope": "s", "out_of_scope": [], "plan": False, "build": {"difficulty": "low", "maxTurns": 5},
               "verify": {"difficulty": "low", "maxTurns": 5}, "kind": "change", "skill": "debug", "change": "c", "question": None, "summary": None},

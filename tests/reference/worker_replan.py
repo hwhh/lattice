@@ -42,6 +42,9 @@ def world(scratch, name):
     return made, Root(made, "replan", "change", TEXT)
 
 
+WHOLE = "Everything the ask's own words ask for is there"
+
+
 def two_parts():
     return plan(chunk("api", API), chunk("page", PAGE))
 
@@ -140,12 +143,15 @@ def prove_part(scratch):
     require(ticks == ["advance LAT-4 build", "advance LAT-4 verify", "done LAT-4 merge", "advance LAT-5 build", "advance LAT-5 verify", "done LAT-5 merge"],
             f"part: the sub-plan's parts did not merge: {ticks}")
     check = building({"commands": ["true"], "output": report("verified", [row("d1", "true")])})
+    whole = building({"commands": ["true"], "output": report("verified", [row("d1", "true"), row("d2", "true")])})  # an ask is checked as a whole too, a part is not
     run_sessions(made, *matched("check api", check))
     require(root.ticks(1) == ["done LAT-2 verify"], f"part: the part was not verified as a parent: {root.claims()}")
     ((stored,),) = query(root, "SELECT result FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 2 AND c.stage = 'verify'")
     require("pr" not in json.loads(stored), f"part: the part's verify read a pull request: {stored}")
-    scripted(made, check, AUDIT)
+    require(WHOLE not in prompt(made, 0), "part: the part was checked against the whole ask")
+    scripted(made, whole, AUDIT)
     require(root.worker().stdout.startswith("done LAT-1 verify\n") and status(root, 1)[0] == "done", f"part: the ask did not end done: {root.claims()}")
+    require(WHOLE in prompt(made, 0), "part: the ask's last check was not told to look for what is missing")
     root.require_clean("part")
     print("PASS a part whose build hits its turn limit twice is planned under its parent, its sibling merges, the planner is told the "
           "failure as data with no scope session, a sub-plan that drops its criterion, lists a sibling's file or has one chunk is refused, "
@@ -201,7 +207,7 @@ def prove_ask(scratch):
     run_sessions(made, *matched("Block b1", *block("b1.txt")), *matched("Block b2", *block("b2.txt")))
     require(root.ticks(6) == ["advance LAT-2 build", "advance LAT-2 verify", "done LAT-2 merge", "advance LAT-3 build", "advance LAT-3 verify", "done LAT-3 merge"],
             f"ask: the parts did not merge: {root.claims()}")
-    scripted(made, building({"commands": [DOUBLES, IMPORTS], "output": report("verified", [row("d1", DOUBLES), row("d2", IMPORTS)])}), AUDIT)
+    scripted(made, building({"commands": [DOUBLES, IMPORTS], "output": report("verified", [row("d1", DOUBLES), row("d2", IMPORTS), row("d3", IMPORTS)])}), AUDIT)
     require(root.worker().stdout.startswith("done LAT-1 verify\n") and status(root, 1)[0] == "done", f"ask: the ask did not end done: {root.claims()}")
     ((stored,),) = query(root, "SELECT result FROM claims WHERE stage = 'verify' AND outcome = 'done'")
     require("pr" not in json.loads(stored), f"ask: the parent's verify read the old pull request: {stored}")

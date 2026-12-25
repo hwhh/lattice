@@ -11,6 +11,7 @@ from lattice.worker.scope import Scope
 
 from .outcome import Advance, Retry
 from .plan import block_criteria, block_done_when, reaches
+from .request import words_of
 
 type Chunk = Mapping[str, Any]
 
@@ -40,16 +41,17 @@ def _child(
     plan: Mapping[str, Any], chunk: Chunk, inherited: Mapping[str, Sequence[str]], skill: str, checks: tuple[str, ...],
 ) -> dict[str, Any]:
     """A chunk marked split is planned by itself, any other is built. Its description is the chunk
-    with the criteria it cites, the plan's goal, the plan's slug and depth, which a plan of a split
+    with the criteria it cites, the owner's words those criteria serve, the plan's goal, the plan's slug and depth, which a plan of a split
     chunk (or of a part planned again) names as its parent, the chunk's unordered siblings' files, and the scope a build reads when no scope session ran
     on the child, with the ask's effective `skill`."""
     scope = Scope(chunk["title"], checks, ", ".join(chunk["files"]), tuple(plan["out_of_scope"]),
                   False, DEFAULT_BUILD, DEFAULT_BUILD, skill=skill)
     above = {"slug": plan["slug"], "depth": plan["depth"]}
     apart = {"siblingFiles": _apart(plan, chunk, inherited)}
+    asked = {"asked": words} if (words := words_of(plan, chunk["criteria"])) else {}
     carried = {"projectGoal": pinned_goal(plan.get("projectGoal"))}  # the controller's, after the planner's own chunk keys; a leaf of a one-folder project binds no assignment to hold it
     description = json.dumps(
-        {"goal": plan["goal"], "plan": above, **chunk, "criteria": block_criteria(plan, chunk), **apart, **carried, "scope": scope.as_wire()},
+        {"goal": plan["goal"], "plan": above, **chunk, "criteria": block_criteria(plan, chunk), **asked, **apart, **carried, "scope": scope.as_wire()},
         indent=2)
     return {"key": chunk["id"], "title": chunk["title"], "description": description,
             "stage": "plan" if chunk.get("split") else "build"}

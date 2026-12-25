@@ -20,7 +20,7 @@ from worker_verify import report, row
 
 SECOND = "example-owner/web"
 BUILDS = (block("alpha.txt"), block("beta.txt"))
-PARENT = {"commands": ["test -f a/alpha.txt", "test -f b/beta.txt"], "output": {**report("verified", [row("d1", "test -f a/alpha.txt")]), "head": "@COMPOSITE"}}
+PARENT = {"commands": ["test -f a/alpha.txt", "test -f b/beta.txt"], "output": {**report("verified", [row("d1", "test -f a/alpha.txt"), row("d2", "test -f b/beta.txt")]), "head": "@COMPOSITE"}}
 
 
 def run(head, number, sha=None, branch="main", event="push", status="completed", conclusion="success"):

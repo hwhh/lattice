@@ -77,6 +77,8 @@ The first four rows are one block each: one PR, built, tested and verified on it
 
 **Breaking down.** The planner assesses the size and scope of the ask and splits it into up to seven PR-sized blocks per plan (or whatever per-project / per-ask `executionSettings` cap the owner configures). Any `XL` part too big for one PR sets `split: true` and is planned recursively (`depth` up to 3) until every leaf is a block: one job, one PR, a Done-when, a bad input, and the blocks it needs. Wave-based timeline estimates (`estimate_days`, `start_date`, `due_date`) are projected from the dependency DAG onto parent and child issues. The critic rejects a graph whose blocks are too big to verify alone, or whose edges are wrong.
 
+**Nothing asked is lost in silence.** A plan accounts for the ask in its own words (`request`): each thing asked, quoted, with the criteria that prove it; what is left out, and why; and what asks for nothing. Code checks that the quotes are the owner's and that no sentence is passed over (one session to fix it, then the critic is told); the critic judges whether a criterion is as strong as the words. The owner hears what is left out as the plan is made. Each block carries the words it serves, a split block's plan accounts for those, and the ask's last check looks for what is missing against the ask itself.
+
 **Running the graph.** An edge means "needs". The graph has no cycles. The dispatcher starts every block whose needs are all done, so independent blocks run side by side and dependent ones wait. Nothing waits as a live process: waiting is an edge in Lattice.
 
 **Combining.** When a parent's last child merges, the parent is verified on main as a whole. This repeats up the tree, so every level is proven twice: alone, then together.

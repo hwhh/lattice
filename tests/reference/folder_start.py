@@ -194,7 +194,8 @@ def prove_pinned(scratch):
     two = plan(chunk("contract", CONTRACT), chunk("api", ["lattice/api/insights.py"], ["contract"]))
     (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
     second["commands"].insert(0, "test -f contract.txt")
-    parts = [first, first_check, second, second_check, CHECK, AUDIT, PM]
+    whole = {**CHECK, "output": {**CHECK["output"], "evidence": [*CHECK["output"]["evidence"], {**CHECK["output"]["evidence"][0], "criterion": "d2"}]}}  # the ask as a whole
+    parts = [first, first_check, second, second_check, whole, AUDIT, PM]
     world, root, folder = asked(scratch, "pinned", {**scope(), "hold": True})
     pinned = pushed(world, "before")
     worker = started(root, "--until-idle")
