@@ -495,9 +495,12 @@ def prove_overridden_decision(scratch):
 
 
 def prove_refusals_count_to_the_issue(scratch):
-    # A bundle whose head is not the claim, refused twice in a row, is the issue's own failure: the ask is stuck and the slot stays open.
+    # A bundle whose head is not the claim, refused twice in a row, is the issue's own failure: the ask, of one block and so never planned again, is stuck
+    # and the slot stays open.
     other = {"commands": FIRST, "output": {**OPENED, "head": "0" * 40}}
     world, root = case(scratch, "refused", [other] * 2)
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE issues SET execution_settings = ?", (json.dumps({"maxBlocks": 1}),))
     result = root.worker()
     require_exit(result, 0, "two refusals")
     lat = root.identifier
