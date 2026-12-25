@@ -196,7 +196,7 @@ class Root:
         return self.run("show", self.identifier).stdout
 
     def one_block(self):
-        """The ask's plan may hold one block, so a build that cannot finish is not planned again into smaller parts: it closes."""
+        """The ask's plan may hold one block, so a build that cannot finish is not planned again into smaller parts: it waits as stuck, with its work kept."""
         with closing(sqlite3.connect(self.path / "db/lattice.sqlite")) as db, db:
             db.execute("UPDATE issues SET execution_settings = ? WHERE number = 1", (json.dumps({"maxBlocks": 1}),))
 

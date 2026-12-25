@@ -46,7 +46,7 @@ def killed_mid_build(world, root, index):
 
 
 def prove_killed(scratch):
-    """Three crashes in one build, more than the three failures that pause a worker or the two that close an ask."""
+    """Three crashes in one build, more than the three failures that pause a worker or the two that stop an ask."""
     held = {"commands": HALF, "hold": True, "output": OPENED}
     again = {"commands": ["test -f loose.txt"], "hold": True, "output": OPENED}
     world, root = case(scratch, "killed", [held, again, again, {"commands": CARRIED, "output": OPENED}])

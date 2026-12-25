@@ -3,7 +3,7 @@ worker against a fake `gh` and a real bare origin: a part that hits its turn lim
 sibling goes on; its sub-plan must carry its criteria and avoid a running sibling's files, its parts bind and build, and the part
 is then verified as a published parent. An ask sent back twice for the same finding is planned again with its scope's skill
 and done-when. A ticket that was planned again, or whose new plan would be too deep, too small or too wide, or whose repeated
-send-back came from merge, closes as today."""
+send-back came from merge, is left as it was stopped, stuck, and not planned again."""
 
 from contextlib import closing
 import json
@@ -254,7 +254,7 @@ PARKED = {"stage": "plan", "state": "released", "kind": "owner", "code": "needs-
 
 
 def decision(*args, trigger=NO_PROGRESS, **kwargs):
-    """What `replan` does with a ticket the ladder would close: the next stage it sends it to, else the close."""
+    """What `replan` does with a ticket the ladder would stop: the next stage it sends it to, else the stop as it was."""
     done = replan(attempt(*args, **kwargs), GONE, trigger)
     return done.next_stage if isinstance(done, Advance) else done
 
@@ -285,7 +285,7 @@ ROWS = [
     ("a parked re-plan is still the one waiting", lambda: pending([REPLANNED, PARKED]) is not None, True),
     ("a plan after a re-plan ends the wait", lambda: pending([REPLANNED, FAILED]) is None, True),
     ("a redirect after a re-plan still counts it as used", lambda: decision(REPLANNED, PARKED, REDIRECT, sent("verify", "a"), sent("verify", "a")), GONE),
-    # The sixth failure of a build, whatever its kind, plans the ticket again when the ladder would close it.
+    # The sixth failure of a build, whatever its kind, plans the ticket again when the ladder would stop it.
     ("a sixth plain failure is planned again", lambda: kind(exhausted(attempt(*[sent("verify", f"v{n}") for n in range(5)]), Retry("turn-limit:20"))), "Advance"),
     ("a fifth is retried", lambda: kind(exhausted(attempt(*[sent("verify", f"v{n}") for n in range(4)]), Retry("turn-limit:20"))), "Retry"),
     ("a failure that strikes the worker is not planned again", lambda: kind(exhausted(attempt(*[sent("verify", f"v{n}") for n in range(5)]), Retry("x", "infra-streak"))), "Retry"),

@@ -130,7 +130,8 @@ async def _send(queue: LocalQueue, issue: str, token: str, outcome: Advance | Do
 
 
 def _ended(receipt: SettlementResponse, stopped: str) -> str:
-    """A stop the queue stored as the other: a part of an ask is never closed, and a publish part is never left stuck."""
+    """A stop the queue stored as the other: `giving_up` leaves a part of an ask stuck though it was sent as a close, and closes a publish part or a
+    repair though it was sent as a park."""
     if stopped not in ("park", "closed"):
         return stopped
     return "closed" if receipt.issue.status == "canceled" else "park"

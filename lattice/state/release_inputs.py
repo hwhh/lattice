@@ -104,7 +104,7 @@ def _files(value: object) -> bool:
 
 
 def _repair(value: object) -> dict:
-    """A failed live check's repair: the admitted findings it lists and how many did not fit, and the reply that closes the ask."""
+    """A failed live check's repair: the admitted findings it lists and how many did not fit, and the reply that says what the check found."""
     fields = request_fields(value, ("listed", "omitted", "reply"), ("audit",), "repair")
     if "audit" in fields and type(fields["audit"]) is not bool:
         raise refuse("repair.audit")

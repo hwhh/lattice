@@ -36,7 +36,7 @@ def _depth(attempt: Attempt) -> int | None:
 
 
 def replan(attempt: Attempt, stopped: Outcome, trigger: str) -> Outcome:
-    """`stopped`, the close (or the retry) that ends the ask, as it is, unless this build claim's ticket may be planned again: it has
+    """`stopped`, the retry or the stop (stuck, or closed) that ends the build, as it is, unless this build claim's ticket may be planned again: it has
     no children, was never planned again, may be cut into two blocks, and its new plan stays within the scope policy's max depth.
     Then the build goes back to plan with what failed."""
     own = next((run for run in attempt.runs if run["id"] == attempt.claim_id), None)
