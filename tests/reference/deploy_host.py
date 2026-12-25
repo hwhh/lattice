@@ -26,12 +26,17 @@ match [part for part in argv if not part.startswith("-")][0]:
     case "build":
         wheels = Path(argv[argv.index("--out-dir") + 1])
         wheels.mkdir()
-        (wheels / "lattice-0-py3-none-any.whl").touch()
+        broken = Path("unimportable")  # a commit holding it names the module the built environment cannot import
+        (wheels / "lattice-0-py3-none-any.whl").write_text(broken.read_text() if broken.exists() else "")
     case "venv":
         python = Path(argv[-1]) / "bin/python"
         python.parent.mkdir(parents=True)
         python.write_text("#!/bin/sh\\nexec {sys.executable} -B \\"$@\\"\\n")
         python.chmod(0o700)
+    case "pip" if "--no-deps" in argv and (module := Path(argv[-1]).read_text().strip()):
+        python = Path(argv[argv.index("--python") + 1])
+        python.write_text(f"#!{{sys.executable}}\\nimport sys\\nsys.modules[{{module!r}}] = None\\n"
+                          "code, sys.argv = sys.argv[sys.argv.index('-c') + 1], ['-c', *sys.argv[sys.argv.index('-c') + 2:]]\\nexec(code)\\n")
 """
 
 
@@ -120,6 +125,20 @@ def projects(scratch, root, repository, tools):
     require(result.returncode == 0 and os.readlink(root / "env/current") != before, f"with the faults removed it must activate: {result.stderr}")
 
 
+def unimportable(root, repository, tools, host):
+    """A build whose command line cannot be imported is refused: run through env/current, it could not even deploy the old one."""
+    before = os.readlink(root / "env/current")
+    (root / "host.json").write_text(json.dumps(host))
+    (repository / "unimportable").write_text("lattice.cli.worker")
+    git("add", "unimportable", cwd=repository)
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "broken", cwd=repository)
+    result = deploy(root, repository, tools)
+    require(result.returncode == 2 and "lattice.cli.worker" in result.stderr and os.readlink(root / "env/current") == before,
+            f"a build whose command line cannot be imported must refuse: {result.returncode} {result.stderr}")
+    git("rm", "-q", "unimportable", cwd=repository)
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "fixed", cwd=repository)
+
+
 def main():
     with TemporaryDirectory() as raw:
         scratch = Path(raw).resolve()
@@ -161,6 +180,8 @@ def main():
         require(result.returncode != 0 and "bogus" in result.stderr, f"an unknown key must refuse naming it: {result.returncode} {result.stderr}")
         require(os.readlink(root / "env/current") == before, "a refused deploy must leave env/current unchanged")
         require(not (root / "env/current.new").exists(), "a refused deploy must leave no staged link")
+
+        unimportable(root, repository, tools, good)
 
         for key in ("mixedAsk", "decide", "pm", "audit"):  # keys this build removed, one at a time: the error line is capped
             (root / "host.json").write_text(json.dumps(good | {key: True}))

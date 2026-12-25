@@ -2,15 +2,13 @@
 
 import argparse
 import asyncio
-from contextlib import closing
-from datetime import UTC, datetime
 
 from lattice.cli.host import Refused, check_root, load_host, session_runner
 from lattice.cli.worker import SLOT, _controller
+from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
 from lattice.runner.check import FAIL, configured, render, run_check
-from lattice.state.database import open_db
-from lattice.state.executors import PROVIDERS, list_executors, set_executor_tier
-from lattice.state.workflow import Context, write
+from lattice.state.executors import PROVIDERS
+from lattice.state.queue import DEFAULT_REPO, DispatchConfig, QueueScope
 from lattice.worker.control import locked_state
 from lattice.worker.skills import PinError, require_pinned_skills
 
@@ -45,16 +43,14 @@ def provider(args: argparse.Namespace) -> int | None:
     database = root / "db" / "lattice.sqlite"
     if not database.is_file():
         raise Refused("--root: no database here; run init first")
+    queue = LocalQueue(database, DispatchConfig(ONE_SLOT_EACH, {}, None), QueueScope(LOCAL_AGENT, DEFAULT_REPO))
     if args.name is None:
-        with closing(open_db(database)) as db:
-            for row in list_executors(db):
-                print(row["provider"], "on" if row["enabled"] else "paused")
+        for row in queue.executors():
+            print(row["provider"], "on" if row["enabled"] else "paused")
         return
     if args.name not in PROVIDERS:
         raise Refused(f"provider: unknown {args.name!r}; one of {', '.join(PROVIDERS)}")
     if args.state not in SWITCHES:
         raise Refused("provider: say on or off")
-    with closing(open_db(database)) as db:
-        write(Context(db, lambda: datetime.now(UTC), "owner"),
-              lambda tx: set_executor_tier(tx, args.name, None, None, None, SWITCHES[args.state]))
+    queue.switch_provider(args.name, SWITCHES[args.state])
     print(f"{args.name} -> {args.state}")

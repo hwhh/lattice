@@ -161,6 +161,8 @@ def _show(args: argparse.Namespace) -> None:
     issue = queue.show(args.identifier)
     runs = asyncio.run(queue.runs(args.identifier))
     print(f"status: {printable_line(issue['status'])}\nstage: {printable_line(issue['stage'] or 'none')}")
+    if queue.is_paused(args.identifier):
+        print("paused: yes")
     for line in result_lines(runs):
         print(line)
     if (reply := queue.closure(args.identifier)) is not None and issue["status"] == "canceled":
@@ -178,7 +180,8 @@ def _list(args: argparse.Namespace) -> None:
     if not _database(root).is_file():
         raise Refused("--root: no database here; run init first")
     queue = _queue(root, DEFAULT_REPO, {})
-    for line in worker_lines(queue.worker_status()) + issue_lines(queue.open_issues(), args.parked):
+    stages = [f"paused stage: {stage}" for stage in sorted(queue.paused_stages())]
+    for line in worker_lines(queue.worker_status()) + stages + issue_lines(queue.open_issues(), args.parked):
         print(line)
 
 
