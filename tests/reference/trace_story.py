@@ -584,7 +584,8 @@ def prove_newest_and_nested(ctx):
     rows = [(row["kind"], (row["part"] or {}).get("identifier"), row["said"]) for row in trace["story"]]
     check(("planned", group, "I split the group in one.") in rows, f"the planned row lost the planner's words: {rows}")
     check(("live-check", group, "The group works as a whole.") in rows, f"the group's final verify has no live check row: {rows}")
-    update_issue(ctx, group, {"status": "canceled"})  # canceled after its leaf merged: the ask still reaches the shipped leaf
+    # canceled after its leaf merged, as an older Lattice let a done group be: the ask still reaches the shipped leaf
+    ctx.db.execute("UPDATE issues SET status = 'canceled' WHERE id = (SELECT issue_id FROM claims WHERE id = ?)", (final,))
     shown = [(row["identifier"], row["canceled"], row["state"]) for row in get_trace(ctx, nested)["children"]]
     check(shown == [(group, True, "blocked")], f"the ask lost its canceled group, or does not show it canceled: {shown}")
     check([row["identifier"] for row in get_trace(ctx, group)["children"]] == [leaf], "the canceled group lost its shipped leaf")
