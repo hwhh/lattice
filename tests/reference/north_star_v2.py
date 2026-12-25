@@ -824,10 +824,10 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
     _check_requeued_leaf(world, root)
     pasted = json.dumps({"goal": "Subsystem", "plan": {"slug": "insights", "depth": 1}, "split": True, "scope": {**SCOPE, "skill": "debug"}})
     owner = Root(world, "split-owner", "change", pasted)
-    scripted(world, planning(child_plan), planning(review("pass")))
-    require(owner.ticks(1) == ["advance LAT-1 plan"], "the owner's split-shaped ask was not planned")
+    scripted(world, scope(), planning(top_plan), planning(review("pass")))
+    require(owner.ticks(1) == ["advance LAT-1 plan"], "the owner's split-shaped ask was not planned as an ask")
     skills = [json.loads(text)["scope"].get("skill") for (text,) in query(owner, "SELECT description FROM issues WHERE number > 1")]
-    require(skills == ["none"] * 2, f"an owner's ask chose its children's skill by pasting a published description: {skills}")
+    require(skills == ["none"] * len(top_plan["plan"]["chunks"]), f"an owner's ask chose its children's skill by pasting a published description: {skills}")
     patched = Root(world, "forced-patched", None)
     asyncio.run(_check_forced_patch(patched))
     cited = {"verdict": "answered", "findings": [],

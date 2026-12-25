@@ -4,6 +4,7 @@ judges those, and whether a criterion is as strong as the words. It never stops 
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import accumulate
 import json
 import re
 from typing import Any
@@ -15,8 +16,10 @@ from lattice.domain.scrub import cut, one_line
 from lattice.state.worker_history import owner_pairs, redirect_of
 
 SHOWN_SENTENCES, SENTENCE_CHARS = 20, 200
-_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
-_PLAIN = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", "…": "..."})
+_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+|(?<=[。！？；])")
+_WORD = re.compile(r"[\u3040-\u9fff]|[^\W\u3040-\u9fff]+")  # each sign of a script that puts no space between words is one
+FEW_WORDS = 3  # fewer left over from a sentence that is quoted only join it ("and", "please")
+_PLAIN = str.maketrans({"*": None, "`": None, "’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", "…": "..."})
 
 
 class Asked(BaseModel):
@@ -45,7 +48,8 @@ class Source:
 
 
 def _plain(text: str) -> str:
-    """The text whatever its line breaks, its typographic marks and how its accents are stored, which a copy often changes; its case may matter (`-n`)."""
+    """The text whatever its line breaks, its typographic and Markdown marks and how its accents are stored, which a copy often changes; its case may
+    matter (`-n`)."""
     return " ".join(unicodedata.normalize("NFC", text).translate(_PLAIN).split())
 
 
@@ -56,13 +60,21 @@ def _sentences(text: str) -> tuple[str, ...]:
 
 
 def source(words: Iterable[str], runs: Sequence[Mapping[str, Any]], read: str) -> Source:
-    """`words` are the ask's description, or the quotes a part was given. The owner's later answers and directions can be quoted too, and a direction
-    outranks the ask: only the newest one is then owed."""
-    given = tuple(words)
-    directions = [direction for run in runs if (direction := redirect_of(run)) is not None]
-    answers = [answer for run in runs if run.get("kind") == "owner" for _, _, answer in owner_pairs(run.get("result"))]
-    return Source("\n".join((*given, *directions, *answers)),
-                  tuple(sentence for text in (directions[-1:] or given) for sentence in _sentences(text)), read)
+    """`words` are the ask's description, or the quotes a part was given. The owner's later answers and directions can be quoted too. A direction
+    outranks all before it, so only the newest one is owed, and so is each answer since in words of the owner's own: one picked from what was offered
+    settles a question and asks for nothing more."""
+    text = [*words]
+    owed = [*text]
+    for run in runs:
+        if (direction := redirect_of(run)) is not None:
+            text.append(direction)
+            owed = [direction]
+        elif run.get("kind") == "owner":
+            record = run.get("result") or {}
+            pairs = owner_pairs(record)
+            text += [answer for _, _, answer in pairs]
+            owed += [answer for at, _, answer in pairs if answer not in record["questions"][at].get("options", ())]
+    return Source("\n".join(text), tuple(sentence for said in owed for sentence in _sentences(said)), read)
 
 
 def _span(text: str, quote: str) -> tuple[int, int] | None:
@@ -106,8 +118,17 @@ def honest(request: Request | None, given: Source, criteria: Iterable[str]) -> R
     return Request(asked=asked, left_out=request.left_out, background=list(dict.fromkeys((*request.background, *miscopied))))
 
 
+def _left(text: str, spans: Iterable[tuple[int, int]], start: int, end: int) -> list[str]:
+    """What of `text` from `start` to `end` no span covers: all of it, or each run of words between them that is more than a joint."""
+    inside = sorted((max(first, start), min(last, end)) for first, last in spans if first < end and start < last)
+    if not inside:
+        return [text[start:end]]
+    gaps = zip([start, *accumulate((last for _, last in inside), max)], [*(first for first, _ in inside), end], strict=True)
+    return [gap for first, last in gaps if len(_WORD.findall(gap := text[first:last].strip(" ,"))) >= FEW_WORDS]
+
+
 def unsaid(request: Request | None, given: Source) -> list[str]:
-    """The owed sentences no entry touches (one that proves nothing does not count), each cut for a prompt, then how many more there are."""
+    """The owed words no entry quotes (one that proves nothing does not count), each cut for a prompt, then how many more there are."""
     if request is None:
         return []
     text = _plain(given.text)
@@ -118,8 +139,7 @@ def unsaid(request: Request | None, given: Source) -> list[str]:
         plain = _plain(sentence)
         start = max(text.find(plain, after), 0)
         after = start + len(plain)
-        if not any(first < after and start < last for first, last in spans):
-            missed.append(cut(sentence, SENTENCE_CHARS))
+        missed += [cut(left, SENTENCE_CHARS) for left in _left(text, spans, start, after)]
     more = len(missed) - SHOWN_SENTENCES
     return missed if more <= 0 else [*missed[:SHOWN_SENTENCES], f"and {more} more"]
 
@@ -128,28 +148,6 @@ def served(plan: Mapping[str, Any], criteria: Iterable[str]) -> list[dict[str, A
     """The owner's words a part serves: each entry one of its criteria proves, with those criteria."""
     cited = set(criteria)
     return [{**one, "criteria": proven} for one in (plan.get("request") or {}).get("asked", ()) if (proven := [name for name in one["criteria"] if name in cited])]
-
-
-def kept_words(before: Mapping[str, Any], after: Mapping[str, Any], locked: Iterable[str]) -> dict[str, Any]:
-    """The revised plan's account, in which every word the `locked` criteria proved before is still theirs: a repair of other parts may not take it, and a
-    copy that slipped does not lose it."""
-    present = {criterion["id"] for criterion in after["criteria"]}
-    asked = [dict(one) for one in after["request"]["asked"]]
-    back = set()
-    for one in served(before, present.intersection(locked)):
-        words = _plain(one["quote"])
-        same = [new for new in asked if words in _plain(new["quote"]) and new["criteria"]]
-        if any(set(one["criteria"]) <= set(new["criteria"]) for new in same):
-            continue
-        if same:
-            same[0]["criteria"] = list(dict.fromkeys((*same[0]["criteria"], *one["criteria"])))
-        else:
-            asked.append({**one, "id": f"{one['id']}-kept"})
-        back.add(words)
-    # What is delivered only in part is asked and left out at once: only an exclusion the repair brought may go.
-    already = {_plain(one["quote"]) for one in (before.get("request") or {}).get("left_out", ())}
-    return {**after["request"], "asked": asked,
-            "left_out": [one for one in after["request"]["left_out"] if (words := _plain(one["quote"])) not in back or words in already]}
 
 
 def whole(plan: Mapping[str, Any]) -> tuple[str, ...]:
