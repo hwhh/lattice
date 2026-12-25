@@ -755,6 +755,11 @@ def prove_split_cap(scratch):
     shown = root.run("plan", "--repo", "lattice", TEXT)
     require_exit(shown, 1, "unchanged-cli")
     require("api has no auth" in shown.stdout and taken(world) == 3, f"plan printed {shown.stdout!r}")
+    left = accounts(independent_api(), ("show them on an insights page", ["page"]), left_out=[("Insights page", "it is only the title")])
+    scripted(world, *(planning(item) for item in (left, review("pass"))))
+    shown = root.run("plan", "--repo", "lattice", TEXT)
+    require_exit(shown, 0, "left-out-cli")
+    require("left out: Insights page: it is only the title\n" in shown.stdout, f"plan printed {shown.stdout!r}")
     root.require_clean("unchanged-cli")
     print("PASS oversized split children are refused and the plan CLI stops on an unchanged rejection")
 
@@ -1651,8 +1656,12 @@ def resume_scope(world, root, saved, park, retried):
     require("contract" in reason and "no finding names" in reason, f"the reason is {reason!r}")
 
 
-def resume_unaccounted(world, root, saved, park):
-    """A plan kept from before plans accounted for the ask still resumes: its revision gains the account, though no finding names it."""
+def resume_account(world, root, saved, park, retried):
+    """The owner's words a locked chunk serves may not be taken from it. A plan kept from before plans accounted for the ask still resumes: its
+    revision gains the account, though no finding names it."""
+    silenced = as_planned(answered())
+    silenced["plan"]["request"]["asked"][1]["criteria"] = ["api", "page"]
+    retried("words taken from a locked chunk", silenced, words=("contract", "no finding names"))
     restored(root, saved)
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE claims SET result = json_remove(result, '$.resume.plan.request') WHERE id = ?", (park,))
@@ -1693,7 +1702,7 @@ def prove_resume(scratch):
             later=[planning(wide), planning({**locked, "plan": {**locked["plan"], "chunks": chunks}})])
     root.require_clean("resume retries")
 
-    resume_unaccounted(world, root, saved, park)
+    resume_account(world, root, saved, park, retried)
 
     # A revision that repeats the kept candidate cannot be approved by a fresh review.
     restored(root, saved)
@@ -1895,28 +1904,33 @@ def prove_account(scratch):
     """A plan accounts for the ask in the owner's words. A false account gets the one fix session, which is told each defect; what is right reaches
     the part that serves the words, and the owner is told what is left out. A repair of a part may change the account with it."""
     extras = [f"Extra wish {number}: {'keep every old column in its place ' * 5}." for number in range(6)]
-    world, root = world_and_root(scratch, "account", "\n".join((TEXT, "Rules:", "Never list a private run!", *extras)))
+    world, root = world_and_root(scratch, "account", "\n".join((TEXT, "Rules:", "Never list a private run! keep the old names.", *extras)))
     first = defect(["api"])
     page, private, title = ("show them on an insights page", ["page"]), ("Never list a private run", ["api"]), ("Inspect how the worker records recent runs", ["contract"])
     left_out = [("Insights page", "it is the title\nonly"), *((extra, "the table it names is gone, " + "as its own page says " * 8) for extra in extras)]
-    false = accounts(first, ("show them on a dashboard", ["page"]), ("Insights page", []), ("private run", ["nothing"]), left_out=left_out)
+    false = accounts(first, ("show them on a dashboard", ["page"]), ("Insights page", []), ("private run", ["nothing"]),
+                     ("Never list a private RUN", ["api"]), left_out=left_out)
     fix = review("fix", ("P1", "api", "api lists private runs", "refuse them", [API]))
     honest = accounts(first, page, title, private, left_out=left_out)
     repaired = json.loads(json.dumps(honest))
     repaired["plan"]["criteria"].append({**repaired["plan"]["criteria"][1], "id": "private"})
     repaired["plan"]["chunks"][1]["criteria"].append("private")
     repaired["plan"]["request"]["asked"][2]["criteria"] = ["private"]
-    scripted(world, scope(), *(planning(item) for item in (false, honest, fix, repaired, review("pass"))))
+    vague = scope()
+    vague["output"]["assumption"] = "The page is for one person. " * 35
+    scripted(world, vague, *(planning(item) for item in (false, honest, fix, repaired, review("pass"))))
     require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 6, f"the honest account did not publish after one fix: {root.claims()}")
     told = prompt(world, 2)
-    require(all(reason in told for reason in ("quotes words the ask does not hold: show them on a dashboard", "asked a2 names no criterion", "cites unknown criterion nothing")),
+    require(all(reason in told for reason in ("quotes words the ask does not hold: show them on a dashboard", "asked a2 names no criterion", "cites unknown criterion nothing",
+                                               "the ask does not hold: Never list a private RUN")),
             "the fix session was not told each defect of the account")
-    require("no entry covers these sentences" in told and "Never list" not in told.split("no entry covers these sentences")[1].split("Give each")[0],
-            "the fix session was not told the sentence no entry covers, or was told one that is covered")
+    passed_over = told.split("no entry covers these sentences")[1].split("Give each")[0]
+    require("keep the old names." in passed_over and "Never list" not in passed_over and "accounts for none of these" in prompt(world, 3) and "keep the old names." in prompt(world, 3),
+            "the fix session and the critic were not told the sentence no entry covers, or were told one that is covered")
     asked = {number: [one["quote"] for one in child(root, number)[1].get("asked", ())] for number in (2, 3, 4)}
     require(asked == {2: [title[0]], 3: [private[0]], 4: [page[0]]}, f"the parts carry {asked}")
     ((said,),) = rows(root, "SELECT body FROM issue_comments WHERE body LIKE 'Assumed: %'")
-    require(said.startswith("Assumed: I leave out “Insights page”: it is the title only I leave out “Extra wish 0") and said.endswith("more it leaves out.")
+    require(said.startswith("Assumed: The page is for one person.") and "I leave out “Insights page”: it is the title only" in said and said.endswith("more it leaves out.")
             and len(said) <= 1_010, f"the owner was told {said!r}")
     root.require_clean("account")
     print("PASS a plan that quotes words the ask does not hold, or proves an entry by nothing, is fixed once; each part then carries the owner's words it "

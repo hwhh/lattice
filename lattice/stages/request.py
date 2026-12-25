@@ -14,7 +14,7 @@ from lattice.state.worker_history import owner_pairs, redirect_of
 
 SHOWN_SENTENCES, SENTENCE_CHARS = 20, 200
 _ELLIPSIS = re.compile(r"\s*(?:…|\.\.\.)\s*")
-_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+(?=[^a-z\s])")
+_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
 _PLAIN = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", "\u00a0": " "})
 
 
@@ -43,7 +43,8 @@ class Source:
 
 
 def _plain(text: str) -> str:
-    return " ".join(text.translate(_PLAIN).split()).casefold()
+    """The text whatever its line breaks and its typographic quotes and dashes, which a copy often changes; its case may matter (`-n`)."""
+    return " ".join(text.translate(_PLAIN).split())
 
 
 def _sentences(text: str) -> tuple[str, ...]:

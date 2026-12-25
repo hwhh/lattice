@@ -85,13 +85,15 @@ def _posted(outcome: Outcome, assumed: dict | None) -> Outcome:
 
 
 def _left_out(outcome: Outcome) -> Outcome:
-    """An advance that publishes a plan says what the plan leaves out of the ask, after the reading when there is one."""
+    """An advance that publishes a plan says what the plan leaves out of the ask, after the reading when there is one, cut to leave it room."""
     if not isinstance(outcome, Advance) or not isinstance(outcome.result, Mapping):
         return outcome
     published_with = outcome.publication or {}
     reading = published_with.get("assumption", "")
-    told = left_out_text(outcome.result, MAX_ASSUMPTION - len(reading) - 1)
-    return replace(outcome, publication={**published_with, "assumption": f"{reading} {told}".strip()}) if told else outcome
+    told = left_out_text(outcome.result, max(MAX_ASSUMPTION - len(reading) - 1, MAX_ASSUMPTION // 2))
+    if not told:
+        return outcome
+    return replace(outcome, publication={**published_with, "assumption": f"{reading[:MAX_ASSUMPTION - len(told) - 1]} {told}".strip()})
 
 
 def _started(outcome: Outcome, base: ReadOnlyBase) -> Outcome:
