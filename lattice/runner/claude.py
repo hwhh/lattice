@@ -135,10 +135,11 @@ def _usage_limit(event: dict) -> OracleUsageLimit | None:
     return None
 
 
-def _api_error(event: dict, text: str) -> OracleProtocolError | None:
-    """The API's own error, which the CLI ends a session with as a `success` that is an error, or as its text in place of an answer."""
+def _api_error(event: dict, text: str, synthetic: str | None) -> OracleProtocolError | None:
+    """The API's own error, which the CLI ends a session with as a `success` that is an error, or in place of an answer as `synthetic`,
+    the text of a message it wrote itself. Any other text is the model's, whatever it says."""
     failed = event.get("is_error") is True and event.get("subtype") == "success"
-    if not failed and (event.get("structured_output") is not None or not text.startswith("API Error")):
+    if not failed and (event.get("structured_output") is not None or not text or text != synthetic):
         return None
     status = event.get("api_error_status")
     named = f" (status {status})" if type(status) is int and str(status) not in text else ""
@@ -320,6 +321,7 @@ class OracleStream(LineStream):
         self._native_tools = frozenset((*tools, "StructuredOutput"))
         self._reported_tools = frozenset(_REPORTED.get(tool, tool) for tool in self._native_tools)
         self._background = False  # a helper or a command may outlive its turn and wake the session for another
+        self._synthetic: str | None = None  # the last message's text, when the CLI wrote it and not the model
         self._session: str | None = None
         self._limit: OracleUsageLimit | None = None
         self._limit_session: str | None = None
@@ -447,7 +449,7 @@ class OracleStream(LineStream):
         text = event["result"] if isinstance(event.get("result"), str) else ""
         if event.get("subtype") == "error_max_structured_output_retries":
             raise OracleSessionFailed("Oracle CLI did not produce schema-valid output", said=text)
-        if (failure := _api_error(event, text)) is not None:
+        if (failure := _api_error(event, text, self._synthetic)) is not None:
             raise failure
         if not ok:
             # The subtype is the CLI's own short kind of failure.
@@ -470,8 +472,11 @@ class OracleStream(LineStream):
     def _message(self, event: dict, kind: str) -> None:
         message = as_object(event.get("message"))
         self.terminal = False
-        self.worked = self.worked or kind == "assistant" and message.get("model") != "<synthetic>"
         content = message.get("content")
+        if kind == "assistant":
+            own = message.get("model") == "<synthetic>"
+            self.worked = self.worked or not own
+            self._synthetic = "".join(str(as_object(item).get("text", "")) for item in content) if own and isinstance(content, list) else None
         if not isinstance(content, list):
             return
         for item in content:

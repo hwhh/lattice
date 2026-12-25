@@ -342,10 +342,10 @@ async def supervised_process(
     control_read, control_write = os.pipe()
     try:
         status_read, status_write = os.pipe()
-    except OSError:
+    except OSError as error:
         os.close(control_read)
         os.close(control_write)
-        raise OracleProcessError("Native process status pipe could not be opened") from None
+        raise OracleProcessError("Native process status pipe could not be opened") from error
     child = None
     stderr = None
     record = None
@@ -387,8 +387,8 @@ async def supervised_process(
             yield OracleProcessSession(child.stdin, child.stdout, status_read)
     except TimeoutError:
         raise OracleDeadlineError("Native process exceeded its deadline") from None
-    except OSError:
-        raise OracleProcessError("Native process launch or transport failed") from None
+    except OSError as error:
+        raise OracleProcessError("Native process launch or transport failed") from error
     finally:
         # Closing the sole controller-side writer wakes the guardian, even on abrupt controller exit.
         os.close(control_write)
@@ -414,6 +414,8 @@ class ProcessStream(Protocol):
     terminal: bool
     answered: bool
     worked: bool
+
+    def cut(self) -> None: ...
 
     def feed(self, chunk: bytes, *, observed_at: datetime) -> None: ...
 
@@ -447,8 +449,9 @@ async def _converse(child: OracleProcessSession, prompt: str, stream: ProcessStr
         return stream.finish(code)
     except TimeoutError:
         if stream.answered:  # its result is whole: only the exit is missing, and the group is ended here
+            stream.cut()
             return stream.finish(0)
-        raise OracleProcessError(f"The CLI gave no event for {_SILENT_SECONDS // 60} minutes", whose="provider") from None
+        raise OracleProcessError(f"The CLI gave no event for {_SILENT_SECONDS // 60} minutes", whose="unclear" if stream.worked else "provider") from None
     finally:
         warning.cancel()
 

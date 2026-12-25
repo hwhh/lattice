@@ -92,6 +92,8 @@ class _Health:
     cooldown_until: float = 0.0
     consecutive_failures: int = 0
     failure: SessionFault | None = None  # the last failure since a success or a usage limit
+    failed: float = 0.0  # when that was
+    succeeded: float = 0.0
 
 
 @dataclass
@@ -226,7 +228,7 @@ class AgentService:
         raise last_refusal
 
     def note_success(self, provider: str) -> None:
-        self._states()[provider] = _Health()
+        self._states()[provider] = _Health(succeeded=monotonic())
 
     def note_usage_limit(self, provider: str) -> None:
         state = self._states().setdefault(provider, _Health())
@@ -239,7 +241,7 @@ class AgentService:
             return
         state = self._states().setdefault(provider, _Health())
         state.consecutive_failures += 1
-        state.failure = failure
+        state.failure, state.failed = failure, monotonic()
         if failure.whose == "owner":
             state.cooldown_until = monotonic() + SET_ASIDE_SECONDS
         elif failure.whose == "provider" or state.consecutive_failures >= FAILURE_THRESHOLD:

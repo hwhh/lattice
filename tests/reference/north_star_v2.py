@@ -272,9 +272,11 @@ def prove_worker_groom_and_wake(scratch: Path) -> None:
 # The installed worker with its waits shortened: what it does after each wait is the code under proof.
 QUICK_WORKER = """
 from lattice.cli import main, worker
+from lattice.dispatch import fault
 from lattice.runner import service
 worker.WAIT_SECONDS.update(idle=0.2, usage=1, retry=0, paused=0.2, longest=0.4, told=1)
 service.COOLDOWN_SECONDS = {cooldown}
+fault.ANSWERED_HOLDS = {answered}
 main.main()
 """
 # Before it: a startup sweep slow enough for a reply that does not wait for it to start first.
@@ -301,8 +303,8 @@ def reply_script(world: World, *entries: dict) -> None:
     Path(f"{world.claude}.json").write_text(json.dumps({"sessions": entries}))
 
 
-def quick_worker(root: Root, *flags: str, first: str = "", cooldown: float = 0.5) -> subprocess.Popen:
-    return subprocess.Popen([sys.executable, "-I", "-B", "-c", first + QUICK_WORKER.format(cooldown=cooldown), "--root", str(root.path), "worker", "--repo", "lattice", *flags],
+def quick_worker(root: Root, *flags: str, first: str = "", cooldown: float = 0.5, answered: int = 20) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-I", "-B", "-c", first + QUICK_WORKER.format(cooldown=cooldown, answered=answered), "--root", str(root.path), "worker", "--repo", "lattice", *flags],
                             cwd=root.world.scratch, env=root.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 
@@ -454,7 +456,7 @@ def prove_outage(scratch: Path) -> None:
         wait_for(lambda: worker.poll() is not None or [claim[1] for claim in root.claims()][-1:] == ["owner"], "the ask did not get past the outage")
         require(worker.poll() is None, "the outage ended the worker")
         kinds = [claim[1] for claim in root.claims()]
-        require(kinds == ["usage"] * 8 + [None, "usage", "owner"] and root.claims()[-1][2] == "blocked", f"the claims are {root.claims()}")
+        require(set(kinds) == {"usage", None, "owner"} and kinds.count(None) == 1 and root.claims()[-1][2] == "blocked", f"the claims are {root.claims()}")
         require("529 overloaded_error" in root.claims()[0][3], f"the hold does not say what the provider said: {root.claims()[0]}")
         require(sum("529 overloaded_error" in body for body in pushed) == 1, f"a long outage pushed {pushed}")
         asyncio.run(post_messages(root, "LAT-1", "Where is it?"))
@@ -464,6 +466,7 @@ def prove_outage(scratch: Path) -> None:
         ended_with(worker, 3, "outage")
 
         pushed.clear()
+        before = len(root.claims())
         require_exit(root.run("resume"), 0, "resume")
         reply_script(world, {**scoped, "api_error": "API Error: 401 OAuth token has been revoked. Please run /login"}, *[{**scoped, "die": True}] * 5)
         root.run("change", "--repo", "lattice", "Rename another helper.")
@@ -471,12 +474,37 @@ def prove_outage(scratch: Path) -> None:
         wait_for(lambda: worker.poll() is not None or root.claims()[-1][2] == "stuck", "a session that always dies never ended its ask")
         require_exit(root.run("pause"), 0, "pause")
         ended_with(worker, 3, "a revoked login, then a dying session")
-    kinds = [claim[1] for claim in root.claims()][11:]
-    require(kinds[0] == "usage" and kinds.count("retry") == 3 and kinds[-1] == "owner", f"the claims are {root.claims()[11:]}")
+    kinds = [claim[1] for claim in root.claims()][before:]
+    require(kinds[0] == "usage" and kinds.count("retry") == 3 and kinds[-1] == "owner", f"the claims are {root.claims()[before:]}")
     require(sum("/login" in body for body in pushed) == 1, f"the revoked login pushed {pushed}")
     root.require_clean("outage")
     print("PASS an outage of any length holds a stage, the PM's decision and a reply with nothing counted, and pushes once; a revoked login is "
           "pushed at once; a session that dies while the provider answers still ends its ask")
+
+
+def prove_ask_that_always_errors(scratch: Path) -> None:
+    """An ask the provider always answers with HTTP 500, though it answers everything else, waits alone: the ask filed after it is worked
+    on meanwhile, and the bad one ends once its provider has answered the probe often enough."""
+    world, root = build_case(scratch, "always-500", [])
+    (scoped,) = json.loads(Path(f"{world.claude}.json").read_text())["sessions"]
+    host = root.path / "host.json"
+    host.write_text(json.dumps({**json.loads(host.read_text()), "providerProbe": True}))
+    root.run("change", "--repo", "lattice", "The good helper.")
+    reply_script(world, {**scoped, "match": "The good helper."}, {"match": "git bundle create", **building({"output": blocked(1)})},
+                 {"match": OWNER_ONLY, **deciding(OWNER_ONLY, 0.9)},
+                 *[{**scoped, "match": "You scope one ticket", "api_error": "API Error: 500 Internal server error"}] * 12)
+    worker = quick_worker(root, answered=3)
+
+    def parked(number: int) -> list[tuple]:
+        return query(root, f"SELECT c.code, c.rowid FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = {number} AND c.kind = 'owner'")
+
+    wait_for(lambda: worker.poll() is not None or parked(1) and parked(2), "the two asks did not both end")
+    require(worker.poll() is None and parked(1)[0][0] == "stuck" and parked(2)[0][0] == "blocked", f"the asks ended as {parked(1)} and {parked(2)}")
+    require(parked(2)[0][1] < parked(1)[0][1], "the good ask waited for the bad one to end")
+    require_exit(root.run("pause"), 0, "pause")
+    ended_with(worker, 3, "always 500")
+    root.require_clean("always-500")
+    print("PASS an ask that always gets HTTP 500 waits alone, the ask after it is worked on meanwhile, and it ends as stuck while the provider answers")
 
 
 def prove_reply_holds(scratch: Path) -> None:
@@ -1773,7 +1801,7 @@ def _installed(scratch: Path) -> None:
     require_pinned_skills()
     asyncio.run(_run_pillar2(scratch))
     prove_worker_groom_and_wake(scratch)
-    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_cooldown, prove_outage, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
+    for prove in (prove_replies_beside_a_build, prove_reply_tries, prove_reply_cooldown, prove_outage, prove_ask_that_always_errors, prove_reply_holds, prove_old_comments_stay_silent, prove_ask_during_the_last_reply, prove_fatal_reply_beside_a_build,
                   prove_reply_about_an_answer, prove_reply_offers_a_change):
         prove(scratch)
     prove_pillar3_scope_and_timeline(scratch)

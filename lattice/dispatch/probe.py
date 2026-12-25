@@ -1,6 +1,6 @@
-"""The provider probe (host.json `providerProbe`, off by default; removal recipe in docs/modules.md): one short tool-less session on the
-provider and difficulty that failed, which shows whether that provider answers. It is asked when a failed session's CLI did not say whose
-fault it was, and before a pause a provider caused is cleared. Its own tokens are recorded on no session list, so the issue and its ask are
+"""The provider probe (host.json `providerProbe`, off by default): one short tool-less session on the
+provider and difficulty that failed, which shows whether that provider answers. It is asked when a session failed for
+anything but its own work or a spent usage window. Its own tokens are recorded on no session list, so the issue and its ask are
 not charged for them."""
 
 import asyncio
@@ -17,10 +17,6 @@ MAX_TURNS = 3
 DEADLINE_MS = 60 * 1000
 PROMPT = 'lattice-provider-probe: answer with {"ok": true} and nothing else.'
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}
-
-
-class ProviderDown(Exception):
-    """The provider did not answer the probe."""
 
 
 @dataclass(frozen=True, slots=True)

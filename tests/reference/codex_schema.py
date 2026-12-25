@@ -300,6 +300,10 @@ def prove_invalid_final_payloads():
         except OracleSessionFailed:
             continue
         require(False, f"{type(stream).__name__} accepted a terminal event without usable output")
+    whole = AntigravityStream("m", schema)
+    for event in (init, {"event": "result", "result": {**result, "structured_output": {"a": "b"}}}):
+        whole.feed(json.dumps(event).encode() + b"\n", observed_at=datetime.now(UTC))
+    require(whole.answered and whole.terminal, "an Antigravity whose whole result is in is not told to exit")
     wrong_policy = {**init, "init": {**init["init"], "permission_mode": "proceed-in-sandbox"}}
     tool_active = {"event": "step_update", "step_update": {"step_type": "tool", "step_index": 1, "state": "ACTIVE"}}
     for events in ([wrong_policy], [init, tool_active], [init, tool_active, {"event": "result", "result": result}]):

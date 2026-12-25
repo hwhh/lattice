@@ -4,6 +4,7 @@ import asyncio
 from contextlib import closing, redirect_stderr
 from datetime import UTC, datetime
 import errno
+from functools import partial
 from io import StringIO
 import json
 import os
@@ -13,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from http_oracle import require
 from support.agent_host import agent_in
@@ -30,8 +32,10 @@ from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.workflow import Context
 from lattice.worker.oracle import OracleProtocolError, OracleTurnLimit, OracleUsageLimit
 from lattice.runner.claude import OracleStream
+from lattice.runner.rundir import Controller, require_git
 from lattice.dispatch.worker import Worker
 from lattice.worker.control import locked_state
+from lattice.worker.fault import cli_error
 from lattice.worker.journal import read_journal, recovery_for, write_journal
 from lattice.worker.ladder import KEPT_CAP
 from lattice.worker.lease import WorkerCleanupError
@@ -190,24 +194,37 @@ async def prove_background_work():
 
 
 async def prove_missing_exit(turns, tools):
-    """A process that gives its whole result and stays is ended soon after, its result used; one that says nothing is the provider's fault."""
+    """A process that gives its whole result and stays is ended soon after, its result used; one that says nothing is
+    the provider's fault, one that worked and fell silent is not. A line cut short by that end is no part of the result."""
     script = "import sys, time; print(sys.stdin.read(), end='', flush=True); time.sleep(60)"
+    working = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "On it."}]}}
     limits = oracle_process._EXIT_SECONDS, oracle_process._SILENT_SECONDS
-    oracle_process._EXIT_SECONDS, oracle_process._SILENT_SECONDS = 0.5, 4
+    oracle_process._EXIT_SECONDS, oracle_process._SILENT_SECONDS = 0.5, 2
     try:
         with TemporaryDirectory() as directory:
-            for name, events in (("whole", turns), ("silent", turns[:1])):
+            for name, events, rest in (("whole", turns, '{"type": "sys'), ("silent", turns[:1], ""), ("worked", (turns[0], working), "")):
                 try:
                     artifact = await run_readonly_process(
                         Path(directory).resolve(), name, argv=(sys.executable, "-I", "-B", "-c", script), cwd=directory, env={"PATH": os.defpath},
-                        prompt="".join(json.dumps(event) + "\n" for event in events), deadline_ms=20_000, stream=OracleStream(turns[0]["model"], tools),
+                        prompt="".join(json.dumps(event) + "\n" for event in events) + rest, deadline_ms=20_000, stream=OracleStream(turns[0]["model"], tools),
                     )
                     require(name == "whole" and json.loads(artifact.output)["said"] == "whole", f"{name}: a session with no result gave one")
                 except OracleProcessError as error:
-                    require(name == "silent" and error.whose == "provider", f"{name}: ended as {error} ({error.whose})")
+                    require(error.whose == {"silent": "provider", "worked": "unclear"}.get(name), f"{name}: ended as {error} ({error.whose})")
     finally:
         oracle_process._EXIT_SECONDS, oracle_process._SILENT_SECONDS = limits
     print("PASS a whole result is used though its process never exits, and a session gone silent is ended as the provider's fault")
+
+
+def prove_error_texts():
+    """Whose fault the CLIs' own error texts are."""
+    for text, whose in (("API Error: Connection error.", "provider"), ("API Error: Unable to connect to API (ECONNREFUSED)", "provider"),
+                        ("exceeded retry limit, last status: 429 Too Many Requests", "provider"), ("API Error: 529 Overloaded", "provider"),
+                        ("stream disconnected before completion: Your input exceeds the context window of this model.", "work"),
+                        ("API Error: The model has reached its context window limit.", "work"), ("Invalid API key · Please run /login", "owner"),
+                        ("API Error: something new", "unclear")):
+        require(cli_error(text) == whose, f"{text!r} is {cli_error(text)}, not {whose}")
+    print("PASS a CLI's own error text is the provider's, the owner's or the work's, or says nothing")
 
 
 async def quiet_helper(turns, tools):
@@ -254,6 +271,7 @@ async def prove_recordings(scratch):
     print(f"PASS {path.name} parses through the real process entry point")
     await prove_preinit_events()
     await prove_missing_tool_call()
+    prove_error_texts()
     await prove_background_work()
 
 
@@ -573,10 +591,19 @@ class NoOutcomeStage(AnswerStage):
 
 
 async def prove_machine_trouble(scratch):
-    """A full disk or a busy database met inside a stage holds the claim with no strike and pauses until it is over."""
-    for name, trouble in (("full disk", OSError(errno.ENOSPC, "No space left on device")), ("busy", QueueBusy("busy"))):
-        async def session(state, request_id, trouble=trouble):
-            raise trouble
+    """A full disk, a busy database or too many open files, met inside a stage or as it starts git, holds the claim with no strike and
+    pauses until it is over."""
+    def no_git():
+        with patch("subprocess.Popen", side_effect=OSError(errno.EMFILE, "Too many open files")):
+            require_git(scratch, Controller(scratch, scratch / "gh", scratch, scratch, agent_in(scratch)))
+
+    def raising(trouble):
+        raise trouble
+
+    for name, meet in (("full disk", partial(raising, OSError(errno.ENOSPC, "No space left on device"))), ("busy", partial(raising, QueueBusy("busy"))),
+                       ("open files", no_git)):
+        async def session(state, request_id, meet=meet):
+            meet()
 
         slot = Slot(scratch, name, {"A": session})
         identifier = slot.file("A")

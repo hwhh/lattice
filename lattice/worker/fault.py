@@ -12,7 +12,9 @@ _SIGN_IN = re.compile(
     r"/login\b|not logged in|sign in again|invalid api key|authentication (?:required|failed)|not authenticated|unauthenticated"
     r"|credit balance is too low|check your plan and billing", re.I)
 _LOST = re.compile(
-    r"^API Error\b|connection (?:error|refused|reset|closed)|stream disconnected|error sending request|timed out|overloaded|at capacity", re.I)
+    r"connection (?:error|refused|reset|closed)|unable to connect|socket hang up|stream disconnected|error sending request|timed out|overloaded|at capacity", re.I)
+# The service answered: this conversation does not fit it, or it declines.
+_ANSWERED = re.compile(r"context.window|context.length|too long|output token maximum|can't help with this|unable to respond to this request|usage policy", re.I)
 _OWNER_STATUS = (401, 402, 403, 404)  # 404: the configured model is not there for this login
 
 
@@ -22,7 +24,8 @@ class SessionFault(Exception):
     whose: Whose = "unclear"
     provider: str | None = None
     difficulty: str | None = None
-    elsewhere = False  # another provider can take the call now
+    elsewhere = False  # the call can go on at once: another provider can take it, or this one answers again
+    answered = False  # the provider answered a probe after it failed this session
     said = ""  # the model's own words, when it answered with nothing usable
 
     def __init__(self, *args: object, whose: Whose | None = None, said: str = "") -> None:
@@ -39,6 +42,8 @@ def cli_error(text: str, status: object = None) -> Whose:
     code = status if type(status) is int else int(found[1]) if (found := _STATUS.search(text)) else None
     if code in _OWNER_STATUS or _SIGN_IN.search(text):
         return "owner"
+    if _ANSWERED.search(text):
+        return "work"
     if code is not None:
-        return "provider" if code >= 500 or code == 408 else "unclear"
+        return "provider" if code >= 500 or code in (408, 429) else "unclear"
     return "provider" if _LOST.search(text) else "unclear"

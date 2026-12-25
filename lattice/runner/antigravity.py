@@ -409,3 +409,4 @@ class AntigravityStream(LineStream):
             self._model, _count(usage.get("input_tokens")), _count(usage.get("output_tokens")),
             _count(usage.get("cache_read_tokens")), None, _count(result.get("num_turns")), None, True,
         )
+        self.terminal = True

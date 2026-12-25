@@ -320,6 +320,10 @@ class LineStream:
     def answered(self) -> bool:
         return self._output is not None
 
+    def cut(self) -> None:
+        """Forget a line that was still being written: its process is ended here."""
+        self._pending.clear()
+
     def feed(self, chunk: bytes, *, observed_at: datetime) -> None:
         if self._closed:
             raise OracleProtocolError("Oracle stream is already closed")

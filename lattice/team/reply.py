@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lattice.cli.printable import ERROR_CHARS, printable_line
-from lattice.dispatch.fault import judged, said
+from lattice.dispatch.fault import judged, said, wait
 from lattice.dispatch.worker import Worker
 from lattice.domain.scrub import scrub_all
 from lattice.domain.summary import DISPLAY_FORMAT_RULE
@@ -19,7 +19,7 @@ from lattice.state.comments import MAX_CHANGE_CHARS
 from lattice.state.errors import DomainError
 from lattice.state.events import sqlite_text
 from lattice.worker.fault import SessionFault
-from lattice.worker.oracle import InvalidOracleOutput, OracleUsageLimit
+from lattice.worker.oracle import InvalidOracleOutput
 from lattice.worker.oracle_process import OracleCleanupError
 from lattice.worker.processes import ProcessError
 from lattice.worker.wire import QueueBusy
@@ -46,6 +46,10 @@ SCHEMA = {
 
 class Held(Exception):
     """The worker paused or stopped admitting before the session started, or the owner paused or stopped the ask while it ran."""
+
+
+class Waits(Exception):
+    """The reply waits for the usage window or the provider the fault it carries names: no try was spent."""
 
 
 def _lines(rows: Sequence[Any]) -> list[str]:
@@ -200,9 +204,10 @@ async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: 
     except OracleCleanupError:
         raise
     except SessionFault as error:
-        fault = await judged(worker.provider, state, f"{attempt.request_id}-p", error)
-        if fault.whose in ("usage", "provider", "owner"):
+        fault = await judged(worker, session.runner.health, state, f"{attempt.request_id}-p", error)
+        if fault.whose == "usage" or fault.whose in ("provider", "owner") and wait(worker, message["id"], fault):
             await _landed(give_back)
+            raise Waits(fault) from None
         raise fault from None
     except asyncio.CancelledError:
         with suppress(QueueBusy):  # once: the worker is stopping
@@ -226,20 +231,23 @@ async def reply_next(
     name = f"reply {message['identifier']}"
     if message["tries"] >= MAX_TRIES:
         await asyncio.to_thread(queue.reply, message["id"], GAVE_UP, author_role="system")
+        worker.held.pop(message["id"], None)
         return "done", f"{name} gave up"
     await asyncio.to_thread(queue.count_reply_try, message["id"], 1)
     try:
         await _answer(sessions[message["project"]], state, worker, queue, message)
     except Held:
         return "paused", None
-    except OracleUsageLimit:
-        return "usage", f"{name} usage"
+    except Waits as waits:
+        (fault,) = waits.args
+        if fault.whose == "usage":
+            return "usage", f"{name} usage"
+        return "held", printable_line(f"{name} held by {fault.provider or 'the provider'}: {said(fault)}", ERROR_CHARS)
     except OracleCleanupError:
         raise
     except SessionFault as error:
-        if error.whose in ("provider", "owner"):
-            return "held", printable_line(f"{name} held by {error.provider or 'the provider'}: {said(error)}", ERROR_CHARS)
         return "retry", printable_line(f"{name} failed: {type(error).__name__}: {error}", ERROR_CHARS)
     except (RunDirError, ProcessError, DomainError) as error:
         return "retry", printable_line(f"{name} failed: {type(error).__name__}: {error}", ERROR_CHARS)
+    worker.held.pop(message["id"], None)
     return "done", f"{name} answered"

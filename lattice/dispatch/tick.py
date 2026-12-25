@@ -29,7 +29,7 @@ from lattice.worker.scope import Scope
 
 from .awake import keep_awake
 from .budget import over
-from .fault import MACHINE_PAUSE, judged, machine_trouble, provider_pause, said
+from .fault import MACHINE_PAUSE, judged, machine_trouble, said, wait
 from .settle import admitted, commit_run, failed_run, settle
 from .telemetry import _spans, record_sessions, with_live_telemetry
 from .worker import Worker
@@ -88,7 +88,8 @@ async def step(
         async with worker.settling:  # the check and the claim as one unit: no claim lands between a stopping settle's release and its stop
             if not may_claim(worker):
                 return Tick("paused" if worker.admitting else "idle")
-            claimed = await claim_stage(path, queue, stage=stage.stage, agent=agent, repo=repo, slot=slot)
+            claimed = await claim_stage(path, queue, stage=stage.stage, agent=agent, repo=repo, slot=slot,
+                                        over=[issue for issue, hold in worker.held.items() if hold.before > monotonic()])
         if claimed is not None:
             with keep_awake():
                 return await _marked(path, _run(worker, path, queue, stage, claimed, state, audit))
@@ -230,12 +231,12 @@ def _git_failed(error: RunDirError, worker: Worker) -> Outcome:
     return Retry(f"controller git failed: {one_line(told, 300)}", INFRA_STREAK)
 
 
-def _failed_session(error: SessionFault) -> Outcome:
-    """What a failed session process becomes, by whose fault it is."""
+def _failed_session(error: SessionFault, worker: Worker, issue: str) -> Outcome:
+    """What a failed session process of `issue` becomes, by whose fault it is."""
     if isinstance(error, OracleUsageLimit):
         return Usage(error.resets_at)
-    if error.whose in ("provider", "owner"):
-        return Held(f"held by {error.provider or 'the provider'}: {said(error)}", None if error.elsewhere else provider_pause(error))
+    if error.whose in ("provider", "owner") and wait(worker, issue, error):
+        return Held(f"held by {error.provider or 'the provider'}: {said(error)}")
     if isinstance(error, OracleProcessError):
         return Retry("oracle process failed", INFRA_STREAK)
     if error.whose == "work":
@@ -259,7 +260,9 @@ async def _outcome(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
         return owner_park("needs-input", f"{error}. {error.repair}, then resume this issue.")
     except InvalidOracleOutput:
         return Retry("invalid oracle output")
-    except SessionFault as error:
-        return _failed_session(await judged(worker.provider, attempt.state, f"{attempt.request_id}-p", error))
-    except RunDirError as error:
-        return _git_failed(error, worker)
+    except (SessionFault, RunDirError) as error:
+        if machine_trouble(error) is not None:
+            raise
+        if isinstance(error, RunDirError):
+            return _git_failed(error, worker)
+        return _failed_session(await judged(worker, worker.health, attempt.state, f"{attempt.request_id}-p", error), worker, attempt.job.issue.id)

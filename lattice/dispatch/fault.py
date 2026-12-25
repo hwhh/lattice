@@ -1,30 +1,41 @@
 """The one decision of whose fault a failed session is: the stage tick, the PM's decide session (through the tick) and the reply to an
-owner's message all act on it. The CLI's own evidence decides; only when it gave none is the provider probe asked, if the host runs one,
-and a failure the provider still answers for is counted, so a defect that fails every session ends its ask."""
+owner's message all act on it. The CLI's own evidence decides, or, when it gave none, whether the provider answers the probe, if the host
+runs one. A fault of the provider's, or one only the owner can put right, makes that ask wait (`wait`) and nothing else; one the provider
+answers for is counted in the end, so a defect that fails every session ends its ask."""
 
 from collections.abc import Iterator
 from errno import EDQUOT, EIO, EMFILE, ENFILE, ENOSPC
 from pathlib import Path
 import sqlite3
+from time import monotonic
 
 from lattice.domain.scrub import one_line
+from lattice.runner.service import ExecutorsCoolingDown
 from lattice.worker.fault import SessionFault
 from lattice.worker.wire import QueueBusy
 
-from .probe import ProviderProbe
+from .worker import Hold, Worker, growing
 
-PROVIDER_PAUSE = "infra-streak:provider"
+ANSWERED_HOLDS = 20  # after this many failures of one ask whose provider answered the probe, the ask's next ones are counted
 MACHINE_PAUSE = "infra-streak:machine"
 _PASSING_ERRNO = (ENOSPC, EDQUOT, EMFILE, ENFILE, EIO)
 _PASSING_SQLITE = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR)
 
 
-async def judged(probe: ProviderProbe | None, state: Path, name: str, error: SessionFault) -> SessionFault:
-    """The failure with its `whose` settled: the session's own, or what the probe (run directory `name`) met when it got no answer."""
-    if error.whose != "unclear" or probe is None:
+async def judged(worker: Worker, health: dict, state: Path, name: str, error: SessionFault) -> SessionFault:
+    """The failure with its `whose` settled: the session's own, or what the probe (run directory `name`) met when it got no answer.
+    `health` is what the caller's sessions found of each provider. One that other failures only keep cooling is tried by this ask at once,
+    unless the probe gets no answer: each ask waits for its own."""
+    if error.whose in ("usage", "work"):
         return error
-    met = await probe.asked(state, name, error.provider, error.difficulty)
+    met = await worker.provider.asked(state, name, error.provider, error.difficulty) if worker.provider is not None else None
+    if met is None and isinstance(error, ExecutorsCoolingDown):
+        health[error.provider].cooldown_until, error.elsewhere = 0.0, True
+        return error
     if met is None:
+        error.answered = worker.provider is not None
+        return error
+    if error.whose != "unclear":
         return error
     if met.whose not in ("usage", "owner"):
         met.whose = "provider"
@@ -32,22 +43,25 @@ async def judged(probe: ProviderProbe | None, state: Path, name: str, error: Ses
     return met
 
 
+def wait(worker: Worker, key: str, error: SessionFault) -> bool:
+    """Make the issue or message `key` wait for the provider that failed it, longer each time; no other work waits. False when the
+    provider has answered so often that the failure counts against it after all."""
+    now = monotonic()
+    hold = worker.held.setdefault(key, Hold(now))
+    hold.provider, hold.why = error.provider or "the provider", said(error)
+    hold.before = now if error.elsewhere else now + growing(hold.tries)
+    hold.tries += not error.elsewhere
+    hold.answered += error.answered
+    return not counted(worker, key)
+
+
+def counted(worker: Worker, key: str) -> bool:
+    return key in worker.held and worker.held[key].answered > ANSWERED_HOLDS
+
+
 def said(error: SessionFault) -> str:
     """The failure in one line, cut well under the queue's 1000-character reason limit, the same for every run of one cause."""
     return one_line(str(error), 300)
-
-
-def provider_pause(error: SessionFault) -> str:
-    """The pause that names what to probe: the provider and difficulty that failed, then why."""
-    if error.provider is None:
-        return f"{PROVIDER_PAUSE}: {said(error)}"
-    return f"{PROVIDER_PAUSE} {error.provider} {error.difficulty or 'low'}: {said(error)}"
-
-
-def paused_on(reason: str) -> tuple[str | None, str | None]:
-    """The provider and difficulty a provider pause names; neither for one written before it named them."""
-    words = reason.partition(": ")[0].split()[1:]
-    return (words[0], words[1]) if len(words) == 2 else (None, None)
 
 
 def _causes(error: BaseException | None) -> Iterator[BaseException]:

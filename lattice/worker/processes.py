@@ -138,7 +138,7 @@ def run_bounded(
                 start_new_session=True,
             )
         except OSError as error:
-            raise ProcessSpawnError(f"helper spawn failed (errno {error.errno})") from None
+            raise ProcessSpawnError(f"helper spawn failed (errno {error.errno})") from error
         except (ValueError, IndexError):
             raise ProcessError("invalid helper spawn arguments") from None
 

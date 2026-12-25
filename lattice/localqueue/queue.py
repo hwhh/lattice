@@ -126,7 +126,7 @@ class LocalQueue:
 
     async def claim(
         self, stage: Stage, agent: str, lease_seconds: int, request_id: str, *,
-        project_id: str | None = None, repo: str | None = None,
+        project_id: str | None = None, repo: str | None = None, over: Collection[str] = (),
     ) -> ClaimResponse:
         body = {"stage": stage, "agent": agent, "leaseSeconds": lease_seconds, "requestId": request_id}
         if project_id is not None:
@@ -137,7 +137,7 @@ class LocalQueue:
         scope = self._authorize(fields["agent"], fields.get("repo"))
         return ClaimResponse.model_validate(await self._call(lambda ctx: claim_next(
             ctx, self._config, scope, stage=fields["stage"], project_id=fields.get("projectId"),
-            lease_seconds=fields.get("leaseSeconds"), request_id=fields.get("requestId"), budget=self.ask_token_budget,
+            lease_seconds=fields.get("leaseSeconds"), request_id=fields.get("requestId"), budget=self.ask_token_budget, over=over,
         )))
 
     async def heartbeat(self, issue_id: str, token: str, lease_seconds: int) -> HeartbeatResponse:

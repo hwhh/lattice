@@ -24,6 +24,7 @@ from lattice.worker.ladder import BACKSTOP_CAP, INFRA_BLOCKS, INTERRUPTED, Evide
 from lattice.worker.queue_models import SettlementResponse
 from lattice.worker.wire import HttpStatusError, Refused
 
+from .fault import counted
 from .worker import Worker, command
 
 _PUBLICATION = ("children", "edges", "change", "assumption", "start")
@@ -174,6 +175,8 @@ def _reset_time(until: float | None) -> str | None:
 async def settle(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, outcome: Outcome) -> str:
     """Complete or release the claim (`outcome` already `admitted`), then end the run journaled at `path`. A settlement the queue refuses is a failed run, with the queue's reason."""
     issue, token = run["issueId"], run["token"]
+    if not isinstance(outcome, Held | Retry):
+        worker.held.pop(issue, None)
     match outcome:
         case Held():
             # The release and the pause under one `settling`, so no claim lands between them, and never over a pause already on
@@ -181,7 +184,7 @@ async def settle(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, 
             async with worker.settling:
                 await queue.release(issue, token, {"kind": "usage", "reason": outcome.reason})
                 pause = outcome.pause and not read_journal(worker.journal).get("paused")
-                worker.holds += bool(pause)
+                worker.pauses += bool(pause)
                 commit_run(worker, path, {"paused": True, "pauseReason": outcome.pause} if pause else {})
         case Usage():
             # Closed once the release is accepted, under `settling`: a peer's claim sees the issue taken or the stop, never the freed issue and no stop.
@@ -203,7 +206,7 @@ async def settle(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, 
                 succeeded = isinstance(outcome, Advance | Done)
                 commit_run(worker, path, {"infraStreak": 0} if succeeded else {})
                 if succeeded:
-                    worker.holds, worker.waited, worker.told, worker.hold_until = 0, 0.0, False, None
+                    worker.pauses, worker.hold_until = 0, None
             return ended
         case _:
             assert_never(outcome)
@@ -250,4 +253,7 @@ async def _retry(queue: LocalQueue, worker: Worker, path: Path, run: RunRecord, 
         changes, release = await failed_run(queue, worker, run, outcome.reason, outcome.pause, outcome.detail, outcome.provider, outcome.record)
         receipt = await queue.release(run["issueId"], run["token"], release)
         commit_run(worker, path, changes)
+    # A failure that counts because its provider answers leaves the wait as it is, so the next one counts too.
+    if release["kind"] == "owner" or not counted(worker, run["issueId"]):
+        worker.held.pop(run["issueId"], None)
     return _ended(receipt, "park") if release["kind"] == "owner" else "retry"

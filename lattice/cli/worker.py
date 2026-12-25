@@ -13,10 +13,10 @@ from typing import Any, Literal, NamedTuple
 from lattice.cli.host import HostConfig, Refused, agent_user, hidden_paths, session_runner
 from lattice.cli.printable import ERROR_CHARS, printable_line
 from lattice.cli.push import Outbox, digest, message
-from lattice.dispatch.fault import PROVIDER_PAUSE, paused_on, said
-from lattice.dispatch.probe import ProviderDown, ProviderProbe
+from lattice.dispatch.fault import said
+from lattice.dispatch.probe import ProviderProbe
 from lattice.dispatch.tick import CLAIM_ORDER, Tick, may_claim, recover, step
-from lattice.dispatch.worker import Worker, command
+from lattice.dispatch.worker import WAIT_SECONDS, Worker, command, growing
 from lattice.eval.evidence import TIME_FORMAT, write_evidence
 from lattice.eval.uptime import Uptime
 from lattice.gate.branch import BranchMergeStage
@@ -44,11 +44,12 @@ from lattice.team.autopilot import Autopilot
 from lattice.team.milestone_audit import milestone_audit
 from lattice.team.pm import ProjectManager
 from lattice.worker.agent_user import agent_can_use_runs
-from lattice.worker.oracle import OracleProtocolError
+from lattice.worker.fault import SessionFault
+from lattice.worker.oracle import OracleProtocolError, UnsupportedOracleEvent
 from lattice.worker.control import LockBusy, LockUnavailable, Superseded, locked_state, require_current
 from lattice.worker.dispatcher_models import DispatcherReport
 from lattice.worker.journal import (
-    RunRecord, OWNER_PAUSE, JournalReadError, clear_pause, new_request_id, pause_request, read_journal, recovery_for, request_slot, resume_if,
+    RunRecord, OWNER_PAUSE, JournalReadError, clear_pause, pause_request, read_journal, recovery_for, request_slot, resume_if,
     sticky_reason, take_pause_request, update,
 )
 from lattice.worker.ladder import INFRA_PAUSE_STREAK
@@ -62,10 +63,6 @@ from lattice.worker.skills import SKILLS, PinError, require_pinned_skills
 from lattice.worker.wire import HttpStatusError, QueueBusy, QueueTransportError, WorkerQueueError
 
 SLOT = 0
-# Nothing to do now: no work, or the provider's window is spent (the queue does not hold the issue, so claiming
-# again at once would only hit the limit again). After a retry the cause may be a blip. A pause, or a reply that is held, waits
-# `paused`, twice as long each time it has not helped, `longest` at most; once `told` has been waited the owner hears of it.
-WAIT_SECONDS = {"idle": 5, "usage": 300, "retry": 5, "paused": 10, "longest": 300, "told": 1800}
 # How often the worker re-runs the check that parked each cause-clearing park (`PARKS`).
 PARK_PROBE_SECONDS = 60
 # Minimum interval between idle PM backlog grooming sweeps per repo when no work just completed.
@@ -74,7 +71,7 @@ GROOM_SECONDS = 300.0
 REPORT_SECONDS = 15
 # The dispatcher state each tick word leaves the worker in; any other word is work done, so the worker is running.
 REPORTED_STATE = {"idle": "idle", "paused": "paused", "usage": "usage-hold"}
-# Resumes without a success in between after which the owner is told of a pause that counted failures, and --until-idle stops.
+# Tries at an infra pause that did not help, after which the owner is told of it, and --until-idle stops.
 MAX_QUICK_RESUMES = 3
 ELSEWHERE = "elsewhere"  # what a park's probe answers when its cause did not clear but its member is no longer one the project delivers to: a fresh claim judges it
 FAILED_EXIT = 1
@@ -237,25 +234,6 @@ def _git_probe(root: Path, controller: Controller) -> None:
             raise RunDirError(f"{place} takes no files")
 
 
-async def _probe(root: Path, controller: Controller, worker: Worker, state: Path, reason: str) -> None:
-    """Ask what failed: the provider a pause names (when the host runs a provider probe; a usage limit is an answer), else git. A provider
-    that may be tried again has no cooldown left to wait out."""
-    if not reason.startswith(PROVIDER_PAUSE):
-        await asyncio.to_thread(_git_probe, root, controller)
-        return
-    name, difficulty = paused_on(reason)
-    if worker.provider is not None:
-        met = await worker.provider.asked(state, f"{new_request_id(SLOT)}-p", name, difficulty)
-        if met is not None and met.whose != "usage":
-            raise ProviderDown(f"{met.provider or name or 'the provider'}: {said(met)}")
-    worker.health.pop(name, None)
-
-
-def _growing(tries: int) -> float:
-    """How long to wait after `tries` waits that did not help."""
-    return min(WAIT_SECONDS["paused"] * 2 ** min(tries, 20), WAIT_SECONDS["longest"])
-
-
 async def _waited_out(path: Path, seconds: float) -> bool:
     """Wait, looking for a deploy and the owner's pause request all the while; False when the owner paused."""
     while seconds > 0:
@@ -267,34 +245,29 @@ async def _waited_out(path: Path, seconds: float) -> bool:
     return True
 
 
-async def _healed(worker: Worker, probe: Callable[[str], Awaitable[None]], until_idle: bool, owner: "_Owner") -> bool:
-    """Clear an infra pause once what failed answers (see `_probe`), however long that takes. Not healed: the pause is not one to clear by
+async def _healed(worker: Worker, probe: Callable[[], Awaitable[None]], until_idle: bool, owner: "_Owner") -> bool:
+    """Clear an infra pause once what failed answers (see `_git_probe`), however long that takes. Not healed: the pause is not one to clear by
     itself, the owner paused, or with until_idle the probe still fails or the resumes do not help. A failed probe adds no strike."""
     path = worker.journal
     journal = read_journal(path)
     reason = journal.get("pauseReason") or ""
     if recovery_for(reason) != "infra":
         return False
-    counted = reason == INFRA_STREAK
-    tries = max(0, journal["infraStreak"] - INFRA_PAUSE_STREAK if counted else worker.holds - 1)
+    tries = max(0, journal["infraStreak"] - INFRA_PAUSE_STREAK if reason == INFRA_STREAK else worker.pauses - 1)
     if until_idle and tries >= MAX_QUICK_RESUMES:
         return False
     while True:
-        if not worker.told and paused_on(reason)[0] not in owner.known and (counted and tries >= MAX_QUICK_RESUMES or worker.waited >= WAIT_SECONDS["told"]):
-            worker.told = True
+        if tries == MAX_QUICK_RESUMES:
             await owner.tell(f"still paused: {printable_line(reason, ERROR_CHARS)}; the worker keeps trying by itself")
-        wait = _growing(tries)
-        if not await _waited_out(path, wait):
+        if not await _waited_out(path, growing(tries)):
             return False
-        worker.waited += wait
         tries += 1
         try:
-            await probe(reason)
-        except (RunDirError, ProviderDown) as error:
+            await probe()
+        except RunDirError as error:
             print(f"probe failed: {printable_line(str(error), ERROR_CHARS)}", flush=True)
             if until_idle:
                 return False
-            await owner.asked()
             continue
         return resume_if(path, reason)
 
@@ -312,7 +285,7 @@ class _Owner:
 
     def __init__(self, outbox: Outbox | None, healths: Sequence[dict[str, Any]]):
         self.outbox, self.healths = outbox, healths
-        self.known = set[str]()
+        self.told: dict[str, float] = {}
 
     async def tell(self, line: str) -> None:
         print(line, flush=True)
@@ -320,14 +293,28 @@ class _Owner:
             self.outbox.add(line)
             await self.outbox.flush()
 
-    async def asked(self) -> None:
-        """Name each provider that only the owner can put right, once until a session on it succeeds."""
-        broken = {name: state.failure for health in self.healths for name, state in health.items()
-                  if state.failure is not None and state.failure.whose == "owner"}
-        new = [name for name in broken if name not in self.known]
-        self.known = set(broken)
-        for name in new:
-            await self.tell(printable_line(f"{name} needs you and is set aside: {said(broken[name])}", ERROR_CHARS))
+    async def asked(self, worker: Worker) -> None:
+        """Name each provider only the owner can put right, at once, and each that work has waited long for: once, and again for a later
+        failure only when a session on it succeeded in between."""
+        now = monotonic()
+        states = [(name, state) for health in self.healths for name, state in health.items()]
+        found = [(name, state.failed, f"{name} needs you: {said(state.failure).rstrip(".")}. {_remedy(name, state.failure)}")
+                 for name, state in states if state.failure is not None and state.failure.whose == "owner"]
+        found += [(hold.provider, hold.since, f"work has waited {round((now - hold.since) / 60)} minutes for {hold.provider}: {hold.why.rstrip(".")}. ")
+                  for hold in worker.held.values() if hold.before > now and now - hold.since >= WAIT_SECONDS["told"]]
+        for name, since, line in found:
+            last = self.told.get(name)
+            succeeded = max((state.succeeded for known, state in states if known == name), default=0.0)
+            if last is not None and not last < min(succeeded, since):
+                continue
+            self.told[name] = now
+            await self.tell(printable_line(f"{line}Other work goes on.", ERROR_CHARS))
+
+
+def _remedy(name: str, failure: SessionFault) -> str:
+    if not isinstance(failure, UnsupportedOracleEvent):
+        return ""
+    return f"Restore a compatible CLI version; with the worker stopped, `provider check {name}` tests it. "
 
 
 async def _report(queue: LocalQueue, last: list[str], lock: asyncio.Lock, uptime: Uptime) -> None:
@@ -370,7 +357,7 @@ async def _queue_pushes(outbox: Outbox, root: Path, queue: LocalQueue, tick: Tic
         outbox.add(await digest(root, queue))
 
 
-async def _paused(root: Path, worker: Worker, probe: Callable[[str], Awaitable[None]], until_idle: bool, owner: _Owner) -> bool:
+async def _paused(root: Path, worker: Worker, probe: Callable[[], Awaitable[None]], until_idle: bool, owner: _Owner) -> bool:
     """True when the pause healed; else say the worker gives up on it, and queue that line as a push."""
     if await _healed(worker, probe, until_idle, owner):
         print("resumed", flush=True)
@@ -411,7 +398,7 @@ async def _keep_replying(
             return STOP_EXIT["usage"]
         if word not in STOP_EXIT:
             ran = True
-            await asyncio.sleep(_growing(held) if word == "held" else WAIT_SECONDS.get(word, 0))
+            await asyncio.sleep(growing(held) if word == "held" else WAIT_SECONDS.get(word, 0))
             held = held + 1 if word == "held" else 0
             if idle.is_set():
                 return None
@@ -437,7 +424,7 @@ async def _finish[T](wanted: asyncio.Task[T], *others: asyncio.Task) -> T:
 
 async def _loop(
     root: Path, state: Path, controller: Controller, worker: Worker, stranded: Sequence[tuple[int, Path]], lanes: Sequence[tuple[int, Path]],
-    served: list[Served], until_idle: bool, probe: Callable[[str], Awaitable[None]], push_url: str | None, uptime: Uptime,
+    served: list[Served], until_idle: bool, probe: Callable[[], Awaitable[None]], push_url: str | None, uptime: Uptime,
 ) -> int:
     queue = served[0].queue  # liveness is the worker's, not a repo's: any queue on this root's database reports it
     last, lock = ["running", ""], asyncio.Lock()
@@ -635,7 +622,7 @@ class _Slots:
 
 
 async def _drained(
-    slots: _Slots, root: Path, probe: Callable[[str], Awaitable[None]], outbox: Outbox | None, owner: _Owner,
+    slots: _Slots, root: Path, probe: Callable[[], Awaitable[None]], outbox: Outbox | None, owner: _Owner,
 ) -> int | None:
     """Nothing is in flight: give a pause its chance to heal, and say the exit code once the worker is done; None when it goes on."""
     healed = slots.stop == STOP_EXIT["paused"] and await _paused(root, slots.worker, probe, slots.until_idle, owner)
@@ -648,7 +635,11 @@ async def _drained(
         await asyncio.sleep(WAIT_SECONDS["usage"])
         slots.reopen()
         return None
-    return slots.stop if slots.stop is not None else 0 if slots.ended() else None
+    if slots.stop is not None or not slots.ended():
+        return slots.stop
+    for line in {f"waiting for {hold.provider}: {hold.why}" for hold in slots.worker.held.values()}:
+        print(printable_line(line, ERROR_CHARS), flush=True)
+    return STOP_EXIT["paused"] if slots.worker.held else 0
 
 
 async def _parent_done(tick: Tick, queue: LocalQueue) -> bool:
@@ -699,7 +690,7 @@ async def _finished(
     last[1] = slots.worker.hold_until or ""
     await _report(ticked.queue, last, lock, uptime)
     await _announce(tick, ticked.queue, outbox, root)
-    await owner.asked()
+    await owner.asked(slots.worker)
     if outbox is not None and tick.word != "paused":  # a pause's push goes out with the heal's, in one flush
         await outbox.flush()  # the one flush of the tick, so a stalled receiver holds it for one timeout
     parent_done = await _parent_done(tick, ticked.queue)
@@ -750,7 +741,7 @@ async def _advance(
 
 async def _ticks(
     root: Path, state: Path, controller: Controller, worker: Worker, stranded: Sequence[tuple[int, Path]], lanes: Sequence[tuple[int, Path]],
-    served: list[Served], until_idle: bool, probe: Callable[[str], Awaitable[None]], push_url: str | None, last: list[str],
+    served: list[Served], until_idle: bool, probe: Callable[[], Awaitable[None]], push_url: str | None, last: list[str],
     lock: asyncio.Lock, uptime: Uptime,
 ) -> int:
     """The one loop over every slot, and the replies beside it: a step task per slot, each finished tick handled here and its slot stepped again
@@ -807,7 +798,10 @@ def drive(root: Path, state: Path, controller: Controller, served: list[Served],
     stopped it, RESTART_EXIT when a deploy replaced its environment. `service` is recorded as the evidence of an unattended run (`lattice.eval.uptime`)."""
     controller.home.mkdir(mode=0o700, exist_ok=True)
     worker = Worker(state / "journal.json", root, controller.runs, controller.agent, provider=provider, health={} if health is None else health)
-    probe = partial(_probe, root, controller, worker, state)
+
+    async def probe() -> None:
+        await asyncio.to_thread(_git_probe, root, controller)
+
     uptime = Uptime(root, service, bool(read_journal(state / "journal.json").get("paused")), datetime.now(UTC))
     try:
         code = asyncio.run(_loop(root, state, controller, worker, stranded, lanes, served, until_idle, probe, push_url, uptime))
