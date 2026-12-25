@@ -32,11 +32,11 @@ _SKILL_RULE = (
     f"{' and '.join(READ_ONLY)} go with question or mixed, none and the other modes with change."
 )
 _PLAN_RULE = (
-    "Set plan true when the work needs more than one independently mergeable PR, when its approach is unknown, or when it is "
-    "risky even as one PR: it migrates stored data, changes the shape of a public API, handles money, changes sign-in, "
-    "permissions or another security control, adds a dependency or service, or must keep concurrent processes or separate stores "
-    "(a database and a file, say) consistent. Judge what the change does, not where it is: a wording, style or test-only edit "
-    "beside such code is not risky. Otherwise one builder does it in one PR: plan false."
+    "Set plan true when the work is too big for one builder in one PR (more than about 1,000 changed lines), when its approach is "
+    "unknown, or when it changes sign-in, permissions or another security control. A list of fixes and additions is one change while "
+    "together they stay under that size, however long the list. Stored data, money, a public API, a new dependency, and processes or "
+    "stores that must agree make a small change risky, which is no reason to plan it: rate its verify high instead. Judge what the "
+    "change does, not where it is: a wording, style or test-only edit beside such code is not risky. Otherwise plan false."
 )
 _SCOPE_KEYS = ("goal", "done_when", "scope", "out_of_scope", "plan", "build", "verify")
 _HEADING_SPACE = re.escape(_JS_SPACE)

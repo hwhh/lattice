@@ -16,7 +16,7 @@ import sys
 from datetime import UTC, datetime
 from tempfile import TemporaryDirectory
 
-from folder_delivery import BUILD, CHECK, PM, SCOPED, asked, controller_of, names_at, sessions, split_case, tip, verified
+from folder_delivery import BUILD, CHECK, PM, SCOPED, asked, controller_of, held_up, names_at, sessions, split_case, tip, verified
 from http_oracle import require
 from parent_verify import AUDIT, api_block, block
 from support.project_http import install_wheel
@@ -291,7 +291,8 @@ def prove_asking_repair(scratch):
     """The repair of a failed live check asks the same thing again: the owner is asked, and the repair is not thrown away with its question."""
     wrong = {"commands": ["test -f change.txt"], "output": report("rework", findings=[finding("it says one line", lines=[("change.txt", 1)])])}
     asks = {"commands": [], "output": asking_about("Which account?", ["The first", "The second"])}
-    _, root, _ = asked(scratch, "asking", SCOPED, BUILD, CHECK, wrong, SCOPED, asks, deciding("The first"), asks)
+    world, root, folder = asked(scratch, "asking", SCOPED, BUILD, CHECK, wrong, SCOPED, asks, deciding("The first"), asks)
+    held_up(world, root, folder)
     result = root.worker()
     require_exit(result, 0, "asking")
     require(result.stdout.splitlines()[-2:] == ["park LAT-2 build", "idle"] and root.claims()[-1][:3] == ("released", "owner", "needs-input")

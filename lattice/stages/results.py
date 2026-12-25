@@ -229,10 +229,12 @@ def places_of(places: Sequence[Place]) -> str:
 
 
 def placed(places: Sequence[Place], said: object) -> str:
-    """The agent's summary with where the change is, which the owner must see: alone when both do not fit."""
+    """The agent's summary with where the change is, which the owner must see: a long summary loses its last lines to it, never the outcome first."""
     where = f"**Where:** {places_of(places)}. No gate ran: a separate session checked it."
-    both = f"{said}\n{where}" if isinstance(said, str) else where
-    return both if summary_of(both) else where
+    lines = said.split("\n") if isinstance(said, str) else []
+    while lines and summary_of("\n".join((*lines, where))) is None:
+        lines.pop()
+    return "\n".join((*lines, where))
 
 
 BRANCH_GONE = "parked:blocked:branch-gone"  # the reason of the park whose answer can put the ask's branch back

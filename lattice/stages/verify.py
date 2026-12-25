@@ -203,9 +203,9 @@ def _verify_choice(scope: Scope, difficulty: str | None) -> Choice:
     return replace(at_least(choice, Choice(difficulty, 1)), maxTurns=choice.maxTurns)
 
 
-def _repair_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: str) -> tuple[VerifyResult, dict, object] | None:
-    """Only an uninterrupted local repair landing can use its verifier again. The waiting ask checks the whole change next."""
-    if attempt.repair_of is None or attempt.job.issue.publishFor is not None:
+def _landed_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: str) -> tuple[VerifyResult, dict, object] | None:
+    """The check of a change that then landed as the very commit it read: that commit is not checked twice. Only an uninterrupted local landing counts."""
+    if attempt.job.issue.publishFor is not None:
         return None
     match attempt.runs[-3:]:
         case ({"stage": "verify", "state": "completed", "nextStage": "merge", "models": [_, *_], "result": dict(proof)},
@@ -356,7 +356,7 @@ class VerifyStage(GuardedStage):
         head = await self._main(commits)
         if not isinstance(head, str):
             return head
-        proof = _repair_proof(attempt, scope, self.profile, head) if "merge" in merged else None
+        proof = _landed_proof(attempt, scope, self.profile, head) if "merge" in merged else None
         checked = proof or await self._session(attempt, scope, head, head, _launched(attempt.runs))
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
         places = [(Path(self.profile.origin).name, self.profile.base_branch, head)]
