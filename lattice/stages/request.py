@@ -131,9 +131,12 @@ def kept_words(before: Mapping[str, Any], after: Mapping[str, Any], locked: Iter
         if same:
             same[0]["criteria"] = list(dict.fromkeys((*same[0]["criteria"], *one["criteria"])))
         else:
-            asked.append(one)
+            asked.append({**one, "id": f"{one['id']}-kept"})
         back.add(words)
-    return {**after["request"], "asked": asked, "left_out": [one for one in after["request"]["left_out"] if _plain(one["quote"]) not in back]}
+    # What is delivered only in part is asked and left out at once: only an exclusion the repair brought may go.
+    already = {_plain(one["quote"]) for one in (before.get("request") or {}).get("left_out", ())}
+    return {**after["request"], "asked": asked,
+            "left_out": [one for one in after["request"]["left_out"] if (words := _plain(one["quote"])) not in back or words in already]}
 
 
 def whole(plan: Mapping[str, Any]) -> tuple[str, ...]:

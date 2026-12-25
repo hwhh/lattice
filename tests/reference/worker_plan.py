@@ -1660,17 +1660,22 @@ def resume_account(world, root, saved, park):
     """A repair takes no word from a locked chunk, whether it moves the words out, proves them otherwise or copies them badly: code puts them back, and the
     repair stands. A plan kept from before plans accounted for the ask still resumes and gains the account; unchanged but for that, it parks."""
     title, second = TEXT.splitlines()
+    partly = {"quote": second, "reason": "Only the runs since the last release"}
     moved, swapped, slipped = (as_planned(answered()) for _ in range(3))
     moved["plan"]["request"].update(asked=moved["plan"]["request"]["asked"][:1], left_out=[{"quote": second, "reason": "Too hard"}])
     swapped["plan"]["request"]["asked"][1]["criteria"] = ["page", "contract"]  # contract still serves the words, by one of its two criteria
     slipped["plan"]["request"]["asked"][1]["quote"] = second.replace("runs", "run")
     for case, revised in (("moved", moved), ("swapped", swapped), ("slipped", slipped)):
         restored(root, saved)
+        if case == "slipped":  # the kept plan already leaves part of those words out, and so does its repair
+            revised["plan"]["request"]["left_out"] = [partly]
+            with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
+                db.execute("UPDATE claims SET result = json_set(result, '$.resume.plan.request.left_out', json(?)) WHERE id = ?", (json.dumps([partly]), park))
         scripted(world, planning(revised), planning(review("pass")))
         require(root.ticks(1) == ["advance LAT-1 plan"] and taken(world) == 2, f"{case}: the account stopped the repair: {root.claims()}")
         account = published_plan(root)["request"]
         served = {name for one in account["asked"] if one["quote"] == second for name in one["criteria"]}
-        require({"contract", "extra", "api"} <= served and not account["left_out"] and [one["quote"] for one in child(root, 2)[1]["asked"]] == [title, second],
+        require({"contract", "extra", "api"} <= served and account["left_out"] == ([partly] if case == "slipped" else []) and [one["quote"] for one in child(root, 2)[1]["asked"]] == [title, second],
                 f"{case}: a locked chunk lost the owner's words: {account}")
     for revised, words in ((answered(), "advance"), (two(defect()), "park")):
         restored(root, saved)
