@@ -12,8 +12,10 @@ export function Providers({ children }: { children: ReactNode }) {
     () =>
       new QueryClient({
         defaultOptions: {
+          // The server is on this machine: a browser that says it is offline still reaches it, so no read or write waits for the network.
           // A 4xx (e.g. a deleted issue's 404) is an answer, not a transient failure; retrying only delays it.
-          queries: { staleTime: 1000, retry: (failures, error) => !(error instanceof ApiError && error.status < 500) && failures < 3 },
+          queries: { networkMode: "always", staleTime: 1000, retry: (failures, error) => !(error instanceof ApiError && error.status < 500) && failures < 3 },
+          mutations: { networkMode: "always" },
         },
       }),
   );

@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from ctypes import CDLL, Structure, byref, c_char, c_int32, c_uint32, c_uint64, sizeof
+from ctypes import CDLL, byref, c_int, c_size_t, create_string_buffer
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 import json
@@ -35,6 +35,7 @@ _SILENT_SECONDS = 60 * 60
 _PS_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC"}
 _PS_OUTPUT_BYTES = 1024 * 1024
 _STATUS = struct.Struct("!ci")
+_KINFO_BYTES, _KINFO_UID = 648, 420  # sys/sysctl.h: struct kinfo_proc, which starts with the start time, and its kp_eproc.e_ucred.cr_uid
 
 
 class OracleProcessError(SessionFault, RuntimeError):
@@ -62,35 +63,24 @@ class _Identity:
     start: str
 
 
-class _DarwinBSDInfo(Structure):
-    # sys/proc_info.h: struct proc_bsdinfo, using MAXCOMLEN=16.
-    _fields_ = [
-        ("flags_status_xstatus", c_uint32 * 3), ("pid", c_uint32), ("ppid", c_uint32), ("uid", c_uint32),
-        ("gid_ruid_rgid_svuid_svgid_reserved", c_uint32 * 6), ("names", c_char * 48),
-        ("nfiles", c_uint32), ("pgid", c_uint32), ("pjobc_tdev_tpgid_nice", c_int32 * 4),
-        ("start_seconds", c_uint64), ("start_microseconds", c_uint64),
-    ]
-
-
-def _process_identity(pid: int) -> _Identity | None:
-    if os.getpgid(pid) != pid or os.getsid(pid) != pid:
-        return None
+def _process(pid: int) -> _Identity | None:
+    """The process that has this number now, whoever owns it and whatever its group; None when there is none."""
     if sys.platform == "darwin":
-        info = _DarwinBSDInfo()
-        proc_pidinfo = CDLL("/usr/lib/libproc.dylib").proc_pidinfo
-        if proc_pidinfo(pid, 3, c_uint64(0), byref(info), sizeof(info)) != sizeof(info):
+        info, size = create_string_buffer(_KINFO_BYTES), c_size_t(_KINFO_BYTES)
+        # The name is CTL_KERN, KERN_PROC, KERN_PROC_PID, pid. libproc tells nothing of another user's process.
+        if CDLL(None).sysctl((c_int * 4)(1, 14, 1, pid), 4, info, byref(size), None, c_size_t(0)) != 0 or size.value != _KINFO_BYTES:
             return None
-        if info.pid != pid or info.pgid != pid or not info.start_seconds:
-            return None
-        return _Identity(pid, info.uid, f"darwin:{info.start_seconds}:{info.start_microseconds}")
+        seconds, microseconds = struct.unpack_from("=qi", info)
+        return _Identity(pid, *struct.unpack_from("=I", info, _KINFO_UID), f"darwin:{seconds}:{microseconds}")
     if sys.platform == "linux":
         path = Path(f"/proc/{pid}")
-        tail = (path / "stat").read_text().rsplit(")", 1)[-1].split()
-        # Linux stat fields 5, 6 and 22 are pgrp, session and start ticks.
-        if len(tail) < 20 or tail[2:4] != [str(pid), str(pid)] or not tail[19].isdecimal():
+        try:
+            tail = (path / "stat").read_text().rsplit(")", 1)[-1].split()
+            uid = path.stat().st_uid
+        except (FileNotFoundError, ProcessLookupError):
             return None
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        return _Identity(pid, path.stat().st_uid, f"linux:{boot}:{tail[19]}")
+        return _Identity(pid, uid, f"linux:{boot}:{tail[19]}")  # stat field 22, the start in ticks
     return None
 
 
@@ -176,14 +166,9 @@ async def _group_alive(pid: int) -> bool:
 async def _recover(path: Path, record: _Identity, agent: AgentUser | None) -> None:
     killed = False
     while await _group_alive(record.pid):
-        try:
-            current = _process_identity(record.pid)
-        except (ProcessLookupError, FileNotFoundError):
-            current = None
+        current = _process(record.pid)
         if current is not None and current != record:
-            if await _group_alive(record.pid):
-                raise OracleCleanupError("Native process group has a different leader")
-            break
+            break  # a number goes to a new process only once no process and no group has it, so the recorded group is gone
         if agent is not None and not killed:  # the owner cannot signal the agent user's processes; a group ID stays allocated while any member lives
             await asyncio.to_thread(kill_agent_group, agent, record.pid)
             killed = True
@@ -367,10 +352,11 @@ async def supervised_process(
             if await _read(status_read, 1) != b"R":
                 raise OracleProcessError("Native process guardian did not reach its launch barrier")
             try:
-                identity = _process_identity(child.pid)
+                identity = _process(child.pid)
+                leads = os.getpgid(child.pid) == os.getsid(child.pid) == child.pid
             except OSError:
                 raise OracleCleanupError("Native process guardian identity could not be established") from None
-            if identity is None or identity.uid != os.geteuid():
+            if identity is None or identity.uid != os.geteuid() or not leads:
                 raise OracleCleanupError("Native process guardian identity could not be established")
             # No child can launch until this owner-private record has been written and fsynced.
             try:

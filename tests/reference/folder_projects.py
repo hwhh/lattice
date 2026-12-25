@@ -1,11 +1,13 @@
 """Prove that a local folder is opened and served by its path alone and that a lost folder harms only its own asks, through the real
 worker and API with the stand-in model CLI. Every folder here is named `app`, so their clones are also told apart by path."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -524,6 +526,83 @@ def prove_full_disk(scratch):
     print("PASS a place of the controller's that takes no files pauses the worker until it does, and parks no ask of a folder; one that filled up while git wrote stops the ask in the end, which says why")
 
 
+def prove_cut_fetch(scratch):
+    """A worker killed while its git moves a branch of the controller's clone: the next one leaves that git's lock while it lives and serves the
+    other folders, and once it is killed too, as by a power cut, clears the lock and answers. A lock in the folder is the owner's, and stays."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder = repository(world, "cut")
+    commit(world, folder, "first")
+    opened(root, "cut", folder)
+    refresh = (root.path, Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=()), str(folder))
+    lock = rundir.refresh_clone(*refresh) / "refs/heads/main.lock"
+    cited = commit(world, folder, "second")
+    owners = folder / ".git/refs/heads/theirs.lock"
+    owners.touch()
+    well = repository(world, "well")
+    healthy = commit(world, well, "well")
+    opened(root, "well", well)
+    question, issue = ask(root, "cut")
+    script(world, (question, cited, {}))
+    config, mark = root.state / "controller-home/.gitconfig", world.scratch / "moving"
+    as_it_was = config.read_text() if config.exists() else ""
+    hook = world.scratch / "hold.sh"  # git runs it once it holds the lock
+    hook.write_text(f"#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\necho $PPID > '{mark}.new'\nmv '{mark}.new' '{mark}'\nexec sleep 120\n")
+    hook.chmod(0o755)
+    config.write_text(f'{as_it_was}[hook "hold"]\n\tevent = reference-transaction\n\tcommand = {hook}\n')
+    worker = started(root, "--repo", "cut", "--until-idle")
+    try:
+        held(worker, mark)
+        worker.kill()
+        worker.communicate()
+        config.write_text(as_it_was)
+        require(lock.exists(), "git moved the branch without its lock, so this proves nothing")
+        asked, other = ask(root, "well")
+        script(world, (asked, healthy, {}))
+        worker = started(root, "--until-idle")
+        out, err = worker.communicate(timeout=60)
+        require(worker.returncode == 0 and f"done {other} answer" in out, f"the other folder was not served beside a git that hangs: {worker.returncode} {out!r} {err!r}")
+        require(lock.exists(), "the lock of a git that lives was taken from it")
+        os.killpg(os.getpgid(int(mark.read_text())), signal.SIGKILL)
+        require_exit(root.run("answer", issue, "Go on."), 0, "answer")
+        script(world, (question, cited, {}))
+        worker = started(root, "--until-idle")
+        out, err = worker.communicate(timeout=60)
+    finally:
+        worker.kill()
+        worker.wait()
+        if mark.exists():
+            with suppress(ProcessLookupError):
+                os.killpg(os.getpgid(int(mark.read_text())), signal.SIGKILL)
+    require(worker.returncode == 0 and f"done {issue} answer" in out and "park" not in out, f"{worker.returncode} {out!r} {err!r}")
+    require(not lock.exists() and owners.exists(), "the clone's lock was left, or the owner's own was deleted")
+    print("PASS the lock of a git killed with its worker is left while that git lives, with the other folders served, and then cleared and the ask answered; a lock in the folder is left alone")
+
+
+def prove_leftovers(scratch):
+    """What a killed process was writing a day ago is deleted at the next start, and one that cannot be deleted stops nothing."""
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder = repository(world, "left")
+    commit(world, folder, "left")
+    opened(root, "left", folder)
+    unfinished = [root.path / name for name in ("clones/check-old", "clones/tmpold.bundle", "state/journal.json.old.tmp")]
+    kept = [root.path / name for name in ("clones/check-new", "clones/check-org@repo", "eval/evidence/fixed/a.json.old.tmp")]  # one still being written, a clone, and one that cannot go
+    for path in (*unfinished, *kept):
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.mkdir() if "check" in path.name else path.touch()
+        if path != kept[0]:
+            os.utime(path, (0, 0))
+    kept[2].parent.chmod(0o500)
+    try:
+        result = root.run("worker", "--until-idle")
+    finally:
+        kept[2].parent.chmod(0o700)
+    require(result.returncode == 0 and result.stdout == "idle\n", f"{result.returncode} {result.stdout!r} {result.stderr!r}")
+    require([path.exists() for path in (*unfinished, *kept)] == [False] * 3 + [True] * 3, "the start did not delete just what a killed process left")
+    print("PASS what a killed process was writing a day ago is deleted at the start, and one that cannot be deleted stops nothing")
+
+
 def prove_rollback(scratch):
     """The operator page's way back to a build that names a clone by its folder's name alone, with two such folders, and forward again."""
     world = session_world(scratch)
@@ -626,6 +705,8 @@ def main():
         prove_removed_mid_run(scratch / "removed")
         prove_login_outage(scratch / "outage")
         prove_full_disk(scratch / "full")
+        prove_cut_fetch(scratch / "cut")
+        prove_leftovers(scratch / "leftovers")
         prove_rollback(scratch / "rollback")
         prove_committed_only(scratch / "committed")
 

@@ -547,7 +547,7 @@ async def prove_recovery_counts_strikes(scratch):
 
 async def prove_memberless_router_keeps_run(scratch):
     """A claimed build run left journaled, whose process group cannot be proven gone, stays journaled and claimed when the project
-    no longer has a delivering member; once the group is gone the same recovery releases it."""
+    no longer has a delivering member; once no group is recorded the same recovery releases it."""
     slot = Slot(scratch, "memberless", {})
     identifier = slot.queue.file("LAT", stage="build", title="Leaf", description="A leaf whose run was journaled")
     router = MemberRouter("build", {}, {}, False, "LAT", slot.root, slot.root / "runs", agent_in(slot.root))
@@ -558,25 +558,18 @@ async def prove_memberless_router_keeps_run(scratch):
         pass
     slot.broken.fail = set()
     request_id = slot.journal()["run"]["requestId"]
-    foreign = subprocess.Popen((sys.executable, "-I", "-B", "-c", "import time; time.sleep(60)"), start_new_session=True,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    record = slot.state / f"oracle-process-{request_id}.json"  # a live group the record cannot prove is the run's own
+    record = slot.state / f"oracle-process-{request_id}.json"
+    record.write_text("{")  # it names no group that could be proven gone
+    record.chmod(0o600)
     try:
-        record.write_text(json.dumps({"pid": foreign.pid, "uid": os.geteuid(),
-                                      "start": "darwin:1:0" if sys.platform == "darwin" else "linux:00000000-0000-0000-0000-000000000000:1"}))
-        record.chmod(0o600)
-        try:
-            await slot.tick(router)
-        except WorkerCleanupError:
-            require(slot.journal()["run"]["requestId"] == request_id and slot.claims(identifier)[-1][0] == "active" and foreign.poll() is None,
-                    f"journal {slot.journal()}, claims {slot.claims(identifier)}")
-        else:
-            raise AssertionError("a memberless router released a run whose process group it never proved gone")
-    finally:
-        foreign.kill()
-        foreign.wait(timeout=5)
+        await slot.tick(router)
+    except WorkerCleanupError:
+        require(slot.journal()["run"]["requestId"] == request_id and slot.claims(identifier)[-1][0] == "active",
+                f"journal {slot.journal()}, claims {slot.claims(identifier)}")
+    else:
+        raise AssertionError("a memberless router released a run whose process group it never proved gone")
     record.unlink()
-    require(await slot.tick(router) == "recovered" and slot.claims(identifier)[-1][0] == "released", "the run was not recovered once its group was gone")
+    require(await slot.tick(router) == "recovered" and slot.claims(identifier)[-1][0] == "released", "the run was not recovered once no group was recorded")
     print("PASS a build run journaled under a project that now has no delivering member is kept until its process group is proven gone")
 
 

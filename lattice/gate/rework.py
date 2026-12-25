@@ -9,7 +9,8 @@ from pathlib import Path
 from lattice.runner.askbranch import AskBranch
 from lattice.stages.handoff import Run, latest
 from lattice.stages.outcome import Advance, Outcome, Retry
-from lattice.stages.results import branch_park, owner_park
+from lattice.stages.results import branch_park, owner_park, rebuilt
+from lattice.state.park import DISK_FULL
 from lattice.worker.ladder import criteria_signature
 from lattice.worker.profile import RepoProfile
 from lattice.worker.queue_models import EvidenceRow
@@ -20,14 +21,18 @@ EVIDENCE_ROWS = 30
 
 def unmoved(profile: RepoProfile, found: AskBranch, head: str) -> Outcome | None:
     """What stops a delivery of `head` to the ask's branch where it did not end up holding it (the branch moved on, is not where Lattice left it, is checked
-    out, or moved as the push ran); None when the branch holds it."""
+    out, or moved as the push ran), or where `head` was lost or the disk is full; None when the branch holds it."""
     if found.state == "holds":
         return None
     if found.state == "behind":
         reason = f"{profile.base_branch} in {Path(profile.origin).name} is at {found.tip}, which this branch does not contain: merge {profile.base_branch} into it"
         return Advance("build", f"rework@{head}:{reason}", {"reasons": [reason], "threads": [], "head": head})
+    if found.state == "lost":
+        return rebuilt(head)
     if found.state == "foreign":
         return branch_park(profile, found)
+    if found.state == "disk-full":
+        return owner_park(DISK_FULL, f"The disk of {Path(profile.origin).name} is full, so {profile.base_branch} was not moved. Lattice goes on by itself once there is space.")
     if found.state == "checked-out":
         return owner_park("blocked", f"{Path(profile.origin).name} has {profile.base_branch} checked out, so Lattice will not move it. "
                           "Check out another branch there, then answer.")

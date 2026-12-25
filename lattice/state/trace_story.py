@@ -266,7 +266,7 @@ def source_story(issue, part, children, runs, cut, now) -> list[dict]:
             attempt["verified"] = {"verdict": "rework" if destination == "build" else "verified", "runId": run["id"]}
             if destination == "build":
                 finding = _object(_first(_object(result.get("output")).get("findings")))
-                send_back(attempt, "verify", finding.get("claim"), "sent back by the verifier")
+                send_back(attempt, "verify", finding.get("claim") or _first(result.get("reasons")), "sent back by the verifier")
                 attempt = None
         elif state == "completed" and stage == "merge":
             merged = is_merge(stage, state, result)

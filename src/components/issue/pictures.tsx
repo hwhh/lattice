@@ -4,7 +4,7 @@ import { X } from "lucide-react";
 import { useRef, useState } from "react";
 import { MAX_ATTACHMENTS } from "@/contract/attachments";
 import { ApiError, attachmentUrl, inlineError, useAddAttachment, useAttachments, useDeleteAttachment } from "@/lib/api";
-import { PICTURE_ACCEPT, pictureUpload } from "@/lib/picture";
+import { PICTURE_ACCEPT, pictureUpload, takePictures } from "@/lib/picture";
 import { useSingleFlight } from "@/lib/use-single-flight";
 import { cn } from "@/lib/utils";
 
@@ -19,20 +19,21 @@ export function Pictures({ issueRef, editable, className }: { issueRef: string; 
   const remove = useDeleteAttachment();
   const once = useSingleFlight();
   const input = useRef<HTMLInputElement>(null);
-  // A picture the browser cannot read never reaches the server, so its message is kept here.
-  const [unreadable, setUnreadable] = useState<string | null>(null);
-  const error = unreadable ?? inlineError(add.error);
+  // A file left out, or a picture the browser cannot read, never reaches the server, so its message is kept here.
+  const [notice, setNotice] = useState<string | null>(null);
+  const error = [notice, inlineError(add.error)].filter(Boolean).join(" ");
   const full = pictures.length >= MAX_ATTACHMENTS;
 
   const attach = (files: File[]) =>
     once(async (done) => {
-      setUnreadable(null);
+      const { taken, left } = takePictures(files, MAX_ATTACHMENTS - pictures.length);
+      setNotice(left);
       add.reset();
       try {
-        for (const file of files.slice(0, MAX_ATTACHMENTS - pictures.length)) await add.mutateAsync({ ref: issueRef, picture: await pictureUpload(file) });
+        for (const file of taken) await add.mutateAsync({ ref: issueRef, picture: await pictureUpload(file) });
       } catch (failure) {
         // A refused upload is already on the mutation; anything else came from reading the file.
-        if (!(failure instanceof ApiError) && failure instanceof Error) setUnreadable(failure.message);
+        if (!(failure instanceof ApiError) && failure instanceof Error) setNotice([left, failure.message].filter(Boolean).join(" "));
       } finally {
         done();
       }

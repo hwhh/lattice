@@ -23,7 +23,7 @@ from lattice.gate.branch import BranchMergeStage
 from lattice.gate.publish import ProbeFailed
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
 from lattice.runner.check import provider_warning
-from lattice.runner.rundir import ControllerGitError, RunDirError, require_git, sweep_pm, takes_files
+from lattice.runner.rundir import ControllerGitError, RunDirError, require_git, sweep_pm, sweep_unfinished, takes_files
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.runner.session import Controller
 from lattice.state.model_tiers import TierError
@@ -753,6 +753,7 @@ async def _ticks(
     owner = _Owner(outbox, [worker.health, *(repo.replies.runner.health for repo in served if repo.replies is not None)])
     starts = await _recover_stranded(root, [(SLOT, state), *stranded], worker, served, outbox)
     await sweep_pm(root, controller.runs, controller.agent, state)  # no PM or reply session runs yet: a PM directory now is a crashed one's
+    await asyncio.to_thread(sweep_unfinished, root)
     slots = _Slots({SLOT: state, **dict(lanes)}, worker, until_idle, starts, last)
     idle = asyncio.Event()
 

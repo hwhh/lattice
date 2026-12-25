@@ -6,17 +6,16 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { inlineError, useAddComment, type IssueComment } from "@/lib/api";
 import { entersSubmit } from "@/lib/enter-submits";
-import { readStored, store, useStored } from "@/lib/stored";
+import { draftKey, useDraft } from "@/lib/stored";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
 /** The box's shell and its text field, shared by every box under an ask. */
 export const BOX = "flex items-end gap-2 rounded-3xl border bg-background py-1.5 pr-1.5 pl-4 shadow-[0_1px_2px_rgba(13,13,13,0.04),0_12px_32px_rgba(13,13,13,0.06)] has-[textarea:focus-visible]:border-ring";
 export const FIELD = "max-h-[30vh] min-h-9 resize-none rounded-none border-0 bg-transparent px-0 py-1.5 shadow-none focus-visible:ring-0 md:text-base dark:bg-transparent";
 
-/** The owner's message box. The draft is kept per ask in this browser until its message is saved. */
-export function Composer({ issueRef, onSent }: { issueRef: string; onSent: (comment: IssueComment) => void }) {
-  const key = `lattice.draft.${issueRef}`;
-  const draft = useStored(key) ?? "";
+/** The owner's message box. The draft is kept per ask in this browser until its message is sent. */
+export function Composer({ issueId, issueRef, onSent }: { issueId: string; issueRef: string; onSent: (comment: IssueComment) => void }) {
+  const { value: draft, keep, send } = useDraft(draftKey(issueId));
   const box = useRef<HTMLTextAreaElement>(null);
   const add = useAddComment();
   const [sending, setSending] = useState(false);
@@ -31,13 +30,14 @@ export function Composer({ issueRef, onSent }: { issueRef: string; onSent: (comm
     once((done) => {
       setSending(true);
       const free = () => { setSending(false); done(); };
-      // Cleared and free again as the message is saved, also after the owner left the page; what they wrote since stays.
+      const sending = send();
+      // Cleared and free again as the message is saved, before the views are read again.
       const onSaved = (comment: IssueComment) => {
-        if (readStored(key) === draft) store(key, "");
+        sending.sent();
         free();
         onSent(comment);
       };
-      add.mutateAsync({ ref: issueRef, body: draft.trim(), onSaved }).catch(free);
+      add.mutateAsync({ ref: issueRef, body: draft.trim(), onSaved }).catch(() => { sending.failed(); free(); });
     });
   };
 
@@ -51,7 +51,7 @@ export function Composer({ issueRef, onSent }: { issueRef: string; onSent: (comm
         readOnly={sending}
         placeholder="Message the team"
         className={FIELD}
-        onChange={(event) => store(key, event.target.value)}
+        onChange={(event) => keep(event.target.value)}
         onKeyDown={(event) => { if (!event.shiftKey && entersSubmit(event)) submit(event); }}
       />
       <Button type="submit" size="icon-lg" className="rounded-full" aria-label={sending ? "Sending" : "Send"} disabled={disabled}>

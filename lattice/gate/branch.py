@@ -9,11 +9,12 @@ from typing import Any
 
 from lattice.runner.askbranch import deliver
 from lattice.runner.phase import cleanup_phase
-from lattice.runner.rundir import run_at
+from lattice.runner.rundir import disk_full, run_at
 from lattice.runner.session import Controller
 from lattice.stages.handoff import latest
 from lattice.stages.outcome import Advance, Attempt, Done, Outcome, Retry
 from lattice.stages.results import on_branch
+from lattice.state.park import DISK_FULL
 from lattice.worker.profile import RepoProfile
 
 from .rework import unmoved
@@ -34,7 +35,9 @@ class BranchMergeStage:
         await cleanup_phase(run_at(self.root, self.controller.runs, request_id), state, self.controller.agent)
 
     async def cleared(self, code: str, runs: Sequence[Mapping[str, Any]], reason: str, stage: str, asked: str = "") -> bool:
-        """Whether the checks a publish part waits on have finished: no other park of this stage clears by itself."""
+        """Whether the checks a publish part waits on have finished, or the folder's disk has space again: no other park of this stage clears by itself."""
+        if code == DISK_FULL:
+            return not await asyncio.to_thread(disk_full, self.profile.origin)
         return code == CHECKS and await cleared(self.controller, reason)
 
     async def run(self, attempt: Attempt) -> Outcome:

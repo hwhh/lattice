@@ -9,7 +9,7 @@ from typing import Literal
 from lattice.worker.queue_models import Job
 
 from .rundir import (
-    PushResult, RunDirError, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, folder_failures, in_history, push_branch,
+    PushRefused, PushResult, RunDirError, _clones_locked, _fetch, _git, _location, _protected, _tip, branch_tip, checked_out, disk_full, folder_failures, has_commit, in_history, push_branch,
     refresh_clone,
 )
 from .session import Controller, config_env
@@ -26,7 +26,7 @@ _RECEIVE = ("git -c core.hooksPath=/dev/null -c core.alternateRefsCommand=true -
 class AskBranch:
     """How the branch stands: at `tip` in the folder, left at `ours` by Lattice; each "" for none."""
 
-    state: Literal["holds", "behind", "foreign", "checked-out", "moved"]
+    state: Literal["holds", "behind", "foreign", "checked-out", "moved", "lost", "disk-full"]
     tip: str
     ours: str
 
@@ -89,6 +89,17 @@ def receiving(controller: Controller, clone: Path, folder: str) -> tuple[str, di
     return f"GIT_CONFIG_COUNT={hooks['GIT_CONFIG_COUNT']} {_RECEIVE}", {"PATH": "/usr/bin:/bin", "HOME": "/var/empty", "GIT_NO_LAZY_FETCH": "1", **hooks}
 
 
+def _push(controller: Controller, clone: Path, folder: str, branch: str, head: str, tip: str) -> Literal["moved", "disk-full"] | None:
+    """Push `head` to the folder's `branch`, which was at `tip`: what stopped it, None when nothing did."""
+    try:
+        pushed = push_branch(controller, clone, branch, head, tip, receive=receiving(controller, clone, folder))
+    except PushRefused:
+        if disk_full(folder):  # git does not always say that this is why
+            return "disk-full"
+        raise
+    return "moved" if pushed is PushResult.STALE else None
+
+
 def put_back(root: Path, controller: Controller, folder: str, branch: str) -> None:
     """Make the folder's `branch` again where Lattice left it, from the controller's clone, which still has the commits when the folder's git has dropped
     them. Only where there is none: the push is leased on that."""
@@ -118,6 +129,8 @@ def deliver(root: Path, controller: Controller, folder: str, branch: str, head: 
         ours = _tip(controller, clone, _DELIVERED + branch)
         if tip and in_history(clone, controller, tip, head):
             return AskBranch("holds", tip, ours)
+        if not has_commit(clone, controller, head):  # only this clone held it, and it was made again
+            return AskBranch("lost", tip, ours)
         if tip != ours:
             return AskBranch("foreign", tip, ours)
         if tip and not in_history(clone, controller, head, tip):
@@ -125,7 +138,7 @@ def deliver(root: Path, controller: Controller, folder: str, branch: str, head: 
         if checked_out(controller, clone, folder, branch):
             return AskBranch("checked-out", tip, ours)
         record(_INTENDED, head)
-        if push_branch(controller, clone, branch, head, tip, receive=receiving(controller, clone, folder)) is PushResult.STALE:
-            return AskBranch("moved", tip, ours)
+        if stopped := _push(controller, clone, folder, branch, head, tip):
+            return AskBranch(stopped, tip, ours)
         record(_DELIVERED, head)
         return AskBranch("holds", head, head)

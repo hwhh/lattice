@@ -106,6 +106,7 @@ def run_bounded(
     deadline_ms: int,
     max_output_bytes: int,
     also_kill: Callable[[int], None] | None = None,
+    pass_fds: Sequence[int] = (),
 ) -> RunResult:
     """Run a helper in a new session and capture stdout, stderr and exit status.
 
@@ -114,6 +115,7 @@ def run_bounded(
     this call must own all waits for its direct child. Tools must keep their
     work inside the new process group. `also_kill` gets the group ID after the
     owner's own kill, for processes of another user that this one cannot signal.
+    The helper inherits `pass_fds`.
     """
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
         raise ProcessOwnershipError("helper execution requires default SIGCHLD")
@@ -136,6 +138,7 @@ def run_bounded(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 start_new_session=True,
+                pass_fds=pass_fds,
             )
         except OSError as error:
             raise ProcessSpawnError(f"helper spawn failed (errno {error.errno})") from error
