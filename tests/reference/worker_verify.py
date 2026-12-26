@@ -330,8 +330,8 @@ def p2_only(gate=0, evidence=PROOF, lines=(("calc.py", 1),)):
 
 def prove_p2_only(scratch):
     """A rework of P2 notes alone, with the proof of a verified result, settles verify to merge in its own session: the stored output
-    says verified, keeps the notes, and the note is left as a context finding. Without that proof (a red gate, no evidence rows) it
-    retries naming what is unproven, and no build, merge or verified verdict follows."""
+    says verified, keeps the notes, and the note is left as a context finding. Without a row per criterion it retries naming what is
+    unproven, and no build, merge or verified verdict follows. With a red gate the note is what failed: the change goes back with it."""
     world, root = case(scratch, "p2-only", [built(2), p2_only()], scoped=TWO)
     require_ticks(root, "p2-only", "advance plan", "advance build", "advance verify", "advance merge")
     stage_, then, held = settled(root)
@@ -348,11 +348,16 @@ def prove_p2_only(scratch):
             f"p2-past-end: the verify settled as {stage_} {then} {held}")
     require(query(root, "SELECT count(*) FROM context_entries WHERE kind = 'finding' AND text LIKE '%a nicety'") == [(0,)], "p2-past-end: a note citing a line past the end left a finding entry")
     root.require_clean("p2-past-end")
-    retried(scratch, "p2-red-gate", p2_only(gate=1), "verify result not proven: gate")
+    world, root = case(scratch, "p2-red-gate", [built(3), p2_only(gate=1), built(2), HONEST], scoped=TWO)
+    require_ticks(root, "p2-red-gate", "advance plan", *("advance build", "advance verify") * 2, "advance merge")
+    held = next(run[2] for run in completed(root) if run[:2] == ("verify", "build"))
+    require([(item["severity"], item["claim"]) for item in held["output"]["findings"]] == [("P1", "a nicety")], f"p2-red-gate: the verify holds {held}")
+    require("a nicety" in Path(f"{world.claude}.prompt-3").read_text(), "p2-red-gate: the rebuild was not told the note")
+    root.require_clean("p2-red-gate")
     retried(scratch, "p2-no-evidence", p2_only(evidence=()), "verify result not proven: evidence criteria")
     print("PASS a rework whose only finding is a P2 note, with a row per criterion and a green gate, settles verify to merge as verified in "
-          "its own session, keeps the note in the stored output and leaves it as a context finding; with a red gate or no evidence rows it "
-          "retries as not proven, with no build or merge")
+          "its own session, keeps the note in the stored output and leaves it as a context finding; with a red gate the change "
+          "goes back with it, and with no evidence rows it retries as not proven, with no build or merge")
 
 
 def seed_entries(root):
