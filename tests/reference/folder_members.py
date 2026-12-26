@@ -11,7 +11,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
-from folder_delivery import BUILD, CHECK, PM, SCOPED, answer, as_left, branch_of, names_at, require_parked_last, require_words, results, sessions, tip, verified, worked_in
+from folder_delivery import BUILD, CHECK, PM, SCOPED, answer, as_left, branch_of, held_up, names_at, require_parked_last, require_words, results, sessions, tip, verified, worked_in
 from folder_projects import commit, repository, require_no_paths, session_world
 from folder_start import asked
 from http_oracle import require
@@ -130,7 +130,8 @@ def prove_split_repair_audit(scratch):
     found = {"commands": ["true"], "output": report("rework", findings=[finding("it says one line", lines=[("change.txt", 1)])])}
     world, root, folder = asked(scratch, "splitfix", SCOPED, BUILD, CHECK, found)
     branch = branch_of(root, "LAT-1")
-    require(root.ticks(5)[-1] == "repair LAT-1 verify", f"no repair: {root.claims()}")
+    held_up(world, root, folder)
+    require(root.ticks(1)[-1] == "repair LAT-1 verify", f"no repair: {root.claims()}")
     original = tip(world, folder, branch)
     require(asyncio.run(publish(root, two(PLAN))) == "advance", "the repair's plan was not published")
     (first, first_check), (second, second_check) = block("contract.txt"), api_block()
@@ -192,9 +193,10 @@ def prove_repair_two_folders(scratch):
 
 
 def repaired(scratch, name, *entries):
-    """An ask in one folder, built and verified, whose live check fails: the sessions are SCOPED, BUILD, CHECK, then `entries`."""
+    """An ask in one folder, built, verified and landed, whose live check comes next and fails: the sessions left are that one, then `entries`."""
     found = {"commands": ["true"], "output": report("rework", findings=[finding("it says one line", lines=[("change.txt", 1)])])}
     world, root, folder = asked(scratch, name, SCOPED, BUILD, CHECK, found, *entries)
+    held_up(world, root, folder)
     return world, root, folder, branch_of(root, "LAT-1")
 
 
@@ -211,17 +213,17 @@ def prove_repair(scratch):
     require({"change.txt", "fix.txt"} <= names_at(world, folder, branch), f"the branch holds {names_at(world, folder, branch)}")
     require(git(world.home, folder, "for-each-ref", "--format=%(refname:short)", "refs/heads/lattice") == branch, "the repair made a branch of its own")
     require(query(root, "SELECT status FROM issues ORDER BY number") == [("done",), ("done",)] and as_left(folder, branch) == left, "the asks did not both end done, or something else moved")
-    require(not query(root, "SELECT 1 FROM claims WHERE kind = 'owner'"), "the owner was asked")
+    require(len(query(root, "SELECT 1 FROM claims WHERE kind = 'owner'")) == 1, "the owner was asked about the defect")
 
     repair, parent = (results(root, issue)[-1][2] for issue in ("LAT-2", "LAT-1"))
     require(repair["head"] == parent["head"] == tip(world, folder, branch) and repair["branch"] == branch
-            and repair["output"]["evidence"] == verified("fix.txt")["output"]["evidence"] and parent["output"]["evidence"] == CHECK["output"]["evidence"],
+            and repair["output"]["evidence"][:-1] == verified("fix.txt")["output"]["evidence"] and parent["output"]["evidence"] == CHECK["output"]["evidence"],
             "the landed repair did not keep its own proof and get an independent parent check")
     print("PASS the unchanged local repair uses one verifier and its parent checks the whole ask again")
 
     world, root, folder, branch = repaired(scratch / "lost", "lost", SCOPED, fix, verified("fix.txt"), CHECK)
     write(root, "lattice", {"project": "LAT", "branchPrefix": "lattice", "paths": [str(folder.parent)]})
-    require(root.ticks(5)[-1] == "repair LAT-1 verify", f"no repair: {root.claims()}")
+    require(root.ticks(1)[-1] == "repair LAT-1 verify", f"no repair: {root.claims()}")
     original = tip(world, folder, branch)
     require(root.ticks(5)[-1] == "done LAT-2 verify", f"the repair did not finish: {root.claims()}")
     rewind_repair(world, root, folder, branch, original)
@@ -232,7 +234,7 @@ def prove_repair(scratch):
     for name, damage in (("changed", None), ("missing", "json_remove(result, '$.output.evidence')"),
                          ("invalid", "json_set(result, '$.output.gate.exit', 1)"), ("scope", "json_set(result, '$.doneWhen[0]', 'different')")):
         world, root, folder, branch = repaired(scratch / name, name, SCOPED, fix, verified("fix.txt"), found, found if name == "scope" else CHECK)
-        require(root.ticks(9)[-1] == "advance LAT-2 merge", f"the repair did not land: {root.claims()}")
+        require(root.ticks(5)[-1] == "advance LAT-2 merge", f"the repair did not land: {root.claims()}")
         if damage:
             with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
                 db.execute(f"UPDATE claims SET result = {damage} WHERE next_stage = 'merge' AND issue_id = (SELECT id FROM issues WHERE number = 2)")
@@ -408,7 +410,7 @@ def prove_gone_github_ask(scratch):
     require("ask for it again in the same folder" in told and "example-owner/gone" in told, f"the owner is told {told}")
     require(all(not tip(world, folder, branch_of(root, "LAT-1")) for folder in folders.values()), "a folder got a branch")
 
-    world, root, folder = asked(scratch / "finished", "finished", SCOPED, BUILD, CHECK, CHECK)
+    world, root, folder = asked(scratch / "finished", "finished", SCOPED, BUILD, CHECK)
     require("done LAT-1 verify" in root.worker().stdout.splitlines(), f"the ask did not finish: {root.claims()}")
     with closing(open_db(root.path / "db/lattice.sqlite")) as db_:
         ((project,),) = db_.execute("SELECT id FROM projects").fetchall()
@@ -494,7 +496,7 @@ def prove_settings(scratch):
     write(root, "lattice", file)
     require_exit(root.run("init", "--repo", "lattice"), 0, "init")
     root.run("change", "--repo", "lattice", "Add the change file")
-    sessions(world, SCOPED, BUILD, CHECK, CHECK)
+    sessions(world, SCOPED, BUILD, CHECK)
     require_exit(root.worker(), 0, "the worker")
     for number, role in ((1, "build"), (2, "verify")):
         prompt = Path(f"{world.claude}.prompt-{number}").read_text()

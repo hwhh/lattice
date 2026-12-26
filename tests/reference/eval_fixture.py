@@ -18,7 +18,7 @@ from support.worker_world import Root, git, project_file, require_exit
 from lattice.eval.record import latest_record, read_record, write_record
 from lattice.worker.control import locked_state
 
-LIVE = {**CHECK, "output": {**CHECK["output"], "summary": "**I checked it.**"}}
+CHECKED = {**CHECK, "output": {**CHECK["output"], "summary": "**I checked it.**"}}
 ASK = {"id": "add-change", "kind": "change", "repo": "lattice", "text": "Add the change file", "acceptance": "test -f change.txt"}
 
 
@@ -55,7 +55,7 @@ def marked(root, folder, **member):
 
 def ran(world, root):
     """One `eval` run, whose newest record is returned with the commit its ask was built on."""
-    sessions(world, SCOPED, BUILD, CHECK, LIVE)
+    sessions(world, SCOPED, BUILD, CHECKED)
     result = root.run("eval", timeout=300)
     require_exit(result, 0, "eval")
     require("add-change change LAT-" in result.stdout and ": pass" in result.stdout, f"eval printed {result.stdout!r}")
@@ -138,13 +138,14 @@ def prove_runs(scratch):
 
 
 def prove_undelivered(world, root, folder, second):
-    """A change ask whose branch is gone by the end is `no evidence` and its acceptance never runs; the Any repo gate counts a branch delivered,
+    """A change ask whose branch cannot be made is `no evidence` and its acceptance never runs; the Any repo gate counts a branch delivered,
     not a pass, so a second repo's pass that was not delivered leaves it short."""
     git_dir = folder / ".git"
     drop = f"for b in $(git --git-dir={git_dir} for-each-ref --format='%(refname)' refs/heads/lattice/); do git --git-dir={git_dir} update-ref -d $b; done"
-    sessions(world, SCOPED, BUILD, CHECK, {**LIVE, "commands": [*LIVE["commands"], drop]})
+    sessions(world, SCOPED, BUILD, {**CHECKED, "commands": [*CHECKED["commands"], drop, f"git --git-dir={git_dir} update-ref refs/heads/lattice eval-base"]})
     result = root.run("eval", timeout=300)
-    require_exit(result, 0, "eval of an ask whose branch is gone")
+    require_exit(result, 0, "eval of an ask whose branch cannot be made")
+    git(world.home, folder, "update-ref", "-d", "refs/heads/lattice")
     path, record = latest_record(root.path)
     (row,) = record["asks"]
     require("no evidence (parked " in result.stdout and row["delivered"] is False, f"eval printed {result.stdout!r}, recorded {row}")

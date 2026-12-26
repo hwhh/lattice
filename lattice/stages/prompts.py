@@ -10,6 +10,7 @@ from lattice.domain.summary import SUMMARY_RULE
 from lattice.runner.rundir import shown_origin
 from lattice.state.events import escape_json_surrogates
 from lattice.state.shared import SETTLED
+from lattice.worker.ladder import BEFORE
 from lattice.worker.scope import Scope, scope_header
 from lattice.worker.skills import SKILLS, playbook
 
@@ -242,10 +243,23 @@ def design_lines(design: Design | None) -> tuple[str, ...]:
     )
 
 
+def _compared(base_head: str) -> str:
+    """The row every check of a change owes beside its criteria's. Asked for without a row to report, real sessions skipped it."""
+    return (f"One more criterion, id `{BEFORE}`: what worked before the change still works, whether or not the request mentions it. Put {base_head} "
+            "in a scratch copy outside the work tree and run both versions on the same inputs. It needs two evidence rows. One row for how input "
+            "arrives, for each entry point the diff touches: typed at a terminal, piped at once, piped after a pause, piped in several pieces, "
+            "larger than 64 KB, empty, from a file or data the version before wrote, wherever that entry point can take it. One row for reach: each "
+            "value, format or rule the diff alters, every other place that reads, compares or prints it, and what running that place gave. A "
+            "difference the request did not ask for is P1 when ordinary use then crashes, loses data or gives a wrong result. Any other is a P2 "
+            "note, which sends nothing back. If the version before cannot be run here in a few minutes, the row says why and "
+            "what you compared instead.")
+
+
 def verify_prompt(
     *, protocol: str, title: str, description: str, scope: Scope, head: str, base: str, base_head: str, install_cmd: str,
     design: Design | None = None, context: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """A folder's change has no pull request and no gate: a session checks the change, or at `base_head` the live check of what was delivered."""
-    body = (*subject(head, base, base_head), _install(install_cmd), _local_checks("each criterion"), *design_lines(design))
+    body = (*subject(head, base, base_head), _install(install_cmd), _local_checks("each criterion"),
+            *(() if head == base_head else (_compared(base_head),)), *design_lines(design))
     return _verify_prompt(protocol=protocol, title=title, description=description, scope=scope, head=head, body=body, context=context)

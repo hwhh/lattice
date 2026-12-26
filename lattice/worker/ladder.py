@@ -331,6 +331,10 @@ def spent(runs: Sequence[Run], claim_id: str, failure: Signature | None = None, 
     return None
 
 
+BEFORE = "before"  # the criterion of every check of a change: whatever worked in the version it was built on
+UNNAMED = (None, "", "none", BEFORE)  # ids too broad to say what failed: findings under them are told apart by their claims
+
+
 def _blocking_paths(run: Run) -> set[str]:
     """Only verify stores admitted anchors. Missing history or a quote-only blocker cannot establish a change of files."""
     findings = _object(_object(run.get("result")).get("output")).get("findings")
@@ -339,7 +343,7 @@ def _blocking_paths(run: Run) -> set[str]:
     paths: set[str] = set()
     for finding in findings:
         item = _object(finding)
-        if item.get("severity") not in ("P0", "P1") or item.get("criterion") in (None, "", "none"):
+        if item.get("severity") not in ("P0", "P1") or item.get("criterion") in UNNAMED:
             continue
         lines = item.get("lines")
         if not isinstance(lines, list) or not lines:

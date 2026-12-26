@@ -20,7 +20,7 @@ from lattice.state.model_tiers import is_top_model
 from lattice.state.release_inputs import MAX_LISTED_FINDINGS
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.difficulty import DIFFICULTIES, Choice, at_least, choice_for
-from lattice.worker.ladder import UNKNOWN, VERIFY_INFRA_BLOCK, criteria_signature, repairs_filed
+from lattice.worker.ladder import BEFORE, UNKNOWN, UNNAMED, VERIFY_INFRA_BLOCK, criteria_signature, repairs_filed
 from lattice.worker.profile import RepoProfile, accepted_name
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope, parent_scope
@@ -194,18 +194,22 @@ def _launched(runs: Sequence[Mapping[str, Any]]) -> tuple[Sequence[str], str | N
     return models, "high" if any(is_top_model(model) for model in models) else None
 
 
+LEAST_TURNS = 60  # a planner gives a small change as few as 9; running the version before beside it stopped a real check at 24
+
+
 def _verify_choice(scope: Scope, difficulty: str | None) -> Choice:
     """The scope's verify choice, never below its build, nor below the difficulty the checked build launched at (an
-    optional module can launch a build above its scope). A build that recorded none leaves the scope's rule."""
+    optional module can launch a build above its scope), nor below LEAST_TURNS. A build that recorded none leaves the scope's rule."""
     choice = choice_for(scope.build, scope.verify, "verify")
+    choice = replace(choice, maxTurns=max(choice.maxTurns, LEAST_TURNS))
     if difficulty is None:
         return choice
     return replace(at_least(choice, Choice(difficulty, 1)), maxTurns=choice.maxTurns)
 
 
-def _repair_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: str) -> tuple[VerifyResult, dict, object] | None:
-    """Only an uninterrupted local repair landing can use its verifier again. The waiting ask checks the whole change next."""
-    if attempt.repair_of is None or attempt.job.issue.publishFor is not None:
+def _landed_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: str) -> tuple[VerifyResult, dict, object] | None:
+    """The check of a change that then landed as the very commit it read: that commit is not checked twice. Only an uninterrupted local landing counts."""
+    if attempt.job.issue.publishFor is not None:
         return None
     match attempt.runs[-3:]:
         case ({"stage": "verify", "state": "completed", "nextStage": "merge", "models": [_, *_], "result": dict(proof)},
@@ -225,10 +229,13 @@ def _repair_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: st
         claim = VerifyResult.model_validate(proof.get("output"))
     except ValidationError:
         return None
-    if claim.verdict != "verified" or _unproven(claim, head, [row["id"] for row in checked]):
+    # A live check owes its criteria alone, and a verified change's P2 notes are already kept.
+    live = claim.model_copy(update={"evidence": [row for row in claim.evidence if row.criterion != BEFORE],
+                                    "findings": [item for item in claim.findings if item.severity != "P2"]})
+    if claim.verdict != "verified" or len(live.evidence) == len(claim.evidence) or _unproven(live, head, [row["id"] for row in checked]):
         return None
     output = dict(proof["output"])
-    return claim, output, output.pop("summary", None)
+    return live, output, output.pop("summary", None)
 
 
 def _already_verified(runs: Sequence[Mapping[str, Any]], head: str) -> dict[str, Any] | None:
@@ -356,7 +363,7 @@ class VerifyStage(GuardedStage):
         head = await self._main(commits)
         if not isinstance(head, str):
             return head
-        proof = _repair_proof(attempt, scope, self.profile, head) if "merge" in merged else None
+        proof = _landed_proof(attempt, scope, self.profile, head) if "merge" in merged else None
         checked = proof or await self._session(attempt, scope, head, head, _launched(attempt.runs))
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
         places = [(Path(self.profile.origin).name, self.profile.base_branch, head)]
@@ -459,10 +466,10 @@ class VerifyStage(GuardedStage):
             return Retry(UNBLOCKED, record={"dropped": dropped})
         result["output"] = {**result["output"], "findings": [item.model_dump() for item in kept]}
         first = next(item for item in kept if item.severity != "P2")
-        # The ladder compares admitted paths when these criteria repeat. "none" is no criterion, so when every
-        # blocker is filed under it the claims themselves identify the failure (the set of them, so a fixed one is progress).
+        # The ladder compares admitted paths when these criteria repeat. When every blocker is filed under an UNNAMED one,
+        # the claims themselves identify the failure (the set of them, so a fixed one is progress).
         blocking = [item for item in kept if item.severity != "P2"]
-        named = [texts.get(item.criterion, item.criterion) for item in blocking if item.criterion and item.criterion != "none"]
+        named = [texts.get(item.criterion, item.criterion) for item in blocking if item.criterion not in UNNAMED]
         result["signature"] = criteria_signature(named or [item.claim for item in blocking])
         return Advance("build", f"rework@{head}:{first.claim}", {**result, "dropped": bounded_drops(dropped)})
 
@@ -483,7 +490,7 @@ class VerifyStage(GuardedStage):
         result: dict[str, Any] = {"output": output, "head": head}
         result["assignment"] = attempt.assignment.id if attempt.assignment is not None else None  # merge binds its approval and evidence to it
         result["design"] = {"engine": ENGINE, "scanned": design.scanned, "skipped": len(design.skipped), "new": len(design.new)}
-        ids = [*(row["id"] for row in criteria(scope)), *(["design"] if design.new else [])]
+        ids = [*(row["id"] for row in criteria(scope)), *([BEFORE] if head != base else []), *(["design"] if design.new else [])]
         if proof.verdict == "rework":
             if claim.head != head:
                 return Retry("verify result not proven: head")

@@ -185,7 +185,7 @@ def prove_reworked(scratch):
     require(rebuilt["head"] == final and first["difficulty"] == rebuilt["difficulty"] == "high",
             f"the rebuild holds {rebuilt}, the first build {first}")
     require(verified["head"] == final and [(item["criterion"], item["command"]) for item in verified["output"]["evidence"]]
-            == [("d1", DOUBLES), ("d2", IMPORTS)] and verified["doneWhen"] == TWO["done_when"], f"the verify run holds {verified}")
+            == [("d1", DOUBLES), ("d2", IMPORTS), ("before", "true")] and verified["doneWhen"] == TWO["done_when"], f"the verify run holds {verified}")
     for number in (2, 4):
         argv = Path(f"{world.claude}.argv-{number}").read_text().splitlines()
         require((stand_in_session.resolve(argv[argv.index("--model") + 1]), argv[argv.index("--effort") + 1]) == (OPUS, "high"),
@@ -267,7 +267,7 @@ def prove_unevidenced(scratch):
     the drops stay readable from the settled claim; the second such retry leaves it stuck with no build or merge after it."""
     p2 = finding("a nicety", severity="P2")
     # The verify that passes leaves no room under the queue's cap for the Done when: it still advances, without it.
-    full = {**HONEST, "output": near_limit(HONEST["output"], head="@HEAD")}
+    full = {**HONEST, "output": near_limit(report("verified", [*PROOF, row("before", "true")]), head="@HEAD")}
     world, root = case(scratch, "unevidenced", [built(3), reworked_by(*BAD, p2), full], scoped=TWO)
     require_ticks(root, "unevidenced", "advance plan", "advance build", "retry verify", "advance verify", "advance merge")
     passed = settled(root)

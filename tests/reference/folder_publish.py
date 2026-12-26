@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, branch_of, results, sessions, tip, verified
+from folder_delivery import BUILD, CHECK, PM, SCOPED, as_left, branch_of, held_up, results, sessions, tip, verified
 from folder_delivery import require_parked_last
 from folder_start import LIVE, asked, card_of, started_notes
 from folder_rework import MAIN, RED, checked, fix, main_moves, prompt
@@ -525,6 +525,7 @@ def prove_repaired(scratch):
     world, root, folder = asked(scratch, "repaired", SCOPED, BUILD, CHECK, broken("change.txt"), SCOPED, block("one.txt")[0], verified("one.txt"),
                                 broken("one.txt"), SCOPED, block("two.txt")[0], verified("two.txt"), CHECK, PM)
     served(world, root)
+    held_up(world, root, folder)
     ran = root.worker()
     require_exit(ran, 0, "the ask repaired twice")
     require(ran.stdout.count("repair LAT-1 verify") == 2 and ran.stdout.endswith("done LAT-1 verify\nidle\n"), f"{ran.stdout} {ran.stderr}")

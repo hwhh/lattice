@@ -223,6 +223,14 @@ def accounted(output: dict, prompt: str) -> dict:
     return {**output, "plan": {**plan, "request": {"asked": asked, "left_out": [], "background": []}}}
 
 
+def compared(entry: dict, output: dict, prompt: str) -> dict:
+    """A scripted check with the row an honest one gives for the version before, unless the entry leaves it out."""
+    rows = output.get("evidence") if isinstance(output, dict) else None
+    if entry.get("uncompared") or "One more criterion, id `before`" not in prompt or not rows or any(row["criterion"] == "before" for row in rows):
+        return output
+    return {**output, "evidence": [*rows, {"criterion": "before", "check": "both versions on the same inputs", "command": "true", "result": "the same"}]}
+
+
 def init(entry: dict, index: int, session: str) -> None:
     """The stream's first event, after the entry's `wait` if it has one."""
     if entry.get("wait"):
@@ -282,7 +290,7 @@ def main() -> int:
         return 1
     if cut_short(entry, session):
         return 1
-    output = accounted(resolved(entry["output"]), prompt)
+    output = compared(entry, accounted(resolved(entry["output"]), prompt), prompt)
     if not entry.get("bare"):
         emit("assistant", {"type": "tool_use", "id": "toolu_out", "name": "StructuredOutput", "input": {"output": output}}, session_id=session)
         emit("user", {"type": "tool_result", "tool_use_id": "toolu_out", "content": "Structured output provided successfully"},

@@ -160,8 +160,9 @@ def prove_unsplit(scratch):
         project = api.open(folder)
         filed = api.send("POST", "/api/issues", 201, {"projectId": project["id"], "title": "Add it", "description": "Add it", "stage": "plan"})
     root.identifier = lat = filed["issue"]["identifier"]
-    live = {**CHECK, "output": {**CHECK["output"], "summary": "**I checked it.**"}}
-    sessions(world, SCOPED, BUILD, CHECK, live, PM)
+    noted = {**CHECK["output"], "verdict": "rework", "findings": [finding("the list is in another order", severity="P2", lines=[("change.txt", 1)], criterion="before")],
+             "summary": f"**I checked it.**\n**What:** {'x' * 540}"}
+    sessions(world, SCOPED, BUILD, {**CHECK, "output": noted}, PM)  # no second check of the commit that landed, though a note was left on it
     branch = branch_of(root, lat)
     left = as_left(folder, branch)
     require_words(root.run("worker", "--repo", project["repo"], "--until-idle"), f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge",
@@ -172,7 +173,7 @@ def prove_unsplit(scratch):
     require("**I checked it.**" in results(root, lat)[-1][2]["output"]["summary"], "the agent's own summary was lost")
     shown = root.run("show", lat).stdout
     require(f"\nbranch: {branch}\ngate: none ran\n" in shown, f"show said {shown!r}")
-    for number in (1, 2, 3):
+    for number in (1, 2):
         prompt = Path(f"{world.claude}.prompt-{number}").read_text()
         require("no install command, toolchain or gate is named here" in prompt and "run the checks it has" in prompt and "owner's own gate" not in prompt and "\nInstall: \n" not in prompt,
                 f"session {number} was not told plainly that the folder has no settings")
@@ -219,6 +220,18 @@ def require_parked_last(root, issue, *named, pull=None):
     require(pull is None or record.get("pull") == {"github": GITHUB, "number": pull}, f"{issue} parked linking {record.get('pull')}, not pull request {pull}")
 
 
+def held_up(world, root, folder):
+    """Deliver the ask and stop it before its last check, so that check has a session: only a change that lands with nothing in between is not checked again."""
+    lat, branch = root.identifier, branch_of(root, root.identifier)
+    while (tick := root.ticks(1)[-1]) != f"advance {lat} merge":
+        require(tick.startswith("advance"), f"not delivered: {root.claims()}")
+    head = tip(world, folder, branch)
+    git(world.home, folder, "branch", "-D", branch)
+    require_words(root.worker(), f"park {lat} verify", "idle")
+    git(world.home, folder, "branch", branch, head)
+    answer(root, lat)
+
+
 def prove_replaced_before_live(scratch):
     world, root, folder = asked(scratch, "replaced", SCOPED, BUILD, CHECK, CHECK)
     lat, branch = root.identifier, branch_of(root, root.identifier)
@@ -252,7 +265,8 @@ def prove_deleted_during_live(scratch):
     delete = [f"git -C {folder} update-ref -d refs/heads/{branch}", f"git -C {folder} prune --expire=now"]
     sessions(world, SCOPED, BUILD, CHECK, {**CHECK, "commands": [*CHECK["commands"], *delete]}, CHECK, PM)
     left = as_left(folder, branch)
-    require(root.ticks(5)[-1] == f"park {lat} verify", f"done without its branch: {root.claims()}")
+    held_up(world, root, folder)
+    require(root.ticks(1)[-1] == f"park {lat} verify", f"done without its branch: {root.claims()}")
     head = next(result["merge"] for stage, following, result in results(root, lat) if stage == "merge")
     require_parked_last(root, lat, f"Lattice left it at {head}")
     require_exit(root.run("answer", lat, "No. Leave it deleted."), 0, "answer")
@@ -277,12 +291,14 @@ def prove_rework_and_failed_check(scratch):
     (folder / "elsewhere.txt").write_text("x\n")
     commit(world, folder, "elsewhere")
     left = as_left(folder, branch)
-    ticks = root.ticks(5)
-    require(ticks == [f"advance {lat} verify", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge", f"repair {lat} verify"], f"{ticks}: {root.claims()}")
+    ticks = root.ticks(3)
+    require(ticks == [f"advance {lat} verify", f"advance {lat} build", f"advance {lat} verify"], f"{ticks}: {root.claims()}")
+    held_up(world, root, folder)
+    require(root.ticks(1)[-1] == f"repair {lat} verify", f"{root.claims()}")
     require(names_at(world, folder, branch) == {"note.txt", "change.txt"}, "the rebuilt change took in the branch the owner switched to")
     ((title, description),) = query(root, "SELECT title, description FROM issues WHERE number = 2")
     require(title.startswith("Fix forward") and "it says one line" in description and "(change.txt:1 in " in description, f"the repair is {title!r}: {description!r}")
-    require(not query(root, "SELECT 1 FROM claims WHERE kind = 'owner'") and as_left(folder, branch) == left, "the owner was asked, or something else moved")
+    require(len(query(root, "SELECT 1 FROM claims WHERE kind = 'owner'")) == 1 and as_left(folder, branch) == left, "the owner was asked about the defect, or something else moved")
     require_no_paths(root, [lat, "LAT-2"])
     print("PASS a change sent back after the owner switched branch stays on the commit it started from; a failed live check files one repair, naming the folder and no path, with no question to the owner")
 
@@ -732,7 +748,7 @@ def prove_prerequisite(scratch):
                "evidence": [{"kind": "command", "command": "test -f change.txt", "result": "exit 1"}]}
     blocked = {"commands": ["test -f contract.txt"], "output": {"status": "blocked", "pr": None, "head": None, "questions": [], "discovered": [missing]}}
     second["commands"].insert(0, "test -f contract.txt && test -f change.txt")
-    world, root, folder, branch = split_case(scratch, "prerequisite", two(PLAN), first, first_check, blocked, {**SCOPED, "observe": "test -f contract.txt"}, BUILD, CHECK, CHECK,
+    world, root, folder, branch = split_case(scratch, "prerequisite", two(PLAN), first, first_check, blocked, {**SCOPED, "observe": "test -f contract.txt"}, BUILD, CHECK,
                                              second, second_check, verified("contract.txt", "api.txt", "change.txt"), AUDIT, PM)
     left = as_left(folder, branch)
     result = root.worker()

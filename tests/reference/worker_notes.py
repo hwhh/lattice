@@ -38,12 +38,11 @@ def next_ask(root, text):
 
 
 def prove_notes(scratch):
-    # Each ask's merge to the folder is followed by a check of the merged main: a second HONEST verifier session.
     scope = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": TWO}
     unsafe = {**LEARNED, "text": f"log in with {TOKEN}"}
     correction = {**LEARNED, "text": CORRECTED, "replaces": "@NOTE"}
-    world, root = case(scratch, "notes", [noted(2, LEARNED, {**LEARNED, "text": "wrong id", "replaces": "nobody"}, unsafe), HONEST, HONEST,
-                                          scope, noted(2, correction, note="  # again"), HONEST, HONEST, scope], scoped=TWO)
+    world, root = case(scratch, "notes", [noted(2, LEARNED, {**LEARNED, "text": "wrong id", "replaces": "nobody"}, unsafe), HONEST,
+                                          scope, noted(2, correction, note="  # again"), HONEST, scope], scoped=TWO)
 
     def prompt(index):
         return Path(f"{world.claude}.prompt-{index}").read_text()
@@ -53,17 +52,17 @@ def prove_notes(scratch):
     require(len([text for text, issue in stored if issue is None]) == len(stored) >= 1 and (f"{root.identifier}: {LEARNED['text']}", None) in stored,
             f"the store holds {stored} after {root.claims()}")
     require(TOKEN not in repr(stored) and "wrong id" not in repr(stored), f"a note that replaces nothing, or a token, was stored: {stored}")
-    require(PROJECT not in prompt(1) and LEARNED["text"] not in prompt(2) + prompt(3), "the build's own checker, or its live check, was shown its note")
+    require(PROJECT not in prompt(1) and LEARNED["text"] not in prompt(2), "the build's own checker was shown its note")
     ((note,),) = query(root, f"SELECT id FROM context_entries WHERE text LIKE '%{LEARNED['text']}'")
     sidecar = Path(f"{world.claude}.json")
     sidecar.write_text(sidecar.read_text().replace("@NOTE", note))
     next_ask(root, "Double it again.")
     require_exit(root.worker(), 0, "second")
-    require(all(PROJECT in prompt(index) and LEARNED["text"] in prompt(index) for index in (4, 5, 6)), "the next ask did not start from the note")
-    require(LEARNED["text"] in prompt(6) and CORRECTED not in prompt(6), "the live check of the ask that corrected a note was not shown it as it stood before")
+    require(all(PROJECT in prompt(index) and LEARNED["text"] in prompt(index) for index in (3, 4, 5)), "the next ask did not start from the note")
+    require(CORRECTED not in prompt(5), "the check of the ask that corrected a note was not shown it as it stood before")
     next_ask(root, "And again.")
     root.ticks(1)
-    require(CORRECTED in prompt(8) and LEARNED["text"] not in prompt(8), "the corrected note is still shown")
+    require(CORRECTED in prompt(6) and LEARNED["text"] not in prompt(6), "the corrected note is still shown")
     print("PASS a verified build's project note reaches the next ask's scope, build and verify, never its own checker; one holding a token or "
           "replacing an unknown note is not kept as written; a later build's correction takes its place")
 
