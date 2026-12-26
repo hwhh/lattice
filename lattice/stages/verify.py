@@ -20,7 +20,7 @@ from lattice.state.model_tiers import is_top_model
 from lattice.state.release_inputs import MAX_LISTED_FINDINGS
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
 from lattice.worker.difficulty import DIFFICULTIES, Choice, at_least, choice_for
-from lattice.worker.ladder import UNKNOWN, VERIFY_INFRA_BLOCK, criteria_signature, repairs_filed
+from lattice.worker.ladder import BEFORE, UNKNOWN, UNNAMED, VERIFY_INFRA_BLOCK, criteria_signature, repairs_filed
 from lattice.worker.profile import RepoProfile, accepted_name
 from lattice.worker.routing import provider_of
 from lattice.worker.scope import Scope, parent_scope
@@ -30,7 +30,7 @@ from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
 from .guarded import GuardedStage
 from .handoff import landed, latest, to_verify
 from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Repair, Retry
-from .prompts import BEFORE, MemberCheck, criteria, members_verify_prompt, verify_prompt
+from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .request import whole
 from .results import Finding, Place, VerifyResult, admitted, branch_park, on_branch, park, placed, places_of, rebuilt, stuck, summarized
 
@@ -464,10 +464,10 @@ class VerifyStage(GuardedStage):
             return Retry(UNBLOCKED, record={"dropped": dropped})
         result["output"] = {**result["output"], "findings": [item.model_dump() for item in kept]}
         first = next(item for item in kept if item.severity != "P2")
-        # The ladder compares admitted paths when these criteria repeat. "none" is no criterion and `before` covers whatever worked,
-        # so when every blocker is filed under them the claims themselves identify the failure (the set of them, so a fixed one is progress).
+        # The ladder compares admitted paths when these criteria repeat. When every blocker is filed under an UNNAMED one,
+        # the claims themselves identify the failure (the set of them, so a fixed one is progress).
         blocking = [item for item in kept if item.severity != "P2"]
-        named = [texts.get(item.criterion, item.criterion) for item in blocking if item.criterion not in (None, "", "none", BEFORE)]
+        named = [texts.get(item.criterion, item.criterion) for item in blocking if item.criterion not in UNNAMED]
         result["signature"] = criteria_signature(named or [item.claim for item in blocking])
         return Advance("build", f"rework@{head}:{first.claim}", {**result, "dropped": bounded_drops(dropped)})
 
@@ -488,7 +488,7 @@ class VerifyStage(GuardedStage):
         result: dict[str, Any] = {"output": output, "head": head}
         result["assignment"] = attempt.assignment.id if attempt.assignment is not None else None  # merge binds its approval and evidence to it
         result["design"] = {"engine": ENGINE, "scanned": design.scanned, "skipped": len(design.skipped), "new": len(design.new)}
-        ids = [*(row["id"] for row in criteria(scope)), BEFORE, *(["design"] if design.new else [])]
+        ids = [*(row["id"] for row in criteria(scope)), *([BEFORE] if head != base else []), *(["design"] if design.new else [])]
         if proof.verdict == "rework":
             if claim.head != head:
                 return Retry("verify result not proven: head")

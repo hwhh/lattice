@@ -136,9 +136,9 @@ def prove_alternating(scratch):
 
 
 def prove_unnamed(scratch):
-    """"none" is no criterion, so blockers filed under it name nothing: two unrelated ones in a row are no repeat, and the rebuild
+    """"none" is no criterion and `before` covers whatever worked, so blockers filed under them name nothing: two unrelated ones in a row are no repeat, and the rebuild
     that fixed the first builds a third time."""
-    sent = [{"commands": [DOUBLES], "output": report("rework", findings=[finding(claim, lines=[("calc.py", 1)], criterion="none")])}
+    sent = [{"commands": [DOUBLES], "output": report("rework", findings=[finding(claim, lines=[("calc.py", 1)], criterion="before")])}
             for claim in ("the cut-over leaves the old route", "the parser drops a trailing newline")]
     world, root = case(scratch, "unnamed", [built(3), sent[0], built(2, "  # 1"), sent[1], built(2, "  # 2"), HONEST], scoped=TWO)
     require_ticks(root, "unnamed", "advance plan", *("advance build", "advance verify") * 3, "advance merge")
@@ -161,7 +161,7 @@ def prove_unnamed(scratch):
     require_exit(result, 0, "unnamed-same")
     require(root.claims()[-1][:3] == ("released", "owner", "stuck"), f"unnamed-same: claims {root.claims()}")
     root.require_clean("unnamed-same")
-    print("PASS send-backs of blockers filed under criterion none record their claims' signature: unrelated ones, or a set that shrank, "
+    print("PASS send-backs of blockers filed under criterion none or before record their claims' signature: unrelated ones, or a set that shrank, "
           "build again; identical wording twice leaves the ask stuck")
 
 

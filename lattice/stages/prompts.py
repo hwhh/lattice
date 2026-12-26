@@ -10,6 +10,7 @@ from lattice.domain.summary import SUMMARY_RULE
 from lattice.runner.rundir import shown_origin
 from lattice.state.events import escape_json_surrogates
 from lattice.state.shared import SETTLED
+from lattice.worker.ladder import BEFORE
 from lattice.worker.scope import Scope, scope_header
 from lattice.worker.skills import SKILLS, playbook
 
@@ -240,9 +241,6 @@ def design_lines(design: Design | None) -> tuple[str, ...]:
         "not a defect: your `design` evidence row cites the ask's words that require it, and you do not ask the owner.",
         *note,
     )
-
-
-BEFORE = "before"
 
 
 def _compared(base_head: str) -> str:
