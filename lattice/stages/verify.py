@@ -229,10 +229,12 @@ def _landed_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: st
         claim = VerifyResult.model_validate(proof.get("output"))
     except ValidationError:
         return None
-    if claim.verdict != "verified" or _unproven(claim, head, [*(row["id"] for row in checked), BEFORE]):
+    # A live check owes its criteria alone, and a verified change's P2 notes are already kept.
+    live = claim.model_copy(update={"evidence": [row for row in claim.evidence if row.criterion != BEFORE],
+                                    "findings": [item for item in claim.findings if item.severity != "P2"]})
+    if claim.verdict != "verified" or len(live.evidence) == len(claim.evidence) or _unproven(live, head, [row["id"] for row in checked]):
         return None
     output = dict(proof["output"])
-    live = claim.model_copy(update={"evidence": [row for row in claim.evidence if row.criterion != BEFORE]})  # a live check owes its criteria alone
     return live, output, output.pop("summary", None)
 
 

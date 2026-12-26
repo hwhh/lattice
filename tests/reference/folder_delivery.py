@@ -160,7 +160,9 @@ def prove_unsplit(scratch):
         project = api.open(folder)
         filed = api.send("POST", "/api/issues", 201, {"projectId": project["id"], "title": "Add it", "description": "Add it", "stage": "plan"})
     root.identifier = lat = filed["issue"]["identifier"]
-    sessions(world, SCOPED, BUILD, {**CHECK, "output": {**CHECK["output"], "summary": f"**I checked it.**\n**What:** {'x' * 540}"}}, PM)  # no second check of the commit that landed
+    noted = {**CHECK["output"], "verdict": "rework", "findings": [finding("the list is in another order", severity="P2", lines=[("change.txt", 1)], criterion="before")],
+             "summary": f"**I checked it.**\n**What:** {'x' * 540}"}
+    sessions(world, SCOPED, BUILD, {**CHECK, "output": noted}, PM)  # no second check of the commit that landed, though a note was left on it
     branch = branch_of(root, lat)
     left = as_left(folder, branch)
     require_words(root.run("worker", "--repo", project["repo"], "--until-idle"), f"advance {lat} plan", f"advance {lat} build", f"advance {lat} verify", f"advance {lat} merge",
