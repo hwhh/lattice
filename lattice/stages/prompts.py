@@ -250,8 +250,8 @@ def _compared(base_head: str) -> str:
             "arrives, for each entry point the diff touches: typed at a terminal, piped at once, piped after a pause, piped in several pieces, "
             "larger than 64 KB, empty, from a file or data the version before wrote, wherever that entry point can take it. One row for reach: each "
             "value, format or rule the diff alters, every other place that reads, compares or prints it, and what running that place gave. A "
-            "difference the request did not ask for is P1 when ordinary use then crashes, loses data or gives a wrong result. Any other is a P2 "
-            "note, which sends nothing back. If the version before cannot be run here in a few minutes, the row says why and "
+            "difference the request did not ask for is P1 when ordinary use then crashes, loses data or gives a wrong result. Any other is no "
+            "finding: name it in the row's `result`. If the version before cannot be run here in a few minutes, the row says why and "
             "what you compared instead.")
 
 
