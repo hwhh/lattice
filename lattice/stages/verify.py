@@ -55,10 +55,13 @@ def _unproven(claim: VerifyResult, head: str, ids: Sequence[str]) -> str | None:
 
 def _promoted(claim: VerifyResult, output: dict) -> tuple[VerifyResult, dict]:
     """A rework whose every returned finding is a P2 note is judged, notes set aside, as the verified claim it amounts to (a verifier
-    with only notes has no accepted verdict), and its stored output says verified with the notes kept. Any other claim is as it is,
-    so a rework that returned a P0/P1 finding the controller later drops is not promoted."""
+    with only notes has no accepted verdict), and its stored output says verified with the notes kept. When its own command failed, its
+    notes are what failed: P1, so the change goes back with them, where a retry would only fail the same way. Any other claim is as it
+    is, so a rework that returned a P0/P1 finding the controller later drops is not promoted."""
     if claim.verdict != "rework" or not claim.findings or _blocking(claim.findings):
         return claim, output
+    if claim.gate.exit:
+        return claim.model_copy(update={"findings": [item.model_copy(update={"severity": "P1"}) for item in claim.findings]}), output
     return claim.model_copy(update={"verdict": "verified", "findings": []}), {**output, "verdict": "verified"}
 
 
@@ -454,7 +457,7 @@ class VerifyStage(GuardedStage):
     async def _rework(self, claim: VerifyResult, ids: Sequence[str], texts: Mapping[str, str], base: str, head: str, result: dict) -> Outcome:
         """A rework goes to build with the findings whose anchors check (quotes in the diff of `base` to `head`, lines of files at
         `head`) and the dropped ones in `dropped`; with no admitted P0/P1 finding it is a retry, whose fixed reason lets the run cap count it.
-        A rework of P2 notes alone is never sent here: `_promoted` judges it as verified."""
+        A rework of P2 notes alone is never sent here as such: `_promoted` judges it."""
         if not claim.findings or any(item.criterion not in (*ids, "none") for item in claim.findings):
             return Retry("verify rework findings: criterion")
         if not _discoveries_ok(claim):
@@ -494,7 +497,7 @@ class VerifyStage(GuardedStage):
         if proof.verdict == "rework":
             if claim.head != head:
                 return Retry("verify result not proven: head")
-            return await self._rework(claim, ids, {row["id"]: row["text"] for row in criteria(scope)}, base, head, result)
+            return await self._rework(proof, ids, {row["id"]: row["text"] for row in criteria(scope)}, base, head, result)
         if (reason := _unproven(proof, head, ids)) is not None:
             return Retry(f"verify result not proven: {reason}")
         result = _with_done_when(result, criteria(scope))
