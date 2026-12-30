@@ -10,6 +10,7 @@ import { ModelsSection } from "@/components/settings/models-section";
 import { PeopleSection } from "@/components/settings/people-section";
 import { ProjectsSection } from "@/components/settings/projects-section";
 import { TeamSection } from "@/components/settings/team-section";
+import { useSession } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const SECTIONS = [
@@ -24,9 +25,13 @@ const SECTIONS = [
 /** Settings in a centred dialog. Its sections mount only while it is open, so nothing they read is fetched before then. */
 export function SettingsDialog() {
   const [id, setId] = useState("general");
-  const { Section } = SECTIONS.find((section) => section.id === id) ?? SECTIONS[0];
+  const [open, setOpen] = useState(false);
+  const session = useSession(open);
+  const local = session.data?.role === "owner" && session.data.local;
+  const sections = SECTIONS.filter((section) => section.id !== "people" || (session.data && !local));
+  const { Section } = sections.find((section) => section.id === id) ?? SECTIONS[0];
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button variant="ghost" size="icon-sm" aria-label="Settings" className="text-muted-foreground">
           <SlidersHorizontal aria-hidden />
@@ -35,9 +40,9 @@ export function SettingsDialog() {
       <DialogContent showCloseButton={false} className="flex h-[min(640px,calc(100dvh-2rem))] max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden rounded-[20px] bg-background p-0 sm:max-w-[900px] md:flex-row">
         <nav aria-label="Settings sections" className="flex shrink-0 flex-col gap-1 border-b bg-muted/50 p-3 md:w-56 md:border-r md:border-b-0 md:px-3 md:py-6">
           <DialogTitle className="px-3 pt-1 pb-2 text-lg font-semibold md:pb-4">Settings</DialogTitle>
-          <DialogDescription className="sr-only">Appearance, the team, connections, folders, people and models.</DialogDescription>
+          <DialogDescription className="sr-only">{sections.map((section) => section.label).join(", ")}</DialogDescription>
           <div className="flex flex-wrap gap-1 md:flex-col">
-            {SECTIONS.map((section) => (
+            {sections.map((section) => (
               <button
                 key={section.id}
                 type="button"

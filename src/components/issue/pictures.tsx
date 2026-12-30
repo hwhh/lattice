@@ -1,7 +1,7 @@
 "use client";
 
 import { X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MAX_ATTACHMENTS } from "@/contract/attachments";
 import { ApiError, attachmentUrl, inlineError, useAddAttachment, useAttachments, useDeleteAttachment } from "@/lib/api";
 import { PICTURE_ACCEPT, pictureUpload, takePictures } from "@/lib/picture";
@@ -46,11 +46,7 @@ export function Pictures({ issueRef, editable, className }: { issueRef: string; 
         <ul aria-label="Pictures" className="flex flex-wrap justify-[inherit] gap-2">
           {pictures.map((picture) => (
             <li key={picture.id} className="group/picture relative">
-              <a href={attachmentUrl(picture.id)} target="_blank" rel="noreferrer" className="block rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                {/* Stored bytes served by the API at a fixed id: next/image would re-encode what is already the size the owner sent. */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={attachmentUrl(picture.id)} alt={picture.name} loading="lazy" className="max-h-32 max-w-full rounded-lg border object-contain" />
-              </a>
+              <Picture id={picture.id} name={picture.name} />
               {editable && (
                 <button
                   type="button"
@@ -96,5 +92,31 @@ export function Pictures({ issueRef, editable, className }: { issueRef: string; 
         </p>
       )}
     </div>
+  );
+}
+
+function Picture({ id, name }: { id: string; name: string }) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let source: string | undefined;
+    attachmentUrl(id, controller.signal).then(
+      (value) => {
+        if (controller.signal.aborted) URL.revokeObjectURL(value);
+        else setUrl(source = value);
+      },
+      () => { if (!controller.signal.aborted) setUrl(""); },
+    );
+    return () => {
+      controller.abort();
+      if (source) URL.revokeObjectURL(source);
+    };
+  }, [id]);
+  if (!url) return <span>{url === "" ? `Couldn’t load ${name}` : name}</span>;
+  return (
+    <a href={url} target="_blank" rel="noreferrer" className="block rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={url} alt={name} loading="lazy" className="max-h-32 max-w-full rounded-lg border object-contain" />
+    </a>
   );
 }

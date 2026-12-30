@@ -84,6 +84,8 @@ def available_port():
 @contextmanager
 def serve(command, cwd, env, port, canaries):
     marker = f"Uvicorn running on http://{LOOPBACK}:{port} ".encode()
+    if "--local-launch" in command:
+        marker = f"Local Lattice listening on http://{LOOPBACK}:{port}\n".encode()
     with running(command, cwd, env) as server:
         log = bytearray()
         deadline = monotonic() + 15

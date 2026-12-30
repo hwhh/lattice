@@ -37,7 +37,7 @@ export function GeneralSection() {
         <div className="text-sm font-medium">Account</div>
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-[14px] border p-4">
           <div className="flex flex-col gap-0.5">
-            <span className="text-sm">Signed in with GitHub</span>
+            <span className="text-sm">{session.data?.role === "owner" && session.data.local ? "Signed in locally" : "Signed in with GitHub"}</span>
             <span className="text-[13px] text-muted-foreground">
               {session.data ? role : session.isError ? "Couldn’t load your account" : "Loading…"}
             </span>

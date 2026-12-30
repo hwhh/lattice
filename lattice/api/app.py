@@ -49,6 +49,7 @@ from .issue_path import (
 )
 from .finder import browse, finder_input
 from .issue_runs import create_issue_runs_router
+from .local import LocalOwner
 from .paths import (
     FOLDER_LIST_PATH, ISSUE_LIST_PATH, PROJECT_FOLDER_PATH, PROJECT_LIST_PATH, PROJECT_PATH, _raw_path, is_issue_list_path, is_project_list_path,
     is_project_reference,
@@ -66,8 +67,8 @@ def _route_not_found() -> JSONResponse:
 
 
 def create_app(
-    store: AuthStore,
-    github: GitHubOAuth,
+    store: AuthStore | LocalOwner,
+    github: GitHubOAuth | None = None,
     *,
     open_issue_db: Callable[[], sqlite3.Connection],
     default_repo: str,
@@ -80,7 +81,14 @@ def create_app(
 ) -> FastAPI:
     """Each authorized request owns and closes the connection returned by open_issue_db."""
     app = FastAPI(openapi_url=None, redirect_slashes=False)
-    app.include_router(create_auth_router(store, github, clock=clock, app_return=app_return))
+    if isinstance(store, LocalOwner):
+        app.include_router(store.router())
+        origin = store.origin
+    else:
+        if github is None:
+            raise ValueError("GitHub OAuth required")
+        app.include_router(create_auth_router(store, github, clock=clock, app_return=app_return))
+        origin = github.origin
     folders = Folders(repos_dir, host_config, {}, {})
     folders.remember(projects)
     repos = folders.repos
@@ -92,13 +100,17 @@ def create_app(
         return JSONResponse({"error": error}, status_code=exc.status, headers=_HEADERS)
 
     def has_session_cookie(request: Request) -> bool:
+        if isinstance(store, LocalOwner):
+            return store.signed_in(request)
         # Cookie parsing drops a bare name. Even that malformed cookie selects browser authority.
         return any(field.partition("=")[0].strip() == SESSION_COOKIE
                    for header in request.headers.getlist("cookie") for field in header.split(";"))
 
     def session(request: Request, *, allow_native: bool = False) -> Account:
         now = int(clock())
-        if allow_native and not has_session_cookie(request):
+        if isinstance(store, LocalOwner):
+            account = store.lookup(request)
+        elif allow_native and not has_session_cookie(request):
             account = lookup_native_session(request, store, now=now)
         else:
             account = store.lookup_session(request.cookies.get(SESSION_COOKIE), now=now)
@@ -115,7 +127,7 @@ def create_app(
         return has_session_cookie(request)
 
     def require_origin(request: Request) -> None:
-        if not same_origin(request, github.origin):
+        if not same_origin(request, origin):
             raise DomainError(403, "forbidden", "Same-origin request required")
 
     def owner(request: Request, *, allow_native: bool = False) -> Account:
@@ -418,8 +430,10 @@ def create_app(
         )
 
     if ui_dir is not None:
-        app.include_router(create_ui_router(
-            ui_dir,
-            lambda request: store.lookup_session(request.cookies.get(SESSION_COOKIE), now=int(clock())) is not None,
-        ))
+        def signed_in(request: Request) -> bool:
+            if isinstance(store, LocalOwner):
+                return store.signed_in(request)
+            return store.lookup_session(request.cookies.get(SESSION_COOKIE), now=int(clock())) is not None
+
+        app.include_router(create_ui_router(ui_dir, signed_in))
     return app
