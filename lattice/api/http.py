@@ -5,9 +5,12 @@ import json
 from fastapi import Request
 from starlette.requests import ClientDisconnect
 
+from ..state.attachments import MAX_BYTES, MAX_PER_ISSUE
 from ..state.errors import DomainError, invalid_request
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
+SUBMISSION_OWNER = "X-Lattice-Submission-Owner"
+MAX_SUBMISSION_BYTES = MAX_BODY_BYTES + MAX_PER_ISSUE * 4 * ((MAX_BYTES + 2) // 3)
 
 
 def _too_large(limit: int) -> DomainError:

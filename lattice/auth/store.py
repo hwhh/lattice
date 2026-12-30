@@ -78,6 +78,11 @@ class Account:
     role: str
     github_id: int
 
+    @property
+    def actor_id(self) -> str:
+        """Stable across auth database replacement, unlike the local account row number."""
+        return f"github:{self.github_id}"
+
 
 @dataclass(frozen=True)
 class Membership:

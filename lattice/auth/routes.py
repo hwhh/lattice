@@ -166,7 +166,10 @@ def create_auth_router(
         account = store.lookup_session(request.cookies.get(SESSION_COOKIE), now=int(clock()))
         if account is None:
             return _error(401, "Sign-in required")
-        return JSONResponse({"id": account.id, "role": account.role}, headers=_HEADERS)
+        fields = {"id": account.id, "role": account.role}
+        if account.role == "owner":
+            fields["ownerId"] = account.actor_id
+        return JSONResponse(fields, headers=_HEADERS)
 
     @router.post("/auth/logout")
     def logout(request: Request) -> Response:

@@ -17,7 +17,7 @@ k3: an answered question is one line, a done ask is its request, one "of work" l
 while it is read keeps its rows where they are. Bad input: a done question ask has no fold.
 Kept: a press made while the browser says it is offline is sent; New ask's words, a question's picks and words and a Try again note survive
 another ask and a reload, show on no other ask and go once sent or answered; a tab's cached page and a second tab change no other tab's box, and a
-slow send is not offered again but comes back if it fails; New ask names what it does not attach. Bad input: a file that is no
+slow send leaves the box and is recoverable if it fails; New ask names what it does not attach. Bad input: a file that is no
 picture and a ninth picture; a Stop pressed after the ask finished is refused and says so; a queued ask under a usage hold says so.
 k8: a message owed a reply says Replying…, or that the team is paused or stopped, until the reply arrives in the open page. Bad input: a
 member's session sees the thread with no message box and no button that changes anything, and its POST is a 403. Run by live_ui.py, which needs out/index.html."""
@@ -26,17 +26,21 @@ import asyncio
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 import json
+from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 from threading import Thread
-from time import sleep, time
+from time import sleep
 from types import SimpleNamespace
 
 from http_oracle import ROOT, OracleFailure, require
 from support import browser
+from support.api_server import OWNER, request
 from support.skill_menu import press, typed, until
 from support.ui_preview import BEAT, PROOF, Seeder, api, builds, forwarder, plan_fence
 from worker_verify import finding, report
 
+from lattice.api.http import SUBMISSION_OWNER
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
 from lattice.state.database import open_db
 from lattice.state.queue import QueueScope
@@ -1415,32 +1419,189 @@ def chosen_folder(tab):
     tab.evaluate("localStorage.clear()")
 
 
-def slow_new_ask(tab, world, ferry, other, proxy):
-    """Back on New ask while the ask is on its way, the box is empty; one that then fails puts its words back."""
-    def filed():
-        return [issue["title"] for issue in world.seed.call("GET", "/api/projects/FERRY/board")["issues"]].count("Sent over a slow line")
+RETRY_SEND = "[...document.querySelectorAll('button')].find((item) => item.innerText === 'Retry send')"
+
+
+def drop_pictures(tab, *names):
+    tab.evaluate("""(() => {
+      const data = new DataTransfer();
+      const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+      for (const name of """ + json.dumps(names) + """) data.items.add(new File([png], name, { type: 'image/png' }));
+      document.querySelector('form[aria-label="New ask"]').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+    })()""")
+    until(tab, "document.querySelectorAll('form img').length", len(names), "pictures did not attach")
+
+
+def slow_new_ask(tab, world, other, proxy):
+    """A send still in flight leaves the box empty. A 503 offers retry with the saved submission."""
+    words = "Sent over a slow line"
     link = f"""document.querySelector('a[href="/issues/{other['identifier']}"]')"""
+    visit(tab, "/projects/FERRY", NEW_ASK, "")
+    put(tab, NEW_ASK, words)
     for failing in (("POST", re.compile(r"/api/issues$")), None):
-        visit(tab, "/projects/FERRY", NEW_ASK, "" if failing else "Sent over a slow line")
-        if failing:
-            put(tab, NEW_ASK, "Sent over a slow line")
         proxy.options.failing = failing
-        hold(tab, "method === 'POST'")
-        pressed(tab)
+        tab.evaluate("window.__sent = false")
+        if failing:
+            drop_pictures(tab, "upload.png")
+            # Hold picture preparation before the IndexedDB write, when a reopened box could submit a duplicate.
+            tab.evaluate("""(() => {
+              const read = Blob.prototype.arrayBuffer;
+              Blob.prototype.arrayBuffer = function () {
+                window.__sent = true;
+                return new Promise(resolve => { window.__go = () => resolve(read.call(this)); });
+              };
+            })()""")
+            pressed(tab)
+        else:
+            hold(tab, "method === 'POST' && (window.__sent = true)")
+            until(tab, f"!!{RETRY_SEND} && !{RETRY_SEND}.disabled", True, "failed send did not offer retry")
+            tab.evaluate(f"{RETRY_SEND}.click()")
+        until(tab, "window.__sent", True, "the ask was never sent")
         until(tab, f"!!{link}", True, "the sidebar never listed the other ask")
         tab.evaluate(f"{link}.click()")
         until(tab, "location.pathname", f"/issues/{other['identifier']}", "the sidebar link did not open the other ask")
         tab.evaluate("history.back()")
         until(tab, f"[location.pathname, {value(NEW_ASK)}]", ["/projects/FERRY", ""], "an ask still on its way was offered to send again")
+        require(not tab.evaluate(f"!!{RETRY_SEND}"), "an active send offered retry")
         tab.evaluate("window.__go()")
         if failing:
-            until(tab, f"{STORED}.length", 1, "a send that failed after the page was left did not put the words back")
-    until(tab, "location.pathname", "/projects/FERRY", "a send that finished after the page was left moved the owner")
-    end = time() + 15
-    while filed() != 1:
-        require(time() < end, f"the ask was filed {filed()} times")
-        sleep(0.1)
+            until(tab, f"!!{RETRY_SEND}", True, "a send that failed after leaving the page was lost")
+    until(tab, f"document.body.innerText.includes({json.dumps(words)})", True, "the slow send never showed in the sidebar")
+    require(tab.evaluate("location.pathname") == "/projects/FERRY", "a late reply moved the owner")
+    filed = world.seed.call("GET", "/api/projects/FERRY/board")["issues"]
+    require(sum(issue["title"] == words for issue in filed) == 1, "the slow send did not file exactly once")
     require(tab.evaluate(STORED) == [], f"a sent ask left drafts: {tab.evaluate(STORED)}")
+
+
+def refused_picture(tab, world):
+    words = "Check this picture"
+    visit(tab, "/projects/FERRY", NEW_ASK, "")
+    put(tab, NEW_ASK, words)
+    name = "a" * 199 + "📷"
+    drop_pictures(tab, name + ".png")
+    # Make the API refuse the first send. It must leave the words and picture editable.
+    tab.evaluate("""(() => {
+      const send = window.fetch;
+      window.fetch = (url, init) => {
+        if (url !== '/api/issues' || init?.method !== 'POST') return send(url, init);
+        window.fetch = send;
+        const body = JSON.parse(init.body);
+        body.pictures[0].contentType = 'image/jpeg';
+        return send(url, { ...init, body: JSON.stringify(body) });
+      };
+    })()""")
+    pressed(tab)
+    until(tab, "!!document.querySelector('form [role=alert]')", True, "a refused picture showed no error")
+    require(tab.evaluate(f"[{value(NEW_ASK)}, document.querySelector('form img')?.alt, !!{RETRY_SEND}]")
+            == [words, name + ".png", False], "a validation refusal lost the editable draft")
+    put(tab, NEW_ASK, " again")
+    pressed(tab)
+    until(tab, "location.pathname.startsWith('/issues/')", True, "a supplementary character at the filename limit broke sending")
+    issue = tab.evaluate("location.pathname.split('/').pop()")
+    photo, = world.seed.call("GET", f"/api/issues/{issue}/attachments")["attachments"]
+    require(photo["name"] == name, "filename lost its last character")
+
+
+def retry_beside_draft(tab, world, newer, original):
+    visit(tab, "/", NEW_ASK, newer)
+    until(tab, f"!!{RETRY_SEND} && !{RETRY_SEND}.disabled", True, "a browser restart lost the pending ask")
+    drop_pictures(tab, "newer.png")
+    tab.evaluate(f"{RETRY_SEND}.click()")
+    link = f"""document.querySelector('[role=status] a[href="/issues/{original}"]')"""
+    until(tab, f"!!{link}", True, "retry did not link to the original issue")
+    require(tab.evaluate(f"[location.pathname, {value(NEW_ASK)}, document.querySelector('form img')?.alt, localStorage.getItem('lattice.project')]")
+            == ["/", newer, "newer.png", world.folder], "retry replaced the newer draft, picture or folder")
+
+
+def replacement_owner(tab, world, proxy):
+    """Same origin and issues, but a newly provisioned auth DB assigns the same local ID to another GitHub owner."""
+    first = world.seed.call("GET", "/auth/session")
+    with TemporaryDirectory() as directory, api(Path(directory), ROOT / "out", owner=OWNER + 1, issue_db=world.seed.issue_db) as (port, session, _, db):
+        second = Seeder(port, session, db)
+        require(second.call("GET", "/auth/session")["id"] == first["id"], "expected the local account ID to be reused")
+        original = proxy.api_port, proxy.session
+        proxy.api_port, proxy.session = port, session
+        try:
+            visit(tab, "/", NEW_ASK, "")
+            proxy.options.failing = ("POST", re.compile(r"/api/issues$"))
+            put(tab, NEW_ASK, "Second owner's pending ask")
+            pressed(tab)
+            until(tab, "!!document.querySelector('form [role=alert]')", True, "second owner did not get a refusal")
+            count = "[...document.querySelectorAll('button')].filter(b => b.innerText === 'Retry send').length"
+            require(tab.evaluate(count) == 1, "expected only the replacement owner's pending submission")
+            request(port, "POST", "/api/issues", 403, **second.owner, extra=[(SUBMISSION_OWNER, first["ownerId"])],
+                    body={"projectId": world.folder, "title": "Stale send", "submissionId": "stale"})
+        finally:
+            proxy.options.failing = None
+            proxy.api_port, proxy.session = original
+    visit(tab, "/", NEW_ASK, "")
+    until(tab, f"!!{RETRY_SEND}", True, "returning owner lost the pending ask")
+
+
+def lost_submission(binary, world, proxy):
+    """Drop a committed response. Restart Chrome on the same profile and retry alongside a newer draft."""
+    words, newer = "Restore my two pictures", "A different ask"
+    alert = """!!document.querySelector('form[aria-label="New ask"] [role=alert]')"""
+
+    def filed():
+        return [issue["identifier"] for issue in world.seed.call("GET", "/api/projects/FERRY/board")["issues"] if issue["title"] == words]
+
+    def lose_reply(tab):
+        tab.evaluate("""(() => {
+          const send = window.fetch;
+          window.fetch = async (url, init) => {
+            const response = await send(url, init);
+            if (url === '/api/issues' && response.status === 201) throw new TypeError('Lost response');
+            return response;
+          };
+        })()""")
+
+    with TemporaryDirectory(dir="/tmp") as profile:
+        with closing(browser.Browser(binary, profile)) as chrome:
+            tab = chrome.open()
+            tab.authority = proxy.authority
+            visit(tab, "/projects/FERRY", NEW_ASK, "")
+            put(tab, NEW_ASK, words)
+            tab.evaluate("""Object.defineProperty(window, 'indexedDB', { value: undefined }); true""")
+            pressed(tab)
+            until(tab, alert, True, "blocked storage did not explain why the ask could not be sent")
+            require(not filed() and tab.evaluate(value(NEW_ASK)) == words, "sent without saving or lost the draft")
+
+            visit(tab, "/projects/FERRY", NEW_ASK, words)
+            lose_reply(tab)
+            drop_pictures(tab, "first.png", "second.png")
+            pressed(tab)
+            until(tab, f"{alert} && !!{RETRY_SEND}", True, "lost reply did not offer retry")
+            original, = filed()
+            replacement_owner(tab, world, proxy)
+            tab.evaluate(f"localStorage.setItem('lattice.project', {json.dumps(world.folder)})")
+            put(tab, NEW_ASK, newer)
+        with closing(browser.Browser(binary, profile)) as chrome:
+            tab = chrome.open()
+            tab.authority = proxy.authority
+            retry_beside_draft(tab, world, newer, original)
+            pics = world.seed.call("GET", f"/api/issues/{original}/attachments")["attachments"]
+            require(filed() == [original] and [p["name"] for p in pics] == ["first.png", "second.png"], "duplicate ask or pictures out of order")
+            visit(tab, "/projects/FERRY", NEW_ASK, newer)
+            typed(tab, words)
+            pressed(tab)
+            until(tab, "location.pathname.startsWith('/issues/')", True, "new identical ask did not open")
+            require(len(filed()) == 2, "a fresh ask was mistaken for a retry")
+            visit(tab, "/", NEW_ASK, "")
+            until(tab, """!!document.querySelector('button[aria-label^="Folder: "]')""", True, "folders did not load")
+            require(not tab.evaluate(f"!!{RETRY_SEND}"), "acknowledged ask stayed pending")
+            # Lose a second reply and explicitly discard its local copy. The server keeps the issue.
+            lose_reply(tab)
+            typed(tab, words)
+            pressed(tab)
+            until(tab, f"!!{RETRY_SEND}", True, "missing pending copy")
+            for label in ("Discard…", "Discard copy"):
+                button = f"[...document.querySelectorAll('button')].find((item) => item.innerText === {json.dumps(label)})"
+                until(tab, f"!!{button}", True, "could not confirm discard")
+                tab.evaluate(f"{button}.click()")
+            until(tab, "document.body.innerText.includes('Discard copy')", False, "local copy not discarded")
+            require(len(filed()) == 3, "discard removed an issue")
+    print("PASS storage refusal kept the draft, lost reply and Chrome restart recovered ordered pictures once, newer draft survived, new send was distinct")
 
 
 def stopped_draft(tab, world, ferry, other):
@@ -1533,7 +1694,8 @@ def kept(tab, chrome, world, proxy, shoot):
     chosen_folder(tab)
     standing = world.seed.ask(ferry, "Mend the sail", "build", status="backlog")
     stopped_draft(tab, world, ferry, standing)
-    slow_new_ask(tab, world, ferry, standing, proxy)
+    slow_new_ask(tab, world, standing, proxy)
+    refused_picture(tab, world)
     left_out(tab, shoot)
     late_stop(tab, world, ferry)
     held_queue(tab, world, ferry)
@@ -1577,9 +1739,14 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 recommended_followup(tab, world, proxy, shoot)
                 markdown_and_mermaid(tab, world, shoot)
                 kept(tab, chrome, world, proxy, shoot)
+            lost_submission(binary, world, proxy)
         finally:
             proxy.shutdown()
             proxy.server_close()
+    print_thread_results()
+
+
+def print_thread_results():
     print("PASS k6 the request, plan, parts, messages, reply and question read in time order in one thread with no tab of its own and the box in view; "
           "the question was answered in it, a finished question's answer and the backlog buttons are in it; markup stayed text and a "
           "400-character reply was readable to its end at 375 px")
@@ -1598,5 +1765,5 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
     print("PASS k8 an owed message said Replying…, then paused, then stopped, until its reply came, and none said it on a paused ask, a part of one or a stopped ask; a member saw no message box or action buttons and its POST was a 403")
     print("PASS markdown and mermaid rendered in answers and replies; malformed mermaid fell back cleanly and raw script/img stayed inert\n"
           "PASS a press made while the browser said it was offline reached the server; New ask's words and mode, a question's picks and words and a Try again "
-          "note survived another ask and a reload, showed on no other ask and went once sent or answered; a cached page and a second tab changed no other box, a slow send was filed once and a failed one put its words back; New ask named the files it left out; "
+          "note survived another ask and a reload, showed on no other ask and went once sent or answered; a cached page and a second tab changed no other box, a slow send was filed once and a failed one remained available for retry; New ask named the files it left out; "
           "a late Stop on a finished ask was refused and said so; a queued ask said the team was on a usage hold")

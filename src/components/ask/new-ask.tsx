@@ -1,20 +1,23 @@
 "use client";
 
 import { ArrowUp, ChevronDown, FolderClosed, FolderOpen, Paperclip, X } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
 import { OpenFolderDialog } from "@/components/ask/add-folder-dialog";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
+import { issueHref } from "@/components/workspace/waiting-card";
 import { MAX_ATTACHMENTS } from "@/contract/attachments";
-import { inlineError, useAsk, useHydrated, useProjects } from "@/lib/api";
+import { inlineError, useHydrated, useProjects } from "@/lib/api";
 import { SKILLS, type SkillName } from "@/lib/domain/model";
 import { PICTURE_ACCEPT, takePictures } from "@/lib/picture";
 import { entersSubmit } from "@/lib/enter-submits";
 import { folderHint } from "@/lib/folder-hint";
 import { useOpenIssue } from "@/lib/use-search-param";
 import { draftKey, store, useDraftFields, useStored } from "@/lib/stored";
+import { useNewAsk, type Pending } from "@/lib/submission";
 import { useSingleFlight } from "@/lib/use-single-flight";
 import { z } from "zod";
 
@@ -62,7 +65,7 @@ export function NewAsk({ projectKey }: { projectKey?: string }) {
 }
 
 function Composer({ projectKey }: { projectKey?: string }) {
-  const ask = useAsk();
+  const ask = useNewAsk();
   const id = useId();
   const once = useSingleFlight();
   const openIssue = useOpenIssue();
@@ -81,6 +84,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
     draft.keep({ folder });
   };
   const [opening, setOpening] = useState(false);
+  const [discarding, setDiscarding] = useState<string | null>(null);
   const skill = SKILL_NAMES.find((name) => name === mode) ?? null;
   const [active, setActive] = useState(0);
   const [menuClosed, setMenuClosed] = useState(false);
@@ -99,7 +103,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
   const where = project && list && folderHint(project, list);
   const failure = inlineError(ask.error);
   const tooLong = text.length > MAX_CHARS;
-  const disabled = !text.trim() || tooLong || ask.isPending || !project;
+  const disabled = !text.trim() || tooLong || ask.loading || ask.isPending || !project;
   const matches = menuClosed || ask.isPending ? [] : skillMatches(text);
   const highlighted = matches[Math.min(active, matches.length - 1)];
 
@@ -115,24 +119,36 @@ function Composer({ projectKey }: { projectKey?: string }) {
     setLeftOut(left);
   };
 
+  const retry = (key: Pending) => {
+    once((done) => ask.mutate(key, {
+      onSuccess: (issue) => {
+        if (!text && !mode && !pictures.length && !picked) openIssue(issue.identifier);
+      },
+      onSettled: done,
+    }));
+  };
+
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (disabled || !project) return;
     once((done) => {
+      // A box reopened during picture preparation must not offer this send as a fresh draft.
       const sending = draft.send();
-      ask.mutateAsync(
-        { projectId: project.id, text, files: pictures.map((picture) => picture.file), skill },
-        {
-          onSuccess: (issue) => {
-            store(LAST_PROJECT, project.id);
-            sending.sent();
-            setPictures([]);
-            setLeftOut(null);
-            openIssue(issue.identifier);
-          },
-          onSettled: done,
+      ask.mutate({
+        projectId: project.id, text, files: pictures.map((picture) => picture.file), skill,
+        failed: sending.failed,
+        sent: () => {
+          sending.sent();
+          setPictures([]);
+          setLeftOut(null);
         },
-      ).catch(sending.failed);
+      }, {
+        onSuccess: (issue) => {
+          store(LAST_PROJECT, issue.projectId);
+          openIssue(issue.identifier);
+        },
+        onSettled: done,
+      });
     });
   };
 
@@ -141,6 +157,33 @@ function Composer({ projectKey }: { projectKey?: string }) {
       <PageHeader>New ask</PageHeader>
       <OpenFolderDialog open={opening} onOpenChange={setOpening} returnFocus={folderButton} onOpened={(project) => setChosen(project.id)} />
       <div className="mx-auto flex w-full max-w-[880px] flex-col gap-7 px-5 pt-8 pb-12 sm:px-8 sm:pt-[18vh]">
+        {ask.data && Array.isArray(ask.variables) && (
+          <p role="status" className="text-sm">Delivered. <Link className="underline" href={issueHref(ask.data.identifier)}>Open {ask.data.identifier}</Link></p>
+        )}
+        {ask.storageFailed && <p role="alert" className="text-sm text-destructive">Couldn’t read pending asks. Check browser storage.</p>}
+        {ask.discard.isError && <p role="alert" className="text-sm text-destructive">Couldn’t discard the saved copy.</p>}
+        {ask.pending?.map((key) => {
+          const [, projectId, submissionId, title] = key;
+          const folder = list?.find((candidate) => candidate.id === projectId);
+          return (
+            <div key={submissionId} className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="min-w-40 flex-1 [overflow-wrap:anywhere]">Delivery unconfirmed in {folder?.name ?? "a missing folder"} — {title}</span>
+              {discarding === submissionId ? (
+                <>
+                  <span>Discard this browser copy? Any ask already sent stays in Lattice.</span>
+                  <Button type="button" variant="ghost" onClick={() => setDiscarding(null)}>Keep it</Button>
+                  <Button type="button" variant="destructive" disabled={ask.discard.isPending}
+                    onClick={() => { ask.reset(); ask.discard.mutate(key); }}>Discard copy</Button>
+                </>
+              ) : (
+                <>
+                  <Button type="button" variant="ghost" onClick={() => setDiscarding(submissionId)}>Discard…</Button>
+                  <Button type="button" variant="outline" disabled={!folder} onClick={() => retry(key)}>Retry send</Button>
+                </>
+              )}
+            </div>
+          );
+        })}
         {list?.length === 0 ? (
           <div className="flex flex-col items-center gap-4">
             <p role="alert" className="text-center text-[15px] text-muted-foreground">Open a folder to start an ask.</p>

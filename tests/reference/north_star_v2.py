@@ -23,6 +23,7 @@ from unittest.mock import patch
 import httpx
 
 from http_oracle import require
+from sqlite_migration import historical
 from support.agent_host import agent_in, host_keys
 from support import stand_in_session
 from support.api_server import OWNER
@@ -564,18 +565,22 @@ def prove_reply_holds(scratch: Path) -> None:
 
 def prove_old_comments_stay_silent(scratch: Path) -> None:
     """A version-29 database's owner comments owe nothing, and a token one of them holds reaches no prompt."""
-    world, root, ask = quiet_root(scratch, "reply-old")
-    with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
-        db.executescript("DROP INDEX issue_comments_reply; ALTER TABLE issue_comments DROP COLUMN reply_to; "
-                         "ALTER TABLE issue_comments DROP COLUMN reply_tries; ALTER TABLE issue_comments DROP COLUMN change; ALTER TABLE issues DROP COLUMN paused_at; "
-                         "ALTER TABLE issues DROP COLUMN publish_for; ALTER TABLE issues DROP COLUMN publish_head; "
-                         "PRAGMA user_version = 29")
+    world, root = build_case(scratch, "reply-old", [], filed=False)
+    path = root.path / "db/lattice.sqlite"
+    path.unlink()  # replace the empty database created by init with the actual historical schema
+    historical(path, 29)
+    path.chmod(0o600)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO projects (id, key, name, color, issue_seq, created_at, updated_at) "
+                   "VALUES ('p', 'LAT', 'Synthetic', '#000', 1, 'now', 'now')")
+        db.execute("INSERT INTO issues (id, project_id, number, title, status, stage, origin, created_at, updated_at) "
+                   "VALUES ('ask', 'p', 1, 'Quiet ask', 'backlog', 'plan', 'ordinary', 'now', 'now')")
         db.execute("INSERT INTO issue_comments (id, issue_id, author_role, author, body, created_at) "
-                   "SELECT 'old', id, 'owner', 'owner', ?, '2026-01-01T00:00:00.000Z' FROM issues", ("x" * 980 + TOKEN,))
+                   "VALUES ('old', 'ask', 'owner', 'owner', ?, '2026-01-01T00:00:00.000Z')", ("x" * 980 + TOKEN,))
     reply_script(world, replying("The new one."))
     ended_with(quick_worker(root, "--until-idle"), 0, "an upgraded root")
     require(not launched(world, 0).exists() and replies(root) == [], "an old comment started a session")
-    (posted,) = asyncio.run(post_messages(root, ask, "a new message\ud800"))
+    (posted,) = asyncio.run(post_messages(root, "LAT-1", "a new message\ud800"))
     require(posted.status_code == 201 and posted.json()["comment"]["body"] == "a new message\ufffd", f"a lone surrogate was {posted.status_code}")
     ended_with(quick_worker(root, "--until-idle"), 0, "a new message beside an old one")
     prompt = launched(world, 0).read_text()

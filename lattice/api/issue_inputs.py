@@ -5,6 +5,7 @@ import re
 from typing import Literal, NotRequired, TypedDict, cast, get_args
 
 from ..domain.graph import Status
+from ..state.attachments import MAX_PER_ISSUE, attachment_input
 from ..state.errors import invalid_request
 from ..state.issues import CreateIssueInput, IssueFields, UpdateIssueInput
 from ..state.input_text import TRIM, key_name
@@ -118,10 +119,21 @@ def _issue_fields(value: object, fields: tuple[str, ...], *, require_title: bool
     return clean
 
 
-def issue_create(value: object) -> CreateIssueInput:
+def issue_create(value: object, *, browser_submission: bool) -> tuple[CreateIssueInput, str | None, list[dict]]:
+    submission_id = None
+    pictures = []
+    if isinstance(value, dict) and (browser_submission or "submissionId" in value):
+        value = value.copy()
+        submission_id = value.pop("submissionId", None)
+        if not isinstance(submission_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", submission_id):
+            raise refuse("submissionId", label="issue")
+        if browser_submission:
+            pictures = value.pop("pictures", [])
+            if not isinstance(pictures, list) or len(pictures) > MAX_PER_ISSUE:
+                raise refuse("pictures", f"must hold at most {MAX_PER_ISSUE} pictures", label="issue")
     clean = _issue_fields(value, _FIELDS, require_title=True)
     _refuse_skill(clean, clean.get("stage") == "plan")
-    return cast(CreateIssueInput, clean)
+    return cast(CreateIssueInput, clean), submission_id, [attachment_input(picture) for picture in pictures]
 
 
 class SendToPlannerInput(TypedDict):

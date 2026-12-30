@@ -30,7 +30,7 @@ from http_oracle import LOOPBACK, ROOT, require
 from support.api_server import OWNER, args, available_port, private_file, request, write_profiles
 from worker_verify import report, row
 
-from lattice.api.http import MAX_BODY_BYTES
+from lattice.api.http import MAX_BODY_BYTES, MAX_SUBMISSION_BYTES, SUBMISSION_OWNER
 from lattice.auth.routes import SESSION_COOKIE
 from lattice.auth.store import AuthStore
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue, capacity_for
@@ -67,25 +67,26 @@ def private_copy(ui, scratch):
 
 
 @contextmanager
-def api(scratch, ui, host_config=None):
+def api(scratch, ui, host_config=None, *, owner=OWNER, issue_db=None):
     """The API from source on temporary databases, with a synthetic OAuth secret and one long owner session.
 
     With host_config the API keeps the real HOME, where the provider CLIs keep their logins (CODEX_HOME is ~/.codex)."""
     folder = scratch / "auth"
     folder.mkdir(mode=0o700)
     store = AuthStore(folder / "auth.sqlite")
-    require(store.bootstrap_owner(OWNER) is not None, "create the owner")
-    session = store.create_session(OWNER, now=int(time()), ttl=LEASE)
+    require(store.bootstrap_owner(owner) is not None, "create the owner")
+    session = store.create_session(owner, now=int(time()), ttl=LEASE)
     require(session is not None, "create the owner session")
     require(store.admit_member(session, str(MEMBER), clock=time) is not None, "admit the member")
     member = store.create_session(MEMBER, now=int(time()), ttl=LEASE)
     require(member is not None, "create the member session")
     secret = private_file(folder / "oauth", token_hex(32).encode())
     (folder / "auth.sqlite").chmod(0o600)
-    issue_db = scratch / "lattice.sqlite"
-    issue_db.touch(mode=0o600)
-    with closing(open_db(issue_db)):
-        pass
+    if issue_db is None:
+        issue_db = scratch / "lattice.sqlite"
+        issue_db.touch(mode=0o600)
+        with closing(open_db(issue_db)):
+            pass
     port = available_port()
     command = [sys.executable, "-I", "-B", "-m", "lattice.api", *map(str, args(
         folder / "auth.sqlite", issue_db, secret, port, origin=f"https://{LOOPBACK}:{port}",
@@ -936,8 +937,10 @@ class Forwarder(BaseHTTPRequestHandler):
         if "Transfer-Encoding" in self.headers or len(lengths) > 1 or not (lengths[0].isascii() and lengths[0].isdecimal()):
             return (400, {"error": {"code": "invalid_request", "message": "Preview takes one decimal Content-Length"}}), 0
         digits = lengths[0].lstrip("0") or "0"
-        if len(digits) > len(str(MAX_BODY_BYTES)) or int(digits) > MAX_BODY_BYTES:
-            return (413, {"error": {"code": "too_large", "message": f"Request body must be at most {MAX_BODY_BYTES} bytes"}}), 0
+        submission = self.command == "POST" and self.path == "/api/issues" and SUBMISSION_OWNER in self.headers
+        limit = MAX_SUBMISSION_BYTES if submission else MAX_BODY_BYTES
+        if len(digits) > len(str(limit)) or int(digits) > limit:
+            return (413, {"error": {"code": "too_large", "message": f"Request body must be at most {limit} bytes"}}), 0
         return None, int(digits)
 
     def handle_any(self):
