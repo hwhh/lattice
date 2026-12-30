@@ -27,6 +27,7 @@ from lattice.worker.routing import Route
 from .inrun import InRunError, make_dir, make_link, remove, write_file
 from .policy import ANTIGRAVITY, ANTIGRAVITY_CONTINUATION, Policy, tool_session
 from .rundir import Run
+from .receipts import Commands
 
 PROVIDER = ANTIGRAVITY
 _AGENT = "lattice-read"
@@ -293,13 +294,15 @@ def _failed_tool(info: dict) -> bool:
 
 
 class AntigravityStream(LineStream):
-    def __init__(self, model: str, schema: dict, continuation: NativeContinuation | None = None, *, tools: bool = False) -> None:
+    def __init__(self, model: str, schema: dict, continuation: NativeContinuation | None = None, *, tools: bool = False, prefix: str = "") -> None:
         super().__init__()
+        self._commands = Commands()
         self._model = model
         self._continuation = continuation
         self._native_id: str | None = None
         self._schema = schema
         self._tools = tools
+        self._prefix = prefix
         self._active_tools: set[int] = set()
         self._ready = False
         self._ended = False
@@ -318,7 +321,7 @@ class AntigravityStream(LineStream):
             raise OracleProtocolError("Antigravity did not confirm all tool attempts were denied")
         if self._output is None:
             raise OracleSessionFailed("Antigravity did not provide a structured result", whose="unclear")
-        return OracleArtifact(self._output, (), self._model, self._native_id)
+        return OracleArtifact(self._output, (), self._model, self._native_id, commands=self._commands.results())
 
     def _line(self) -> None:
         event = self._event()
@@ -372,9 +375,23 @@ class AntigravityStream(LineStream):
     def _tool_step(self, step: dict) -> None:
         """A tool session runs its tools. A command that never started leaves its target unchanged and the step DONE, so
         the session would end SUCCESS with nothing done (spike A4): that is a failure."""
-        output = as_object(step.get("tool_info")).get("output")
-        if step.get("tool_name") == "run_command" and isinstance(output, str) and output.startswith(_FAILED_COMMAND):
+        if step.get("tool_name") != "run_command":
+            return
+        info = as_object(step.get("tool_info"))
+        output = info.get("output")
+        if isinstance(output, str) and output.startswith(_FAILED_COMMAND):
             raise OracleProtocolError("Antigravity could not start a command in its sandbox")
+        command = as_object(info.get("parameters")).get("CommandLine")
+        command = command if isinstance(command, str) else ""
+        in_checkout = command.startswith(self._prefix)
+        command = command.removeprefix(self._prefix)
+        identifier = str(step["step_index"])
+        if step.get("state") == "ACTIVE":
+            self._commands.start(identifier, command, eligible=in_checkout)
+        else:
+            ok = (in_checkout and step.get("state") == "DONE" and not info.get("error") and isinstance(output, str)
+                  and output.split("\n", 1)[0] == "Command exited with code 0.")
+            self._commands.end(identifier, ok, command)
 
     def _result(self, result: dict) -> None:
         self._ended = True

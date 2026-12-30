@@ -522,6 +522,10 @@ def _repair_release(tx: Context, claim: sqlite3.Row, repair: dict[str, JSONValue
     if claim["stage"] != "verify" or not (_is_published_parent(tx, issue_id) or landed(tx.db, issue_id)):
         raise conflict("invalid_transition", "Only the live check of merged work can file a repair")
     targets = file_repair(tx, get_issue(tx.db, issue_id), claim["id"], repair)
+    if "check" in repair:
+        repair = {**repair, "check": _with_tree(tx, "verify", issue_id, repair["check"])}
+        if result_size({"blocked": repair, "targets": targets}) > MAX_RESULT_BYTES:
+            del repair["check"]
     stored = "".join(iter_result_json({"blocked": repair, "targets": targets}))
     if len(stored.encode("utf-8")) > MAX_RESULT_BYTES:
         raise invalid_field("queue request", "repair", "exceeds the result byte limit")
@@ -585,6 +589,8 @@ def release_stage_job(
         )
         stored = request.get("record") if request["kind"] == "retry" else None
         if stored is not None:
+            if isinstance(stored, dict) and "unproven" in stored:
+                stored = _with_tree(tx, claim["stage"], issue_id, stored)
             tx.db.execute("UPDATE claims SET result = ? WHERE id = ?",
                           ("".join(iter_result_json(stored)), claim_id))
         if questions is not None:

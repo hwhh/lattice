@@ -24,7 +24,8 @@ from support.worker_world import git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, blocked, case
 from worker_plan import child, planning
 from worker_scope import SCOPE
-from worker_verify import BLOCKER, OPUS, near_limit, report, row
+from worker_verify import BLOCKER, OPUS, near_limit, report, row, scenarios
+from worker_verify_unproven import trace
 
 from lattice.cli import worker as cli_worker
 from lattice.dispatch.settle import admitted, settle
@@ -309,7 +310,7 @@ def prove_blocker(scratch):
     lied["output"] = {**lied["output"], "discovered": [BLOCKER]}
     # The retried check passes with no room left under the queue's cap for the Done when: it is done, without it.
     full = parent("verified")
-    full["output"] = near_limit(full["output"], head="@HEAD", live="default-branch@@HEAD")
+    full["output"] = near_limit(full["output"], head="@HEAD", live="lattice/lat-1-0000@@HEAD", branch="lattice/lat-1-0000", gate="none ran")
     world, root, out = play_all(scratch, "blocker", lied, after=(full, AUDIT, PM))
     require(out == lines(*CHILDREN, ("retry", "LAT-1", "verify"), ("done", "LAT-1", "verify")) + "audit LAT-1 no findings\npm LAT-1 filed 1 of 1\nidle\n",
             f"blocker: the worker printed {out!r}")
@@ -336,13 +337,19 @@ def prove_failed_child(scratch):
 def prove_rework(scratch):
     """A parent whose live check reports rework files one repair for the whole of it and waits on it at verify, with no session
     spent sending it back to build; when the repair is done, the live check runs again and a pass closes the parent."""
-    world, root = prepared(scratch, "rework", [*api_block(), parent("rework", findings=[FINDING, DOCS]), parent("verified"), AUDIT, PM])
+    failed = parent("rework", findings=[FINDING, DOCS])
+    failed["commands"].append("test -f absent.txt")
+    failed["output"]["evidence"] = [row("d1", "test -f absent.txt"), {**row("d1", "test -s absent.txt"), "scenario": "adverse"}]
+    world, root = prepared(scratch, "rework", [*api_block(), failed, parent("verified"), AUDIT, PM])
     require(root.ticks(len(CHILDREN) + 1) == lines(*CHILDREN, ("repair", "LAT-1", "verify")).splitlines(), "rework: the repair was not filed")
     require(root.show().splitlines()[:2] == ["status: todo", "stage: verify"], f"rework: show printed {root.show()!r}")
     require(rows(root, PARENT.format("c.state, c.kind, c.code, c.end_reason")) == [("released", "blocked", None, LIVE_CHECK_FAILED)],
             "rework: not released as the controller's failed live check, waiting on its repair")
     ((stored,),) = rows(root, PARENT.format("c.result"))
     held = json.loads(stored)["blocked"]
+    proof = trace(root)
+    require(proof["state"] == "failed" and [s["outcome"] for s in proof["criteria"][0]["scenarios"]] == ["fail", "untested"],
+            f"the live check trusted the claimed passes: {proof}")
     require(all(any(item["claim"] in text for text in held["listed"]) for item in (FINDING, DOCS)) and "is not published" in held["reply"] and "LAT-" not in held["reply"],
             f"rework: the repair does not list every finding, or the reply does not say the branch is unpublished: {held}")
     (repair,) = rows(root, "SELECT i.number, i.stage, i.status, i.description FROM issues i WHERE i.number = 4")
@@ -366,8 +373,8 @@ def prove_audit_repair(scratch):
     bad = {**defect, "evidence": [{"path": "../api.txt"}]}
     other = {**defect, "part": "engineering", "correctness": False, "claim": "Missing regression test"}
     whole, incomplete = parent("verified"), parent("verified")  # d2 is what the ask's own words ask for
-    whole["output"]["evidence"].append(row("d2", "test -f api.txt"))
-    incomplete["output"]["evidence"] += [row("d2", "test -f api.txt"), row("d3", "test -f api.txt")]
+    whole["output"]["evidence"].extend(scenarios(row("d2", "test -f api.txt")))
+    incomplete["output"]["evidence"] += [*scenarios(row("d2", "test -f api.txt")), *scenarios(row("d3", "test -f api.txt"))]
     plan = {**PLAN, "out_of_scope": ["src/semver.js"], "request": {"asked": [], "left_out": [LEFT], "background": []}}
     world, root = prepared(scratch, "audit-repair", [
         *api_block(), whole, {**AUDIT, "output": {"findings": [defect, bad]}},

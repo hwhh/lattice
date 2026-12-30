@@ -43,7 +43,8 @@ MEDIUM = {**TWO, "build": {"difficulty": "medium", "maxTurns": 20}, "verify": {"
 OPUS, SONNET = "claude-opus-5-5", "claude-sonnet-5-5"
 TOKEN = "gh" + "s_1234567_" + ".".join(("eyJhbGciOiJSUzI1NiJ9", "eyJpc3MiOiJhcHAifQ", "s-i_g" * 60))  # the shape of an App token, which `scrub` redacts
 PY = shlex.quote(sys.executable)
-DOUBLES, IMPORTS = f"{PY} -c 'import calc; assert calc.double(2) == 4'", f"{PY} -c 'import lattice, calc'"
+DOUBLES = f"{PY} -c 'import calc, unittest; assert calc.double(2) == 4; unittest.TestCase().assertRaises(TypeError, calc.double, None)'"
+IMPORTS = f"{PY} -c 'import lattice, calc; assert not hasattr(calc, \"triple\")'"
 CLAIM = "calc.double(2) is 6, not 4. " + "x" * 4972
 TRACKED = "lattice/state/database.py"
 
@@ -74,12 +75,18 @@ def built(factor, note=""):
 
 def report(verdict, evidence=(), findings=()):
     gate = {"exit": 0 if verdict == "verified" else 1, "tree_clean_before": True, "tree_clean_after": True}
-    return {"verdict": verdict, "head": "@HEAD", "tier": "T1", "xreview": "not-run", "evidence": list(evidence),
+    checks = [check for item in evidence for check in scenarios(item)]
+    return {"verdict": verdict, "head": "@HEAD", "tier": "T1", "xreview": "not-run", "evidence": checks,
             "findings": list(findings), "questions": [], "gate": gate}
 
 
 def row(criterion, command):
-    return {"criterion": criterion, "check": "ran it", "result": "ok", "command": command}
+    return {"criterion": criterion, "check": "ran it", "result": "ok", "command": command, "outcome": "pass",
+            "scenario": "supplemental" if criterion in ("before", "design") else "ordinary"}
+
+
+def scenarios(item):
+    return [item, {**item, "scenario": "adverse", "check": "bad input"}] if item["scenario"] == "ordinary" else [item]
 
 
 PROOF = [row("d1", DOUBLES), row("d2", IMPORTS)]
@@ -93,7 +100,8 @@ def near_limit(output, **around):
     """`output` with its first evidence row's result padded so the stored result `{"output": output, "design": NO_DESIGN, **around}` (a head as
     "@HEAD", which becomes 40 hex) is 20 bytes under the queue's cap: no room left for the Done when."""
     head = "0" * 40
-    stored = {"output": {**output, "head": head}, "design": NO_DESIGN, **{key: value.replace("@HEAD", head) if isinstance(value, str) else value
+    stored = {"output": {**output, "head": head}, "assignment": None, "observed": "0" * 64,
+              **({} if "live" in around else {"design": NO_DESIGN, "base": head}), **{key: value.replace("@HEAD", head) if isinstance(value, str) else value
                                                      for key, value in around.items()}}
     pad = "p" * (MAX_RESULT_BYTES - 20 - result_size(stored))
     first, *rest = output["evidence"]
@@ -184,8 +192,8 @@ def prove_reworked(scratch):
     require(found["output"]["findings"][0]["claim"] == CLAIM and first["head"] != final, "the finding was cut, or no rebuild")
     require(rebuilt["head"] == final and first["difficulty"] == rebuilt["difficulty"] == "high",
             f"the rebuild holds {rebuilt}, the first build {first}")
-    require(verified["head"] == final and [(item["criterion"], item["command"]) for item in verified["output"]["evidence"]]
-            == [("d1", DOUBLES), ("d2", IMPORTS), ("before", "true")] and verified["doneWhen"] == TWO["done_when"], f"the verify run holds {verified}")
+    require(verified["head"] == final and verified["observed"] and [(item["criterion"], item.get("command")) for item in verified["output"]["evidence"]]
+            == [("d1", DOUBLES)] * 2 + [("d2", IMPORTS)] * 2 + [("before", None)] and verified["doneWhen"] == TWO["done_when"], f"the verify run holds {verified}")
     for number in (2, 4):
         argv = Path(f"{world.claude}.argv-{number}").read_text().splitlines()
         require((stand_in_session.resolve(argv[argv.index("--model") + 1]), argv[argv.index("--effort") + 1]) == (OPUS, "high"),
@@ -267,8 +275,8 @@ def prove_unevidenced(scratch):
     the drops stay readable from the settled claim; the second such retry leaves it stuck with no build or merge after it."""
     p2 = finding("a nicety", severity="P2")
     # The verify that passes leaves no room under the queue's cap for the Done when: it still advances, without it.
-    full = {**HONEST, "output": near_limit(report("verified", [*PROOF, row("before", "true")]), head="@HEAD")}
-    world, root = case(scratch, "unevidenced", [built(3), reworked_by(*BAD, p2), full], scoped=TWO)
+    full = {**HONEST, "output": near_limit(report("verified", [*PROOF, row("before", IMPORTS)]), head="@HEAD")}
+    world, root = case(scratch, "unevidenced", [built(2), reworked_by(*BAD, p2), full], scoped=TWO)
     require_ticks(root, "unevidenced", "advance plan", "advance build", "retry verify", "advance verify", "advance merge")
     passed = settled(root)
     require(passed[:2] == ("verify", "merge") and "doneWhen" not in passed[2] and result_size(passed[2]) > MAX_RESULT_BYTES - 100,
@@ -297,7 +305,7 @@ def prove_unevidenced(scratch):
     root.require_clean("unevidenced-cap")
     # A boolean is not a line number: `line: true` must not be coerced to line 1 and admit the finding.
     coerced = {**finding("c-bool"), "lines": [{"path": "calc.py", "line": True}]}
-    world, root = case(scratch, "unevidenced-bool", [built(3), reworked_by(coerced), HONEST], scoped=TWO)
+    world, root = case(scratch, "unevidenced-bool", [built(2), reworked_by(coerced), HONEST], scoped=TWO)
     require_ticks(root, "unevidenced-bool", "advance plan", "advance build", "retry verify", "advance verify", "advance merge")  # a boolean line was not admitted
     require(query(root, "SELECT count(*) FROM claims WHERE stage = 'build'") == [(1,)], "unevidenced-bool: a build ran after the boolean line")
     root.require_clean("unevidenced-bool")
@@ -387,7 +395,7 @@ REFUSED, DROPPED = "The previous attempt at this stage ended without an accepted
 def prove_evidence_given(scratch):
     """The verifier is given the project's finding but never its decisions, and after a retry the reason and at most ten of the claims the controller
     dropped. The builder is given the entries too. A refusal that a completed rework and rebuild ended is not told to the next verify."""
-    world, root = case(scratch, "given", [built(3), reworked_by(*FIFTY), HONEST], scoped=TWO)
+    world, root = case(scratch, "given", [built(2), reworked_by(*FIFTY), HONEST], scoped=TWO)
     seed_entries(root)
     require_ticks(root, "given", "advance plan", "advance build", "retry verify", "advance verify", "advance merge")
     build, first, second = (Path(f"{world.claude}.prompt-{number}").read_text() for number in (1, 2, 3))

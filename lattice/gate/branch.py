@@ -11,7 +11,8 @@ from lattice.runner.askbranch import deliver
 from lattice.runner.phase import cleanup_phase
 from lattice.runner.rundir import disk_full, run_at
 from lattice.runner.session import Controller
-from lattice.stages.handoff import latest
+from lattice.stages.evidence import current
+from lattice.stages.handoff import latest, to_verify
 from lattice.stages.outcome import Advance, Attempt, Done, Outcome, Retry
 from lattice.stages.results import on_branch
 from lattice.state.park import DISK_FULL
@@ -44,9 +45,13 @@ class BranchMergeStage:
         if attempt.job.issue.publishFor is not None:
             return await Publish(self.root, self.controller, self.profile).run(attempt)
         verified = latest(attempt.runs, "verify", "merge")
-        if verified is None:
-            return Retry("the issue has no verified run")
-        head, profile = verified["head"], self.profile
+        build = to_verify(attempt.runs)
+        _, _, scope = attempt.leaf_work()
+        if not build or not scope or not {"head", "base"} <= build.keys():
+            return Retry("the issue has no scope or build run")
+        head, base, profile = build["head"], build["base"], self.profile
+        if verified is None or not current(verified, attempt, scope, head, base):
+            return Advance("verify", f"fresh proof required@{head}", {"head": head, "base": base})
         await attempt.land()
         found = await asyncio.to_thread(deliver, self.root, self.controller, profile.origin, profile.base_branch, head)
         if found.state == "behind":  # another part landed while this one was checked: the verify stage takes it in, then checks the two together

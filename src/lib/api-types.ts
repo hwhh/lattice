@@ -285,6 +285,13 @@ interface ProofRow {
   id: string;
   text: string;
   state: "met" | "unknown";
+  scenarios?: {
+    scenario: "ordinary" | "adverse";
+    outcome: "pass" | "fail" | "untested";
+    case?: string;
+    check?: string;
+    result?: string;
+  }[];
   check: string | null;
   result: string | null;
 }

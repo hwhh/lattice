@@ -24,6 +24,7 @@ from lattice.worker.routing import Route
 from lattice.worker.telemetry_models import TRANSCRIPT_CHARS, TRANSCRIPT_ROWS, TRANSCRIPT_TEXT
 
 from .policy import CLAUDE, Policy
+from .receipts import Commands
 
 PROVIDER = CLAUDE
 
@@ -317,6 +318,7 @@ class OracleStream(LineStream):
 
     def __init__(self, model: str, tools: tuple[str, ...] = ORACLE_TOOLS, root: Path | None = None, *, resumed: bool = False) -> None:
         super().__init__()
+        self._commands = Commands()
         self._routed, self._resumed = model, resumed
         self._native_tools = frozenset((*tools, "StructuredOutput"))
         self._reported_tools = frozenset(_REPORTED.get(tool, tool) for tool in self._native_tools)
@@ -350,7 +352,7 @@ class OracleStream(LineStream):
             raise OracleProtocolError("Oracle CLI did not provide init")
         if self._output is None:
             raise OracleSessionFailed("Oracle CLI did not provide a structured result", whose="unclear")
-        return OracleArtifact(self._output, tuple(self._research.receipts.values()), self.model, self._session)
+        return OracleArtifact(self._output, tuple(self._research.receipts.values()), self.model, self._session, commands=self._commands.results())
 
     def _line(self) -> None:
         event = self._event()
@@ -492,11 +494,24 @@ class OracleStream(LineStream):
         if event.get("parent_tool_use_id") is not None:
             # Nested tools are outside the oracle's allowlist and cannot mint receipts.
             return
+        self._bash(content, kind, event)
         if kind == "assistant":
             self._transcript.add(content)
             self._research.calls(content)
         else:
             self._research.results(content, as_object(event.get("tool_use_result")), self._observed_at)
+
+    def _bash(self, content: list, kind: str, event: dict) -> None:
+        for item in content:
+            block = as_object(item)
+            if kind == "assistant" and block.get("type") == "tool_use" and block.get("name") == "Bash":
+                call = as_object(block.get("input"))
+                self._commands.start(block.get("id"), call.get("command"), eligible=call.get("run_in_background", False) is False)
+            elif kind == "user" and block.get("type") == "tool_result":
+                result = as_object(event.get("tool_use_result"))
+                ok = (block.get("is_error") is False and result.get("interrupted") is False
+                      and not result.get("backgroundTaskId") and not result.get("backgroundedByUser"))
+                self._commands.end(block.get("tool_use_id"), ok)
 
     def _tool_call(self, block: dict) -> None:
         """A model can name a tool it was not given. The CLI runs nothing and tells it so, and the session goes on; only that

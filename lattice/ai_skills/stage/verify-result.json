@@ -22,13 +22,16 @@
     },
     "xreview": { "type": "string", "description": "not-run is valid at T1, or at T2 only on infra-block (missing cross-family reviewer); otherwise T2 is passed or failed, never a silent skip.", "enum": ["not-run", "passed", "failed"] },
     "evidence": {
-      "description": "On a leaf verify, a verified result carries at least one row per criterion id of the prompt's Criteria line and no unknown id (a bad-input check is a row of its own under the criterion it tests), each row naming in `command` the command it ran. The controller refuses any other verified result and retries the verify.",
+      "description": "A verified result needs passing ordinary and adverse rows per dN with exact commands, plus the requested supplemental evidence.",
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["criterion", "check", "result"],
+        "required": ["criterion", "scenario", "outcome", "check", "result"],
         "properties": {
+          "scenario": { "type": "string", "enum": ["ordinary", "adverse", "supplemental"] },
+          "outcome": { "type": "string", "enum": ["pass", "fail", "untested"] },
+          "case": { "type": "string", "minLength": 1, "description": "Only for a named adverse input, its case id." },
           "criterion": { "type": "string", "minLength": 1 },
           "check": { "type": "string", "minLength": 1 },
           "result": { "type": "string", "minLength": 1 },

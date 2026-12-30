@@ -36,8 +36,11 @@ STAGING = ("Stage only your own intended changed files explicitly, e.g. `git add
            "(`git add -A`/`git add .`), then commit with a separate command.")
 
 
-def criteria(scope: Scope) -> list[dict[str, str]]:
-    return [{"id": f"d{number}", "text": text} for number, text in enumerate(scope.done_when, 1)]
+def criteria(scope: Scope) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = [{"id": f"d{number}", "text": text} for number, text in enumerate(scope.done_when, 1)]
+    for criterion, case, bad in scope.cases:
+        rows[int(criterion[1:]) - 1].setdefault("adverse", []).append({"case": case, "bad_input": bad})
+    return rows
 
 
 def _rework(back: SentBack) -> str:
@@ -197,8 +200,9 @@ def _verify_prompt(
         "Challenge an assumption the examples leave untested. Where relevant, vary a collection's structure (such as a "
         "missing item) or make the input source fail. Run the case through that entry point and report the command and "
         "actual outcome against the stated contract.",
-        "Evidence: report `verified` only with at least one evidence row per criterion id above and no unknown id; a bad-input check is a row of its "
-        "own under the criterion it tests. A defect is `rework`: every finding names in "
+        "Report ordinary and adverse evidence separately under each dN above. Where adverse cases are listed, "
+        "exercise each named bad_input and copy its case id into its adverse row. Otherwise choose a relevant adverse input. "
+        "A defect is `rework`: every finding names in "
         f"`criterion` the id it failed, or `none`. `head` is {head}.",
         f"Tier: this is a {TIER} verify: report `tier` as {TIER}.",
         f"--- skills/verify/SKILL.md ---\n{(SKILLS / 'skills/verify/SKILL.md').read_text(encoding='utf-8').strip()}",

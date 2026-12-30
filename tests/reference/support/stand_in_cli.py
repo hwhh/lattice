@@ -34,6 +34,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -102,8 +103,10 @@ def codex(config: dict) -> int:
         say({"type": "turn.failed", "error": {"message": LIMIT}})
         return 1
     for number, command in enumerate(entry.get("commands", [])):
+        item = {"id": f"c{number}", "type": "command_execution", "command": shlex.join(["/bin/bash", "-lc", command])}
+        say({"type": "item.started", "item": {**item, "status": "in_progress"}})
         done = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True)
-        say({"type": "item.completed", "item": {"id": f"c{number}", "type": "command_execution", "command": command,
+        say({"type": "item.completed", "item": {**item,
                                                  "aggregated_output": done.stdout + done.stderr, "exit_code": done.returncode, "status": "completed"}})
     say({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": json.dumps(answer(entry))}})
     say({"type": "turn.completed", "usage": USAGE})
