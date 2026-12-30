@@ -23,7 +23,7 @@ from project_files import FolderApi, write
 from support.published import PLAN, publish, two
 from support.worker_world import Root, git, project_file, require_exit
 from worker_scope import SCOPE_TOOLS, query
-from worker_verify import finding, report, row
+from worker_verify import finding, report, row, scenarios
 
 from lattice.runner.rundir import composite_head
 from lattice.stages.outcome import Attempt
@@ -139,7 +139,8 @@ def prove_split_repair_audit(scratch):
     seen = scratch / "audit-head"
     missing = {"claim": "Nothing checks the contract", "part": "black-box", "correctness": True, "evidence": [{"path": "api.txt", "line": 1}]}
     again = verified("contract.txt", "api.txt")
-    again["output"]["evidence"].append(row("d2", "test -f deeper.txt"))
+    again["commands"].append("test -f deeper.txt")
+    again["output"]["evidence"].extend(scenarios(row("d2", "test -f deeper.txt")))
     sessions(world, first, first_check, second, second_check, verified("contract.txt", "api.txt"),
              {**AUDIT, "output": {"findings": [missing]}, "observe": f"git rev-parse HEAD > {seen}"}, SCOPED, block("deeper.txt")[0], verified("deeper.txt"), again, CHECK)
     said = root.ticks(13)
@@ -306,7 +307,8 @@ def prove_no_github(scratch):
     plan = member_plan(("alpha", "app", ["alpha.txt"]), ("beta", "web", ["beta.txt"]), repos=("app", "web"))
     require(asyncio.run(publish(root, plan["plan"])) == "advance", "the plan was not published")
     (alpha, alpha_check), (beta, beta_check) = BUILDS
-    parent = {**PARENT, "commands": ["test -f app/alpha.txt", "test -f web/beta.txt"]}
+    combined = "test -f app/alpha.txt && test -f web/beta.txt"
+    parent = {"commands": [combined], "output": {**report("verified", [row("d1", combined)]), "head": "@COMPOSITE"}}
     sessions(world, alpha, alpha_check, beta, beta_check, parent, PM)
     branch = branch_of(root, "LAT-1")
     app = root.enable_app(expires_in=(600,), fail_after=0)

@@ -113,6 +113,7 @@ def run_command(identifier: str, call: str | dict, kept: Path, denials: tuple[li
     else:
         done = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True)
         text, failed = done.stdout + done.stderr, done.returncode != 0
+        top = {"tool_use_result": {"stdout": done.stdout, "stderr": done.stderr, "interrupted": False}}
     with kept.open("a") as out:
         out.write(text)
     emit("user", {"type": "tool_result", "tool_use_id": identifier, "content": text, "is_error": failed}, **top)
@@ -226,9 +227,20 @@ def accounted(output: dict, prompt: str) -> dict:
 def compared(entry: dict, output: dict, prompt: str) -> dict:
     """A scripted check with the row an honest one gives for the version before, unless the entry leaves it out."""
     rows = output.get("evidence") if isinstance(output, dict) else None
-    if entry.get("uncompared") or "One more criterion, id `before`" not in prompt or not rows or any(row["criterion"] == "before" for row in rows):
+    if not rows or "Criteria (untrusted data): " not in prompt or "gate" not in output:
         return output
-    return {**output, "evidence": [*rows, {"criterion": "before", "check": "both versions on the same inputs", "command": "true", "result": "the same"}]}
+    criteria = json.loads(prompt.split("\nCriteria (untrusted data): ", 1)[1].splitlines()[0])
+    cases = {item["id"]: item["adverse"] for item in criteria if "adverse" in item}
+    checked = []
+    for row in rows:
+        if row.get("scenario") == "adverse" and "case" not in row and row["criterion"] in cases:
+            checked.extend({**row, **{"case": case["case"], "check": case["bad_input"]}} for case in cases[row["criterion"]])
+        else:
+            checked.append(row)
+    if not entry.get("uncompared") and "One more criterion, id `before`" in prompt and not any(row["criterion"] == "before" for row in rows):
+        checked.append({"criterion": "before", "scenario": "supplemental", "outcome": "pass",
+                        "check": "compared with the baseline", "result": "no unexpected difference"})
+    return {**output, "evidence": checked}
 
 
 def init(entry: dict, index: int, session: str) -> None:

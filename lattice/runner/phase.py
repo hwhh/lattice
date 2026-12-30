@@ -198,7 +198,7 @@ class SessionRunner:
             tools = tool_session(spec.access, spec.tools, spec.add_dirs)
             home = session_home(spec.run.path, self.host.home, spec.continuation, agent_tools(spec.access, spec.tools) if tools else None)
             self._antigravity_env(spec, env, home)
-            return AntigravityStream(model, spec.schema, spec.continuation, tools=tools)
+            return AntigravityStream(model, spec.schema, spec.continuation, tools=tools, prefix=self._prefix(spec))
         if provider == OLLAMA:
             if self.ollama_url is None:
                 raise OracleProtocolError("No Ollama URL is configured")
@@ -214,10 +214,14 @@ class SessionRunner:
             )
         return OracleStream(model, spec.tools, spec.run.repo, resumed=spec.continuation is not None and spec.continuation.resume)
 
+    @staticmethod
+    def _prefix(spec: SessionSpec) -> str:
+        return f"cd {shlex.quote(str(spec.run.repo))} && "
+
     def _prompt(self, spec: SessionSpec) -> str:
         if spec.route.provider == ANTIGRAVITY and tool_session(spec.access, spec.tools, spec.add_dirs):
             # Any added folder moves the CLI's shell off the clone (spike A10b): each command starts there again.
-            return f"{spec.prompt}\n\nRuntime note: the shell does not start in the clone. Begin every command with `cd {shlex.quote(str(spec.run.repo))} &&`."
+            return f"{spec.prompt}\n\nRuntime note: the shell does not start in the clone. Begin every command with `{self._prefix(spec).rstrip()}`."
         if spec.route.provider != CODEX:
             return spec.prompt
         return f"{spec.prompt}\n\n{runtime_note(spec.access, bool(spec.tools))}"

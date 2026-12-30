@@ -39,7 +39,7 @@ from lattice.worker.fault import cli_error
 from lattice.worker.journal import read_journal, recovery_for, write_journal
 from lattice.worker.ladder import KEPT_CAP
 from lattice.worker.lease import WorkerCleanupError
-from lattice.worker.oracle import Checkout, Records
+from lattice.worker.oracle import Checkout, Records, command_key
 from lattice.worker import oracle_process
 from lattice.worker.oracle_process import OracleProcessError, cleanup_oracle_process, run_readonly_process
 from lattice.worker.wire import QueueBusy, QueueTransportError
@@ -76,6 +76,10 @@ async def expect(path, decode):
                 and str(error) == f"Oracle CLI reported a failed result ({result['subtype']})", f"{path.name}: rejected with {error}")
         return "failed result"
     require(result["is_error"] is False, f"{path.name}: a failed result yielded an artifact")
+    if path.name == "claude-verify-bash.jsonl":
+        good = events[1]["message"]["content"][0]["input"]["command"]
+        failed = events[2]["message"]["content"][0]["input"]["command"]
+        require(artifact.commands == {command_key(good): True, command_key(failed): False}, "the successful assertion and exit 3 were not distinguished")
     # The stream keeps a summary only when it is a clean one of at most 600 characters; some recordings hold a long report.
     require(json.loads(artifact.output) == tidied(result["structured_output"]["output"]) and artifact.model == init["model"],
             f"{path.name}: artifact differs from the recorded result")

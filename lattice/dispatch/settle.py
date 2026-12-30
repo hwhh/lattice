@@ -53,6 +53,8 @@ def _bounded_record(record: Mapping[str, Any] | None) -> Mapping[str, Any] | Non
     """A retry's record with each dropped claim cut, at most ten, so the stored result stays small."""
     if record is None:
         return None
+    if "unproven" in record:
+        return record
     return {"dropped": bounded_drops(record["dropped"])}
 
 
@@ -86,7 +88,8 @@ def _release(token: str, outcome: Park | Blocked | Closed | Repair) -> dict[str,
         return {"token": token, "kind": "owner", "code": CLOSED, "reason": f"{CLOSED}:{outcome.why}", "questions": question(outcome.reply)}
     if isinstance(outcome, Repair):
         return {"token": token, "kind": "repair", "reason": LIVE_CHECK_FAILED,
-                "repair": {"listed": list(outcome.listed), "omitted": outcome.omitted, "reply": outcome.reply, "audit": outcome.audit}}
+                "repair": {"listed": list(outcome.listed), "omitted": outcome.omitted, "reply": outcome.reply, "audit": outcome.audit,
+                           **({"check": outcome.check} if outcome.check else {})}}
     if isinstance(outcome, Blocked):
         blocked = {"discovered": list(outcome.discovered), "result": outcome.result}
         return {"token": token, "kind": "blocked", "reason": outcome.reason, "blocked": blocked}

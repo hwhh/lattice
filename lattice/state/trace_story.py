@@ -459,22 +459,50 @@ def _same_tree(recorded: object, tree: set[str]) -> bool:
     return isinstance(recorded, list) and all(isinstance(item, str) for item in recorded) and set(recorded) == tree
 
 
-def _met(run: dict, tree: set[str]) -> dict | None:
-    """A completed verify's met proof: a row per Done-when item it stored as checked (ids d1..dn as the verifier was given them),
-    met by its evidence. None when it did not pass, stored no Done when (a verify from before verifies stored it), or settled over
-    descendants other than `tree`, the issue's now (a verify from before settlement recorded them is not checked here)."""
+def _scenarios(row: dict) -> dict | None:
+    if row.get("scenario") not in ("ordinary", "adverse") or row.get("outcome") not in ("pass", "fail", "untested"):
+        return None
+    return {key: row[key] for key in ("scenario", "outcome", "case", "check", "result") if isinstance(row.get(key), str)}
+
+
+def _proof(run: dict, tree: set[str]) -> dict | None:
+    """Read a checked or refused verification against the exact Done when and tree it recorded."""
     result = _object(run["result"])
-    done_when, rows = result.get("doneWhen"), _evidence_of(_object(result.get("output")))
-    if rows is None or not isinstance(done_when, list) or not done_when or not all(isinstance(text, str) for text in done_when):
+    output, done_when = _object(result.get("output")), result.get("doneWhen")
+    reason = result.get("unproven")
+    rows = _evidence_of(output)
+    if isinstance(reason, str):
+        rows = result.get("evidence")
+    elif output.get("verdict") == "rework":
+        rows = output.get("evidence")
+        reason = _object(_first(output.get("findings"))).get("claim", "A change is needed.")
+    if not isinstance(rows, list) or not isinstance(done_when, list) or not done_when or not all(isinstance(text, str) for text in done_when):
         return None
     if "tree" in result and not _same_tree(result["tree"], tree):
         return None
-    criteria = [{"id": f"d{number}", "text": text, "state": "unknown", "check": None, "result": None} for number, text in enumerate(done_when, 1)]
+    criteria: dict[str, dict] = {f"d{number}": {"id": f"d{number}", "text": text, "state": "unknown", "check": None, "result": None}
+                for number, text in enumerate(done_when, 1)}
     for row in rows:
-        match = next((item for item in criteria if item["id"] == row.get("criterion")), None)
-        if match is not None and _texted(row):
-            match.update(state="met", check=row["check"], result=row["result"])
-    return {"state": "met", "runId": run["id"], "reason": None, "criteria": criteria}
+        key = _object(row).get("criterion")
+        if not isinstance(key, str) or key not in criteria:
+            continue
+        item = criteria[key]
+        if scenario := _scenarios(row):
+            item.setdefault("scenarios", []).append(scenario)
+        elif not reason and "scenario" not in row and _texted(row):  # historical proof
+            item.update(state="met", check=row["check"], result=row["result"])
+    for item in criteria.values():
+        cases = item.get("scenarios")
+        if not cases:
+            continue
+        passed = {case["scenario"] for case in cases if case["outcome"] == "pass" and _texted(case)}
+        if not reason and len(passed) == 2 and all(case["outcome"] == "pass" for case in cases):
+            ordinary = next(case for case in cases if case["scenario"] == "ordinary")
+            item.update(state="met", check=ordinary["check"], result=ordinary["result"])
+        elif not reason:
+            reason = "Incomplete or failed scenarios"
+    return {"state": "failed" if reason else "met", "runId": run["id"], "reason": reason if isinstance(reason, str) else None,
+            "criteria": list(criteria.values())}
 
 
 def live_check_ids(runs: list[dict]) -> set[str]:
@@ -503,8 +531,8 @@ def _verify_start(run: dict) -> int:
 def proof_of(runs: list[dict], changed_at: list[int], tree: set[str]) -> dict | None:
     """How the issue's own work is known to meet its Done when, from its own runs only. In time order each completed verify replaces
     the proof before it, and a build, an owner's redirect, or a merge that sent the work back, voids it: that proof was for work that has since changed. A
-    live check's park of its failed check (the controller's, by its reason) is a failed proof whose criteria are unknown. Any other
-    ended verify (a park, a retry, a usage hold, a wait) checked nothing, and a verify still running changes nothing. None when there
+    failed live check or a verifier's refused proof shows the scenarios it checked. A plain retry, park, hold or wait checked
+    nothing, and a verify still running changes nothing. None when there
     is no proof. `changed_at` is when (ms) each descendant last changed (created, attached, claimed, built, reopened): a proof whose verify began
     before any of them was for a tree that has since changed, and is void; so is a met proof whose verify settled over descendants
     other than `tree`, the ids of the issue's descendants now, as when one was detached or deleted since."""
@@ -516,9 +544,14 @@ def proof_of(runs: list[dict], changed_at: list[int], tree: set[str]) -> dict | 
         if stage != "verify":
             continue
         if state == "completed":  # a verify that moved to verify judged nothing: the proof before it was for another head
-            proof, verified_at = (None if run["nextStage"] == "verify" else _met(run, tree)), _verify_start(run)
+            proof, verified_at = (None if run["nextStage"] == "verify" else _proof(run, tree)), _verify_start(run)
+        elif run["kind"] == "retry" and "unproven" in _object(run["result"]):
+            proof, verified_at = _proof(run, tree), _verify_start(run)
         elif run["kind"] == "blocked" and run["endReason"] == LIVE_CHECK_FAILED:
             found = _first_finding(run)
+            check = _object(_object(_object(run["result"]).get("blocked")).get("check"))
             proof = {"state": "failed", "runId": run["id"], "reason": found if isinstance(found, str) else None, "criteria": []}
+            if "doneWhen" in check:
+                proof = _proof({**run, "result": {**check, "unproven": found}}, tree)
             verified_at = _verify_start(run)
     return None if any(at > verified_at for at in changed_at) else proof

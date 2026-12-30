@@ -10,7 +10,14 @@ each criterion and a bad input are the whole check and no CI wait applies. T2: c
 `infra-block`, `reason`, `xreview:"not-run"` - never same-family fallback or silent `not-run`
 else. Read-only: no tree-changing Bash (commit/push/merge included), no nested
 agents, status or PR comment; caller owns cleanup/publication. Recheck `tree_clean_after` and `head`
-unmoved, else `infra-block`. [verify-result.json](../../schemas/verify-result.json).
+unmoved, else `infra-block`. [verify-result.json](../../stage/verify-result.json).
+
+For each dN supply separate `ordinary` and `adverse` scenario rows. Include each requested case id on its adverse row only.
+Give each row its outcome (`pass`, `fail`, or `untested`), check and observed result. Cite the exact foreground command submitted
+in this session, omitting only the runtime note's required cd prefix. One command can test several scenarios.
+An adverse test asserts the expected behavior and must itself succeed. Use `supplemental` rows for before and design only,
+with a command only if you ran it. Only passing rows can support verified. Report defects with anchored rework findings.
+
 If the diff changes an exported or shared symbol, derive each other producer, consumer and twin path of it from the diff with `git grep` in the clone; one that is neither updated in the diff nor shown unaffected is `rework`.
 On a risky diff, also name the single load-bearing fact its safety depends on — looking past what `git grep` finds (wire/JSON shapes, DB columns, teardown order, pinned dependency behaviour) — and prove it by running code rather than prose. Separate run-proven defects from argued-only concerns; never return `rework` on style or hypothetical risks that require a future change to matter.
 When the ticket carries `asked`, the owner's own words this part serves, a change that contradicts them is `rework` though every criterion passes. What they ask beyond this part's files is another part's work: never `rework` for that.

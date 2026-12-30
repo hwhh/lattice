@@ -18,6 +18,21 @@ export function Mark({ state }: { state: Row["state"] | "failed" }) {
   </span>;
 }
 
+export function Checks({ row, compact = false }: { row: Row; compact?: boolean }) {
+  const style = cn("block text-[13px] text-muted-foreground", compact && "line-clamp-2");
+  if (!row.scenarios?.length) return <>
+    {!compact && row.check && <span className={style}>{row.check}</span>}
+    <span className={style}>{row.result ?? "No result was recorded."}</span>
+  </>;
+  return row.scenarios.map((item, index) => <span className={style} key={index}>
+    <span className={cn("font-medium", item.outcome === "fail" && "text-destructive")}>
+      {item.scenario === "ordinary" ? "Ordinary" : "Adverse"} {item.case} · {item.outcome}
+    </span>
+    {!compact && item.check && <> · {item.check}</>}
+    {item.result && <> · {item.result}</>}
+  </span>);
+}
+
 /** The reason a check failed, or its Done-when rows, as the verifier numbered them. */
 export function Criteria({ proof }: { proof: NonNullable<Trace["proof"]> }) {
   return <>
@@ -25,8 +40,7 @@ export function Criteria({ proof }: { proof: NonNullable<Trace["proof"]> }) {
     {proof.criteria.map((row) => <p key={row.id} className="flex gap-2.5">
       <Mark state={row.state} />
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{row.text}
-        {row.check && <span className="block text-[12px] text-muted-foreground">{row.check}</span>}
-        {row.result && <span className="block text-[12px] text-muted-foreground">{row.result}</span>}
+        <Checks row={row} />
       </span>
       <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{row.id}</span>
     </p>)}

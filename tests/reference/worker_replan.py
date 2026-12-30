@@ -142,12 +142,15 @@ def prove_part(scratch):
     ticks = root.ticks(6)
     require(ticks == ["advance LAT-4 build", "advance LAT-4 verify", "done LAT-4 merge", "advance LAT-5 build", "advance LAT-5 verify", "done LAT-5 merge"],
             f"part: the sub-plan's parts did not merge: {ticks}")
-    check = building({"commands": ["true"], "output": report("verified", [row("d1", "true")])})
-    whole = building({"commands": ["true"], "output": report("verified", [row("d1", "true"), row("d2", "true")])})  # an ask is checked as a whole too, a part is not
+    merged = "test -s a1.txt && test -s a2.txt && test -s page.txt"
+    check = building({"commands": [merged], "output": report("verified", [row("d1", merged)])})
+    whole = building({"commands": [merged], "output": report("verified", [row("d1", merged), row("d2", merged)])})  # an ask is checked as a whole too, a part is not
     run_sessions(made, *matched("check api", check))
     require(root.ticks(1) == ["done LAT-2 verify"], f"part: the part was not verified as a parent: {root.claims()}")
     ((stored,),) = query(root, "SELECT result FROM claims c JOIN issues i ON i.id = c.issue_id WHERE i.number = 2 AND c.stage = 'verify'")
     require("pr" not in json.loads(stored), f"part: the part's verify read a pull request: {stored}")
+    require([row.get("case") for row in json.loads(stored)["output"]["evidence"]] == [None, "api"],
+            "replan lost the original named bad input")
     require(WHOLE not in prompt(made, 0), "part: the part was checked against the whole ask")
     scripted(made, whole, AUDIT)
     require(root.worker().stdout.startswith("done LAT-1 verify\n") and status(root, 1)[0] == "done", f"part: the ask did not end done: {root.claims()}")
@@ -205,7 +208,9 @@ def prove_ask(scratch):
     require(root.ticks(1) == ["advance LAT-1 plan"], f"ask: the plan did not publish: {root.claims()}")
     require(query(root, "SELECT count(*) FROM issue_comments WHERE body LIKE 'Assumed: %'") == [(1,)]
             and child(root, 2)[1]["scope"]["skill"] == "refactor", "ask: the reading was posted again or the skill was lost")
-    run_sessions(made, *matched("Block b1", *block("b1.txt")), *matched("Block b2", *block("b2.txt")))
+    first, checked = block("b1.txt")
+    first["commands"][:0] = built(2)["commands"][:2]  # the replacement must actually deliver the helper the parent checks
+    run_sessions(made, *matched("Block b1", first, checked), *matched("Block b2", *block("b2.txt")))
     require(root.ticks(6) == ["advance LAT-2 build", "advance LAT-2 verify", "done LAT-2 merge", "advance LAT-3 build", "advance LAT-3 verify", "done LAT-3 merge"],
             f"ask: the parts did not merge: {root.claims()}")
     scripted(made, building({"commands": [DOUBLES, IMPORTS], "output": report("verified", [row("d1", DOUBLES), row("d2", IMPORTS), row("d3", IMPORTS)])}), AUDIT, PM)

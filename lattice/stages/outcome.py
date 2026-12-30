@@ -13,7 +13,7 @@ from lattice.state.park import tabled
 from lattice.worker.oracle import Session
 from lattice.worker.queue_models import IssueStage, Job
 from lattice.worker.queue_models import Stage as StageName
-from lattice.worker.scope import Scope, carried_goal, carried_scope, latest_scope, parse_scope
+from lattice.worker.scope import Scope, carried_goal, carried_scope, latest_scope, parse_scope, with_cases
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +115,7 @@ class Repair:
     omitted: int
     reply: str
     audit: bool = False
+    check: Mapping[str, Any] | None = None
 
 
 class TurnLimit(Exception):
@@ -186,9 +187,10 @@ class Attempt:
     def leaf_work(self) -> tuple[str, str, Scope | None]:
         if self.assignment is not None:
             source = self.assignment
-            return source.title, source.description, parse_scope(source.scope, historical=True)
+            return source.title, source.description, with_cases(parse_scope(source.scope, historical=True), source.description)
         issue = self.job.issue
-        return issue.title, issue.description, latest_scope(self.runs) or carried_scope(issue.description)
+        scope = latest_scope(self.runs) or carried_scope(issue.description)
+        return issue.title, issue.description, with_cases(scope, issue.description) if scope else None
 
 
 class Stage(Protocol):

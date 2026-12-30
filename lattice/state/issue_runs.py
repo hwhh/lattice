@@ -140,6 +140,10 @@ def _result(row: sqlite3.Row) -> object:
             result = {key: result[key] for key in result.keys() & _RELEASE_RESULT_FIELDS}  # a redirected wait's receipt is not shown
         if row["state"] == "released" and result == {"kept": True}:
             return result  # an interrupted run, which the failure ladder counts apart
+        if (row["state"] == "released" and row["kind"] == "retry" and row["stage"] == "verify"
+                and isinstance(result, dict) and result.keys() == {"unproven", "doneWhen", "evidence", "tree"}
+                and isinstance(result["unproven"], str)):
+            return _without_private_fields(result)
         # Release may replace an old checkpoint code without replacing its result.
         if row["state"] == "released" and (
             not isinstance(result, dict) or result.keys() - _RELEASE_RESULT_FIELDS

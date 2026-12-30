@@ -34,7 +34,7 @@ from lattice.state.workflow import Context
 from lattice.team import pm, reply
 from lattice.team.audit import audit_schema
 from lattice.team.decide import Decider, decision_schema
-from lattice.worker.oracle import ORACLE_OUTPUT_SCHEMA, InvalidOracleOutput, OracleProtocolError, OracleSessionFailed, OracleUsageLimit, UnsupportedOracleEvent
+from lattice.worker.oracle import ORACLE_OUTPUT_SCHEMA, InvalidOracleOutput, OracleProtocolError, OracleSessionFailed, OracleUsageLimit, UnsupportedOracleEvent, command_key
 from lattice.worker.scope import scope_transport_schema
 
 SCHEMAS = {
@@ -113,7 +113,7 @@ def refused(name, answer, why):
 def prove_answer():
     answer = {**VERIFY, "verdict": "infra-block", "reason": "x", "gate": {"exit": None, "tree_clean_before": True, "tree_clean_after": True}}
     out = finished("verify", answer)
-    require(out == {"verdict": "infra-block", "reason": "x", "head": HEAD, "tier": "T1", "xreview": "not-run", "evidence": [{"criterion": "c", "check": "k", "result": "r"}],
+    require(out == {"verdict": "infra-block", "reason": "x", "head": HEAD, "tier": "T1", "xreview": "not-run", "evidence": [{"criterion": "c", "scenario": "ordinary", "outcome": "untested", "check": "k", "result": "r"}],
                     "findings": [], "questions": [], "gate": {"exit": None, "tree_clean_before": True, "tree_clean_after": True}}, f"the answer became {out}")
     print("PASS nulls for optional keys are dropped, and a null the original schema allows stays")
 
@@ -122,7 +122,7 @@ HEAD = "a" * 40
 BLOCKER = {"kind": "blocker", "title": "t", "done_when": "d",
            "evidence": [{"kind": "command", "path": None, "line": None, "observation": None, "command": "c", "result": "r"}]}
 VERIFY = {"summary": None, "verdict": "verified", "head": HEAD, "tier": "T1", "gate": {"exit": 0, "tree_clean_before": True, "tree_clean_after": True},
-          "xreview": "not-run", "evidence": [{"criterion": "c", "check": "k", "result": "r", "command": None}], "findings": [], "questions": [],
+          "xreview": "not-run", "evidence": [{"criterion": "c", "scenario": "ordinary", "outcome": "untested", "check": "k", "result": "r", "command": None, "case": None}], "findings": [], "questions": [],
           "tests": None, "reason": None, "discovered": None}
 BUILD = {"summary": None, "status": "pr-opened", "pr": None, "head": HEAD, "threads": None, "questions": [], "discovered": None, "replan": None}
 QUESTION = {"q": "q", "options": ["a", "b"], "recommendation": "a", "blocking": True}
@@ -266,6 +266,43 @@ def prove_collaboration():
         else:
             require(False, "an invalid Codex stream succeeded")
     print("PASS collaboration requires tools and a valid final answer, with unknown events and private data refused")
+
+
+def prove_commands():
+    """A final message cannot turn a denied, failed or unfinished check green."""
+    schema = {"type": "object"}
+    arg = "test -s file && test ! -e missing"
+    prefix = "cd '/some directory' && "
+
+    def codex(at, command, kind, **values):
+        return {"type": "item." + kind, "item": {"type": "command_execution", "command": f"/bin/zsh -lc '{command}'", "id": str(at), **values}}
+
+    def agy(at, command, state, output="", cwd=prefix):
+        info = {"parameters": {"CommandLine": cwd + command}, "output": output}
+        return {"event": "step_update", "step_update": {"step_type": "tool", "step_index": at, "state": state,
+                                                       "tool_name": "run_command", "tool_info": info}}
+
+    first, last = "test ! -e produced", "exit 2"
+    cx = [{"type": "thread.started"}]
+    ag = [{"event": "init", "init": {"agent": "lattice-tools", "model": "m", "permission_mode": "proceed-in-sandbox", "tools": [], "json_schema": schema}}]
+    for i, (command, exit_code) in enumerate(((first, 0), (arg, 1), (arg, 0), (first, 1), ("denied", 0), ("malformed", False), (last, None))):
+        cx.append(codex(i, command, "started"))
+        ag.append(agy(i, command, "ACTIVE"))
+        if exit_code is not None:
+            cx.append(codex(i, command, "completed", status="failed" if command == "denied" else "completed", exit_code=exit_code))
+            ag.append(agy(i, command, "ERROR" if command == "denied" else "DONE", f"Command exited with code {exit_code}.\n\nCommand output:\nCommand exited with code 0."))
+    ag += [agy(10, first, "ACTIVE", cwd=""), agy(10, first, "DONE", "Command exited with code 0.", cwd="")]
+    # Both completion orders are ambiguous. Only the third command gets a fresh, independent run.
+    for command, at, order in (("check A", 10, (10, 11)), ("check B", 12, (13, 12)), (arg, 14, (15, 14))):
+        cx.extend(codex(i, command, "started") for i in (at, at + 1))
+        cx.extend(codex(i, command, "completed", status="completed", exit_code=int(i == at)) for i in order)
+    cx += [codex(16, arg, "started"), codex(16, arg, "completed", status="completed", exit_code=0)]
+    cx += [{"type": "item.completed", "item": {"type": "agent_message", "text": "{}"}}, {"type": "turn.completed", "usage": {}}]
+    ag.append({"event": "result", "result": {"status": "SUCCESS", "json_schema": schema, "structured_output": {}}})
+    for stream, events in ((CodexStream("m", schema), cx), (AntigravityStream("m", schema, tools=True, prefix=prefix), ag)):
+        stream.feed(b"".join(json.dumps(event).encode() + b"\n" for event in events), observed_at=datetime.now(UTC))
+        require({key for key, ok in stream.finish(0).commands.items() if ok} == {command_key(arg)}, f"{type(stream).__name__} gave the wrong checks credit")
+    print("PASS wrapped and prefixed commands match only their last successful foreground execution")
 
 
 def prove_invalid_final_payloads():
@@ -416,6 +453,7 @@ if __name__ == "__main__":
     prove_cache_write()
     prove_cache_write_budget()
     prove_collaboration()
+    prove_commands()
     prove_invalid_final_payloads()
     prove_terminal_session_failure()
     prove_codex_terminal_failure()

@@ -25,7 +25,9 @@ from support.plan_world import CONTRACT, chunk, plan, review
 from support.worker_world import GITHUB, Root, git, project_file, require_exit
 from worker_plan import near_cap, planning, scope
 from worker_scope import SCOPE, query
+from worker_verify import report, row
 
+BOTH = "test -s contract.txt && test -s api.txt"
 LIVE = {**CHECK, "output": {**CHECK["output"], "summary": "**I checked it.**"}}
 
 
@@ -216,7 +218,7 @@ def prove_pinned(scratch):
     two = plan(chunk("contract", CONTRACT), chunk("api", ["lattice/api/insights.py"], ["contract"]))
     (first, first_check), (second, second_check) = block("contract.txt"), block("api.txt")
     second["commands"].insert(0, "test -f contract.txt")
-    whole = {**CHECK, "output": {**CHECK["output"], "evidence": [*CHECK["output"]["evidence"], {**CHECK["output"]["evidence"][0], "criterion": "d2"}]}}  # the ask as a whole
+    whole = {"commands": [BOTH], "output": report("verified", [row("d1", BOTH), row("d2", BOTH)])}  # the ask as a whole
     parts = [first, first_check, second, second_check, whole, AUDIT, PM]
     world, root, folder = asked(scratch, "pinned", {**scope(), "hold": True})
     pinned = pushed(world, "before")
@@ -246,7 +248,7 @@ def prove_pinned(scratch):
 def prove_no_remote(scratch):
     """A folder with no remote, a detached commit checked out: once the split ask is planned the owner commits to a side branch there, and gives the folder a remote once a part is built. Both parts keep the commit the ask started from."""
     first, second = block("contract.txt"), block("api.txt")
-    whole = {**CHECK, "output": {**CHECK["output"], "evidence": [*CHECK["output"]["evidence"], {**CHECK["output"]["evidence"][0], "criterion": "d2"}]}}
+    whole = {"commands": [BOTH], "output": report("verified", [row("d1", BOTH), row("d2", BOTH)])}
     two = plan(chunk("contract", CONTRACT), chunk("api", ["lattice/api/insights.py"]))
     world, root, folder = asked(scratch, "local", scope(), planning(two), planning(review("pass")), *first, *second, whole, AUDIT, PM)
     git(world.home, folder, "remote", "remove", "origin")
