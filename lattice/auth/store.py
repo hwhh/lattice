@@ -76,12 +76,12 @@ class InvalidMemberID(ValueError):
 class Account:
     id: int
     role: str
-    github_id: int
+    github_id: int | None
 
     @property
     def actor_id(self) -> str:
         """Stable across auth database replacement, unlike the local account row number."""
-        return f"github:{self.github_id}"
+        return f"github:{self.github_id}" if self.github_id is not None else f"local:{self.id}"
 
 
 @dataclass(frozen=True)

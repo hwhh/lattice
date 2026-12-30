@@ -1,4 +1,4 @@
-"""Start the installed private API behind its dedicated HTTPS ingress."""
+"""Start the installed private API on loopback or behind its dedicated HTTPS ingress."""
 
 import argparse
 from contextlib import closing
@@ -25,6 +25,7 @@ from ..state.queue import DEFAULT_REPO
 from ..worker.profile import ProfileError
 from ..worker.project import Project, load_projects
 from .app import create_app
+from .local import LocalOwner
 from .private_file import PrivateFileError, read_private_file, require_private_file
 
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -199,13 +200,44 @@ def _exact_host(app: ASGIApp, authority: str) -> ASGIApp:
     return guarded
 
 
+def _access(
+    args: argparse.Namespace, issues: Path, issue_info: os.stat_result, ui_dir: Path | None,
+) -> tuple[AuthStore | LocalOwner, GitHubOAuth | None, str]:
+    remote = (args.public_origin, args.github_client_id, args.github_client_secret_file, args.auth_db)
+    if args.local_launch is not None:
+        if any(value is not None for value in remote):
+            raise StartupError("--local-launch cannot be combined with GitHub or ingress settings")
+        if ui_dir and args.local_launch.resolve().is_relative_to(ui_dir):
+            raise StartupError("--local-launch must be outside --ui-dir")
+        local = LocalOwner(args.local_launch, issues, int(args.port))
+        return local, None, local.authority
+
+    if None in remote:
+        raise StartupError("supply --auth-db, --public-origin, --github-client-id and --github-client-secret-file or --local-launch")
+    authority = _canonical_origin(args.public_origin)
+    if not re.fullmatch(r"[!-~]+", args.github_client_id):
+        raise StartupError("--github-client-id must be a nonempty ASCII token")
+    secret = _read_secret(args.github_client_secret_file)
+    auth_path, auth_info = _private_db(args.auth_db, "--auth-db")
+    if os.path.samestat(auth_info, issue_info):
+        raise StartupError("--auth-db and --issue-db must be distinct files")
+    store = AuthStore(auth_path)
+    github = GitHubOAuth(args.github_client_id, secret, args.public_origin + CALLBACK_PATH)
+    try:
+        store.check_ready()
+    except (AuthStoreRejected, OSError, sqlite3.Error):
+        raise StartupError("--auth-db must contain a compatible Lattice auth schema with an enabled owner") from None
+    return store, github, authority
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m lattice.api", allow_abbrev=False)
-    parser.add_argument("--auth-db", required=True, type=Path, help="existing private auth database")
+    parser.add_argument("--local-launch", type=Path, help="write a private HTML file for local owner access instead of OAuth")
+    parser.add_argument("--auth-db", type=Path, help="existing private auth database")
     parser.add_argument("--issue-db", required=True, type=Path, help="existing private current-schema issue database")
-    parser.add_argument("--public-origin", required=True, help="canonical HTTPS origin of the dedicated ingress")
-    parser.add_argument("--github-client-id", required=True, help="public GitHub OAuth client ID")
-    parser.add_argument("--github-client-secret-file", required=True, type=Path, help="owner-private OAuth secret file")
+    parser.add_argument("--public-origin", help="canonical HTTPS origin of the dedicated ingress")
+    parser.add_argument("--github-client-id", help="public GitHub OAuth client ID")
+    parser.add_argument("--github-client-secret-file", type=Path, help="owner-private OAuth secret file")
     parser.add_argument("--repos-dir", type=Path, help="absolute directory of repository profile JSON files")
     parser.add_argument("--ui-dir", type=Path, help="absolute directory of the UI's static export (pnpm build: out/)")
     parser.add_argument("--host-config", type=Path, help="absolute owner-private host.json naming the provider CLIs")
@@ -217,31 +249,19 @@ def main() -> None:
     try:
         if os.environ.get("LATTICE_PROJECT_REPOS", "").strip(_JS_SPACE):
             raise StartupError("LATTICE_PROJECT_REPOS is no longer read; map projects with --repos-dir profiles")
-        authority = _canonical_origin(args.public_origin)
-        if not re.fullmatch(r"[!-~]+", args.github_client_id):
-            raise StartupError("--github-client-id must be a nonempty ASCII token")
         if not re.fullmatch(r"[0-9]{1,5}", args.port) or not 1 <= int(args.port) <= 65535:
             raise StartupError("--port must be an integer from 1 to 65535")
         projects = _projects(args.repos_dir)
         ui_dir = _ui_dir(args.ui_dir)
         host_config = _host_config(args.host_config)
-        secret = _read_secret(args.github_client_secret_file)
-        auth_path, auth_info = _private_db(args.auth_db, "--auth-db")
         issue_path, issue_info = _private_db(args.issue_db, "--issue-db")
-        if os.path.samestat(auth_info, issue_info):
-            raise StartupError("--auth-db and --issue-db must be distinct files")
-        store = AuthStore(auth_path)
-        github = GitHubOAuth(args.github_client_id, secret, args.public_origin + CALLBACK_PATH)
+        _check_issue_db(issue_path)
+        store, github, authority = _access(args, issue_path, issue_info, ui_dir)
         app = create_app(
             store, github, open_issue_db=lambda: _open_issue_db(issue_path),
             default_repo=DEFAULT_REPO, projects=projects, ui_dir=ui_dir, host_config=host_config,
-            app_return=_native_return(host_config), repos_dir=args.repos_dir,
+            app_return=_native_return(host_config) if github is not None else None, repos_dir=args.repos_dir,
         )
-        try:
-            store.check_ready()
-        except (AuthStoreRejected, OSError, sqlite3.Error):
-            raise StartupError("--auth-db must contain a compatible Lattice auth schema with an enabled owner") from None
-        _check_issue_db(issue_path)
     except (StartupError, PrivateFileError) as error:
         parser.error(str(error))
 

@@ -84,12 +84,18 @@ export function useSignedOut(): boolean {
   );
 }
 
+function localHeaders(): Record<string, string> {
+  if (window.location.hostname !== "127.0.0.1" || window.location.protocol !== "http:") return {};
+  const proof = sessionStorage.getItem("lattice-local");
+  return proof ? { "X-Lattice-Local": proof } : {};
+}
+
 export async function request<T>(path: string, init?: { method?: string; body?: unknown; headers?: Record<string, string> }): Promise<T> {
   const method = init?.method ?? "GET";
   const headers: HeadersInit = init?.body === undefined ? {} : { "content-type": "application/json" };
   const response = await fetch(`/api${path}`, {
     method,
-    headers: { ...headers, ...init?.headers },
+    headers: { ...headers, ...init?.headers, ...localHeaders() },
     body: init?.body === undefined ? undefined : JSON.stringify(init.body),
   });
   // /auth/login is the API's route, not a page in the export, so the router cannot reach it.
@@ -291,7 +297,7 @@ export const useDeleteIssue = () =>
 
 /** The sign-in routes are the API's own, outside the /api prefix. Their errors are `{detail}`. */
 async function authRequest<T>(path: string, init?: { method?: string }): Promise<T> {
-  const response = await fetch(path, { method: init?.method ?? "GET" });
+  const response = await fetch(path, { method: init?.method ?? "GET", headers: localHeaders() });
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination
   if (response.status === 401 && !signedOut) window.location.assign("/auth/login");
   if (response.status === 204) return undefined as T;
@@ -300,7 +306,7 @@ async function authRequest<T>(path: string, init?: { method?: string }): Promise
   return json as T;
 }
 
-export type Session = { id: number; role: "owner"; ownerId: string } | { id: number; role: "member" };
+export type Session = { id: number; role: "owner"; ownerId: string; local?: true } | { id: number; role: "member" };
 export type Member = { id: string; github_id: string; enabled: boolean };
 /** A GitHub account as `api.github.com` returns it. */
 export type GithubUser = { id: number; login: string; avatar_url: string };
@@ -507,7 +513,14 @@ export function useAttachments(ref: string | null) {
   });
 }
 
-export const attachmentUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}`;
+export async function attachmentUrl(id: string, signal: AbortSignal): Promise<string> {
+  const url = `/api/attachments/${encodeURIComponent(id)}`;
+  const headers = localHeaders();
+  if (!headers["X-Lattice-Local"]) return url;
+  const response = await fetch(url, { headers, signal });
+  if (!response.ok) throw new ApiError(response.status, "error", "Couldn’t load picture");
+  return URL.createObjectURL(await response.blob());
+}
 
 /** Stores one picture on an issue. A refused upload is shown by the caller. */
 export const useAddAttachment = () =>
