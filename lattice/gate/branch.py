@@ -11,6 +11,7 @@ from lattice.runner.askbranch import deliver
 from lattice.runner.phase import cleanup_phase
 from lattice.runner.rundir import disk_full, run_at
 from lattice.runner.session import Controller
+from lattice.stages.design import ENGINE
 from lattice.stages.evidence import current
 from lattice.stages.handoff import latest, to_verify
 from lattice.stages.outcome import Advance, Attempt, Done, Outcome, Retry
@@ -27,6 +28,7 @@ class BranchMergeStage:
     root: Path
     controller: Controller
     profile: RepoProfile
+    design_required: bool = True
     stage = "merge"
 
     def check(self) -> None:
@@ -42,16 +44,24 @@ class BranchMergeStage:
         return code == CHECKS and await cleared(self.controller, reason)
 
     async def run(self, attempt: Attempt) -> Outcome:
-        if attempt.job.issue.publishFor is not None:
-            return await Publish(self.root, self.controller, self.profile).run(attempt)
+        issue = attempt.job.issue
         verified = latest(attempt.runs, "verify", "merge")
+        publish = Publish(self.root, self.controller, self.profile) if issue.publishFor is not None else None
+        if publish and verified is None:
+            if issue.publishResume and self.design_required and issue.publishResumeEngine != ENGINE:
+                if not issue.publishResumeBase:
+                    return Retry("the resumed repair has no verification base")
+                return Advance("verify", f"fresh proof required@{issue.publishResume}", {"head": issue.publishResume, "base": issue.publishResumeBase})
+            return await publish.run(attempt)
         build = to_verify(attempt.runs)
         _, _, scope = attempt.leaf_work()
         if not build or not scope or not {"head", "base"} <= build.keys():
             return Retry("the issue has no scope or build run")
         head, base, profile = build["head"], build["base"], self.profile
-        if verified is None or not current(verified, attempt, scope, head, base):
+        if verified is None or not current(verified, attempt, scope, head, base, design_required=self.design_required):
             return Advance("verify", f"fresh proof required@{head}", {"head": head, "base": base})
+        if publish:
+            return await publish.run(attempt)
         await attempt.land()
         found = await asyncio.to_thread(deliver, self.root, self.controller, profile.origin, profile.base_branch, head)
         if found.state == "behind":  # another part landed while this one was checked: the verify stage takes it in, then checks the two together

@@ -27,7 +27,7 @@ from support.stand_in_session import accounted
 from support.plan_world import API, CONTRACT, GOAL, PAGE, chunk, independent_api, sub_plan, criterion, goal_history, nominate, observe_goal, plan, require_goal
 from support.published import BUILD, VERIFY, rows
 from support.project_http import claim_cases, install_wheel, run_installed
-from support.worker_world import GITHUB, Root, git, require_exit
+from support.worker_world import GITHUB, Root, amend_member, git, require_exit
 from worker_build import blocked, case as build_case
 from worker_scope import BUILD_MODEL, BUILD_SKILL, DONE_WHEN, SCOPE, SCOPE_MODEL, playbooks
 from worker_verify import seed_entries
@@ -156,6 +156,14 @@ def prove_planned_folder(scratch):
     """On the shared folder: the plan reads the vision at its start commit though main moves and the build edits it, a one-folder
     project records no leaf assignments and calls no `gh`, and the one block with no open dependency is built and verified."""
     world, root = world_and_root(scratch, "planned-folder", kind="ask")
+    host = root.path / "host.json"
+    host.write_text(json.dumps({k: v for k, v in json.loads(host.read_text()).items() if k not in ("ghBin", "controllerGithubConfigDir")}))
+    tools = world.scratch / "plan-tools"
+    tools.mkdir()
+    jq = tools / "jq"
+    jq.write_text(f'#!/bin/sh\ntouch "$0.used"\nexec {shlex.quote(shutil.which("jq"))} "$@"\n')
+    jq.chmod(0o700)
+    amend_member(root, pathPrepend=[str(tools)])
     contract = {**BUILD, "commands": [command.replace("lat-3", "lat-2") for command in BUILD["commands"]]}
     fix = review("fix", ("P1", "page", "page uses api's endpoint with no edge", "page depends on api", [PAGE]))
     head, move = goal_history(world)
@@ -173,6 +181,7 @@ def prove_planned_folder(scratch):
     require(root.ticks(3) == ["advance LAT-2 build", "advance LAT-2 verify", "done LAT-2 merge"], f"the contract block did not build, verify and finish: {root.claims()}")
     (branch,) = git(world.home, world.folder, "branch", "--list", "--format=%(refname:short)", "lattice/lat-1-*").split()
     require("change.txt" in git(world.home, world.folder, "ls-tree", "-r", "--name-only", branch).splitlines(), "the ask's branch in the folder lacks the block's commit")
+    require((tools / "jq.used").exists(), "plan-check ignored the profile tool path")
     require_goal(world, head, 5)
     require(evidence.read_text().splitlines() == ["Keep a local history.", "Keep a local history.", "Proposal from the PR."],
             "the original vision and the proposed edit were not separately available")

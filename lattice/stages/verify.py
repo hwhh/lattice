@@ -186,7 +186,7 @@ def _verify_choice(scope: Scope, difficulty: str | None) -> Choice:
     return replace(at_least(choice, Choice(difficulty, 1)), maxTurns=choice.maxTurns)
 
 
-def _landed_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: str) -> tuple[VerifyResult, dict, object] | None:
+def _landed_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: str, *, design_required: bool) -> tuple[VerifyResult, dict, object] | None:
     """The check of a change that then landed as the very commit it read: that commit is not checked twice. Only an uninterrupted local landing counts."""
     if attempt.job.issue.publishFor is not None:
         return None
@@ -199,8 +199,8 @@ def _landed_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: st
             return None
     built = to_verify(attempt.runs[:-2])
     if (merge.get("branch") != profile.base_branch or merge.get("head") != head or merge.get("merge") != head
-            or not built or built.get("head") != head or not current(proof, attempt, scope, head, built.get("base", ""))
-            or not isinstance(proof.get("design"), dict) or proof["design"].get("new") != 0):
+            or not built or built.get("head") != head or not current(proof, attempt, scope, head, built.get("base", ""), design_required=design_required)
+            or proof["design"].get("new", 0) != 0):
         return None
     claim = VerifyResult.model_validate(proof["output"])
     output = dict(proof["output"])
@@ -224,11 +224,12 @@ def _already_verified(runs: Sequence[Mapping[str, Any]], head: str) -> dict[str,
 @dataclass(frozen=True)
 class VerifyStage(GuardedStage):
     stage = "verify"
-    impeccable: str = field(kw_only=True)  # host.json's `impeccableBin`: the pinned design engine
+    impeccable: str | None = field(kw_only=True)  # host.json's `impeccableBin`: the pinned design engine
 
     def check(self) -> None:
         super().check()
-        check_engine(self.impeccable)
+        if self.impeccable:
+            check_engine(self.impeccable)
 
     def _prepare(self, attempt: Attempt, scope: Scope, base: str, head: str, design: Design | None) -> tuple[Run, str]:
         refresh_clone(self.root, self.controller, self.profile.origin)
@@ -307,7 +308,7 @@ class VerifyStage(GuardedStage):
         if claim.verdict == "infra-block":
             return Retry(VERIFY_INFRA_BLOCK, INFRA_STREAK, claim.reason or "", provider_of(artifact.model) or UNKNOWN)
         if claim.verdict not in ("verified", "rework"):
-            if design is not None and (refresh := await self._refresh(attempt, head)):
+            if head != base and (refresh := await self._refresh(attempt, head)):
                 return refresh
             return await self._consulted(attempt, park(claim), scope)
         changed = await asyncio.to_thread(self._changes, run, head, checks)
@@ -338,7 +339,7 @@ class VerifyStage(GuardedStage):
         head = await self._main(commits)
         if not isinstance(head, str):
             return head
-        proof = _landed_proof(attempt, scope, self.profile, head) if "merge" in merged else None
+        proof = _landed_proof(attempt, scope, self.profile, head, design_required=self.impeccable is not None) if "merge" in merged else None
         checked = proof or await self._session(attempt, scope, head, head, _launched(attempt.runs))
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
         places = [(Path(self.profile.origin).name, self.profile.base_branch, head)]
@@ -425,8 +426,10 @@ class VerifyStage(GuardedStage):
         merged = {key: merge[key] for key in ("pr", "merge") if key in merge}
         return await self._live(attempt, scope, merged, f"PR #{merge['pr']}" if "pr" in merge else f"commit {merge['merge']}")
 
-    def _design(self, head: str, built_on: str) -> Design:
+    def _design(self, head: str, built_on: str) -> Design | None:
         """The design check of `head` against what it was built on: the ask's own branch may not be there yet."""
+        if self.impeccable is None:
+            return None
         return design_check(self.impeccable, self.controller, refresh_clone(self.root, self.controller, self.profile.origin), built_on, head)
 
     async def _rework(self, claim: VerifyResult, ids: Sequence[str], texts: Mapping[str, str], base: str, head: str, result: dict) -> Outcome:
@@ -453,7 +456,7 @@ class VerifyStage(GuardedStage):
 
     async def _verify(self, attempt: Attempt, scope: Scope, head: str, base: str) -> Outcome:
         """A folder's change has no pull request and no preflight or gate: the session checks it as built."""
-        if (cached := _already_verified(attempt.runs, head)) is not None and current(cached, attempt, scope, head, base):
+        if (cached := _already_verified(attempt.runs, head)) is not None and current(cached, attempt, scope, head, base, design_required=self.impeccable is not None):
             return Advance("merge", f"verified@{head}", cached)
         try:
             design = await asyncio.to_thread(self._design, head, base)
@@ -467,8 +470,11 @@ class VerifyStage(GuardedStage):
         output = summarized(output, said)
         result: dict[str, Any] = {"output": output, "head": head}
         result["assignment"] = attempt.assignment.id if attempt.assignment is not None else None  # merge binds its approval and evidence to it
-        result["design"] = {"engine": ENGINE, "scanned": design.scanned, "skipped": len(design.skipped), "new": len(design.new)}
-        ids = [*(row["id"] for row in criteria(scope)), *([BEFORE] if head != base else []), *(["design"] if design.new else [])]
+        if design is None:
+            result["design"] = {"status": "unconfigured"}
+        else:
+            result["design"] = {"engine": ENGINE, "scanned": design.scanned, "skipped": len(design.skipped), "new": len(design.new)}
+        ids = [*(row["id"] for row in criteria(scope)), *([BEFORE] if head != base else []), *(["design"] if design and design.new else [])]
         if proof.verdict == "rework":
             if claim.head != head:
                 return Retry("verify result not proven: head")

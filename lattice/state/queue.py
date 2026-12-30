@@ -188,12 +188,19 @@ def prerequisite_of(db: sqlite3.Connection, graph: WorkGraph, issue_id: str) -> 
     return asks[-1] if len(asks) > 1 else None
 
 
-def _verified_rows(db: sqlite3.Connection, head: str) -> list[dict[str, str]]:
-    """The verifier's rows of the newest verify that passed exactly this commit, none when no verify did: the only evidence a commit has."""
+def _publish_evidence(db: sqlite3.Connection, head: str, projected: dict) -> None:
+    """A resumed fix needs the verification base and engine from this ask's publication, not a check of the same commit elsewhere."""
+    ask = projected["publishFor"]["id"] if projected.get("publishResume") == head else None
     found = db.execute("SELECT result FROM claims WHERE stage = 'verify' AND state = 'completed' AND json_extract(result, '$.head') = ? AND json_extract(result, '$.output.verdict') = 'verified' "
-                       "ORDER BY rowid DESC LIMIT 1", (head,)).fetchone()
-    rows = (json.loads(found[0]).get("output") or {}).get("evidence") if found else None
-    return [{key: str(row.get(key, "")) for key in ("criterion", "check", "result")} for row in rows[:30] if isinstance(row, dict)] if isinstance(rows, list) else []
+                       "AND (? IS NULL OR issue_id IN (SELECT id FROM issues WHERE publish_for = ?)) ORDER BY rowid DESC LIMIT 1", (head, ask, ask)).fetchone()
+    proof = json.loads(found[0]) if found else {}
+    if ask:
+        if base := proof.get("base"):
+            projected["publishResumeBase"] = base
+        if engine := (proof.get("design") or {}).get("engine"):
+            projected["publishResumeEngine"] = engine
+    rows = (proof.get("output") or {}).get("evidence")
+    projected["publishEvidence"] = [{key: str(row.get(key, "")) for key in ("criterion", "check", "result")} for row in rows[:30] if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
 def _publish_job(tx: Context, graph: WorkGraph, issue: dict, projected: dict) -> None:
@@ -212,7 +219,7 @@ def _publish_job(tx: Context, graph: WorkGraph, issue: dict, projected: dict) ->
     projected["publishFor"] = {"id": issue["publishFor"], "identifier": graph.label(issue["publishFor"])}
     projected["publishHead"] = issue["publishHead"]
     projected["publishLater"] = bool(later_parts(tx, issue))
-    projected["publishEvidence"] = _verified_rows(tx.db, part.verified or part.approved)
+    _publish_evidence(tx.db, part.verified or part.approved, projected)
 
 
 def _workflow(db: sqlite3.Connection, graph: WorkGraph, issues: dict[str, sqlite3.Row], current: str) -> dict:

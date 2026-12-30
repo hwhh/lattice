@@ -11,6 +11,7 @@ from lattice.worker.ladder import BEFORE
 from lattice.worker.oracle import command_key
 from lattice.worker.scope import Scope
 
+from .design import ENGINE
 from .outcome import Attempt, Retry
 from .prompts import criteria
 from .results import Evidence, VerifyResult
@@ -89,7 +90,10 @@ def binding(result: Mapping[str, Any], scope: Scope) -> str:
     return sha256(json.dumps(scrub_all(payload), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def current(result: Mapping[str, Any], attempt: Attempt, scope: Scope, head: str, base: str) -> bool:
+def current(result: Mapping[str, Any], attempt: Attempt, scope: Scope, head: str, base: str, *, design_required: bool) -> bool:
+    design = result.get("design")
+    if not isinstance(design, dict) or (design_required and design.get("engine") != ENGINE):
+        return False
     output = result.get("output")
     return (result.get("head") == head and result.get("base") == base and result.get("pr") is None
             and "assignment" in result and result["assignment"] == (attempt.assignment.id if attempt.assignment else None)

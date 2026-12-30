@@ -4,7 +4,7 @@ gets the findings it introduces in its verify prompt as a `design` criterion, wh
 evidence row, and which a rework may cite; a finding already at the merge-base (a moved line, a renamed file) is not new and a
 second copy is; a symlink or a file that is not UTF-8 is never given to the engine, only counted; a config or inline ignore the
 change commits does not switch the check off; a non-UI change never starts the engine; an engine that fails, or answers wrongly,
-retries the verify before any session starts; and the worker refuses to start without the pinned engine."""
+retries the verify before any session starts; a configured engine must match the pin."""
 
 import json
 import os
@@ -193,15 +193,27 @@ def prove_broken_engine(scratch):
         require(query(root, "SELECT count(*) FROM claims WHERE stage = 'merge'") == [(0,)], f"{mode}: a merge claim exists")
 
 
+def prove_enabled_after_verify(scratch):
+    world, root = case(scratch, "enabled", [built("echo FLAGME > style.css"), verified(OK), verified(OK)])
+    path = root.path / "host.json"
+    host = json.loads(path.read_text())
+    path.write_text(json.dumps({k: v for k, v in host.items() if k != "impeccableBin"}))
+    require_ticks(root, "unconfigured", "advance plan", "advance build", "advance verify")
+    require(not calls(world) and completed(root)[-1][2]["design"] == {"status": "unconfigured"}, "missing engine recorded as passed")
+    path.write_text(json.dumps(host))
+    require_ticks(root, "enabled", "advance merge", "retry verify")
+    require(scans(world) and not query(root, "SELECT 1 FROM claims WHERE stage = 'merge' AND next_stage != 'verify'"), "skipped proof reused")
+
+
 def prove_start_refused(scratch):
-    """`worker` refuses to start, naming impeccableBin, without the key, with a `~` path, or with an engine of another version."""
-    for name, change in (("missing", None), ("home", "~/impeccable"), ("version", "")):
+    """`worker` refuses to start, naming impeccableBin, with a `~` path, or with an engine of another version."""
+    for name, change in (("home", "~/impeccable"), ("version", "")):
         world, root = build_case(scratch, f"start-{name}", [], filed=False)
         host = json.loads((root.path / "host.json").read_text())
         if name == "version":
             engine(world, version="0.1.31+engine")
         else:
-            host = {key: value for key, value in host.items() if key != "impeccableBin"} | ({"impeccableBin": change} if change else {})
+            host["impeccableBin"] = change
             (root.path / "host.json").write_text(json.dumps(host))
         result = root.worker()
         require_exit(result, 2, f"start-{name}")
@@ -210,13 +222,13 @@ def prove_start_refused(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_flagged, prove_many, prove_wide, prove_nothing_new, prove_introduced, prove_unscannable, prove_broken_engine, prove_start_refused):
+    for prove in (prove_flagged, prove_many, prove_wide, prove_nothing_new, prove_introduced, prove_unscannable, prove_broken_engine, prove_enabled_after_verify, prove_start_refused):
         prove(scratch)
     print("PASS the design check: a change's new findings in web UI files are a `design` criterion of its verify prompt (fifty listed, "
           "the rest counted), a verified result needs a design row and a rework may cite it; a moved line and a renamed file are not new "
           "and a second copy is; a symlink and a non-UTF-8 file are skipped and named; a committed config or inline ignore does not "
           "hide a finding; a non-UI change never starts the engine; a failing or lying engine retries the verify before any session; "
-          "the worker refuses to start without the pinned engine")
+          "enabling the pinned engine invalidates an earlier unchecked proof")
 
 
 if __name__ == "__main__":

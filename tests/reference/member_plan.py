@@ -30,7 +30,7 @@ from support.worker_world import GITHUB, git
 from worker_scope import SCOPE, SCOPE_MODEL
 
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
-from lattice.stages.plan import PlanStage, plan_path, plan_schema
+from lattice.stages.plan import PlanStage, plan_schema
 from lattice.stages.readonly import ReadOnlySession, member_targets
 from lattice.stages.scope import ScopeStage
 from lattice.state.assignments import NativeCompletion, human_receipts, published_origin
@@ -59,7 +59,7 @@ class Trio(Pair):
         session = lambda role, schema, tools=SCOPE_TOOLS: ReadOnlySession(  # noqa: E731
             root=self.root.path, controller=self.controller, runner=self.runner, targets=targets, role=role, difficulty="high",
             tools=tools, schema=schema, read_only=read_only)
-        planner = PlanStage(session("plan", plan_schema()), plan_path(self.controller))
+        planner = PlanStage(session("plan", plan_schema()))
         self.scoper = ScopeStage(session("scope", scope_transport_schema()), "protocol", planner, "trio")
 
     def queue_of(self, members):

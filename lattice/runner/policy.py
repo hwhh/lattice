@@ -79,12 +79,13 @@ def refusal(
 
 def build_policy(
     access: Access, run: Run, *, held: Iterable[Path], held_files: Iterable[Path], home: Path, claude_config: Path,
-    controller_gh: Path, add_dirs: Iterable[Path] = (),
+    controller_gh: Path | None, add_dirs: Iterable[Path] = (),
 ) -> Policy:
     """The one policy of a call: the host's held-out folders and credentials are hidden from everyone, the run's own `gh`
     folder from a session that only reads."""
     credential_dirs, credential_files = home_credentials(home, claude_config)
-    hidden = (*held, *credential_dirs, controller_gh, *((run.gh,) if access == "read" else ()))
+    github = (controller_gh,) if controller_gh else ()
+    hidden = (*held, *credential_dirs, *github, *((run.gh,) if access == "read" else ()))
     files = (*held_files, *credential_files)
     if any("*" in str(path) for path in (*hidden, *files)):
         raise OracleProtocolError(HIDDEN_PATH)

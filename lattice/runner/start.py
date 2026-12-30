@@ -193,6 +193,8 @@ def folder_github(controller: Controller, clone: Path, folder: str) -> str | Non
 
 def _resolve(controller: Controller, clone: Path, folder: str) -> dict | None:
     """Where a folder's work starts by the rule; None for a folder with no remote or no default branch."""
+    if not controller.github_enabled:
+        return None
     place = Path(folder)
     url = _origin_url(controller, clone, place)
     if not url:
