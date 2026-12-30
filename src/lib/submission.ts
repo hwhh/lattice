@@ -75,7 +75,7 @@ async function recover(key: Pending) {
 export function useNewAsk() {
   const client = useQueryClient();
   const session = useSession(useHydrated());
-  const owner = session.data?.role === "owner" ? String(session.data.id) : null;
+  const owner = session.data?.role === "owner" ? session.data.ownerId : null;
   const queryKey = ["submissions", owner];
   const sending = useIsMutating({ mutationKey: queryKey }) > 0;
   const pending = useQuery({

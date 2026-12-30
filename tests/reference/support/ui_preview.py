@@ -67,25 +67,26 @@ def private_copy(ui, scratch):
 
 
 @contextmanager
-def api(scratch, ui, host_config=None):
+def api(scratch, ui, host_config=None, *, owner=OWNER, issue_db=None):
     """The API from source on temporary databases, with a synthetic OAuth secret and one long owner session.
 
     With host_config the API keeps the real HOME, where the provider CLIs keep their logins (CODEX_HOME is ~/.codex)."""
     folder = scratch / "auth"
     folder.mkdir(mode=0o700)
     store = AuthStore(folder / "auth.sqlite")
-    require(store.bootstrap_owner(OWNER) is not None, "create the owner")
-    session = store.create_session(OWNER, now=int(time()), ttl=LEASE)
+    require(store.bootstrap_owner(owner) is not None, "create the owner")
+    session = store.create_session(owner, now=int(time()), ttl=LEASE)
     require(session is not None, "create the owner session")
     require(store.admit_member(session, str(MEMBER), clock=time) is not None, "admit the member")
     member = store.create_session(MEMBER, now=int(time()), ttl=LEASE)
     require(member is not None, "create the member session")
     secret = private_file(folder / "oauth", token_hex(32).encode())
     (folder / "auth.sqlite").chmod(0o600)
-    issue_db = scratch / "lattice.sqlite"
-    issue_db.touch(mode=0o600)
-    with closing(open_db(issue_db)):
-        pass
+    if issue_db is None:
+        issue_db = scratch / "lattice.sqlite"
+        issue_db.touch(mode=0o600)
+        with closing(open_db(issue_db)):
+            pass
     port = available_port()
     command = [sys.executable, "-I", "-B", "-m", "lattice.api", *map(str, args(
         folder / "auth.sqlite", issue_db, secret, port, origin=f"https://{LOOPBACK}:{port}",

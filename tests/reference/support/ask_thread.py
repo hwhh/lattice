@@ -26,6 +26,7 @@ import asyncio
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 import json
+from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -34,10 +35,12 @@ from types import SimpleNamespace
 
 from http_oracle import ROOT, OracleFailure, require
 from support import browser
+from support.api_server import OWNER, request
 from support.skill_menu import press, typed, until
 from support.ui_preview import BEAT, PROOF, Seeder, api, builds, forwarder, plan_fence
 from worker_verify import finding, report
 
+from lattice.api.http import SUBMISSION_OWNER
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
 from lattice.state.database import open_db
 from lattice.state.queue import QueueScope
@@ -1506,6 +1509,31 @@ def retry_beside_draft(tab, world, newer, original):
             == ["/", newer, "newer.png", world.folder], "retry replaced the newer draft, picture or folder")
 
 
+def replacement_owner(tab, world, proxy):
+    """Same origin and issues, but a newly provisioned auth DB assigns the same local ID to another GitHub owner."""
+    first = world.seed.call("GET", "/auth/session")
+    with TemporaryDirectory() as directory, api(Path(directory), ROOT / "out", owner=OWNER + 1, issue_db=world.seed.issue_db) as (port, session, _, db):
+        second = Seeder(port, session, db)
+        require(second.call("GET", "/auth/session")["id"] == first["id"], "expected the local account ID to be reused")
+        original = proxy.api_port, proxy.session
+        proxy.api_port, proxy.session = port, session
+        try:
+            visit(tab, "/", NEW_ASK, "")
+            proxy.options.failing = ("POST", re.compile(r"/api/issues$"))
+            put(tab, NEW_ASK, "Second owner's pending ask")
+            pressed(tab)
+            until(tab, "!!document.querySelector('form [role=alert]')", True, "second owner did not get a refusal")
+            count = "[...document.querySelectorAll('button')].filter(b => b.innerText === 'Retry send').length"
+            require(tab.evaluate(count) == 1, "expected only the replacement owner's pending submission")
+            request(port, "POST", "/api/issues", 403, **second.owner, extra=[(SUBMISSION_OWNER, first["ownerId"])],
+                    body={"projectId": world.folder, "title": "Stale send", "submissionId": "stale"})
+        finally:
+            proxy.options.failing = None
+            proxy.api_port, proxy.session = original
+    visit(tab, "/", NEW_ASK, "")
+    until(tab, f"!!{RETRY_SEND}", True, "returning owner lost the pending ask")
+
+
 def lost_submission(binary, world, proxy):
     """Drop a committed response. Restart Chrome on the same profile and retry alongside a newer draft."""
     words, newer = "Restore my two pictures", "A different ask"
@@ -1541,6 +1569,7 @@ def lost_submission(binary, world, proxy):
             pressed(tab)
             until(tab, f"{alert} && !!{RETRY_SEND}", True, "lost reply did not offer retry")
             original, = filed()
+            replacement_owner(tab, world, proxy)
             tab.evaluate(f"localStorage.setItem('lattice.project', {json.dumps(world.folder)})")
             put(tab, NEW_ASK, newer)
         with closing(browser.Browser(binary, profile)) as chrome:

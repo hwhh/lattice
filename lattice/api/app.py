@@ -132,7 +132,7 @@ def create_app(
                 def now() -> datetime:
                     return datetime.fromtimestamp(clock(), UTC)
 
-                context = Context(db, now, "owner", f"github:{account.github_id}") if account else Context(db, now)
+                context = Context(db, now, "owner", account.actor_id) if account else Context(db, now)
                 result = action(context)
         except sqlite3.OperationalError as exc:
             if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
@@ -288,7 +288,7 @@ def create_app(
         require_origin(request)
         expected = request.headers.getlist(SUBMISSION_OWNER)
         account = await run_in_threadpool(owner, request, allow_native=not expected)
-        if expected and expected != [str(account.id)]:
+        if expected and expected != [account.actor_id]:
             raise DomainError(403, "forbidden", "Sign in as the owner who sent this ask")
         body = await read_json(request, max_bytes=MAX_SUBMISSION_BYTES if expected else MAX_BODY_BYTES)
         fields, submission_id, pictures = await run_in_threadpool(issue_create, body, browser_submission=bool(expected))

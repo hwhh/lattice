@@ -22,7 +22,7 @@ def credentials(store):
     account = store.bootstrap_owner(OWNER_ID)
     session = store.create_session(OWNER_ID, now=int(NOW), ttl=3600)
     browser = (("origin", ORIGIN), ("cookie", f"{SESSION_COOKIE}={session}"))
-    header = (SUBMISSION_OWNER.lower(), str(account.id))
+    header = (SUBMISSION_OWNER.lower(), f"github:{account.github_id}")
     grant = store.create_native_grant(OWNER_ID, "challenge", now=int(NOW), ttl=60)
     token, _ = store.redeem_native_grant(grant, "challenge", clock=lambda: NOW, ttl=60)
     native = (("origin", ORIGIN), ("authorization", f"Bearer {token}"))

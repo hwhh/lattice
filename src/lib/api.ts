@@ -300,7 +300,7 @@ async function authRequest<T>(path: string, init?: { method?: string }): Promise
   return json as T;
 }
 
-export type Session = { id: string; role: "owner" | "member" };
+export type Session = { id: number; role: "owner"; ownerId: string } | { id: number; role: "member" };
 export type Member = { id: string; github_id: string; enabled: boolean };
 /** A GitHub account as `api.github.com` returns it. */
 export type GithubUser = { id: number; login: string; avatar_url: string };

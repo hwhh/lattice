@@ -81,7 +81,7 @@ It leaves any issue already received by Lattice intact.
 
 `POST /api/issues` accepts an optional owner-scoped `submissionId` (1–64 ASCII letters, digits, dashes or underscores).
 Replaying the same submission returns the issue, changing its content gives 409, and a deleted issue gives 404.
-A browser owner can include `pictures` (ordered attachment bodies) by sending the account ID from `/auth/session` in
+A browser owner can include `pictures` (ordered attachment bodies) by sending the stable `ownerId` from `/auth/session` in
 `X-Lattice-Submission-Owner` with a keyed request. Only this path adds room for eight base64 pictures to the 4 MiB body limit.
 
 Every ask has one page (`/issues/<ref>`), read as one conversation in time order: the owner's words, messages with the team's replies, a few
