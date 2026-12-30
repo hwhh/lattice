@@ -57,14 +57,19 @@ def add_attachment(ctx: Context, ref: str, fields: dict) -> dict:
         count, = tx.db.execute("SELECT COUNT(*) FROM attachments WHERE issue_id = ?", (issue["id"],)).fetchone()
         if count >= MAX_PER_ISSUE:
             raise conflict("too_many_attachments", f"{issue['identifier']} already has {MAX_PER_ISSUE} pictures")
-        return _attachment(tx.db.execute(
-            "INSERT INTO attachments (id, issue_id, name, content_type, size, data, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id, issue_id, name, content_type, size, created_at",
-            (str(uuid4()), issue["id"], fields["name"], fields["contentType"], len(fields["data"]), fields["data"],
-             iso_timestamp(tx.now())),
-        ).fetchone())
+        return insert_attachment(tx, issue["id"], fields)
 
     return write(ctx, insert)
+
+
+def insert_attachment(tx: Context, issue_id: str, fields: dict) -> dict:
+    """Store a validated picture after the caller has checked room for it."""
+    return _attachment(tx.db.execute(
+        "INSERT INTO attachments (id, issue_id, name, content_type, size, data, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id, issue_id, name, content_type, size, created_at",
+        (str(uuid4()), issue_id, fields["name"], fields["contentType"], len(fields["data"]), fields["data"],
+         iso_timestamp(tx.now())),
+    ).fetchone())
 
 
 def list_attachments(ctx: Context, ref: str) -> list[dict]:

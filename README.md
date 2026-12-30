@@ -74,6 +74,16 @@ require a browser session.
 **New ask** (`/`, and `/projects/<KEY>` for one project) is one composer with a project chip and pictures. Modes are optional: with no mode an ask runs the normal pipeline with no playbook. Lattice may pick a mode for an ask, or type `/` at the start of the text to force one: Debug (`debug`), Refactor (`refactor`), Tests (`tests`), Answer (`answer`) or Audit (`audit`, a cited read-only review). Arrow keys move, Enter, Tab or a click picks, and Escape closes; the pick shows as a removable pill and is sent as the issue's `executionSettings.skill`. An unmatched `/word` stays text. The ask page names the mode only when there is one, and whether you chose it or Lattice picked it. The sidebar has a project
 switcher and lists asks as Needs you, Running and Done, and opens Settings as a sheet.
 
+**Send** saves the ask and its pictures in this browser until Lattice confirms delivery. If you lose the reply, open New ask
+in the same browser and choose **Retry send**. It uses the original folder and pictures and leaves newer drafts alone.
+Sending a fresh ask with the same words creates a separate issue. **Discard** removes the local copy only.
+It leaves any issue already received by Lattice intact.
+
+`POST /api/issues` accepts an optional owner-scoped `submissionId` (1–64 ASCII letters, digits, dashes or underscores).
+Replaying the same submission returns the issue, changing its content gives 409, and a deleted issue gives 404.
+A browser owner can include `pictures` (ordered attachment bodies) by sending the account ID from `/auth/session` in
+`X-Lattice-Submission-Owner` with a keyed request. Only this path adds room for eight base64 pictures to the 4 MiB body limit.
+
 Every ask has one page (`/issues/<ref>`), read as one conversation in time order: the owner's words, messages with the team's replies, a few
 lines for what the checklist does not show, one checklist card that ticks itself off (the plan's first line, then a row per part or stage), and the
 result: a TL;DR of what the team says it did, then the proof from the records (each Done-when item with the result its check recorded, and the branch

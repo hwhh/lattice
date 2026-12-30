@@ -19,7 +19,7 @@ from ..state.comments import add_comment, list_comments
 from ..state.dependencies import add_dependency, mark_duplicate, remove_dependency
 from ..state.errors import DomainError, invalid_request
 from ..state.issue_detail import get_issue_detail
-from ..state.issues import create_issue, delete_issue, update_issue
+from ..state.issues import delete_issue, update_issue
 from ..state.park import answer_park, owner_answer_input
 from ..state.pause import set_paused
 from ..state.planner import reply_to_park, send_to_planner
@@ -27,6 +27,7 @@ from ..state.projects import get_project, list_projects, update_project
 from ..state.publish import publish
 from ..state.retry import retry_issues
 from ..state.similar import similar_issues
+from ..state.submissions import submit_issue
 from ..state.try_again import try_again
 from ..state.workflow import Context
 from ..worker.project import Project
@@ -38,7 +39,7 @@ from .board import create_board_router
 from .connections import create_connections_router
 from .decisions import create_decisions_router
 from .dispatcher import create_dispatcher_router
-from .http import read_json
+from .http import MAX_BODY_BYTES, MAX_SUBMISSION_BYTES, SUBMISSION_OWNER, read_json
 from ..state.queue_inputs import STAGES
 from .insights import create_insights_router
 from .issue_inputs import issue_create, issue_link, issue_publish, issue_retry, issue_try_again, issue_update
@@ -285,14 +286,18 @@ def create_app(
         if not is_issue_list_path(request):
             return _route_not_found()
         require_origin(request)
-        await run_in_threadpool(owner, request, allow_native=True)
-        fields = issue_create(await read_json(request))
+        expected = request.headers.getlist(SUBMISSION_OWNER)
+        account = await run_in_threadpool(owner, request, allow_native=not expected)
+        if expected and expected != [str(account.id)]:
+            raise DomainError(403, "forbidden", "Sign in as the owner who sent this ask")
+        body = await read_json(request, max_bytes=MAX_SUBMISSION_BYTES if expected else MAX_BODY_BYTES)
+        fields, submission_id, pictures = await run_in_threadpool(issue_create, body, browser_submission=bool(expected))
 
         def create(ctx: Context) -> dict:
-            issue = create_issue(ctx, fields, "owner")
+            issue = submit_issue(ctx, fields, submission_id, pictures)
             return {"issue": issue, "similar": similar_issues(ctx, issue["id"])}
 
-        return await run_in_threadpool(mutate, request, create, status=201, allow_native=True)
+        return await run_in_threadpool(mutate, request, create, status=201, allow_native=not expected)
 
     @app.post(ISSUE_RETRY_PATH)
     async def issue_retry_post(request: Request) -> Response:

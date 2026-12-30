@@ -30,7 +30,7 @@ from http_oracle import LOOPBACK, ROOT, require
 from support.api_server import OWNER, args, available_port, private_file, request, write_profiles
 from worker_verify import report, row
 
-from lattice.api.http import MAX_BODY_BYTES
+from lattice.api.http import MAX_BODY_BYTES, MAX_SUBMISSION_BYTES, SUBMISSION_OWNER
 from lattice.auth.routes import SESSION_COOKIE
 from lattice.auth.store import AuthStore
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue, capacity_for
@@ -936,8 +936,10 @@ class Forwarder(BaseHTTPRequestHandler):
         if "Transfer-Encoding" in self.headers or len(lengths) > 1 or not (lengths[0].isascii() and lengths[0].isdecimal()):
             return (400, {"error": {"code": "invalid_request", "message": "Preview takes one decimal Content-Length"}}), 0
         digits = lengths[0].lstrip("0") or "0"
-        if len(digits) > len(str(MAX_BODY_BYTES)) or int(digits) > MAX_BODY_BYTES:
-            return (413, {"error": {"code": "too_large", "message": f"Request body must be at most {MAX_BODY_BYTES} bytes"}}), 0
+        submission = self.command == "POST" and self.path == "/api/issues" and SUBMISSION_OWNER in self.headers
+        limit = MAX_SUBMISSION_BYTES if submission else MAX_BODY_BYTES
+        if len(digits) > len(str(limit)) or int(digits) > limit:
+            return (413, {"error": {"code": "too_large", "message": f"Request body must be at most {limit} bytes"}}), 0
         return None, int(digits)
 
     def handle_any(self):

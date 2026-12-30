@@ -9,10 +9,11 @@ import { MAX_CHARS } from "@/components/ask/new-ask";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { questionAnswers, type QuestionAnswer } from "@/lib/answers";
-import { inlineError, useAsk, useRuns, useTrace, type Trace } from "@/lib/api";
+import { inlineError, useRuns, useTrace, type Trace } from "@/lib/api";
 import { STATUS_LABELS } from "@/lib/domain/model";
 import { entersSubmit } from "@/lib/enter-submits";
 import { store, useStored } from "@/lib/stored";
+import { useFollowup } from "@/lib/submission";
 import { useSingleFlight } from "@/lib/use-single-flight";
 
 /** The run whose answer a question ask came back with; any other ask has none. */
@@ -50,7 +51,8 @@ function FollowupCard({ askRef, projectId, question, answers, followup }: {
 }) {
   const key = `lattice.followup.${askRef}`;
   const filed = useStored(key);
-  const ask = useAsk();
+  const ask = useFollowup();
+  const pending = useRef<{ text: string; submissionId: string } | null>(null);
   const once = useSingleFlight();
   const card = useRef<HTMLElement>(null);
   const [editing, setEditing] = useState(false);
@@ -60,7 +62,10 @@ function FollowupCard({ askRef, projectId, question, answers, followup }: {
   const send = (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || ask.isPending) return;
-    once((done) => ask.mutate({ projectId, text: followupText(trimmed, question, answers), files: [], skill: null }, {
+    const words = followupText(trimmed, question, answers);
+    if (pending.current?.text !== words) pending.current = { text: words, submissionId: crypto.randomUUID() };
+    const submission = pending.current;
+    once((done) => ask.mutate({ projectId, ...submission }, {
       onSuccess: (issue) => {
         if (card.current?.contains(document.activeElement)) card.current.focus();
         store(key, issue.identifier);

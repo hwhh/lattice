@@ -423,4 +423,14 @@ MIGRATIONS: tuple[str | Callable[[sqlite3.Connection], None], ...] = (
   ALTER TABLE issues ADD COLUMN publish_for TEXT REFERENCES issues(id) ON DELETE CASCADE;
   ALTER TABLE issues ADD COLUMN publish_head TEXT;
   """,
+    # Version 34: the receipt survives deletion of the issue or its project so a replay cannot file it again.
+    """
+  CREATE TABLE issue_submissions (
+    owner TEXT NOT NULL,
+    submission_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    issue_id TEXT NOT NULL,
+    PRIMARY KEY (owner, submission_id)
+  ) WITHOUT ROWID;
+  """,
 )
