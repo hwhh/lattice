@@ -27,7 +27,7 @@ from lattice.worker.scope import Scope, parent_scope, with_cases
 
 from .anchors import MAX_ANCHORS, bounded_drops, plain, refusal
 from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
-from .evidence import binding, current, discoveries_ok, recorded, refused, unproven
+from .evidence import binding, current, discoveries_ok, reconciled, recorded, refused, unproven
 from .guarded import GuardedStage
 from .handoff import landed, latest, to_verify
 from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Repair, Retry
@@ -318,6 +318,9 @@ class VerifyStage(GuardedStage):
         if proof.verdict == "verified":
             if reason := unproven(proof, scope, head, base, bool(design and design.new), artifact.commands):
                 return refused(reason, proof, scope, artifact.commands)
+        elif claim.evidence:
+            claim.evidence = [reconciled(row, artifact.commands) for row in claim.evidence]
+            output["evidence"] = [row.model_dump(exclude_unset=True) for row in claim.evidence]
         return claim, output, output.pop("summary", None)
 
     async def _main(self, landed: Sequence[str] = ()) -> str | Outcome:

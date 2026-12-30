@@ -18,26 +18,29 @@ def codex_command(value: object) -> object:
 
 
 class Commands:
-    """Each start supersedes the previous check. Only its own terminal event may turn it green."""
+    """Only a fresh, non-overlapping execution can prove a command."""
 
     def __init__(self) -> None:
         self._calls: dict[str, str] = {}
-        self._active: set[str] = set()
-        self._latest: dict[str, str] = {}
+        self._active: dict[str, set[str]] = {}
+        self._candidate: dict[str, str] = {}
         self._completed: dict[str, bool] = {}
         self._invalid = False
 
-    def start(self, identifier: object, command: object, *, foreground: bool = True) -> None:
+    def start(self, identifier: object, command: object, *, eligible: bool = True) -> None:
         if (not isinstance(identifier, str) or not identifier or len(identifier) > 256 or identifier in self._calls
                 or len(self._calls) >= 1024 or not isinstance(command, str) or not command.strip()):
             self._invalid = True
             return
         key = command_key(command)
         self._calls[identifier] = key
-        self._latest[key] = identifier
         self._completed.pop(key, None)
-        if foreground:
-            self._active.add(identifier)
+        active = self._active.setdefault(key, set())
+        if eligible and not active:
+            self._candidate[key] = identifier
+        else:
+            self._candidate.pop(key, None)
+        active.add(identifier)
 
     def end(self, identifier: object, ok: bool, command: object = None) -> None:
         if not isinstance(identifier, str) or identifier not in self._calls:
@@ -47,12 +50,13 @@ class Commands:
         key = self._calls[identifier]
         if command is not None and (not isinstance(command, str) or key != command_key(command)):
             self._invalid = True
-        if self._latest[key] == identifier:
-            if identifier in self._active:
+        active = self._active[key]
+        if self._candidate.get(key) == identifier:
+            if identifier in active:
                 self._completed[key] = ok
             else:
                 self._completed.pop(key, None)
-        self._active.discard(identifier)
+        active.discard(identifier)
 
     def results(self) -> dict[str, bool]:
         return {} if self._invalid else dict(self._completed)

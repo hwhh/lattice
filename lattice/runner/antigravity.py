@@ -382,12 +382,14 @@ class AntigravityStream(LineStream):
         if isinstance(output, str) and output.startswith(_FAILED_COMMAND):
             raise OracleProtocolError("Antigravity could not start a command in its sandbox")
         command = as_object(info.get("parameters")).get("CommandLine")
-        command = command.removeprefix(self._prefix) if isinstance(command, str) else ""
+        command = command if isinstance(command, str) else ""
+        in_checkout = command.startswith(self._prefix)
+        command = command.removeprefix(self._prefix)
         identifier = str(step["step_index"])
         if step.get("state") == "ACTIVE":
-            self._commands.start(identifier, command)
+            self._commands.start(identifier, command, eligible=in_checkout)
         else:
-            ok = (step.get("state") == "DONE" and not info.get("error") and isinstance(output, str)
+            ok = (in_checkout and step.get("state") == "DONE" and not info.get("error") and isinstance(output, str)
                   and output.split("\n", 1)[0] == "Command exited with code 0.")
             self._commands.end(identifier, ok, command)
 

@@ -277,12 +277,12 @@ def prove_commands():
     def codex(at, command, kind, **values):
         return {"type": "item." + kind, "item": {"type": "command_execution", "command": f"/bin/zsh -lc '{command}'", "id": str(at), **values}}
 
-    def agy(at, command, state, output=""):
-        info = {"parameters": {"CommandLine": prefix + command}, "output": output}
+    def agy(at, command, state, output="", cwd=prefix):
+        info = {"parameters": {"CommandLine": cwd + command}, "output": output}
         return {"event": "step_update", "step_update": {"step_type": "tool", "step_index": at, "state": state,
                                                        "tool_name": "run_command", "tool_info": info}}
 
-    first, last = "exit 1", "exit 2"
+    first, last = "test ! -e produced", "exit 2"
     cx = [{"type": "thread.started"}]
     ag = [{"event": "init", "init": {"agent": "lattice-tools", "model": "m", "permission_mode": "proceed-in-sandbox", "tools": [], "json_schema": schema}}]
     for i, (command, exit_code) in enumerate(((first, 0), (arg, 1), (arg, 0), (first, 1), ("denied", 0), ("malformed", False), (last, None))):
@@ -291,6 +291,12 @@ def prove_commands():
         if exit_code is not None:
             cx.append(codex(i, command, "completed", status="failed" if command == "denied" else "completed", exit_code=exit_code))
             ag.append(agy(i, command, "ERROR" if command == "denied" else "DONE", f"Command exited with code {exit_code}.\n\nCommand output:\nCommand exited with code 0."))
+    ag += [agy(10, first, "ACTIVE", cwd=""), agy(10, first, "DONE", "Command exited with code 0.", cwd="")]
+    # Both completion orders are ambiguous. Only the third command gets a fresh, independent run.
+    for command, at, order in (("check A", 10, (10, 11)), ("check B", 12, (13, 12)), (arg, 14, (15, 14))):
+        cx.extend(codex(i, command, "started") for i in (at, at + 1))
+        cx.extend(codex(i, command, "completed", status="completed", exit_code=int(i == at)) for i in order)
+    cx += [codex(16, arg, "started"), codex(16, arg, "completed", status="completed", exit_code=0)]
     cx += [{"type": "item.completed", "item": {"type": "agent_message", "text": "{}"}}, {"type": "turn.completed", "usage": {}}]
     ag.append({"event": "result", "result": {"status": "SUCCESS", "json_schema": schema, "structured_output": {}}})
     for stream, events in ((CodexStream("m", schema), cx), (AntigravityStream("m", schema, tools=True, prefix=prefix), ag)):

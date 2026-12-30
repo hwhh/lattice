@@ -25,6 +25,7 @@ from worker_build import BUNDLE, COMMIT, OPENED, blocked, case
 from worker_plan import child, planning
 from worker_scope import SCOPE
 from worker_verify import BLOCKER, OPUS, near_limit, report, row, scenarios
+from worker_verify_unproven import trace
 
 from lattice.cli import worker as cli_worker
 from lattice.dispatch.settle import admitted, settle
@@ -338,7 +339,7 @@ def prove_rework(scratch):
     spent sending it back to build; when the repair is done, the live check runs again and a pass closes the parent."""
     failed = parent("rework", findings=[FINDING, DOCS])
     failed["commands"].append("test -f absent.txt")
-    failed["output"]["evidence"] = [{**row("d1", "test -f absent.txt"), "scenario": "adverse", "outcome": "fail", "result": "missing"}]
+    failed["output"]["evidence"] = [row("d1", "test -f absent.txt"), {**row("d1", "test -s absent.txt"), "scenario": "adverse"}]
     world, root = prepared(scratch, "rework", [*api_block(), failed, parent("verified"), AUDIT, PM])
     require(root.ticks(len(CHILDREN) + 1) == lines(*CHILDREN, ("repair", "LAT-1", "verify")).splitlines(), "rework: the repair was not filed")
     require(root.show().splitlines()[:2] == ["status: todo", "stage: verify"], f"rework: show printed {root.show()!r}")
@@ -346,7 +347,9 @@ def prove_rework(scratch):
             "rework: not released as the controller's failed live check, waiting on its repair")
     ((stored,),) = rows(root, PARENT.format("c.result"))
     held = json.loads(stored)["blocked"]
-    require(held["check"]["evidence"][0]["outcome"] == "fail", "the live check lost its failed scenario")
+    proof = trace(root)
+    require(proof["state"] == "failed" and [s["outcome"] for s in proof["criteria"][0]["scenarios"]] == ["fail", "untested"],
+            f"the live check trusted the claimed passes: {proof}")
     require(all(any(item["claim"] in text for text in held["listed"]) for item in (FINDING, DOCS)) and "is not published" in held["reply"] and "LAT-" not in held["reply"],
             f"rework: the repair does not list every finding, or the reply does not say the branch is unpublished: {held}")
     (repair,) = rows(root, "SELECT i.number, i.stage, i.status, i.description FROM issues i WHERE i.number = 4")

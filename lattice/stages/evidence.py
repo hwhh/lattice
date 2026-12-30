@@ -13,7 +13,7 @@ from lattice.worker.scope import Scope
 
 from .outcome import Attempt, Retry
 from .prompts import criteria
-from .results import VerifyResult
+from .results import Evidence, VerifyResult
 
 
 def discoveries_ok(claim: VerifyResult) -> bool:
@@ -62,17 +62,18 @@ def recorded(result: dict, scope: Scope) -> dict:
     return shown if result_size(shown) <= MAX_RESULT_BYTES else result
 
 
+def reconciled(row: Evidence, commands: Mapping[str, bool]) -> Evidence:
+    """Never show a claimed pass for a failed or unobserved check, even when a separate finding requires rework."""
+    if row.outcome != "pass" or (row.scenario == "supplemental" and row.command is None):
+        return row
+    success = commands.get(command_key(row.command or ""))
+    return row if success else row.model_copy(update={"outcome": "untested" if success is None else "fail"})
+
+
 def refused(reason: str, claim: VerifyResult, scope: Scope, commands: Mapping[str, bool]) -> Retry:
     """Report incomplete evidence without publishing a refused verified summary or command text."""
-    rows = []
-    for row in claim.evidence:
-        if row.scenario == "supplemental":
-            continue
-        outcome = row.outcome
-        if outcome == "pass":
-            success = commands.get(command_key(row.command or ""))
-            outcome = "untested" if success is None else "pass" if success else "fail"
-        rows.append({**row.model_dump(exclude={"command"}, exclude_none=True), "outcome": outcome})
+    rows = [reconciled(row, commands).model_dump(exclude={"command"}, exclude_none=True)
+            for row in claim.evidence if row.scenario != "supplemental"]
     seen = {(r["criterion"], r["scenario"], r.get("case")) for r in rows}
     for key, scenario, case in sorted(_required(scope) - seen):
         rows.append({"criterion": key, "scenario": scenario, "case": case, "outcome": "untested"})

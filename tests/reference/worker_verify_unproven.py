@@ -69,11 +69,16 @@ def trace(root):
 
 def prove_observed(scratch):
     name = "false-success"
-    world, root = case(scratch, name, [built(3), HONEST, REWORK, built(2), HONEST], scoped=TWO)
+    rework = {**REWORK, "output": report("rework", PROOF, FOUND)}
+    world, root = case(scratch, name, [built(3), HONEST, rework, built(2), HONEST], scoped=TWO)
     require_ticks(root, name, "advance plan", "advance build", "retry verify")
     require("AssertionError" in Path(f"{world.claude}.out-2").read_text(), "the bad head passed its assertion")
     require(not any(then == "merge" for _, then, _ in completed(root)) and trace(root)["criteria"][0]["scenarios"][0]["outcome"] == "fail", "false success reached merge")
-    require_ticks(root, name, "advance verify", "advance build", "advance verify", "advance merge", "done verify")
+    require_ticks(root, name, "advance verify")
+    proof = trace(root)
+    require(proof["state"] == "failed" and [[s["outcome"] for s in item["scenarios"]] for item in proof["criteria"]] ==
+            [["fail", "fail"], ["untested", "untested"]], f"the rework trusted the claimed passes: {proof}")
+    require_ticks(root, name, "advance build", "advance verify", "advance merge", "done verify")
     proof = trace(root)
     require(proof["state"] == "met" and all([(s["scenario"], s["outcome"]) for s in item["scenarios"]] ==
             [("ordinary", "pass"), ("adverse", "pass")] for item in proof["criteria"]), f"the live proof was {proof}")

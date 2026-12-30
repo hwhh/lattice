@@ -506,7 +506,7 @@ class OracleStream(LineStream):
             block = as_object(item)
             if kind == "assistant" and block.get("type") == "tool_use" and block.get("name") == "Bash":
                 call = as_object(block.get("input"))
-                self._commands.start(block.get("id"), call.get("command"), foreground=call.get("run_in_background", False) is False)
+                self._commands.start(block.get("id"), call.get("command"), eligible=call.get("run_in_background", False) is False)
             elif kind == "user" and block.get("type") == "tool_result":
                 result = as_object(event.get("tool_use_result"))
                 ok = (block.get("is_error") is False and result.get("interrupted") is False
