@@ -43,7 +43,7 @@ from types import SimpleNamespace
 
 from http_oracle import ROOT, require
 from live_transcript import release, start_worker, stop_worker, wait_held
-from support import ask_thread, browser, publish_cases, skill_menu
+from support import ask_thread, browser, local_owner, publish_cases, skill_menu
 from support.api_server import request
 from support.plan_world import PAGE, defect, review
 from support.project_http import install_wheel
@@ -702,6 +702,8 @@ def tried_again(scratch, binary, shoot=lambda tab, name: None):
 
 def installed(scratch, binary):
     require(Path(sys.modules["lattice"].__file__).is_relative_to(sys.prefix), "not the installed wheel")
+    with TemporaryDirectory(prefix="lattice-owner-") as directory:
+        local_owner.proof(Path(directory).resolve(), binary)
     latency = planned(scratch, "said", binary, True)
     require(latency is not None, f"the planner's line was not in the tab within {BUDGET} s of its hold")
     print(f"PASS a held planner's line reached the open tab {latency:.1f} s after its hold (limit {BUDGET} s), in one navigation "

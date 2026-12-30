@@ -4,16 +4,13 @@ from base64 import b64decode
 from contextlib import closing
 import json
 import os
-from pathlib import Path
 import re
-import shutil
 import subprocess
-from tempfile import TemporaryDirectory
+import sys
 
 from http_oracle import ROOT, require
 from support import browser
 from support.api_server import available_port, request, serve
-from support.project_http import install_wheel
 from support.skill_menu import typed
 from support.ui_preview import private_copy
 from support.ui_served import press, until, viewport
@@ -66,8 +63,7 @@ def file_and_reload(tab, root, origin, issues, account):
         require(db.execute("SELECT owner FROM issue_submissions").fetchall() == [(account["ownerId"],)], "owner keyed submission")
 
 
-def prove(root):
-    python = install_wheel(shutil.which("uv"), root)
+def proof(root, binary):
     port = available_port()
     host = f"127.0.0.1:{port}"
     origin = "http://" + host
@@ -76,7 +72,7 @@ def prove(root):
     issues.chmod(0o600)
     launch = root / "open.html"
     env = {"HOME": str(root), "PATH": os.defpath}
-    base = [python, "-I", "-m", "lattice.api", "--issue-db", issues, "--port", str(port)]
+    base = [sys.executable, "-I", "-m", "lattice.api", "--issue-db", issues, "--port", str(port)]
     local = ["--local-launch", launch]
     for flags in ([], local):
         bad = subprocess.run([*base, *flags, "--github-client-id", "partial"], env=env, cwd=root, capture_output=True, timeout=10)
@@ -84,7 +80,7 @@ def prove(root):
 
     command = [*base, *local, "--ui-dir", private_copy(ROOT / "out", root)]
     log_checks = []
-    with browser.launched(browser.find()) as chrome:
+    with browser.launched(binary) as chrome:
         tab = chrome.open()
         viewport(tab, 1280)
         with serve(command, root, env, port, log_checks):
@@ -109,8 +105,3 @@ def prove(root):
             request(port, "POST", "/auth/logout", 204, **auth, origin=origin)
             request(port, "GET", "/api/projects", 401, **auth)
     print("PASS private local launch, owner reload and filing, replay, port isolation, host, origin, restart, logout")
-
-
-if __name__ == "__main__":
-    with TemporaryDirectory(prefix="lattice-owner-") as scratch:
-        prove(Path(scratch).resolve())
