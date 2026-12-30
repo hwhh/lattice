@@ -20,6 +20,7 @@ from project_files import FolderApi
 from support.folder_publishing import GITHUB, PENDING, approve, bare_files, gh_state, merged, one_repo, part_claims, parts, say, set_state, two_repos
 from support.worker_world import git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED
+from worker_design import engine, scans
 from worker_verify import finding, report, row
 from worker_scope import query
 
@@ -93,6 +94,28 @@ def start(world, root, *entries):
     api = FolderApi(root)
     with api.running():
         return api, say(api, "LAT-1")["parts"][0]
+
+
+def prove_enabled_after_rework(scratch):
+    world, root, folder, branch = one_repo(scratch, "design", SCOPED, BUILD, CHECK, LIVE, PM, state={"check_fields": RED, "bad_count": 1})
+    approved = tip(world, folder, branch)
+    api, part = start(world, root, fix("fix.css", "FLAGME"), checked("fix.css"))
+    path = root.path / "host.json"
+    host = json.loads(path.read_text())
+    path.write_text(json.dumps({k: v for k, v in host.items() if k != "impeccableBin"}))
+    require(root.ticks(3)[-1] == f"advance {part} verify", "the repair did not reach merge")
+    path.write_text(json.dumps(host))
+    engine(world, mode="exit1")
+    for attempt in range(2):
+        if attempt:
+            with api.running():
+                api.send("PATCH", f"/api/issues/{part}", 200, {"status": "canceled"})
+                part = say(api, "LAT-1")["parts"][0]
+        before = len(scans(world))
+        ticks = root.ticks(2)
+        require(ticks == [f"advance {part} merge", f"retry {part} verify"] and len(scans(world)) > before, f"stale proof accepted: {ticks}")
+        require(tip(world, folder, branch) == origin_tip(world, branch) == approved and not merged(world, GITHUB)[1], "published the unchecked fix")
+    print("PASS enabling design before Publish withholds a fix, including after cancellation and refiling")
 
 
 def prove_fixes(scratch):
@@ -309,7 +332,7 @@ def prove_blocked_fix(scratch):
     print("PASS a blocked publication repair stops on the original ask and resumes without filing a new branch")
 
 
-PROOFS = (prove_blocked_fix, prove_fixes, prove_lost_answers, prove_ci_change, prove_behind, prove_same_failure, prove_owner_commit, prove_closed_during_fix, prove_hand_merge, prove_split_scope)
+PROOFS = (prove_enabled_after_rework, prove_blocked_fix, prove_fixes, prove_lost_answers, prove_ci_change, prove_behind, prove_same_failure, prove_owner_commit, prove_closed_during_fix, prove_hand_merge, prove_split_scope)
 
 if __name__ == "__main__":
     only = os.environ.get("PROVE", "").split(",")

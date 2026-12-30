@@ -85,6 +85,8 @@ class Issue(RelatedIssue):
     publishHead: OptionalField[Nonempty] = None
     publishSource: OptionalField[Nonempty] = None  # original local delivery when this folder has several
     publishResume: OptionalField[Nonempty] = None  # verified before cancellation
+    publishResumeBase: OptionalField[Nonempty] = None
+    publishResumeEngine: OptionalField[Nonempty] = None
     publishPrevious: OptionalField[Nonempty] = None  # preceding delivery in this folder
     publishMerge: OptionalField[Nonempty] = None  # its squash on main, absent when kept locally
     publishLater: OptionalField[bool] = None  # a part of the same ask follows it, which waits for this one's merge to settle
