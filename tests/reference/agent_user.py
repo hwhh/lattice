@@ -79,10 +79,10 @@ def prove_provider_check(scratch):
     require_exit(done, 0, "provider check")
     calls = sudo_calls(host)
     found = launches(calls)
-    require(found, "the provider check launched nothing")
+    require(sorted((Path(argv[0]).name, *argv[1:]) for _, argv in found) ==
+            [("agy", "--version"), ("claude", "--version"), ("codex", "--version")], "unexpected provider launch")
     require_agent_only(calls, scratch / "home", host / "agent-home", scratch / "check-runs", "provider check")
-    require(any("CODEX_HOME" in env for env, _ in found) and any("CLAUDE_CONFIG_DIR" in env for env, _ in found), "the check did not reach both Codex and Claude")
-    print("PASS `provider check` launches every provider CLI as the agent user, with HOME and the logins under the agent's home")
+    print("PASS provider checks run only --version as the agent user")
 
 
 def refused(scratch, name, change, words):
