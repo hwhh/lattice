@@ -21,6 +21,7 @@ from process_adapter import group_alive
 from support.agent_host import agent_in
 from support.project_http import install_wheel
 from support.stand_in_claude import RECORDED_HEAD
+from support import worker_world
 
 from lattice.runner import phase, rundir
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
@@ -412,10 +413,51 @@ async def installed_proof(scratch):
     await prove_untrusted_runs(world, head)
 
 
+def prove_continuation(scratch):
+    folder = scratch / "resume"
+    folder.mkdir()
+    world = worker_world.World(folder)
+    root = worker_world.Root(world, "root", kind=None)
+    codex = world.host / "codex"
+    host = root.path / "host.json"
+    host.write_text(json.dumps({**json.loads(host.read_text()), "codexBin": str(codex)}))
+    codex.write_text(f"#!{sys.executable}\n" + r"""
+import json, re, subprocess, sys
+from pathlib import Path
+session = "ad5f21b1-a303-4521-b38a-c2f5d68abecb"
+memory = Path(__file__).with_name(session)
+prompt = sys.stdin.read()
+assert "/usr/bin/touch" not in prompt
+if "resume" in sys.argv:
+    assert session in sys.argv and memory.read_text() not in prompt
+    answer = "" if Path(__file__).with_name("forget").exists() else memory.read_text()
+    tracked = subprocess.check_output(["git", "ls-files"], text=True).strip()
+    assert tracked in prompt
+    Path(tracked).write_text("resumed")
+else:
+    memory.write_text(re.search(r"\b[a-f0-9]{32}\b", prompt)[0])
+    answer = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+print(json.dumps({"type": "thread.started", "thread_id": session}))
+print(json.dumps({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": json.dumps({"answer": answer})}}))
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 7, "cached_input_tokens": 0, "output_tokens": 3}}))
+""")
+    codex.chmod(0o700)
+    command = [sys.executable, "-I", "-B", SCRIPT.parents[2] / "scripts/prove_continuation.py",
+               "--root", root.path, "--repo", "lattice", "--provider", "codex", "--tools"]
+    for forget in (False, True):
+        if forget:
+            (world.host / "forget").touch()
+        result = subprocess.run(command, cwd=folder, env=root.env(), capture_output=True, text=True, timeout=60)
+        require(result.returncode == int(forget) and (not forget or "did not recall" in result.stderr), result.stderr)
+        require(not list(root.runs.iterdir()), "continuation left its scratch run behind")
+    print("PASS two-process continuation edits the tracked file and rejects lost recall on the same native session")
+
+
 def installed(scratch):
     require(Path(phase.__file__).is_relative_to(sys.prefix), "the runner did not come from the installed wheel")
     require(shutil.which("node", path=str(Path(sys.executable).parent)) is None, "a Node tool is on PATH")
     asyncio.run(installed_proof(scratch))
+    prove_continuation(scratch)
 
 
 def worker(spec):
