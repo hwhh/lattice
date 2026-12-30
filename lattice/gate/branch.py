@@ -27,6 +27,7 @@ class BranchMergeStage:
     root: Path
     controller: Controller
     profile: RepoProfile
+    design_required: bool = True
     stage = "merge"
 
     def check(self) -> None:
@@ -50,7 +51,7 @@ class BranchMergeStage:
         if not build or not scope or not {"head", "base"} <= build.keys():
             return Retry("the issue has no scope or build run")
         head, base, profile = build["head"], build["base"], self.profile
-        if verified is None or not current(verified, attempt, scope, head, base):
+        if verified is None or not current(verified, attempt, scope, head, base, design_required=self.design_required):
             return Advance("verify", f"fresh proof required@{head}", {"head": head, "base": base})
         await attempt.land()
         found = await asyncio.to_thread(deliver, self.root, self.controller, profile.origin, profile.base_branch, head)

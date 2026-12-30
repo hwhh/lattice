@@ -7,7 +7,9 @@ import shlex
 
 from lattice.worker.agent_user import AgentUser
 
-from .app_token import GithubApp, ensure
+from .app_token import AppTokenError, GithubApp, ensure
+
+GITHUB_REQUIRED = "Configure ghBin and controllerGithubConfigDir in host.json to use GitHub."
 
 # Under the root, what no stage session may read or write: the controller's state, the profiles, the clones, and the eval's held-out asks, run records and gate evidence records, plus the one file of gate thresholds.
 ASKS_DIR = "eval/asks"
@@ -37,12 +39,16 @@ class Controller:
     read: no local folder in it is read, and a copy of a folder leaves it out. A controller not told it reads no local folder."""
 
     home: Path
-    gh_bin: Path
-    gh_config: Path
+    gh_bin: Path | None
+    gh_config: Path | None
     runs: Path
     agent: AgentUser
     app: GithubApp | None = None  # the App whose key is `gh_config/app.pem`; none while the host still logs in as a user
     protected: tuple[Path, ...] | None = None
+
+    @property
+    def github_enabled(self) -> bool:
+        return self.gh_bin is not None and self.gh_config is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +87,8 @@ def app_tokens(home: Path, app: GithubApp) -> Path:
 def controller_gh_config(controller: Controller) -> Path:
     """The `GH_CONFIG_DIR` controller `gh` reads: `gh_config`, or as an App its own directory, whose token is made fresh first
     (`AppTokenError`), so each call that asks for it runs on a token with time left."""
+    if controller.gh_config is None or controller.gh_bin is None:
+        raise AppTokenError(GITHUB_REQUIRED)
     if controller.app is None:
         return controller.gh_config
     tokens = app_tokens(controller.home, controller.app)
@@ -103,16 +111,17 @@ def controller_env(controller: Controller, *, login: bool = True) -> dict[str, s
     return {**env, "GH_CONFIG_DIR": str(controller_gh_config(controller)), **git_config_env(controller.gh_bin)}
 
 
-def session_env(host: Host, gh_config: Path, *, gh_bin: Path, cache: Path | None = None) -> dict[str, str]:
+def session_env(host: Host, gh_config: Path, *, gh_bin: Path | None, cache: Path | None = None) -> dict[str, str]:
     """`gh_config` is the run's own empty `gh` folder, passed by path and never opened here: no session holds a GitHub
     credential, so `gh` has no login and git has no credential helper. Given a `cache`
     directory, uv and corepack (the session runs the profile's install line) keep their downloads there, not in the
     home the owner's shells read: both fall back to `$XDG_CACHE_HOME` (corepack at `node/corepack`), and pnpm keeps its
     store lock in `$XDG_RUNTIME_DIR` (else `/tmp`, which the sandbox refuses)."""
+    tools = (str(gh_bin.parent),) if gh_bin else ()
     return {
         "HOME": str(host.home),
         "USER": host.user,
-        "PATH": ":".join((*host.path_prepend, str(gh_bin.parent), "/usr/bin", "/bin")),
+        "PATH": ":".join((*host.path_prepend, *tools, "/usr/bin", "/bin")),
         "CLAUDE_CONFIG_DIR": str(host.claude_config),
         "GH_CONFIG_DIR": str(gh_config),
         "GH_PROMPT_DISABLED": "1",

@@ -35,7 +35,7 @@ from lattice.stages.critic import critic_rules
 from lattice.stages.design import DesignCheckError
 from lattice.stages.fault import FaultStage
 from lattice.stages.outcome import INFRA_STREAK, Audit, Closed, Stage
-from lattice.stages.plan import PlanStage, ToolMissing, plan_path, plan_schema
+from lattice.stages.plan import PlanStage, ToolMissing, plan_schema
 from lattice.stages.readonly import ReadOnlySession, Target, member_targets, solo
 from lattice.stages.scope import ScopeStage
 from lattice.stages.verify import VerifyStage
@@ -100,7 +100,8 @@ def _controller(root: Path, host: HostConfig) -> Controller:
     """Controller git reads only this HOME's .gitconfig, never the host's, which a session can write. The directory
     is made by run_worker once the start is accepted, or by the App's first token."""
     hidden = hidden_paths(root, host)
-    return Controller(home=root / "state" / "controller-home", gh_bin=Path(host.ghBin), gh_config=Path(host.controllerGithubConfigDir),
+    return Controller(home=root / "state" / "controller-home", gh_bin=Path(host.ghBin) if host.ghBin else None,
+                      gh_config=Path(host.controllerGithubConfigDir) if host.controllerGithubConfigDir else None,
                       runs=Path(host.runsDir), agent=agent_user(host), app=host.githubApp,
                       protected=(*hidden.dirs, *hidden.files))
 
@@ -165,8 +166,6 @@ def _stages(
     if project.fault is not None:
         _warn(f"project {project.name}: {project.fault}")
         return [FaultStage(name, project.fault, project.paths, root, controller.runs, controller.agent) for name in CLAIM_ORDER]  # ty: ignore[invalid-explicit-return]
-    if host.impeccableBin is None:
-        raise Refused("host.json: impeccableBin: required to run the design check of a verify")
     try:  # the guarded sessions quote and run the pinned skills: refuse now if they differ from PIN.json
         require_pinned_skills()
         critic_rules()
@@ -182,12 +181,12 @@ def _stages(
     answer = session(role="oracle", difficulty="high", tools=ORACLE_TOOLS,
                      schema=ORACLE_OUTPUT_SCHEMA)
     scope = session(role="scope", difficulty="high", tools=SCOPE_TOOLS, schema=scope_transport_schema(), targets=goals)
-    planner = PlanStage(session(role="plan", difficulty="high", tools=SCOPE_TOOLS, schema=plan_schema(), targets=goals), plan_path(controller))
+    planner = PlanStage(session(role="plan", difficulty="high", tools=SCOPE_TOOLS, schema=plan_schema(), targets=goals))
     # The tick claims by its own stage order (CLAIM_ORDER), not by this list's.
     members = []
     for profile in profiles:
         guarded = (root, controller, runner, profile, protocol)
-        members.append((profile.origin, (BuildStage(*guarded, autopilot=autopilot), VerifyStage(*guarded, autopilot=autopilot, impeccable=host.impeccableBin), BranchMergeStage(root, controller, profile))))
+        members.append((profile.origin, (BuildStage(*guarded, autopilot=autopilot), VerifyStage(*guarded, autopilot=autopilot, impeccable=host.impeccableBin), BranchMergeStage(root, controller, profile, design_required=host.impeccableBin is not None))))
     keys = {member.origin: key for key, member in project.members.items()}
     # Each of build, verify and merge runs on the member its leaf is bound to.
     delivery = [MemberRouter(name, {origin: stages[index] for origin, stages in members}, keys,  # ty: ignore[invalid-argument-type]

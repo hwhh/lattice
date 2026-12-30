@@ -11,7 +11,7 @@ from lattice.runner.rundir import RunDirError
 from lattice.runner.service import NoConfiguredExecutor
 from lattice.runner.session import Controller
 from lattice.stages.critic import PlanQuestion, critic_rules
-from lattice.stages.plan import PlanRefused, PlanStage, ToolMissing, plan_path, plan_schema
+from lattice.stages.plan import PlanRefused, PlanStage, ToolMissing, plan_schema
 from lattice.stages.readonly import ReadOnlySession, placeholder_attempt, solo
 from lattice.worker.oracle import OracleProtocolError
 from lattice.worker.control import locked_state
@@ -34,7 +34,7 @@ def _stage(root: Path, host: HostConfig, profile: RepoProfile, controller: Contr
         root=root, controller=controller, runner=runner, targets=solo(profile, goal=True),
         role="plan", difficulty="high", tools=SCOPE_TOOLS, schema=plan_schema(),
     )
-    stage = PlanStage(session, plan_path(controller))
+    stage = PlanStage(session)
     try:
         stage.check()
     except (NoConfiguredExecutor, ToolMissing) as error:

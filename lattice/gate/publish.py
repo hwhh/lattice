@@ -21,7 +21,7 @@ from lattice.runner.github import (
 )
 from lattice.runner.replay import replay
 from lattice.runner.rundir import GitLoginError, RunDirError, blob_id, clone_path, fetch_main, files_between, in_history, push_to_github
-from lattice.runner.session import Controller
+from lattice.runner.session import GITHUB_REQUIRED, Controller
 from lattice.runner.start import folder_github
 from lattice.stages.handoff import Run
 from lattice.stages.outcome import Advance, Attempt, Done, Outcome, Park, Retry
@@ -288,6 +288,8 @@ class Publish:
             return _stopped(f"The branch {branch} in {name} was rewritten and no longer holds {head[:7]}, the commit that was approved.")
         if (github := folder_github(self.controller, clone_path(self.root, folder), folder)) is None:
             return Done(f"kept@{head}", {"head": head, "branch": branch, "kept": f"{name} has no GitHub remote, so the change stays on its branch {branch}"})
+        if not self.controller.github_enabled:
+            return _halted(GITHUB_REQUIRED)
         if (why := why_closed(self.controller, github)) is not None:
             return _stopped(f"{github} cannot be published to: {why}.")
         return github

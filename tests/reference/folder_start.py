@@ -74,6 +74,24 @@ def finish(world, root, folder):
     return lat
 
 
+def prove_local_only(scratch):
+    world, root, folder = asked(scratch, "local", SCOPED, BUILD, CHECK, PM)
+    path = root.path / "host.json"
+    host = json.loads(path.read_text())
+    for key in ("ghBin", "controllerGithubConfigDir", "impeccableBin"):
+        del host[key]
+    path.write_text(json.dumps(host))
+    world.gh.unlink()
+    world.impeccable.unlink()
+    pushed(world, "remote")
+    git(world.home, folder, "checkout", "-q", "-b", "side")
+    git(world.home, folder, "commit", "--allow-empty", "-qm", "local")
+    head = git(world.home, folder, "rev-parse", "HEAD")
+    lat = finish(world, root, folder)
+    require(base_of(root, lat) == head and "checked out" in started_notes(root)[0][1], "did not start from the local HEAD")
+    print("PASS with no GitHub integration or Impeccable a folder with a GitHub origin reads and delivers from the checked-out commit")
+
+
 def prove_behind_on_a_side_branch(scratch):
     """Three commits behind GitHub, a side branch checked out, a file staged and another dirty."""
     world, root, folder = asked(scratch, "side", SCOPED, BUILD, CHECK, LIVE, PM)
@@ -431,7 +449,7 @@ def prove_bounded(_):
     print("PASS the start of a project of many folders is one text no longer than the queue takes, and the queue takes it")
 
 
-PROOFS = (prove_behind_on_a_side_branch, prove_unreachable, prove_odd_default, prove_unreachable_ahead, prove_unreachable_unfetched, prove_long_plan, prove_diverged_by_one, prove_diverged_by_two, prove_pinned, prove_no_remote, prove_signed_out, prove_login_asked, prove_untracked, prove_filters, prove_unchecked, prove_bounded, prove_question)
+PROOFS = (prove_local_only, prove_behind_on_a_side_branch, prove_unreachable, prove_odd_default, prove_unreachable_ahead, prove_unreachable_unfetched, prove_long_plan, prove_diverged_by_one, prove_diverged_by_two, prove_pinned, prove_no_remote, prove_signed_out, prove_login_asked, prove_untracked, prove_filters, prove_unchecked, prove_bounded, prove_question)
 
 
 if __name__ == "__main__":

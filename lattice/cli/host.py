@@ -134,7 +134,7 @@ class HostConfig(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
     claudeBin: Executable
-    ghBin: Executable
+    ghBin: Executable | None = None
     sandboxExecBin: Executable | None = None  # only `eval` needs it
     codexBin: Executable | None = None  # absent means no Codex CLI
     antigravityBin: Executable | None = None  # optional `agy` CLI binary
@@ -142,12 +142,12 @@ class HostConfig(BaseModel):
     ollamaWakeMac: MacAddress | None = None  # optional LAN MAC for Wake-on-LAN from Settings / Models & quota
     ollamaWakeBroadcast: IPv4Host = "255.255.255.255"
     ollamaRouting: OllamaRoutingConfig = OllamaRoutingConfig()
-    impeccableBin: Executable | None = None  # the pinned design engine; `worker` and `eval` refuse to start without it
+    impeccableBin: Executable | None = None  # the pinned design engine
     claudeConfigDir: Directory
     agentUser: Annotated[str, Field(min_length=1)]  # the macOS user every agent CLI runs as
     agentHome: Directory  # that user's home, outside the owner's
     sudoBin: Executable  # how the worker becomes agentUser: `sudo -n -u`
-    controllerGithubConfigDir: Directory
+    controllerGithubConfigDir: Directory | None = None
     runsDir: RunsDir  # the folder every run directory is made in
     githubApp: GithubApp | None = None  # the controller acts as this App, its key at <controllerGithubConfigDir>/app.pem; absent, as the login in that directory
     pushUrl: PushUrl | None = None
@@ -277,7 +277,8 @@ def hidden_paths(root: Path, host: HostConfig) -> Hidden:
     """The root (the controller's home is in it), the runs folder (a run is re-allowed inside it), the controller's GitHub config, and what
     no agent session may read. The API opens no folder in one of these, and a copy of a folder leaves them out."""
     dirs, files = home_credentials(Path.home(), Path(host.claudeConfigDir))
-    return Hidden([root, Path(host.runsDir), Path(host.controllerGithubConfigDir), *dirs], files)
+    github = [Path(host.controllerGithubConfigDir)] if host.controllerGithubConfigDir else []
+    return Hidden([root, Path(host.runsDir), *github, *dirs], files)
 
 
 def agent_user(host: HostConfig) -> AgentUser:

@@ -6,6 +6,7 @@ register and GitHub not answering three times each stop that part with the cause
 part really runs or waits for GitHub."""
 
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -188,6 +189,18 @@ def unverified(world, root, api, part, folder, branch, approved):
     require(evidence_at(world, GITHUB, late) == (0, 0) and evidence_at(world, GITHUB, approved) == (1, 1), "rows were posted at a commit no verify checked, or the verified commit's were posted twice")
 
 
+def without_integration(world, root, api, part, later):
+    path = root.path / "host.json"
+    original = path.read_text()
+    path.write_text(json.dumps({k: v for k, v in json.loads(original).items() if k not in ("ghBin", "controllerGithubConfigDir")}))
+    result = worked(root, "the worker without a GitHub integration")
+    require_parked_last(root, part, "ghBin", "controllerGithubConfigDir")
+    require(f"done {later} verify" in result.stdout.splitlines() and not merged(world, GITHUB)[0], "missing integration affected local delivery")
+    path.write_text(original)
+    with api.running():
+        approve(api)
+
+
 def prove_stops(scratch):
     """Each cause only the owner can help stops the part alone, with a reason that names it, and the next press carries on; the last part merges a commit no verify checked, with no rows posted."""
     world, root, folder, branch = one_repo(scratch, "stops", SCOPED, BUILD, CHECK, LIVE, PM)
@@ -198,10 +211,11 @@ def prove_stops(scratch):
         part = say(api, "LAT-1")["parts"][0]
         project = api.listed()["LAT"]["id"]
         later = api.send("POST", "/api/issues", 201, {"projectId": project, "title": "Add a second file", "description": "Add it", "stage": "plan"})["issue"]["identifier"]
+    without_integration(world, root, api, part, later)
     set_state(world, merge={"unreachable": True})
     result = worked(root, "the worker with GitHub down")
     require_parked_last(root, part, "did not answer 3 times")
-    require([kind for _, kind, _ in part_claims(root, part)] == ["retry", "retry", "owner"] and f"done {later} verify" in result.stdout.splitlines(),
+    require([kind for _, kind, _ in part_claims(root, part)] == ["owner", "retry", "retry", "owner"],
             f"GitHub down: {part_claims(root, part)}, {result.stdout!r}")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE issues SET publish_head = ? WHERE publish_for IS NOT NULL", ("0" * 40,))

@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -18,7 +19,6 @@ from pydantic import BaseModel
 from lattice.domain.scrub import cut, scrub
 from lattice.domain.summary import DISPLAY_FORMAT_RULE, summary_of
 from lattice.domain.timeline import DEFAULT_MAX_BLOCKS, ScopePolicy
-from lattice.runner.session import Controller
 from lattice.state.file_rule import overlaps
 from lattice.worker.ladder import PLAN_CHECK_RULES
 from lattice.worker.oracle import InvalidOracleOutput, OracleArtifact, OracleSessionFailed, OracleTurnLimit
@@ -455,11 +455,6 @@ class ToolMissing(RuntimeError):
     """A tool plan-check runs is not on its PATH."""
 
 
-def plan_path(controller: Controller) -> str:
-    """The PATH plan-check runs with: the controller's tools beside its `gh`, then the system's."""
-    return f"{controller.gh_bin.parent}:/usr/bin:/bin"
-
-
 def _uncorrected(refused: Exception) -> str:
     """Why a citation correction gave no review, for its question; a fault of its provider is raised, not asked about."""
     if isinstance(refused, PlanRefused):
@@ -472,14 +467,14 @@ def _uncorrected(refused: Exception) -> str:
 
 
 class PlanStage:
-    def __init__(self, session: ReadOnlySession, tool_path: str):
-        """`tool_path` is the PATH plan-check runs with (bash, awk and jq by name). The critic's session is the planner's with the review schema."""
-        self._session, self._tool_path = session, tool_path
+    def __init__(self, session: ReadOnlySession):
+        self._session = session
+        self._tool_path = os.pathsep.join((*session.runner.host.path_prepend, *os.get_exec_path(), "/usr/bin", "/bin"))
         self._critic = replace(session, schema=critic_schema(), role="critic")
 
     def check(self) -> None:
         if shutil.which("jq", path=self._tool_path) is None:
-            raise ToolMissing(f"host.json: ghBin: jq is not on the PATH plan-check runs with ({self._tool_path}); put jq beside the gh it names")
+            raise ToolMissing("plan-check needs jq on PATH or in a profile pathPrepend directory")
         self._session.check()
 
     async def _artifact(

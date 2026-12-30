@@ -13,7 +13,7 @@ from lattice.domain.scrub import cut, one_line, scrub
 from lattice.worker.processes import ProcessError, run_bounded
 
 from .app_token import AppTokenError
-from .session import Controller, controller_env
+from .session import GITHUB_REQUIRED, Controller, controller_env
 
 _DEADLINE_MS = 60_000
 _OUTPUT_BYTES = 1024 * 1024
@@ -112,6 +112,8 @@ def _run(gh_bin: Path, env: dict[str, str], cwd: Path, *args: str) -> str:
 
 
 def _gh(controller: Controller, *args: str) -> str:
+    if controller.gh_bin is None:
+        raise SignedOut(GITHUB_REQUIRED)
     try:
         env = controller_env(controller)
     except AppTokenError as error:

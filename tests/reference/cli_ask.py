@@ -48,15 +48,13 @@ def synthetic_host(scratch):
     host = scratch / "host"
     host.mkdir()
     (scratch / "home").mkdir(mode=0o700)
-    for name in ("claude", "gh"):
-        (host / name).write_text("#!/bin/sh\n")
-        (host / name).chmod(0o755)
-    for name in ("claude-config", "controller-gh"):
-        (host / name).mkdir()
+    (host / "claude").write_text("#!/bin/sh\n")
+    (host / "claude").chmod(0o755)
+    (host / "claude-config").mkdir()
     (host / "runs").mkdir(mode=0o700)
     return {
-        "claudeBin": str(host / "claude"), "ghBin": str(host / "gh"), "claudeConfigDir": str(host / "claude-config"),
-        **host_keys(host), "controllerGithubConfigDir": str(host / "controller-gh"),
+        "claudeBin": str(host / "claude"), "claudeConfigDir": str(host / "claude-config"),
+        **host_keys(host),
         "runsDir": str(host / "runs"),
     }
 
