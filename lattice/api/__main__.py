@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import sys
 from typing import NoReturn
 from urllib.parse import urlsplit
 
@@ -265,10 +266,22 @@ def main() -> None:
     except (StartupError, PrivateFileError) as error:
         parser.error(str(error))
 
-    uvicorn.run(
+    config = uvicorn.Config(
         _exact_host(app, authority), host="127.0.0.1", port=int(args.port),
         workers=1, http="h11", ws="none", proxy_headers=False, access_log=False,
     )
+    server = uvicorn.Server(config)
+    if isinstance(store, LocalOwner):
+        try:
+            with store.publish(config.port) as listener:
+                print(f"Local Lattice listening on {store.origin}", file=sys.stderr, flush=True)
+                server.run(sockets=[listener])
+        except PrivateFileError as error:
+            parser.error(str(error))
+    else:
+        server.run()
+    if not server.started:
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":

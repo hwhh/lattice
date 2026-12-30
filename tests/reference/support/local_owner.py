@@ -88,6 +88,10 @@ def proof(root, binary):
             request(port, "GET", "/auth/session", 401, host=host)
             request(port, "GET", "/auth/session", 400, host="other.test")
             request(port, "GET", "/auth/native/login", 404, host=host)
+            original = launch.read_bytes()
+            for duplicate in (command, [*command, "--port", str(available_port())]):
+                refused = subprocess.run(duplicate, env=env, cwd=root, capture_output=True, timeout=10)
+                require(refused.returncode == 2 and launch.read_bytes() == original, "duplicate preserves active launch")
             auth = open_tab(tab, launch, port, host, log_checks)
             account = json.loads(request(port, "GET", "/auth/session", 200, **auth)[1])
             require(account["role"] == "owner" and account["local"], "local owner session")
