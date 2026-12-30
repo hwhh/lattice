@@ -29,6 +29,7 @@ from worker_plan import local_queue
 from lattice.auth.routes import SESSION_COOKIE
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue, capacity_for
 from lattice.state.database import open_db
+from lattice.state.migrations import MIGRATIONS
 from lattice.state.projects import create_project
 from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.workflow import Context
@@ -177,7 +178,7 @@ def main(scratch):
         built = claim("build")
         require(built.job.issue.identifier == part["identifier"], f"the build claim took {built.job.issue.identifier}")
         other = issue("Unrelated ask")
-        require(rows(path, "PRAGMA user_version") == [(33,)], "the schema is not version 33")
+        require(rows(path, "PRAGMA user_version") == [(len(MIGRATIONS),)], "the schema is not current")
 
         refuse_bad_input(call, state, member_cookie)
 
