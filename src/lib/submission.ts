@@ -2,15 +2,15 @@
 
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AttachmentCreate } from "@/contract/attachments";
-import { request, useApiMutation, useHydrated, useSession } from "@/lib/api";
+import { ApiError, request, useApiMutation, useHydrated, useSession } from "@/lib/api";
 import type { IssueDetail } from "@/lib/api-types";
 import type { SkillName } from "@/lib/domain/model";
 import { askTitle } from "@/lib/domain/work-view";
 import { pictureUpload } from "@/lib/picture";
 
-type Draft = { projectId: string; text: string; skill: SkillName | null; files: File[]; saved: () => void };
+type Draft = { projectId: string; text: string; skill: SkillName | null; files: File[]; sent: () => void; failed: () => void };
 // List the pending asks without loading their pictures. Only a retry reads the full value.
-type Pending = [owner: string, projectId: string, submissionId: string, title: string];
+export type Pending = [owner: string, projectId: string, submissionId: string, title: string];
 const STORE = "asks";
 
 async function storage<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
@@ -61,7 +61,6 @@ async function save(owner: string, draft: Draft) {
   await storage("readwrite", (store) => store.add(body, key)).catch(() => {
     throw new Error("Couldn’t save this ask in your browser. Check site storage and try again.");
   });
-  draft.saved();
   return { body, key };
 }
 
@@ -91,15 +90,28 @@ export function useNewAsk() {
     onSuccess: () => client.invalidateQueries({ queryKey }),
   });
   const ask = useApiMutation(async (input: Draft | Pending) => {
-    if (!owner || (Array.isArray(input) && input[0] !== owner)) throw new Error("Sign in as the owner to send an ask.");
+    const retry = Array.isArray(input);
+    let saved: Pending | undefined;
     try {
-      const { key, body } = Array.isArray(input) ? await recover(input) : await save(owner, input);
+      if (!owner || (retry && input[0] !== owner)) throw new Error("Sign in as the owner to send an ask.");
+      const { key, body } = retry ? await recover(input) : await save(owner, input);
+      saved = key;
       const issue = await postAsk(body, owner);
       await remove(key);
       return issue;
     } catch (error) {
+      // A refusal of a fresh payload proves it never committed. A retry might already have succeeded earlier.
+      if (!retry && saved && error instanceof ApiError && (error.status === 400 || error.status === 413 || error.status === 404)) {
+        await remove(saved);
+        saved = undefined;
+      }
       await client.invalidateQueries({ queryKey });
       throw error;
+    } finally {
+      if (!retry) {
+        if (saved) input.sent();
+        else input.failed();
+      }
     }
   }, undefined, true, undefined, queryKey);
   return { ...ask, pending: sending ? [] : pending.data, discard, storageFailed: pending.isError, loading: session.isPending };

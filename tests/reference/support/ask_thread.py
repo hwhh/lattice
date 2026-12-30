@@ -1415,6 +1415,16 @@ def chosen_folder(tab):
 RETRY_SEND = "[...document.querySelectorAll('button')].find((item) => item.innerText === 'Retry send')"
 
 
+def drop_pictures(tab, *names):
+    tab.evaluate("""(() => {
+      const data = new DataTransfer();
+      const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+      for (const name of """ + json.dumps(names) + """) data.items.add(new File([png], name, { type: 'image/png' }));
+      document.querySelector('form[aria-label="New ask"]').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+    })()""")
+    until(tab, "document.querySelectorAll('form img').length", len(names), "pictures did not attach")
+
+
 def slow_new_ask(tab, world, other, proxy):
     """A send still in flight leaves the box empty. A 503 offers retry with the saved submission."""
     words = "Sent over a slow line"
@@ -1423,11 +1433,20 @@ def slow_new_ask(tab, world, other, proxy):
     put(tab, NEW_ASK, words)
     for failing in (("POST", re.compile(r"/api/issues$")), None):
         proxy.options.failing = failing
-        hold(tab, "method === 'POST' && (window.__sent = true)")
         tab.evaluate("window.__sent = false")
         if failing:
+            drop_pictures(tab, "upload.png")
+            # Hold picture preparation before the IndexedDB write, when a reopened box could submit a duplicate.
+            tab.evaluate("""(() => {
+              const read = Blob.prototype.arrayBuffer;
+              Blob.prototype.arrayBuffer = function () {
+                window.__sent = true;
+                return new Promise(resolve => { window.__go = () => resolve(read.call(this)); });
+              };
+            })()""")
             pressed(tab)
         else:
+            hold(tab, "method === 'POST' && (window.__sent = true)")
             until(tab, f"!!{RETRY_SEND} && !{RETRY_SEND}.disabled", True, "failed send did not offer retry")
             tab.evaluate(f"{RETRY_SEND}.click()")
         until(tab, "window.__sent", True, "the ask was never sent")
@@ -1445,6 +1464,46 @@ def slow_new_ask(tab, world, other, proxy):
     filed = world.seed.call("GET", "/api/projects/FERRY/board")["issues"]
     require(sum(issue["title"] == words for issue in filed) == 1, "the slow send did not file exactly once")
     require(tab.evaluate(STORED) == [], f"a sent ask left drafts: {tab.evaluate(STORED)}")
+
+
+def refused_picture(tab, world):
+    words = "Check this picture"
+    visit(tab, "/projects/FERRY", NEW_ASK, "")
+    put(tab, NEW_ASK, words)
+    name = "a" * 199 + "📷"
+    drop_pictures(tab, name + ".png")
+    # Make the API refuse the first send. It must leave the words and picture editable.
+    tab.evaluate("""(() => {
+      const send = window.fetch;
+      window.fetch = (url, init) => {
+        if (url !== '/api/issues' || init?.method !== 'POST') return send(url, init);
+        window.fetch = send;
+        const body = JSON.parse(init.body);
+        body.pictures[0].contentType = 'image/jpeg';
+        return send(url, { ...init, body: JSON.stringify(body) });
+      };
+    })()""")
+    pressed(tab)
+    until(tab, "!!document.querySelector('form [role=alert]')", True, "a refused picture showed no error")
+    require(tab.evaluate(f"[{value(NEW_ASK)}, document.querySelector('form img')?.alt, !!{RETRY_SEND}]")
+            == [words, name + ".png", False], "a validation refusal lost the editable draft")
+    put(tab, NEW_ASK, " again")
+    pressed(tab)
+    until(tab, "location.pathname.startsWith('/issues/')", True, "a supplementary character at the filename limit broke sending")
+    issue = tab.evaluate("location.pathname.split('/').pop()")
+    photo, = world.seed.call("GET", f"/api/issues/{issue}/attachments")["attachments"]
+    require(photo["name"] == name, "filename lost its last character")
+
+
+def retry_beside_draft(tab, world, newer, original):
+    visit(tab, "/", NEW_ASK, newer)
+    until(tab, f"!!{RETRY_SEND} && !{RETRY_SEND}.disabled", True, "a browser restart lost the pending ask")
+    drop_pictures(tab, "newer.png")
+    tab.evaluate(f"{RETRY_SEND}.click()")
+    link = f"""document.querySelector('[role=status] a[href="/issues/{original}"]')"""
+    until(tab, f"!!{link}", True, "retry did not link to the original issue")
+    require(tab.evaluate(f"[location.pathname, {value(NEW_ASK)}, document.querySelector('form img')?.alt, localStorage.getItem('lattice.project')]")
+            == ["/", newer, "newer.png", world.folder], "retry replaced the newer draft, picture or folder")
 
 
 def lost_submission(binary, world, proxy):
@@ -1478,23 +1537,16 @@ def lost_submission(binary, world, proxy):
 
             visit(tab, "/projects/FERRY", NEW_ASK, words)
             lose_reply(tab)
-            tab.evaluate("""(() => {
-              const data = new DataTransfer();
-              const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
-              for (const name of ['first.png', 'second.png']) data.items.add(new File([png], name, { type: 'image/png' }));
-              document.querySelector('form[aria-label="New ask"]').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
-            })()""")
+            drop_pictures(tab, "first.png", "second.png")
             pressed(tab)
             until(tab, f"{alert} && !!{RETRY_SEND}", True, "lost reply did not offer retry")
             original, = filed()
+            tab.evaluate(f"localStorage.setItem('lattice.project', {json.dumps(world.folder)})")
             put(tab, NEW_ASK, newer)
         with closing(browser.Browser(binary, profile)) as chrome:
             tab = chrome.open()
             tab.authority = proxy.authority
-            visit(tab, "/projects/BEACON", NEW_ASK, newer)
-            until(tab, f"!!{RETRY_SEND} && !{RETRY_SEND}.disabled", True, "a browser restart lost the pending ask")
-            tab.evaluate(f"{RETRY_SEND}.click()")
-            until(tab, "location.pathname", f"/issues/{original}", "retry opened another issue")
+            retry_beside_draft(tab, world, newer, original)
             pics = world.seed.call("GET", f"/api/issues/{original}/attachments")["attachments"]
             require(filed() == [original] and [p["name"] for p in pics] == ["first.png", "second.png"], "duplicate ask or pictures out of order")
             visit(tab, "/projects/FERRY", NEW_ASK, newer)
@@ -1610,6 +1662,7 @@ def kept(tab, chrome, world, proxy, shoot):
     standing = world.seed.ask(ferry, "Mend the sail", "build", status="backlog")
     stopped_draft(tab, world, ferry, standing)
     slow_new_ask(tab, world, standing, proxy)
+    refused_picture(tab, world)
     left_out(tab, shoot)
     late_stop(tab, world, ferry)
     held_queue(tab, world, ferry)

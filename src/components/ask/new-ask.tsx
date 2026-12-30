@@ -1,12 +1,14 @@
 "use client";
 
 import { ArrowUp, ChevronDown, FolderClosed, FolderOpen, Paperclip, X } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useId, useRef, useState, type FormEvent } from "react";
 import { OpenFolderDialog } from "@/components/ask/add-folder-dialog";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
+import { issueHref } from "@/components/workspace/waiting-card";
 import { MAX_ATTACHMENTS } from "@/contract/attachments";
 import { inlineError, useHydrated, useProjects } from "@/lib/api";
 import { SKILLS, type SkillName } from "@/lib/domain/model";
@@ -15,7 +17,7 @@ import { entersSubmit } from "@/lib/enter-submits";
 import { folderHint } from "@/lib/folder-hint";
 import { useOpenIssue } from "@/lib/use-search-param";
 import { draftKey, store, useDraftFields, useStored } from "@/lib/stored";
-import { useNewAsk } from "@/lib/submission";
+import { useNewAsk, type Pending } from "@/lib/submission";
 import { useSingleFlight } from "@/lib/use-single-flight";
 import { z } from "zod";
 
@@ -117,11 +119,10 @@ function Composer({ projectKey }: { projectKey?: string }) {
     setLeftOut(left);
   };
 
-  const send = (input: Parameters<typeof ask.mutate>[0]) => {
-    once((done) => ask.mutate(input, {
+  const retry = (key: Pending) => {
+    once((done) => ask.mutate(key, {
       onSuccess: (issue) => {
-        store(LAST_PROJECT, issue.projectId);
-        openIssue(issue.identifier);
+        if (!text && !mode && !pictures.length && !picked) openIssue(issue.identifier);
       },
       onSettled: done,
     }));
@@ -130,14 +131,24 @@ function Composer({ projectKey }: { projectKey?: string }) {
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (disabled || !project) return;
-    send({
-      projectId: project.id, text, files: pictures.map((picture) => picture.file), skill,
-      saved: () => {
-        // Only take the draft out of the box once the complete send is recoverable.
-        draft.send().sent();
-        setPictures([]);
-        setLeftOut(null);
-      },
+    once((done) => {
+      // A box reopened during picture preparation must not offer this send as a fresh draft.
+      const sending = draft.send();
+      ask.mutate({
+        projectId: project.id, text, files: pictures.map((picture) => picture.file), skill,
+        failed: sending.failed,
+        sent: () => {
+          sending.sent();
+          setPictures([]);
+          setLeftOut(null);
+        },
+      }, {
+        onSuccess: (issue) => {
+          store(LAST_PROJECT, issue.projectId);
+          openIssue(issue.identifier);
+        },
+        onSettled: done,
+      });
     });
   };
 
@@ -146,6 +157,9 @@ function Composer({ projectKey }: { projectKey?: string }) {
       <PageHeader>New ask</PageHeader>
       <OpenFolderDialog open={opening} onOpenChange={setOpening} returnFocus={folderButton} onOpened={(project) => setChosen(project.id)} />
       <div className="mx-auto flex w-full max-w-[880px] flex-col gap-7 px-5 pt-8 pb-12 sm:px-8 sm:pt-[18vh]">
+        {ask.data && Array.isArray(ask.variables) && (
+          <p role="status" className="text-sm">Delivered. <Link className="underline" href={issueHref(ask.data.identifier)}>Open {ask.data.identifier}</Link></p>
+        )}
         {ask.storageFailed && <p role="alert" className="text-sm text-destructive">Couldn’t read pending asks. Check browser storage.</p>}
         {ask.discard.isError && <p role="alert" className="text-sm text-destructive">Couldn’t discard the saved copy.</p>}
         {ask.pending?.map((key) => {
@@ -164,7 +178,7 @@ function Composer({ projectKey }: { projectKey?: string }) {
               ) : (
                 <>
                   <Button type="button" variant="ghost" onClick={() => setDiscarding(submissionId)}>Discard…</Button>
-                  <Button type="button" variant="outline" disabled={!folder} onClick={() => send(key)}>Retry send</Button>
+                  <Button type="button" variant="outline" disabled={!folder} onClick={() => retry(key)}>Retry send</Button>
                 </>
               )}
             </div>

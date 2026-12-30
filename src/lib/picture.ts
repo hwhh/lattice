@@ -58,9 +58,9 @@ async function redraw(file: Blob, side: number): Promise<Blob> {
  */
 export async function pictureUpload(file: File): Promise<AttachmentCreate> {
   const original = file.name.trim() || "picture";
-  const name = original.slice(0, MAX_ATTACHMENT_NAME);
+  const name = [...original].slice(0, MAX_ATTACHMENT_NAME).join("");
   // A redrawn picture is a JPEG whatever it was: the name is cut after the new extension is counted, so it still fits.
-  const redrawn = `${original.replace(/\.[A-Za-z0-9]+$/, "").slice(0, MAX_ATTACHMENT_NAME - 4)}.jpg`;
+  const redrawn = `${[...original.replace(/\.[A-Za-z0-9]+$/, "")].slice(0, MAX_ATTACHMENT_NAME - 4).join("")}.jpg`;
   const contentType = sniffImage(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
   if (contentType && file.size <= MAX_ATTACHMENT_BYTES) return { name, contentType, data: await base64(file) };
   for (let side = MAX_SIDE; side >= 600; side = Math.round(side * 0.7)) {
