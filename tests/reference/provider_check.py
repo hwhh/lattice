@@ -57,11 +57,17 @@ def prove_conforming(scratch):
     (scratch / "via-link").symlink_to(root)
     done = check(scratch, scratch / "via-link")
     require_exit(done, 0, "installed CLIs")
-    for provider, binary, version in (("claude", "claude", "2.1.1"), ("codex", "codex", "0.8.0"), ("antigravity", "agy", "1.5.21")):
+    for provider, binary, version in (("claude", "claude", "2.1.1 (Claude Code)"), ("codex", "codex", "codex-cli 0.8.0"), ("antigravity", "agy", "1.5.21")):
         record = json.loads((root / "check" / f"{provider}.json").read_text())
         require(record["version"] == version and version in done.stdout and record["executable"] == str(root / "host" / binary),
                 f"{provider}: missing executable or version")
         require((root / "host" / f"{binary}.calls").read_text().splitlines() == ["--version"], f"{provider}: unexpected session")
+    host = root / "host.json"
+    config = json.loads(host.read_text())
+    config["claudeBin"], config["codexBin"] = config["codexBin"], config["claudeBin"]
+    host.write_text(json.dumps(config))
+    for provider in ("claude", "codex"):
+        require_exit(check(scratch, root, provider), 1, f"swapped {provider} executable")
     print("PASS each configured CLI reports its version without a model session")
 
 
@@ -92,6 +98,10 @@ def prove_worker_drift(scratch):
     require(result.stdout.count("codex needs you") == 1 and "provider check codex" in result.stderr, f"the owner was not told once: {result.stdout!r}")
     require("private-marker" not in result.stdout + result.stderr + root.show(), "worker printed untrusted version or event data")
     root.require_clean("protocol drift", seen)
+    install(codex, "codex-cli 0.8.0")
+    restored = root.worker()
+    require_exit(restored, 0, "worker after restoring checked CLI")
+    require("provider check codex" not in restored.stderr, "unchanged Codex triggered a drift warning")
     print("PASS a changed Codex version warns, and one whose stream has an unsupported item is set aside without a probe or payload: Claude answers and the owner is told once")
 
 

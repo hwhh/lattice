@@ -17,6 +17,16 @@ from lattice.worker.profile import read_private_file
 from lattice.worker.provider_usage import ANTIGRAVITY_AUTH_ENV, ANTIGRAVITY_PROFILE
 
 
+_VERSION = r"v?[0-9]+(?:\.[0-9]+)+(?:[-+][\w.-]+)?"
+_CLAUDE_VERSION = rf"{_VERSION} \(Claude Code\)"
+_VERSION_LINES = {
+    CLAUDE: _CLAUDE_VERSION,
+    OLLAMA: _CLAUDE_VERSION,
+    CODEX: rf"codex-cli {_VERSION}",
+    ANTIGRAVITY: _VERSION,
+}
+
+
 def _version(root: Path, controller: Controller, provider: str, executable: Path, *, deadline_ms: int = 5_000) -> str:
     agent = controller.agent
     env = {"PATH": "/usr/bin:/bin", "HOME": str(agent.home)}
@@ -30,9 +40,8 @@ def _version(root: Path, controller: Controller, provider: str, executable: Path
         return ""
     if done.status != 0 or done.timed_out:
         return ""
-    # Record only the version token, never arbitrary CLI output.
-    match = re.fullmatch(r"(?:[\w.-]+ )?v?([0-9]+(?:\.[0-9]+)+(?:[-+][\w.-]+)?)(?: \(Claude Code\))?", done.stdout.strip())
-    return match[1] if match else ""
+    line = done.stdout.strip()
+    return line if re.fullmatch(_VERSION_LINES[provider], line) else ""
 
 
 def provider_warning(runner: SessionRunner) -> str | None:
