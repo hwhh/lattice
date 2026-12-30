@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Mark } from "@/components/ask/evidence-tab";
+import { Checks, Mark } from "@/components/ask/evidence-tab";
 import { MessageResponse } from "@/components/ai-elements/message";
 import type { Trace } from "@/lib/api";
 import { runHref } from "@/lib/domain/route";
@@ -21,7 +21,7 @@ function Proof({ trace }: { trace: Trace }) {
         <Mark state={row.state} />
         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
           <span className="line-clamp-2">{row.text}</span>
-          <span className="line-clamp-2 text-[13px] text-muted-foreground">{row.result ?? "No result was recorded."}</span>
+          <Checks row={row} compact />
         </span>
       </li>)}
     </ul>}

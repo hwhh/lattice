@@ -18,39 +18,22 @@ from lattice.runner.rundir import (
 from lattice.state.deliveries import audit_obligations
 from lattice.state.model_tiers import is_top_model
 from lattice.state.release_inputs import MAX_LISTED_FINDINGS
-from lattice.state.result_json import MAX_RESULT_BYTES, result_size
+from lattice.state.result_json import result_size
 from lattice.worker.difficulty import DIFFICULTIES, Choice, at_least, choice_for
 from lattice.worker.ladder import BEFORE, UNKNOWN, UNNAMED, VERIFY_INFRA_BLOCK, criteria_signature, repairs_filed
 from lattice.worker.profile import RepoProfile, accepted_name
 from lattice.worker.routing import provider_of
-from lattice.worker.scope import Scope, parent_scope
+from lattice.worker.scope import Scope, parent_scope, with_cases
 
 from .anchors import MAX_ANCHORS, bounded_drops, plain, refusal
 from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
+from .evidence import binding, current, discoveries_ok, recorded, refused, unproven
 from .guarded import GuardedStage
 from .handoff import landed, latest, to_verify
 from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Repair, Retry
 from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
 from .request import whole
 from .results import Finding, Place, VerifyResult, admitted, branch_park, on_branch, park, placed, places_of, rebuilt, stuck, summarized
-
-
-def _discoveries_ok(claim: VerifyResult) -> bool:
-    """The schema's rule for `discovered` in a verified or rework result: at most 3, each a follow-up (a blocker is never dropped)."""
-    return len(claim.discovered) <= 3 and all(item.kind == "follow-up" for item in claim.discovered)
-
-
-def _unproven(claim: VerifyResult, head: str, ids: Sequence[str]) -> str | None:
-    """The first thing a `verified` claim does not bear out, else None. Beyond the head, it checks only
-    the schema's `verified` rules, the controller's own check whichever provider answered: a row per criterion and at least one,
-    the gate, cross-review, no findings, tests that failed without the fix, no blocking question, and the discoveries."""
-    checks = (("head", claim.head == head),
-              ("evidence criteria", bool(claim.evidence) and {row.criterion for row in claim.evidence} == set(ids)),
-              ("gate", claim.gate.exit == 0 and claim.gate.tree_clean_before and claim.gate.tree_clean_after),
-              ("cross-review", (claim.tier, claim.xreview) in (("T1", "not-run"), ("T2", "passed"))),
-              ("findings", not claim.findings), ("tests", all(item.failed_without_fix for item in claim.tests)),
-              ("blocking question", not any(item.blocking for item in claim.questions)), ("discoveries", _discoveries_ok(claim)))
-    return next((name for name, ok in checks if not ok), None)
 
 
 def _promoted(claim: VerifyResult, output: dict) -> tuple[VerifyResult, dict]:
@@ -151,15 +134,8 @@ def _failed_live(
 
 
 def _parent_scope(attempt: Attempt, plan: Mapping[str, Any]) -> Scope:
-    scope = parent_scope(plan)
+    scope = with_cases(parent_scope(plan), attempt.job.issue.description, split=True)
     return replace(scope, done_when=(*scope.done_when, *whole(plan), *audit_obligations(attempt.runs)))
-
-
-def _with_done_when(result: dict[str, Any], checked: Sequence[Mapping[str, str]]) -> dict[str, Any]:
-    """The settled `result` with the Done when this verify `checked`, should it change later, when the whole still fits the queue's
-    cap on a stored result; else `result` as it is, so a pass never becomes a retry for want of room to record it."""
-    recorded = {**result, "doneWhen": [row["text"] for row in checked]}
-    return recorded if result_size(recorded) <= MAX_RESULT_BYTES else result
 
 
 def _lines_at(controller: Any, clone: Path, head: str) -> Callable[[str], int | None]:
@@ -217,42 +193,31 @@ def _landed_proof(attempt: Attempt, scope: Scope, profile: RepoProfile, head: st
     match attempt.runs[-3:]:
         case ({"stage": "verify", "state": "completed", "nextStage": "merge", "models": [_, *_], "result": dict(proof)},
               {"stage": "merge", "state": "completed", "nextStage": "verify", "result": dict(merge)},
-              {"stage": "verify", "state": "active", "id": current}) if current == attempt.claim_id:
+              {"stage": "verify", "state": "active", "id": active}) if active == attempt.claim_id:
             pass
         case _:
             return None
-    checked = criteria(scope)
-    assignment = attempt.assignment.id if attempt.assignment else None
+    built = to_verify(attempt.runs[:-2])
     if (merge.get("branch") != profile.base_branch or merge.get("head") != head or merge.get("merge") != head
-            or proof.get("head") != head or "pr" in proof or "assignment" not in proof or proof["assignment"] != assignment
-            or proof.get("doneWhen") != [row["text"] for row in checked]
+            or not built or built.get("head") != head or not current(proof, attempt, scope, head, built.get("base", ""))
             or not isinstance(proof.get("design"), dict) or proof["design"].get("new") != 0):
         return None
-    try:
-        claim = VerifyResult.model_validate(proof.get("output"))
-    except ValidationError:
-        return None
-    # A live check owes its criteria alone, and a verified change's P2 notes are already kept.
-    live = claim.model_copy(update={"evidence": [row for row in claim.evidence if row.criterion != BEFORE],
-                                    "findings": [item for item in claim.findings if item.severity != "P2"]})
-    if claim.verdict != "verified" or len(live.evidence) == len(claim.evidence) or _unproven(live, head, [row["id"] for row in checked]):
-        return None
+    claim = VerifyResult.model_validate(proof["output"])
     output = dict(proof["output"])
-    return live, output, output.pop("summary", None)
+    return claim, output, output.pop("summary", None)
 
 
 def _already_verified(runs: Sequence[Mapping[str, Any]], head: str) -> dict[str, Any] | None:
-    """Prior verified result at `head`. A new plan or an integration build requires fresh proof."""
+    """Candidate for reuse, uninterrupted by a new plan, rebuild or rejected proof."""
     for run in reversed(runs):
-        if run.get("stage") == "plan" and run.get("state") == "completed":
+        if run.get("stage") in ("build", "plan"):
             return None
-        if run.get("stage") == "verify" and run.get("nextStage") == "build" and (run.get("result") or {}).get("integrate"):
+        if run.get("stage") == "verify" and run.get("state") != "active":
+            result = run.get("result")
+            if (run.get("state") == "completed" and run.get("nextStage") == "merge" and isinstance(result, dict)
+                    and result.get("head") == head and result.get("observed")):
+                return dict(result)
             return None
-        if run.get("stage") != "verify" or run.get("state") != "completed" or run.get("nextStage") != "merge":
-            continue
-        result = run.get("result")
-        if isinstance(result, dict) and result.get("head") == head and result.get("pr") is None:
-            return dict(result)
     return None
 
 
@@ -349,6 +314,10 @@ class VerifyStage(GuardedStage):
         if changed:
             return Retry(f"verify changed the tree: {', '.join(changed[:3])}")
         output = json.loads(artifact.output)
+        proof, _ = _promoted(claim, output)
+        if proof.verdict == "verified":
+            if reason := unproven(proof, scope, head, base, bool(design and design.new), artifact.commands):
+                return refused(reason, proof, scope, artifact.commands)
         return claim, output, output.pop("summary", None)
 
     async def _main(self, landed: Sequence[str] = ()) -> str | Outcome:
@@ -421,10 +390,11 @@ class VerifyStage(GuardedStage):
             kept, dropped = await asyncio.to_thread(admitted, claim.findings, None, lines_of)
             if not _blocking(kept):
                 return Retry(UNBLOCKED, record={"dropped": dropped})
-            return _failed_live(attempt, _kept_findings(kept, repo), head, revert, repo, places)
-        checked_criteria = criteria(scope)
-        if (reason := _unproven(claim, head, [row["id"] for row in checked_criteria])) is not None:
-            return Retry(f"verify result not proven: {reason}")
+            failed = _failed_live(attempt, _kept_findings(kept, repo), head, revert, repo, places)
+            if isinstance(failed, Repair) and claim.evidence:
+                rows = [row.model_dump(exclude={"command"}, exclude_none=True) for row in claim.evidence]
+                return replace(failed, check={"doneWhen": list(scope.done_when), "evidence": rows})
+            return failed
         if attempt.audit and attempt.job.children and not attempt.job.ancestors and not audit_obligations(attempt.runs):
             audit = await attempt.audit(attempt, head, scope)
             if not isinstance(audit, list):
@@ -432,7 +402,9 @@ class VerifyStage(GuardedStage):
             if audit:
                 return _failed_live(attempt, {"listed": audit, "omitted": 0}, head, revert, repo, places, audit=True)
         said = placed(places, said) if places else said
-        return Done(f"verified@{head}", _with_done_when({"output": summarized(output, said), "head": head, **merged, "live": live}, checked_criteria))
+        result = {"output": summarized(output, said), "head": head, **merged, "live": live,
+                  "assignment": attempt.assignment.id if attempt.assignment else None}
+        return Done(f"verified@{head}", recorded({**result, "observed": binding(result, scope)}, scope))
 
     @staticmethod
     def _parts(attempt: Attempt) -> str:
@@ -460,7 +432,7 @@ class VerifyStage(GuardedStage):
         A rework of P2 notes alone is never sent here as such: `_promoted` judges it."""
         if not claim.findings or any(item.criterion not in (*ids, "none") for item in claim.findings):
             return Retry("verify rework findings: criterion")
-        if not _discoveries_ok(claim):
+        if not discoveries_ok(claim):
             return Retry("verify rework discoveries: at most 3, each a follow-up")
         clone = clone_path(self.root, self.profile.origin)
         diff = await asyncio.to_thread(diff_text, clone, self.controller, base, head)
@@ -478,7 +450,7 @@ class VerifyStage(GuardedStage):
 
     async def _verify(self, attempt: Attempt, scope: Scope, head: str, base: str) -> Outcome:
         """A folder's change has no pull request and no preflight or gate: the session checks it as built."""
-        if (cached := _already_verified(attempt.runs, head)) is not None:
+        if (cached := _already_verified(attempt.runs, head)) is not None and current(cached, attempt, scope, head, base):
             return Advance("merge", f"verified@{head}", cached)
         try:
             design = await asyncio.to_thread(self._design, head, base)
@@ -497,10 +469,9 @@ class VerifyStage(GuardedStage):
         if proof.verdict == "rework":
             if claim.head != head:
                 return Retry("verify result not proven: head")
-            return await self._rework(proof, ids, {row["id"]: row["text"] for row in criteria(scope)}, base, head, result)
-        if (reason := _unproven(proof, head, ids)) is not None:
-            return Retry(f"verify result not proven: {reason}")
-        result = _with_done_when(result, criteria(scope))
+            return await self._rework(proof, ids, {row["id"]: row["text"] for row in criteria(scope)}, base, head, recorded(result, scope))
+        result["base"] = base
+        result = recorded({**result, "observed": binding(result, scope)}, scope)
         lines_of = _lines_at(self.controller, clone_path(self.root, self.profile.origin), head)
         entries = await asyncio.to_thread(_entries, attempt.job.issue.identifier, criteria(scope), claim, lines_of)
         entries += _notes(attempt.job.issue.identifier, attempt.runs)

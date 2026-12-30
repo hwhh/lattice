@@ -1,5 +1,7 @@
 """Prove unproven verify results are retried, a PR merged or closed before verify and run-capped ones are stuck, cleanly, from an installed wheel."""
 
+from contextlib import closing
+from datetime import UTC, datetime
 import os
 from pathlib import Path
 import shutil
@@ -11,10 +13,13 @@ from http_oracle import require
 from support.project_http import install_wheel
 from support.worker_world import require_exit
 from worker_build import stage
-from worker_verify import BLOCKER, DOUBLES, FOUND, HONEST, IMPORTS, PROOF, REWORK, SONNET, TWO, built, case, completed, finding, launched, printed, report, require_ticks, reworked_by, retried, row
+from worker_verify import BLOCKER, DOUBLES, FOUND, HONEST, IMPORTS, PROOF, REWORK, SONNET, TWO, built, case, completed, finding, launched, p2_only, printed, report, require_ticks, reworked_by, retried, row
 
 from lattice.cli import worker as cli_worker
 from lattice.cli.host import load_host
+from lattice.state.database import open_db
+from lattice.state.trace import get_trace
+from lattice.state.workflow import Context
 from lattice.team.autopilot import Envelope
 from lattice.worker.ladder import criteria_signature
 
@@ -55,6 +60,71 @@ def prove_unproven(scratch):
     print("PASS a verified result that leaves a criterion or the version before without a row, whose head is not the build head, whose gate, cross-review, findings, "
           "tests or questions do not bear it out, or that reports a blocker, is retried and never reaches merge; a rework that reports a "
           "blocker is retried too")
+
+
+def trace(root):
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        return get_trace(Context(db, lambda: datetime.now(UTC), "owner"), root.identifier)["proof"]
+
+
+def prove_observed(scratch):
+    name = "false-success"
+    world, root = case(scratch, name, [built(3), HONEST, REWORK, built(2), HONEST], scoped=TWO)
+    require_ticks(root, name, "advance plan", "advance build", "retry verify")
+    require("AssertionError" in Path(f"{world.claude}.out-2").read_text(), "the bad head passed its assertion")
+    require(not any(then == "merge" for _, then, _ in completed(root)) and trace(root)["criteria"][0]["scenarios"][0]["outcome"] == "fail", "false success reached merge")
+    require_ticks(root, name, "advance verify", "advance build", "advance verify", "advance merge", "done verify")
+    proof = trace(root)
+    require(proof["state"] == "met" and all([(s["scenario"], s["outcome"]) for s in item["scenarios"]] ==
+            [("ordinary", "pass"), ("adverse", "pass")] for item in proof["criteria"]), f"the live proof was {proof}")
+    root.require_clean(name)
+    _, root = case(scratch, "p2-lie", [built(3), p2_only()], scoped=TWO)
+    require_ticks(root, "p2-lie", "advance plan", "advance build", "retry verify")
+    root.require_clean("p2-lie")
+    print("PASS a failed assertion defeats both a claimed pass and a P2-only promotion, then a fixed head proves each scenario")
+
+
+def prove_missing(scratch):
+    # An invocation with no result cannot stand on another command or even an earlier success of its own.
+    start = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "name": "Bash", "id": "lost", "input": {"command": DOUBLES}}]}}
+    retried(scratch, "missing-result", {**HONEST, "then": [{"raw": [start]}]}, "no successful command")
+    retried(scratch, "wrong-command", {**HONEST, "commands": [f"{DOUBLES} || true", IMPORTS]}, "no successful command")
+    retried(scratch, "not-run", {**HONEST, "commands": [IMPORTS]}, "no successful command")
+    rows = HONEST["output"]["evidence"]
+    altered = [{"evidence": [rows[0], *rows[2:]]},
+               {"evidence": [rows[0], {**rows[1], "outcome": "untested"}, *rows[2:]]},
+               {"evidence": [*rows, {**rows[1], "outcome": "fail"}]}]
+    for number, change in enumerate(altered):
+        name = f"scenario-{number}"
+        entry = {**HONEST, "output": {**HONEST["output"], **change}}
+        _, root = case(scratch, name, [built(2), entry], scoped=TWO)
+        require_ticks(root, name, "advance plan", "advance build", "retry verify")
+        proof = trace(root)
+        cases = proof["criteria"][0]["scenarios"]
+        require(proof["state"] == "failed" and any(item["scenario"] == "adverse" and item["outcome"] != "pass" for item in cases),
+                f"the incomplete proof was hidden: {proof}")
+        root.require_clean(name)
+    print("PASS missing, altered and unresolved commands and absent, untested or contradictory adverse evidence cannot pass")
+
+
+def prove_restart(scratch):
+    name = "old-pending"
+    world, root = case(scratch, name, [built(2), HONEST, HONEST, HONEST], scoped=TWO)
+    require_ticks(root, name, "advance plan", "advance build", "advance verify")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        db.execute("UPDATE claims SET result = json_remove(result, '$.observed') WHERE stage = 'verify'")
+        db.commit()
+    require_ticks(root, name, "advance merge", "advance verify", "advance merge")
+    merges = [run for run in completed(root) if run[:2] == ("verify", "merge")]
+    require(len(merges) == 2 and merges[0][2]["head"] == merges[1][2]["head"] and merges[1][2].get("observed"), "legacy proof was reused")
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db:
+        db.execute("UPDATE claims SET result = json_set(result, '$.output.evidence[1].outcome', 'untested') WHERE stage = 'verify'")
+        db.commit()
+    require_ticks(root, name, "done verify")
+    require(Path(f"{world.claude}.taken").read_text() == "5", "live check reused invalid evidence")
+    root.require_clean(name)
+    print("PASS a pending legacy merge needs a fresh verification and tampering with a scenario prevents live reuse")
 
 
 def prove_parks(scratch):
@@ -167,7 +237,7 @@ def prove_unnamed(scratch):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_unproven, prove_parks, prove_paths, prove_alternating, prove_unnamed):
+    for prove in (prove_observed, prove_missing, prove_restart, prove_unproven, prove_parks, prove_paths, prove_alternating, prove_unnamed):
         prove(scratch)
 
 

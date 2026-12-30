@@ -1025,14 +1025,18 @@ def proven(tab, world, project, shoot):
     seed.advance(ask, "build", "verify", {"pr": 84})
     seed.advance(ask, "verify", "merge", {"pr": 84, "output": PROOF})
     seed.advance(ask, "merge", "verify", {"pr": 84, "merge": "m84"})
+    observed = ("Matching rows exported", "Unknown row rejected", "Selected columns exported", "Unknown column rejected")
+    evidence = [{**item, "result": result} for item, result in zip(PROOF["evidence"], observed, strict=True)]
     seed.finish(ask, "verify", {"pr": 84, "merge": "m84", "live": "default-branch@m84", "doneWhen": ["Rows can be filtered", "Columns can be filtered", "The filter is saved"],
-                                "output": {**PROOF, "summary": "**The export has a filter and all of it works.**\n**What:** Rows and columns can be left out."}})
+                                "output": {**PROOF, "evidence": evidence, "summary": "**The export has a filter and all of it works.**\n**What:** Rows and columns can be left out."}})
     for width, height in ((1440, 900), (375, 812)):
         size(tab, width, height)
         opened(tab, ask, "of work")
         said = tab.evaluate(f"{THREAD}.querySelector('section[aria-label=\"TL;DR\"]').innerText")
         require("The export has a filter and all of it works." in said and "Rows and columns can be left out." in said and "**" not in said, f"the TL;DR reads {said!r}")
-        require(lines(tab, ENDING) == ["2 of 3 proven", "See the check", "Rows can be filtered", "ok", "Columns can be filtered", "ok",
+        require(lines(tab, ENDING) == ["2 of 3 proven", "See the check", "Rows can be filtered",
+                                       "Ordinary · pass · Matching rows exported", "Adverse · pass · Unknown row rejected",
+                                       "Columns can be filtered", "Ordinary · pass · Selected columns exported", "Adverse · pass · Unknown column rejected",
                                        "The filter is saved", "No result was recorded.", "Merged in #84"], f"the proof reads {lines(tab, ENDING)}")
         require(tab.evaluate("document.documentElement.scrollWidth") <= width, f"the TL;DR overflows sideways at {width} px")
         shoot(tab, f"proven-done-{width}")

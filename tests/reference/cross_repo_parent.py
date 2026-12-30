@@ -112,6 +112,8 @@ def prove_chain(fixture, routers):
     require(first > merged, f"beta's first claim at {first} does not follow alpha's merge at {merged}")
     record = fixture.scratch / "seen-chain.txt"
     both = composite(fixture, root)
+    word, _, _ = fixture.run(routers["verify"], session(["test -f a/calc.py && test -f b/missing.py"], both))
+    require(word == "retry" and "no successful command" in fixture.claims(root)[-1][3], "a failed composite check passed")
     word, _, started = fixture.run(routers["verify"], session(["test -f a/calc.py && test -f b/calc.py"], both, SEEN % record))
     require(word == "done" and started == 1, f"the parent's verify: {word} {started}")
     prove_closed(fixture, root, routers, record)

@@ -1,7 +1,7 @@
 """Trusted scope prompt, typed model output and plan-to-build handoff."""
 
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import re
 from typing import Any
@@ -67,6 +67,9 @@ class Scope:
     skill: str = ""  # the effective skill once routed; "" in a record from before skills, which reads as the kind's default
     assumption: str = ""  # the reading the session took of a vague ask; the stage scrubs and bounds it before the wire keeps it
     close: str = ""  # the reply for an ask no repository of the project can hold; with it, nothing else is scoped
+
+    # (dN, plan criterion id, bad input), derived from the published part, never from a session's scope.
+    cases: tuple[tuple[str, str, str], ...] = ()
 
     def as_wire(self) -> dict:
         """Represent the validated scope for completion result or a subsequent phase."""
@@ -245,6 +248,29 @@ def whole_scope(runs: Iterable[ScopeRun]) -> Scope | None:
     plan: Any = next((run["result"] for run in reversed(runs) if run.get("stage") == "plan" and run.get("state") == "completed"
                       and run.get("nextStage") == "close" and isinstance(run.get("result"), dict)), None)
     return parent_scope(plan) if plan is not None else latest_scope(runs)
+
+
+def with_cases(scope: Scope, description: str, *, split: bool = False) -> Scope:
+    """A part carries its plan criteria. Its own plan must carry their checks verbatim, even on replan.
+    Match repeated texts in source order, skipping the leaf demo. A split may combine repeated checks."""
+    try:
+        part = json.loads(description)
+    except (ValueError, RecursionError):
+        return scope
+    if not isinstance(part, dict) or not isinstance(part.get("plan"), dict) or not isinstance(part.get("criteria"), list):
+        return scope
+    start = 0 if split or not str(part.get("demo", "")).strip() else 1
+    positions: dict[str, list[str]] = {}
+    for number, text in enumerate(scope.done_when[start:], start + 1):
+        positions.setdefault(text, []).append(f"d{number}")
+    cases = []
+    for item in part["criteria"]:
+        if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ("id", "check", "bad_input")):
+            continue
+        ids = positions.get(item["check"])
+        if ids:
+            cases.append((ids.pop(0) if len(ids) > 1 else ids[0], item["id"], item["bad_input"]))
+    return replace(scope, cases=tuple(cases))
 
 
 def carried_scope(description: str) -> Scope | None:

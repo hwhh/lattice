@@ -6,6 +6,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, date as calendar_date
 from functools import cache
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -261,6 +262,11 @@ class OracleArtifact:
     native_session_id: str | None = None
     tool_authority: str | None = None
     routing: RoutingDecision | None = None
+    commands: Mapping[str, bool] = field(default_factory=dict)  # digest to success of the latest completed foreground check
+
+
+def command_key(command: str) -> str:
+    return sha256(command.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)

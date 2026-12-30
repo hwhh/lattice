@@ -20,6 +20,7 @@ from lattice.worker.routing import Route
 
 from .policy import CODEX, Policy
 from .rundir import Run
+from .receipts import Commands, codex_command
 
 _COMBINERS = ("oneOf", "anyOf", "allOf")
 _NULL = {"type": "null"}
@@ -248,6 +249,7 @@ class CodexStream(LineStream):
 
     def __init__(self, model: str, schema: dict, *, empty: bool = False) -> None:
         super().__init__()
+        self._commands = Commands()
         self._empty = empty
         self._model = model
         self._nullable = nullable_keys(schema)
@@ -277,7 +279,7 @@ class CodexStream(LineStream):
                 raise OracleSessionFailed(f"Codex did not exit successfully{detail}", whose=whose)
             raise OracleProtocolError(f"Codex did not exit successfully{detail}", whose=whose)
         if self._output is not None:
-            return OracleArtifact(self._output, (), self._model, native_session_id=self._thread_id)
+            return OracleArtifact(self._output, (), self._model, native_session_id=self._thread_id, commands=self._commands.results())
         if self._begun and not self._ended and not self._error:
             raise OracleSessionFailed("Codex did not provide a completed turn with structured output", whose="unclear")
         raise OracleProtocolError(f"Codex did not complete its turn{detail}", whose=whose)
@@ -337,6 +339,14 @@ class CodexStream(LineStream):
         if self._empty and name not in ("agent_message", "reasoning", "error"):
             raise OracleProtocolError("A Codex decision reported a tool call", whose="work")
         self.worked = self.worked or name != "error"
+        if name == "command_execution" and event.get("parent_tool_use_id") is None:
+            command = codex_command(item.get("command"))
+            if kind == "item.started":
+                self._commands.start(item.get("id"), command)
+            elif kind == "item.completed":
+                code = item.get("exit_code")
+                ok = item.get("status") == "completed" and type(code) is int and code == 0
+                self._commands.end(item.get("id"), ok, command if command is not None else "")
         if kind == "item.completed" and name == "agent_message":
             self._message = item.get("text") if isinstance(item.get("text"), str) else None
 

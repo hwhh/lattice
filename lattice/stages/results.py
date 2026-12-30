@@ -55,6 +55,9 @@ class Evidence(BaseModel):
     model_config = ConfigDict(strict=True)
 
     criterion: str
+    scenario: Literal["ordinary", "adverse", "supplemental"]
+    outcome: Literal["pass", "fail", "untested"]
+    case: str | None = None
     check: str
     result: str
     command: str | None = None
