@@ -1,11 +1,10 @@
 """Mixed asks: an ask that is a question and a change is answered, and the answer's settlement files the change."""
 
 from collections.abc import Mapping, Sequence
-import hashlib
-import json
 from typing import Any
 
 from lattice.domain.scrub import named
+from lattice.state import worker_history
 from lattice.state.result_json import iter_result_json
 from lattice.worker.oracle import MAX_QUESTION
 from lattice.worker.queue_models import Issue
@@ -20,7 +19,7 @@ EDITED = "change not filed: the ask was edited after scope"
 
 
 def ask_digest(issue: Issue) -> str:
-    return hashlib.sha256(json.dumps([issue.title, issue.description]).encode()).hexdigest()
+    return worker_history.ask_digest(issue.title, issue.description)
 
 
 def filed_by_lattice(issue: Issue) -> bool:

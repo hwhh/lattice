@@ -8,18 +8,14 @@ from lattice.stages.consult import for_owner
 from lattice.stages.mixed import ask_digest
 from lattice.stages.outcome import Attempt, Park
 from lattice.stages.results import question
-from lattice.state.park import chose
 from lattice.state.result_json import MAX_RESULT_BYTES
-from lattice.state.worker_history import INTENT_PARK, owner_pairs, redirect_of
+from lattice.state.worker_history import INTENT_CHOICES, INTENT_PARK, intent_choice, owner_pairs, redirect_of
 from lattice.worker.queue_models import Issue
 from lattice.worker.scope import Scope
 
 from .decide import Decider
 
-INFORMATION = "Answer only"
-PLAN_ONLY = "Plan only"
-DELIVERY = "Plan and implement"
-_CHOICES = (INFORMATION, PLAN_ONLY, DELIVERY)
+INFORMATION, PLAN_ONLY, DELIVERY = INTENT_CHOICES
 _UNCLEAR = "Ask the owner"
 
 _INTENT = (
@@ -33,29 +29,39 @@ _INTENT = (
 
 
 def conflict(issue: Issue, why: str) -> Park:
-    ask = question(f"{why} What should I deliver for this ask?", *_CHOICES)
+    ask = question(f"{why} What should I deliver for this ask?", *INTENT_CHOICES)
     return for_owner(Park("needs-input", f"{INTENT_PARK}:{ask_digest(issue)}", ask), why)
 
 
 def current_intent(attempt: Attempt) -> tuple[Attempt, str | None]:
-    """Keep only the latest intent answer for this ask in the prompts and decision. Other parks still count on the ladder."""
+    """Only the newest intent answer can select a route. Free-text constraints still apply to the same ask."""
     issue = attempt.job.issue
     runs = list(attempt.runs)
     choice = None
     superseded = False
+    answered = False
     for index in reversed(range(len(runs))):
         run = runs[index]
-        if redirect_of(run) is not None or issue.stage == "plan" and run.get("stage") == "plan" and run.get("state") == "completed":
+        if redirect_of(run) is not None:
             superseded = True
+            continue
+        if issue.stage == "plan" and run.get("stage") == "plan" and run.get("state") == "completed":
+            answered = True
             continue
         reason = str(run.get("endReason"))
         if run.get("kind") != "owner" or run.get("stage") != "plan" or not reason.startswith(INTENT_PARK + ":"):
             continue
         if superseded or not reason.startswith(f"{INTENT_PARK}:{ask_digest(issue)}:"):
+            superseded = True
             runs[index] = {**run, "result": None}
-        elif pairs := owner_pairs(run.get("result")):
-            choice = next((option for option in _CHOICES if chose(pairs[0][2], option)), None)
-        superseded = True
+            continue
+        if pairs := owner_pairs(run.get("result")):
+            route = intent_choice(pairs[0][2])
+            if not answered:
+                choice = route
+            elif route:
+                runs[index] = {**run, "result": None}
+            answered = True
     return replace(attempt, runs=tuple(runs)), choice
 
 
@@ -77,8 +83,8 @@ async def review_answer(decider: Decider, attempt: Attempt, scope: Scope) -> str
     if len(state.encode()) > MAX_RESULT_BYTES:
         return conflict(issue, "The ask and its proposed scope are too long to check together.")
     _, verdict = await decider.decide(
-        attempt.state, f"{attempt.request_id}-intent", _INTENT, (*_CHOICES, _UNCLEAR), state, attempt.sessions, issue.id,
+        attempt.state, f"{attempt.request_id}-intent", _INTENT, (*INTENT_CHOICES, _UNCLEAR), state, attempt.sessions, issue.id,
     )
-    if verdict.refused or verdict.option not in _CHOICES:
+    if verdict.refused or verdict.option not in INTENT_CHOICES:
         return conflict(issue, "I could not confirm that a read-only answer would meet your request.")
     return verdict.option

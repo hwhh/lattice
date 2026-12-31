@@ -27,7 +27,7 @@ from .ownership import workflows
 from .park import STUCK
 from .projects import get_project
 from .rows import get_issue, load_graph
-from .shared import SHARED_CLAIMS
+from .shared import SHARED_CLAIMS, shared_result
 from .worker_history import decided_pairs, owner_pairs
 from .workflow import (
     Context, claim_stamp, emit_issue_updated, return_to_todo, sweep_expired_claims, write,
@@ -232,13 +232,15 @@ def _workflow(db: sqlite3.Connection, graph: WorkGraph, issues: dict[str, sqlite
                and issues[part]["project_id"] == issues[current]["project_id"]]
     recent = []
     if members:
-        for part, result in db.execute(
-            f"""SELECT c.issue_id, c.result FROM claims c WHERE {SHARED_CLAIMS}
+        for part, reason, result in db.execute(
+            f"""SELECT c.issue_id, c.end_reason, c.result FROM claims c WHERE {SHARED_CLAIMS}
                AND c.kind = 'owner' AND c.state = 'released' AND json_type(c.result, '$.answers') = 'array'
-               ORDER BY c.rowid DESC LIMIT 4""", {"parts": json.dumps(members), "root": root}):
-            record = json.loads(result)
+               ORDER BY c.rowid DESC""", {"parts": json.dumps(members), "root": root}):
+            record = shared_result(db, part, reason, result)
             for _, question, answer in owner_pairs(record) + decided_pairs(record):
                 recent.append({"part": graph.label(part), "question": cut(scrub(question), 200), "answer": cut(scrub(answer), 200)})
+            if len(recent) >= 4:
+                break
     return {"id": root, "identifier": graph.label(root), "title": issues[root]["title"],
             "brief": cut(scrub(get_issue(db, root)["description"]), 1000) if root != current else "",
             "recent": recent[:4], "parts": len(parts), "done": sum(issues[part]["status"] == "done" for part in parts)}
