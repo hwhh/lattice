@@ -58,12 +58,15 @@ def _fitting(kind: str, skill: str) -> str:
     return skill if skill and (skill in READ_ONLY) == reads else ("answer" if reads else "none")
 
 
-def _assumed(scope: Scope) -> dict | None:
+def _assumed(scope: Scope, delivery: bool = False) -> dict | None:
     """The reading the session took of a vague ask and the done_when it wrote for it, bounded and scrubbed, else None; raises
     UnicodeEncodeError for text the queue would refuse."""
-    if not scope.assumption:
+    reading = scope.assumption
+    if delivery:
+        reading = f"Your request includes implementation. A read-only answer would leave that work undone. {reading}"
+    if not reading:
         return None
-    return {"reading": line(scope.assumption, MAX_ASSUMPTION), "done_when": [line(item, MAX_ASSUMPTION) for item in scope.done_when]}
+    return {"reading": line(reading, MAX_ASSUMPTION), "done_when": [line(item, MAX_ASSUMPTION) for item in scope.done_when]}
 
 
 # Lattice's standing answers, each given once: a second question is the owner's.
@@ -211,6 +214,7 @@ class ScopeStage:
 
     async def _advanced(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
         issue = attempt.job.issue
+        attempt, choice = supervisor.current_intent(attempt)
         if (failed := pending(attempt.runs)) is not None:
             return await self._replanned(attempt, base, forced, failed)
         if attempt.job.ancestors and (parent := split_parent(issue.description)) is not None:  # an ask may quote a part's ticket
@@ -220,7 +224,7 @@ class ScopeStage:
             # scope chose to plan before the park; a fresh scope session must not overrule it
             return _posted(await self._planned(attempt, base, forced or _fitting("change", kept.skill), bool(forced), assumed=kept.assumption),
                            kept.assumption)
-        return await self._scoped(attempt, base, forced)
+        return await self._scoped(attempt, base, forced, None if forced else choice)
 
     async def _replanned(self, attempt: Attempt, base: ReadOnlyBase, forced: str, failed: Mapping[str, Any]) -> Outcome:
         """The ticket's build could not finish: it is planned again from what failed, with no scope session. A part plans under its
@@ -254,7 +258,7 @@ class ScopeStage:
         except InvalidScopeOutput:
             return Retry("invalid scope output")
         if delivery and (scope.kind != "change" or scope.close):
-            return supervisor.conflict("The second reading still could not identify the requested change.")
+            return supervisor.conflict(issue, "The second reading still could not identify the requested change.")
         if scope.close:
             return Closed("scope found no repo that holds the ask", "The scope session found no place for this ask in this "
                           f"project's repos. {scope.close} File it again where it belongs, or reworded to fit this project.")
@@ -271,8 +275,8 @@ class ScopeStage:
             scope = replace(scope, plan=True)
         return scope, said
 
-    async def _scoped(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
-        choice = None if forced else supervisor.owner_choice(attempt)
+    async def _scoped(self, attempt: Attempt, base: ReadOnlyBase, forced: str, owner_choice: str | None) -> Outcome:
+        choice = owner_choice
         if choice in (supervisor.INFORMATION, supervisor.PLAN_ONLY):
             return _read_only(attempt.job.issue, base, choice)
         proposed = await self._propose(attempt, base, forced, delivery=choice == supervisor.DELIVERY)
@@ -297,7 +301,7 @@ class ScopeStage:
         self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, forced: str, said: str | None, delivery: bool,
     ) -> Outcome:
         try:
-            assumed = _assumed(scope)
+            assumed = _assumed(scope, delivery)
         except UnicodeEncodeError:
             return Retry("agent text is not valid unicode")
         issue, head = attempt.job.issue, base.head
@@ -315,9 +319,6 @@ class ScopeStage:
             outcome = await self._change(attempt, base, scope, carried, head, said, bool(forced), assumed)
         else:
             return Retry("scope did not say whether the ask is a question or a change")
-        if delivery:
-            reading = "Your request includes implementation. A read-only answer would leave that work undone."
-            assumed = {"reading": line(f"{reading} {scope.assumption}", MAX_ASSUMPTION)}
         return _posted(outcome, assumed)
 
     async def _change(

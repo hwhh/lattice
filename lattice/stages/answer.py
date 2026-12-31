@@ -12,6 +12,7 @@ from lattice.runner.askbranch import ask_branch
 from lattice.runner.github import GithubError, pull_request, workflow_run_commit
 from lattice.runner.rundir import folder_failures, history, in_history, is_folder
 from lattice.runner.session import Controller
+from lattice.team import supervisor
 from lattice.worker.oracle import OracleProtocolError
 from lattice.worker.oracle import (
     AnswerDecision, Checkout, InvalidOracleOutput, Records, ResearchReceipt, _parse, judge_oracle, oracle_prompt,
@@ -59,6 +60,7 @@ class ReadOnlyAnswerActor:
     async def answer(self, attempt: Attempt) -> AnswerAttempt:
         issue = attempt.job.issue
         session = self.session
+        attempt, _ = supervisor.current_intent(attempt)
         record = mixed.plan_result(attempt.runs)
         plan_only = isinstance(record, dict) and record.get("planOnly") is True and record.get("askDigest") == mixed.ask_digest(issue)
         base = await asyncio.to_thread(session.capture_base, ask_branch(attempt.job))

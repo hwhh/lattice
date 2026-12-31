@@ -20,7 +20,9 @@ from worker_scope import SCOPE, SCOPE_MODEL, query
 
 from lattice.cli import worker as cli_worker
 from lattice.state.errors import DomainError
+from lattice.state.issues import update_issue
 from lattice.state.park import answer_park
+from lattice.state.pause import set_paused
 from lattice.team.decide import replays
 from lattice.team.supervisor import DELIVERY, INFORMATION, PLAN_ONLY
 from lattice.worker.oracle import ORACLE_TOOLS
@@ -50,11 +52,16 @@ def reviewed(root):
     root.require_clean("reviewed")
 
 
-def prove_delivery(world):
-    root = Root(world, "delivery", "ask", ASK)
+def missing_dependency():
     bad = independent_api()
     bad["plan"]["chunks"][-1]["depends"] = []
     fix = review("fix", ("P1", "page", "Missing API prerequisite", "page depends on api", [PAGE]))
+    return bad, fix
+
+
+def prove_delivery(world):
+    root = Root(world, "delivery", "ask", ASK)
+    bad, fix = missing_dependency()
     decision = deciding(DELIVERY, 0.9)
     decision["output"]["reason"] = "private judgement"
     scripted(world, AUDIT, decision, CHANGE, planning(bad), planning(fix), planning(independent_api()), planning(review("pass")))
@@ -110,10 +117,42 @@ def prove_owner(world):
     parked(root)
     require(taken(world) == 2, "an uncertain decision triggered a correction")
     require_exit(root.run("answer", root.identifier, DELIVERY), 0, "choose delivery")
+    (world.folder / ".git").rename(world.scratch / "away")
+    scripted(world, CHANGE)
+    require(root.ticks(1) == ["park LAT-1 plan"], "a folder without Git did not park")
+    (world.scratch / "away").rename(world.folder / ".git")
+    require_exit(root.run("answer", root.identifier, "Ready"), 0, "confirm setup")
     scripted(world, CHANGE, planning(independent_api()), planning(review("pass")))
     reviewed(root)
     require(taken(world) == 3 and all(DELIVERY in prompt(world, n) for n in range(3)), "owner choice missing from scope or review")
-    print("PASS scope conflict or low confidence waits at plan. Owner can select answer or reviewed delivery. Stale reply refused")
+    print("PASS scope conflict or low confidence waits at plan. Reviewed delivery survives a setup acknowledgement. Stale reply refused")
+
+
+def prove_edit(world):
+    root = Root(world, "edit", "ask", "Plan an insights page.")
+    scripted(world, AUDIT, deciding(PLAN_ONLY, 0.79))
+    parked(root)
+    require_exit(root.run("answer", root.identifier, PLAN_ONLY), 0, "choose plan")
+    owner(root, set_paused, root.identifier, True)
+    owner(root, update_issue, root.identifier, {"description": ASK})
+    owner(root, set_paused, root.identifier, False)
+    scripted(world, AUDIT, deciding(DELIVERY, 0.9), CHANGE, planning(independent_api()), planning(review("pass")))
+    reviewed(root)
+    require(not decided_state(world, 1)["ownerAnswersNewestFirst"] and all(f"Answer: {PLAN_ONLY}" not in prompt(world, n) for n in (0, 2, 3, 4)),
+            "the edited ask inherited an obsolete choice")
+    print("PASS editing the paused ask supersedes its plan-only choice in scope, supervision and reviewed planning")
+
+
+def prove_resume(world):
+    root = Root(world, "resume", "ask", ASK)
+    bad, fix = missing_dependency()
+    scripted(world, AUDIT, deciding(DELIVERY, 0.9), CHANGE, planning(bad), planning(fix), planning(bad),
+             planning(independent_api()), planning(review("pass")))
+    require(root.ticks(1) == ["park LAT-1 plan"], "unresolved plan did not park")
+    reviewed(root)
+    ((posted,),) = query(root, "SELECT body FROM issue_comments WHERE body LIKE 'Assumed: %'")
+    require(READING not in posted and taken(world) == 8, "the plan did not resume with its correction")
+    print("PASS a resumed plan posts the supervisor intervention once")
 
 
 def prove_refusal(world):
@@ -130,7 +169,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--installed":
         require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
         world = session_world(Path(sys.argv[2]) / "world")
-        for proof in (prove_delivery, prove_plan_only, prove_owner, prove_refusal):
+        for proof in (prove_delivery, prove_plan_only, prove_owner, prove_edit, prove_resume, prove_refusal):
             proof(world)
     else:
         with TemporaryDirectory(prefix="lattice-supervisor-") as directory:
