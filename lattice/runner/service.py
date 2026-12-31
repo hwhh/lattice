@@ -250,8 +250,7 @@ class AgentService:
     async def _refresh_quota(self) -> None:
         runner = self.runner
         enabled = self.configured_providers("read")
-        agent = runner.controller.agent
-        settings = {"claudeConfigDir": str(runner.host.claude_config), "agentUser": agent.name, "agentHome": str(agent.home), "sudoBin": str(agent.sudo)}
+        settings = {}
         for provider, binary in (("claude", runner.claude_bin), ("codex", runner.codex_bin),
                                  ("antigravity", runner.antigravity_bin)):
             if provider in enabled and binary is not None:
