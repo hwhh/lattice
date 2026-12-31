@@ -1,16 +1,14 @@
 """`provider`: list which providers the worker may use, turn one on or off, as Settings -> Models does, or `check` them."""
 
 import argparse
-import asyncio
 
 from lattice.cli.host import Refused, check_root, load_host, session_runner
 from lattice.cli.worker import SLOT, _controller
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
-from lattice.runner.check import FAIL, configured, render, run_check
+from lattice.runner.check import configured, run_check
 from lattice.state.executors import PROVIDERS
 from lattice.state.queue import DEFAULT_REPO, DispatchConfig, QueueScope
 from lattice.worker.control import locked_state
-from lattice.worker.skills import PinError, require_pinned_skills
 
 SWITCHES = {"on": True, "off": False}
 
@@ -19,21 +17,21 @@ def check(root, name: str | None) -> int:
     """Real CLIs, one record each under `<root>/check`; the worker's slot lock, so it never runs beside a worker."""
     if name is not None and name not in PROVIDERS:
         raise Refused(f"provider check: unknown {name!r}; one of {', '.join(PROVIDERS)}")
-    try:
-        require_pinned_skills()
-    except PinError as error:
-        raise Refused(f"the pinned skills: {error}") from None
     host = load_host(root)
-    controller = _controller(root, host)
-    runner = session_runner(root, host, (), controller)
-    if name is not None and name not in configured(runner):
+    runner = session_runner(root, host, (), _controller(root, host))
+    found = configured(runner)
+    if name is not None and name not in found:
         raise Refused(f"provider check: {name!r} has no executable in host.json")
-    with locked_state(root, SLOT) as state:
-        controller.home.mkdir(mode=0o700, exist_ok=True)
-        records = asyncio.run(run_check(root, state, runner, controller, [name] if name else list(PROVIDERS)))
-    for record in records:
-        print("\n".join(render(record)))
-    return int(any(level["verdict"] == FAIL for record in records for level in record["levels"].values()))
+    if not found:
+        raise Refused("provider check: no CLI configured")
+    failed = False
+    with locked_state(root, SLOT):
+        for provider in [name] if name else found:
+            version = run_check(runner, provider, found[provider])
+            print(f"{provider} at {found[provider]}: {version or '--version failed'}")
+            if not version:
+                failed = True
+    return int(failed)
 
 
 def provider(args: argparse.Namespace) -> int | None:
