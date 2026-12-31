@@ -271,7 +271,7 @@ function Row({ row, ...view }: View & { row: ThreadRow }) {
     case "message": return <Message comment={row.comment} {...view} />;
     case "question": return <Question park={row.park} {...view} />;
     case "answered": return <Answered items={row.decision.items} by={row.decision.answeredBy === "owner" ? "You" : "Lattice"} />;
-    case "answer": return <AskAnswer trace={trace} owner={view.owner} />;
+    case "answer": return <AskAnswer trace={trace} owner={view.owner} started={row.started} />;
     case "checklist": return view.card && <Checklist card={view.card} />;
     case "fold": return <FoldLine label={row.label} open={view.fold.open} onToggle={view.fold.toggle} />;
     case "end": return <Tldr trace={trace} />;

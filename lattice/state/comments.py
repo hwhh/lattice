@@ -1,6 +1,6 @@
 """Issue comments and the replies owed to them, PM notification queue, and SWE-team backlog triage mutations."""
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 import json
 import sqlite3
@@ -178,6 +178,7 @@ def _applied(tx: Context, issue_id: str, name: str, body: str) -> tuple[dict | N
 
 def reply_to_message(
     ctx: Context, message_id: str, body: str, *, author_role: str, part: str | None = None, answer_id: str | None = None,
+    admitted: Callable[[], bool] | None = None,
 ) -> dict | None:
     """Write the message's one reply and make the change it carries (see `_applied`); None when it is already answered or gone, or its ask is
     held (paused, or stopped). Save a terminal system reply for a possible resume without posting it while held."""
@@ -191,7 +192,8 @@ def reply_to_message(
         if author_role == "system":
             pending = scrub(sqlite_text(body)) if held else None
             tx.db.execute("UPDATE issue_comments SET pending_reply = ? WHERE id = ?", (pending, message_id))
-        if held:
+        # The worker can stop admitting while the decision runs or this write waits for the lock.
+        if held or ((part is not None or answer_id is not None) and admitted is not None and not admitted()):
             return None
         text, applied, followup = body, None, None
         if author_role == "pm" and answer_id is not None and part is None:

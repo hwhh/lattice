@@ -12,7 +12,7 @@ export type ThreadRow = { key: string; at: string; folded?: boolean } & (
   | { kind: "fold"; label: string }
   | { kind: "event"; event: StoryEvent }
   /** A question ask's latest answer; the answer itself is read from the run history. */
-  | { kind: "answer" }
+  | { kind: "answer"; started?: string }
   /** The ask itself is done. */
   | { kind: "end" }
   | { kind: "question"; park: TracePark }
@@ -25,9 +25,9 @@ const runOf = (event: StoryEvent) => ("runId" in event ? event.runId : event.kin
 
 const answered = (event: StoryEvent) => (event.kind === "answered" || event.kind === "scoped") && event.by !== null;
 
-function eventRow(event: StoryEvent, answer: StoryEvent | undefined): ThreadRow {
+function eventRow(event: StoryEvent, answer: StoryEvent | undefined, started?: string): ThreadRow {
   const row = { key: `${event.kind}:${runOf(event) ?? event.part?.identifier ?? "ask"}`, at: event.at };
-  if (event === answer) return { ...row, kind: "answer" };
+  if (event === answer) return { ...row, kind: "answer", started };
   if (event.kind === "done" && !event.part) return { ...row, kind: "end" };
   return { ...row, kind: "event", event };
 }
@@ -76,11 +76,13 @@ export function threadRows(trace: Pick<Trace, "story" | "decisions" | "parks" | 
   // A question ask ends with its answer, so being done as well says nothing new.
   const events = story.filter((event) => !answered(event) && !open.has(runOf(event) ?? "") && !(answer && event.kind === "done" && !event.part) && !(hides && shown(event, plan)));
   const parked = parks.map((park) => ({ acts: parkWord(park) !== "Waiting", row: { key: `question:${park.claimId}`, at: asked(park.claimId) ?? now, kind: "question", park } satisfies ThreadRow }));
+  // A direct recommendation records its link on the answer card. Chat links stay with their replies.
+  const recommendation = answer && comments.findLast((comment) => comment.followup && !comment.replyTo);
   const rows = foldWaits([
-    ...events.map((event) => eventRow(event, answer)),
+    ...events.map((event) => eventRow(event, answer, recommendation?.followup ?? undefined)),
     ...decisions.map((decision): ThreadRow => ({ key: `answered:${decision.identifier}:${decision.stage}:${decision.answeredAt}`, at: decision.answeredAt, kind: "answered", decision })),
     ...parked.filter(({ acts }) => !acts).map(({ row }) => row),
-    ...comments.map((comment): ThreadRow => ({ key: `message:${comment.id}`, at: comment.createdAt, kind: "message", comment })),
+    ...comments.filter((comment) => comment !== recommendation).map((comment): ThreadRow => ({ key: `message:${comment.id}`, at: comment.createdAt, kind: "message", comment })),
   ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)));
   const questions = parked.filter(({ acts }) => acts).map(({ row }) => row).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const result = rows.findIndex((row) => row.kind === "end" || row.kind === "answer");

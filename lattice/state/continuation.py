@@ -53,12 +53,12 @@ def stage_answers(ctx: Context, issue_id: str) -> list[dict] | None:
     return answers
 
 
-def previous(tx: Context, issue_id: str, message_id: str) -> list[dict]:
+def previous(tx: Context, issue_id: str, message_id: str | None) -> list[dict]:
     """Only messages already present when the owner wrote this one, even for posts in the same millisecond."""
     rows = tx.db.execute(
         """SELECT author_role, body, change FROM issue_comments
-           WHERE issue_id = ? AND rowid < (SELECT rowid FROM issue_comments WHERE id = ?) ORDER BY rowid DESC LIMIT ?""",
-        (issue_id, message_id, RECENT),
+           WHERE issue_id = ? AND (? IS NULL OR rowid < (SELECT rowid FROM issue_comments WHERE id = ?)) ORDER BY rowid DESC LIMIT ?""",
+        (issue_id, message_id, message_id, RECENT),
     ).fetchall()
     return [{"authorRole": role, "body": body, "change": json.loads(change) if change else None} for role, body, change in reversed(rows)]
 
@@ -74,7 +74,7 @@ def _related(tx: Context, source: dict) -> list[dict]:
     return [get_issue(tx.db, row[0]) for row in ids]
 
 
-def continue_answer(tx: Context, source: dict, message_id: str, body: str, claim_id: str) -> tuple[dict | None, str]:
+def continue_answer(tx: Context, source: dict, message_id: str | None, body: str, claim_id: str) -> tuple[dict | None, str]:
     """Check the same accepted answer again under the reply's writer lock. Never copy a previous delivery's branch."""
     key = source["id"]
     if source["status"] != "done" or source["parentId"] or source["publishFor"]:

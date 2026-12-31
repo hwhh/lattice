@@ -1155,6 +1155,11 @@ def continued(tab, world, proxy, shoot):
     print("PASS linked work advances in the answered chat, survives phone reload, 503 and cancellation")
 
 
+def prior_context(seed, issue):
+    with closing(open_db(seed.issue_db)) as db:
+        return db.execute("SELECT continuation_context FROM issues WHERE id = ?", (issue["id"],)).fetchone()[0]
+
+
 def recommended_followup(tab, world, proxy, shoot):
     """An answer with a recommended follow-up shows a card for the owner (hidden for members) that can be sent directly or edited first."""
     seed = world.seed
@@ -1180,15 +1185,18 @@ def recommended_followup(tab, world, proxy, shoot):
     size(tab, 1440, 900)
     tab.evaluate("(() => { const send = window.fetch; window.__filed = 0; window.fetch = (path, options) => { "
                  "window.__filed += options?.method === 'POST' && path.endsWith('/api/issues'); return send(path, options); }; })()")
-    tab.evaluate(f"(() => {{ const start = [...{card}.querySelectorAll('button')].find((b) => b.innerText === 'Start follow-up'); start.click(); start.click(); }})()")
-    until(tab, f"{card}?.innerText.includes('Started in')", True, "clicking Start follow-up did not show the started ask")
+    tab.evaluate(f"(() => {{ const start = [...{card}.querySelectorAll('button')].find((b) => b.innerText === 'Request change'); start.click(); start.click(); }})()")
+    until(tab, f"{card}?.innerText.includes('Started in')", True, "clicking Request change did not show the started ask")
     require(tab.evaluate("window.__filed") == 1, f"a double click filed {tab.evaluate('window.__filed')} asks")
     direct_href = tab.evaluate(f"{card}?.querySelector('a')?.getAttribute('href')")
     require(bool(direct_href and direct_href.startswith("/issues/")), f"missing follow-up link: {direct_href!r}")
     created = seed.call("GET", f"/api/issues/{direct_href.rsplit('/', 1)[1]}")["issue"]
-    require(created["projectId"] == folder and created["description"].startswith(suggestion)
-            and "The pipeline uses a paid vendor." in created["description"],
+    require(created["projectId"] == folder and created["description"] == suggestion
+            and "The pipeline uses a paid vendor." in prior_context(seed, created),
             f"direct follow-up filed unexpected issue: {created!r}")
+    tab.evaluate(f"localStorage.removeItem('lattice.followup.{direct['identifier']}')")
+    opened(tab, direct, "Started in")
+    require(tab.evaluate(f"{card}?.querySelector('a')?.getAttribute('href')") == direct_href, "a fresh tab lost the recommendation")
     # Edit flow: pre-filled draft, bad input (503) keeps the draft and shows an alert, then submitting files the edited ask.
     editable = seed.ask(folder, "Are retries bounded?", "answer")
     seed.finish(editable, "answer", {"verdict": "answered", "answers": [
@@ -1200,19 +1208,19 @@ def recommended_followup(tab, world, proxy, shoot):
     tab.evaluate(f"{field}.focus(); {field}.select()")
     tab.call("Input.insertText", text="Cap retries at 5 attempts with backoff.")
     proxy.options.failing = ("POST", re.compile(r"/api/issues$"))
-    tab.evaluate(f"[...{card}.querySelectorAll('button')].find((b) => b.innerText === 'Start follow-up').click()")
+    tab.evaluate(f"[...{card}.querySelectorAll('button')].find((b) => b.innerText === 'Send follow-up').click()")
     until(tab, f"{card}.querySelector('[role=alert]')?.innerText.includes('Preview fault') ?? false", True,
           "a failed follow-up send did not show an inline error")
     require(tab.evaluate(f"{field}?.value") == "Cap retries at 5 attempts with backoff.", "a 503 lost the edited follow-up draft")
     proxy.options.failing = None
-    tab.evaluate(f"[...{card}.querySelectorAll('button')].find((b) => b.innerText === 'Start follow-up').click()")
+    tab.evaluate(f"[...{card}.querySelectorAll('button')].find((b) => b.innerText === 'Send follow-up').click()")
     until(tab, f"{card}?.innerText.includes('Started in')", True, "sending the edited follow-up did not finish")
     edited_href = tab.evaluate(f"{card}?.querySelector('a')?.getAttribute('href')")
     require(bool(edited_href and edited_href.startswith("/issues/")), f"missing edited follow-up link: {edited_href!r}")
     edited_created = seed.call("GET", f"/api/issues/{edited_href.rsplit('/', 1)[1]}")["issue"]
     require(edited_created["projectId"] == folder
-            and edited_created["description"].startswith("Cap retries at 5 attempts with backoff.")
-            and "Retries currently have no cap." in edited_created["description"],
+            and edited_created["description"] == "Cap retries at 5 attempts with backoff."
+            and "Retries currently have no cap." in prior_context(seed, edited_created),
             f"edited follow-up filed unexpected issue: {edited_created!r}")
 
 

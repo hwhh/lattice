@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from folder_delivery import PM as NO_PROPOSALS, branch_of, names_at, sessions
 from folder_projects import session_world
 from http_oracle import require
-from north_star_v2 import ended_with, launched, post_messages, quick_worker, reply_script, replying, wait_for
+from north_star_v2 import _asgi_client, ended_with, launched, post_messages, quick_worker, reply_script, replying, tries, wait_for
 from parent_verify import AUDIT as MILESTONE, PM, api_block, block, edit, parent, shared_with
 from support.plan_world import PAGE, chunk, independent_api, plan, review
 from support.project_http import install_wheel, run_installed
@@ -235,11 +235,27 @@ def answered(world, name):
     owner(root, update_issue, root.identifier, {"executionSettings": {"skill": "audit"}})
     owner(root, add_attachment, root.identifier, {"name": "layout.png", "contentType": "image/png", "data": b"\x89PNG\r\n\x1a\nlayout"})
     report = answering(world)
+    report["output"]["followup"] = FIX
     report["output"]["answers"][0]["answer"] = "P0 missing contract.txt." + (" Details." * 1900) + " P1 missing api.txt."
     scripted(world, report)
     require(root.worker().stdout.splitlines() == ["advance LAT-1 plan", "done LAT-1 answer", "idle"] and taken(world) == 1,
             f"the forced audit did not finish: {root.claims()}")
     return root
+
+
+def recommendation(root, expected=201, **changes):
+    queue = local_queue(root)
+    body = {"projectId": queue.show("LAT-1")["projectId"], "title": FIX, "description": FIX, "status": "todo",
+            "stage": "plan", "submissionId": "card", "sourceAnswerId": queue.trace("LAT-1")["latestRunId"], **changes}
+
+    async def send():
+        client, _ = _asgi_client(root.path, root.path / "db/lattice.sqlite")
+        async with client:
+            return await client.post("/api/issues", json=body)
+
+    response = asyncio.run(send())
+    require(response.status_code == expected, f"recommendation returned {response.status_code}, expected {expected}")
+    return response.json()
 
 
 def prove_continue(world):
@@ -261,6 +277,20 @@ def prove_continue(world):
             [("done", None, None, "Audit the missing exports."), ("todo", "plan", None, FIX)]
             and query(root, "SELECT count(*) FROM attachments") == [(2,)] and not query(root, "SELECT * FROM discovery_reports"),
             "continuation moved the source, lost a picture, mixed evidence into the request or took a discovery ordinal")
+    recommendation(root, 409, description="Expand the scope.")
+    deliver(world, root)
+    recommendation(root, 409, description="Extend the new api.txt.")
+    queue.comment("LAT-2", "Extend the new api.txt.")
+    scripted(world, START)
+    require_exit(root.worker(), 0, "unpublished work")
+    blocked = queue.comments("LAT-2")[-1]
+    require(not blocked["followup"] and "Publish" in blocked["body"] and query(root, "SELECT count(*) FROM issues") == [(4,)],
+            "missing prior branch silently assumed or published")
+    root.require_clean("continue")
+    print("PASS installed audit → duplicate chat posts → one reviewed plan → dependency-ordered delivery and combined verification. Unpublished extension held")
+
+
+def deliver(world, root):
     edit(root, "UPDATE stages SET paused = 0")
     candidate = plan(chunk("api", ["api.txt"], ["contract"]), chunk("contract", ["contract.txt"]))
     candidate["plan"]["criteria"][0]["runtime"] = True  # include the contract integration check
@@ -277,14 +307,51 @@ def prove_continue(world):
             "scope, planner or critic lost the goal, prior messages, late findings or evidence")
     require({"contract.txt", "api.txt"} <= names_at(world, world.folder, branch_of(root, "LAT-2"))
             and not (world.folder / "api.txt").exists(), "missing files on the follow-up branch, or an automatic publication")
-    queue.comment("LAT-2", "Extend the new api.txt.")
-    scripted(world, START)
-    require_exit(root.worker(), 0, "unpublished work")
-    blocked = queue.comments("LAT-2")[-1]
-    require(not blocked["followup"] and "Publish" in blocked["body"] and query(root, "SELECT count(*) FROM issues") == [(4,)],
-            "missing prior branch silently assumed or published")
-    root.require_clean("continue")
-    print("PASS installed audit → duplicate chat posts → one reviewed plan → dependency-ordered delivery and combined verification. Unpublished extension held")
+
+
+def prove_recommendation(world):
+    root = answered(world, "card")
+    queue = local_queue(root)
+    pause_stages(root)
+    queue.comment("LAT-1", "Keep the exports local.", author_role="builder")
+    recommendation(root, 409, projectId="different")
+    recommendation(root, 400, stage="build")
+    recommendation(root, 400, description="  ")
+    issue = recommendation(root)["issue"]
+    require(issue["identifier"] == "LAT-2" and recommendation(root)["issue"]["id"] == issue["id"], "card replay")
+    require(recommendation(root, 409, sourceAnswerId="different")["error"]["code"] == "submission_conflict", "source omitted from receipt")
+    queue.comment("LAT-1", FIX)
+    for at in (0, 1):
+        reply_script(world, replying("Proposed.", "continue", hold=at == 0), {"match": "ownerMessage", **deciding(DELIVERY, 0.99), "hold": at == 1})
+        worker = quick_worker(root, "--until-idle")
+        wait_for(launched(world, at, "held", "-0").exists, "last reply never held")
+        wait_for(lambda: query(root, "SELECT state FROM dispatcher_status ORDER BY seen_at DESC LIMIT 1") == [("idle",)], "stages not idle")
+        require_exit(root.run("pause"), 0, "pause last reply")
+        launched(world, at, "release", "-0").touch()
+        ended_with(worker, 3, "pause during proposal or confirmation")
+        require(not launched(world, at + 1).exists() and tries(root) == [(FIX, 0)] and not any(c["replyTo"] for c in queue.comments("LAT-1")),
+                "paused worker launched a session, settled an action or kept a try")
+        require_exit(root.run("resume"), 0, "resume after pause")
+    scripted(world, START, deciding(DELIVERY, 0.99))
+    require_exit(root.worker(), 0, "resume duplicate")
+    require(queue.comments("LAT-1")[-1]["followup"] == "LAT-2" and query(root, "SELECT count(*) FROM issues") == [(2,)], "duplicate card and chat")
+    deliver(world, root)
+    queue.comment("LAT-1", "Extend the new api.txt.")
+    scripted(world, START, deciding(DELIVERY, 0.99))
+    require_exit(root.worker(), 0, "unpublished extension")
+    blocked = queue.comments("LAT-1")[-1]
+    require(not blocked["followup"] and "LAT-2" in blocked["body"] and "Publish" in blocked["body"]
+            and query(root, "SELECT count(*) FROM issues") == [(4,)], "unpublished card was missed")
+    root.require_clean("card")
+    print("PASS paused proposals and confirmations defer without spending a try. Card and chat share one change, unpublished extension held")
+
+    root = answered(world, "edited-card")
+    question = "What was the first finding? Do not make changes."
+    recommendation(root, title=question, description=question)
+    scripted(world, AUDIT, deciding(INFORMATION, 0.99), answering(world))
+    require(root.worker().stdout.splitlines() == ["advance LAT-2 plan", "done LAT-2 answer", "idle"]
+            and "P1 missing" in prompt(world, 2) and question in prompt(world, 2), "a question on the card authorized work or lost its context")
+    print("PASS editing the recommendation into a question preserves the cited context without authorizing work")
 
 
 def prove_no_authority(world):
@@ -336,6 +403,7 @@ if __name__ == "__main__":
         for proof in (prove_delivery, prove_plan_only, prove_owner, prove_edit, prove_resume, prove_refusal,
                       prove_continue, prove_no_authority, prove_park_race):
             proof(world)
+        prove_recommendation(session_world(Path(sys.argv[2]) / "recommendation"))
     else:
         with TemporaryDirectory(prefix="lattice-supervisor-") as directory:
             scratch = Path(directory).resolve()

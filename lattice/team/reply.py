@@ -202,7 +202,7 @@ def _continuation(trace: dict, answers: list[dict]) -> tuple[str | None, str]:
 
 async def _confirmed(
     raw: bytes, session: ReadOnlySession, attempt: Attempt, queue: "LocalQueue", message: Mapping[str, Any],
-    changeable: dict, answer_id: str | None, unavailable: str,
+    changeable: dict, answer_id: str | None, unavailable: str, worker: Worker,
 ) -> tuple[str, str | None, str | None]:
     """An action must have been available both when proposed and when settled."""
     text, change = _reply(raw)
@@ -216,6 +216,8 @@ async def _confirmed(
             return await asyncio.to_thread(queue.refusal, message["issueId"], part), None, None
     elif not answer_id:
         return unavailable, None, None
+    if hold(worker) is not None:
+        raise Held
     if not await explicit_work(Decider(session.root, session.runner), attempt, message["issueId"], message["body"]):
         return "No work started. What specific change would you like me to implement?", None, None
     return text, part, answer_id
@@ -244,8 +246,9 @@ async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: 
 
     try:
         _, _, artifact = await session.run(attempt, prompt, issue=message["issueId"])
-        text, part, answer_id = await _confirmed(artifact.output, session, attempt, queue, message, changeable, answer_id, unavailable)
-        if await _landed(lambda: queue.reply(message["id"], text, author_role="pm", part=part, answer_id=answer_id)) is None:
+        text, part, answer_id = await _confirmed(artifact.output, session, attempt, queue, message, changeable, answer_id, unavailable, worker)
+        if await _landed(lambda: queue.reply(message["id"], text, author_role="pm", part=part, answer_id=answer_id,
+                                             admitted=lambda: hold(worker) is None)) is None:
             raise Held  # the ask was paused or stopped while the session ran: the reply is refused and its try goes back
     except OraclePermissionDenied as error:
         reason = f"{error} Send the message again to retry."

@@ -119,8 +119,8 @@ def _issue_fields(value: object, fields: tuple[str, ...], *, require_title: bool
     return clean
 
 
-def issue_create(value: object, *, browser_submission: bool) -> tuple[CreateIssueInput, str | None, list[dict]]:
-    submission_id = None
+def issue_create(value: object, *, browser_submission: bool) -> tuple[CreateIssueInput, str | None, list[dict], str | None]:
+    submission_id = answer_id = None
     pictures = []
     if isinstance(value, dict) and (browser_submission or "submissionId" in value):
         value = value.copy()
@@ -131,9 +131,18 @@ def issue_create(value: object, *, browser_submission: bool) -> tuple[CreateIssu
             pictures = value.pop("pictures", [])
             if not isinstance(pictures, list) or len(pictures) > MAX_PER_ISSUE:
                 raise refuse("pictures", f"must hold at most {MAX_PER_ISSUE} pictures", label="issue")
+        if "sourceAnswerId" in value:
+            answer_id = value.pop("sourceAnswerId")
+            if not isinstance(answer_id, str) or not answer_id.strip() or _SURROGATE.search(answer_id):
+                raise refuse("sourceAnswerId", label="issue")
     clean = _issue_fields(value, _FIELDS, require_title=True)
+    if answer_id is not None and (
+        pictures or clean.keys() != {"projectId", "title", "description", "status", "stage"} or
+        clean["stage"] != "plan" or clean["status"] != "todo" or not clean["description"].strip() or "\0" in clean["description"]
+    ):
+        raise refuse("sourceAnswerId", "requires a new top-level plan request", label="issue")
     _refuse_skill(clean, clean.get("stage") == "plan")
-    return cast(CreateIssueInput, clean), submission_id, [attachment_input(picture) for picture in pictures]
+    return cast(CreateIssueInput, clean), submission_id, [attachment_input(picture) for picture in pictures], answer_id
 
 
 class SendToPlannerInput(TypedDict):

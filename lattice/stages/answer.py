@@ -20,7 +20,7 @@ from lattice.worker.queue_models import Issue
 from lattice.worker.routing import provider_of
 
 from . import mixed
-from .handoff import last_refusal
+from .handoff import earlier, last_refusal
 from .outcome import Attempt, Closed, Outcome, Retry
 from .prompts import context_lines
 from .readonly import MemberBase, ReadOnlyBase, ReadOnlySession
@@ -68,7 +68,7 @@ class ReadOnlyAnswerActor:
             date=datetime.now(UTC).date().isoformat(), history=self._history(base),
             members=None if base.solo else {key: member.head for member in base.members if (key := member.target.key) is not None},
             skill=_skill(attempt.runs), reading=_reading(issue, attempt.runs), plan_only=plan_only,
-        ), *context_lines(attempt.context))), base=base)
+        ), earlier(issue), *context_lines(attempt.context))), base=base)
         try:  # the stream no longer checks the output, so a session off the answer schema is still a failed run
             _parse(artifact.output)
         except InvalidOracleOutput:

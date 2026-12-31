@@ -438,8 +438,11 @@ class LocalQueue:
     def refusal(self, issue_id: str, part: str) -> str:
         return self._run(lambda ctx: refusal(ctx, issue_id, part))
 
-    def reply(self, message_id: str, body: str, *, author_role: str, part: str | None = None, answer_id: str | None = None) -> dict | None:
-        return self._run(lambda ctx: reply_to_message(ctx, message_id, body, author_role=author_role, part=part, answer_id=answer_id))
+    def reply(
+        self, message_id: str, body: str, *, author_role: str, part: str | None = None, answer_id: str | None = None,
+        admitted: Callable[[], bool] | None = None,
+    ) -> dict | None:
+        return self._run(lambda ctx: reply_to_message(ctx, message_id, body, author_role=author_role, part=part, answer_id=answer_id, admitted=admitted))
 
     def backlog_due(self, project: str | None = None, limit: int = 8) -> list[dict]:
         return self._run(lambda ctx: backlog_due_for_pm(ctx.db, ctx.now(), project_key=project, limit=limit))

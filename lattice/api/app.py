@@ -302,10 +302,10 @@ def create_app(
         if expected and expected != [account.actor_id]:
             raise DomainError(403, "forbidden", "Sign in as the owner who sent this ask")
         body = await read_json(request, max_bytes=MAX_SUBMISSION_BYTES if expected else MAX_BODY_BYTES)
-        fields, submission_id, pictures = await run_in_threadpool(issue_create, body, browser_submission=bool(expected))
+        fields, submission_id, pictures, answer_id = await run_in_threadpool(issue_create, body, browser_submission=bool(expected))
 
         def create(ctx: Context) -> dict:
-            issue = submit_issue(ctx, fields, submission_id, pictures)
+            issue = submit_issue(ctx, fields, submission_id, pictures, answer_id)
             return {"issue": issue, "similar": similar_issues(ctx, issue["id"])}
 
         return await run_in_threadpool(mutate, request, create, status=201, allow_native=not expected)
