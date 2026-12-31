@@ -17,19 +17,14 @@ from lattice.worker.oracle import (
 from lattice.worker.oracle_process import OracleCleanupError, OracleExecutableStartError, OracleProcessError
 from lattice.worker.quota_refresh import collect_quota
 from lattice.worker.difficulty import DIFFICULTIES
-from lattice.worker.oracle import ORACLE_TOOLS
 from lattice.worker.routing import PROVIDERS, ROLES, Route, route
-from lattice.worker.scope import SCOPE_TOOLS
 
 from . import conversation
-from .guarded import BUILD_TOOLS
 from .phase import LaunchDeadline, SessionRunner, SessionSpec
 from .antigravity import unproven
 from .policy import ACCESS_LEVELS, CLONE_CONFIG, Access, refusal
 from .rundir import Run
 
-# Every tool name Lattice passes a session; a call naming another is a mistake, not a request.
-KNOWN_TOOLS = frozenset((*BUILD_TOOLS, *ORACLE_TOOLS, *SCOPE_TOOLS))
 COOLDOWN_SECONDS = 120.0
 SET_ASIDE_SECONDS = 1800.0  # how long a provider only the owner can put right is left alone before a session tries it again
 FAILURE_THRESHOLD = 3
@@ -70,8 +65,6 @@ class AgentCall:
     def __post_init__(self) -> None:
         if self.role not in ROLES or self.difficulty not in DIFFICULTIES or self.access not in ACCESS_LEVELS:
             raise OracleProtocolError("Unsupported agent role, difficulty or access")
-        if not set(self.tools) <= KNOWN_TOOLS:
-            raise OracleProtocolError("Unsupported agent tool")
         if not isinstance(self.issue_id, str) or not self.issue_id:
             raise OracleProtocolError("Agent routing requires an issue id")
         try:

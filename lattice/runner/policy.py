@@ -1,7 +1,4 @@
-"""What every agent session may reach, decided once per call, and the one table of calls a provider cannot honour.
-
-Each adapter states the `Policy` in its own CLI's settings. An adapter may hide more than the policy (the paths only it
-needs hidden), never less."""
+"""Session eligibility and the Antigravity workspace policy."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -19,9 +16,6 @@ type Access = Literal["read", "write"]
 ACCESS_LEVELS = ("read", "write")
 # The owner's standard credential files in HOME (the session's HOME is theirs): named files, not a boundary.
 HOME_CREDENTIAL_FILES = (".git-credentials", ".config/git/credentials", ".netrc", ".npmrc", ".pypirc")
-# What each CLI loads from a folder it works in (Claude: nothing, it reads user settings only; Antigravity: hooks, in a tool session).
-LOADS = {CODEX: (".codex",), ANTIGRAVITY: (".agents",)}
-
 CONTINUATION = "The conversation belongs to another executor"
 ANTIGRAVITY_CONTINUATION = "Unknown or changed Antigravity conversation tool policy"
 CLONE_CONFIG = "The clone carries config its CLI would load"
@@ -51,16 +45,6 @@ def tool_session(access: str, tools: tuple[str, ...], add_dirs: tuple[Path, ...]
     return bool(tools or add_dirs) or access != "read"
 
 
-def carries_config(provider: str, access: str, tools: tuple[str, ...], add_dirs: tuple[Path, ...], run: Run | None) -> bool:
-    """Whether the run's clone, an added folder or (Codex only) a member checkout holds config the provider's CLI would load.
-    Antigravity loads hooks from the clone root and each added folder only, never from a member checkout (spike A10a)."""
-    names = LOADS.get(provider, ())
-    if run is None or not names or (provider == ANTIGRAVITY and not tool_session(access, tools, add_dirs)):
-        return False
-    members = [path for path in run.repo.iterdir() if os.path.lexists(path / ".git")] if provider == CODEX and run.repo.is_dir() else []
-    return any(os.path.lexists(root / name) for root in (run.repo, *add_dirs, *members) for name in names)
-
-
 def refusal(
     provider: str, access: str, *, tools: tuple[str, ...] = (), add_dirs: tuple[Path, ...] = (),
     continuation: NativeContinuation | None = None, run: Run | None = None,
@@ -71,7 +55,8 @@ def refusal(
         (continuation is not None and continuation.provider != provider, CONTINUATION),
         (provider == ANTIGRAVITY and continuation is not None and continuation.resume
          and tool_session(access, tools, add_dirs) != bool(continuation.tool_authority), ANTIGRAVITY_CONTINUATION),
-        (carries_config(provider, access, tools, add_dirs, run), CLONE_CONFIG),
+        (provider == ANTIGRAVITY and run is not None and tool_session(access, tools, add_dirs)
+         and any(os.path.lexists(root / ".agents") for root in (run.repo, *add_dirs)), CLONE_CONFIG),
         (empty, EMPTY_RUN),
     )
     return next((reason for hit, reason in rows if hit), None)

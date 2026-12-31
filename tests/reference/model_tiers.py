@@ -274,7 +274,7 @@ def init(model):
 
 
 def reported(routed, model):
-    stream = OracleStream(routed, ())
+    stream = OracleStream(routed)
     try:
         stream.feed(init(model).encode(), observed_at=datetime.now(UTC))
     except OracleProtocolError:

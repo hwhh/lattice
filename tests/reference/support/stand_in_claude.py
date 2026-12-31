@@ -4,7 +4,7 @@ A proof installs this file as the executable (a shebang line for its own Python 
 after it: `<executable>.json`. Keys, all data, none a production path:
   recording  the file to replay to stdout            head   the commit to put where the recording cites its own
   model      the model the recording's session ran as (claude-sonnet-5-5), replaced by this one: the tier the role now routes to
-  record     file to write the environment, working directory, argv, prompt, settings file and process group to,
+  record     file to write the environment, working directory, argv, prompt and process group to,
              once planted
   plant      {"link": name, "target": path}: a symlink in the working directory, and a background process that
              ignores TERM
@@ -44,7 +44,7 @@ def probe_reply(down: bool) -> int:
     output = {"ok": True}
     model = sys.argv[sys.argv.index("--model") + 1]
     print(json.dumps({"type": "system", "subtype": "init", "session_id": "probe", "model": ALIASES.get(model, model),
-                      "tools": ["StructuredOutput"], "mcp_servers": [], "permissionMode": "dontAsk"}), flush=True)
+                      "tools": ["StructuredOutput"], "mcp_servers": [], "permissionMode": "default"}), flush=True)
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": "probe",
                       "structured_output": {"output": output}, "terminal_reason": "completed",
                       "usage": {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}), flush=True)
@@ -74,18 +74,10 @@ def lock(name: str) -> None:
     os.chmod(name, 0o500)
 
 
-def settings_text(argv: list[str]) -> str | None:
-    """The file named by --settings as it is while the session runs, or None when there is none to read."""
-    try:
-        return Path(argv[argv.index("--settings") + 1]).read_text()
-    except (ValueError, IndexError, OSError):
-        return None
-
-
 def record(path: str, prompt: str) -> None:
     env = {key: value for key, value in os.environ.items() if key not in STARTUP_ADDED}
     seen = {"env": env, "cwd": os.getcwd(), "argv": sys.argv[1:], "prompt": prompt,
-            "settings": settings_text(sys.argv[1:]), "pgid": os.getpgrp()}
+            "pgid": os.getpgrp()}
     Path(path + ".tmp").write_text(json.dumps(seen))
     os.rename(path + ".tmp", path)
 

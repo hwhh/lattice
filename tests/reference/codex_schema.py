@@ -320,7 +320,7 @@ def prove_invalid_final_payloads():
                 {"type": "turn.completed", "usage": {}}]
 
     cases = (
-        (OracleStream(claude_model, tools=()), [claude_init,
+        (OracleStream(claude_model), [claude_init,
          {"type": "result", "subtype": "error_max_structured_output_retries", "is_error": True}]),
         (CodexStream("m", schema), codex_events()),
         (CodexStream("m", schema), codex_events(lone)),
@@ -361,7 +361,7 @@ def prove_terminal_session_failure():
     model = "claude-sonnet-5-5"
     schema = {"type": "object"}
     providers = (
-        (lambda: OracleStream(model, tools=()),
+        (lambda: OracleStream(model),
          {"type": "system", "subtype": "init", "model": model, "tools": ["StructuredOutput"], "mcp_servers": []}),
         (lambda: CodexStream("m", schema), {"type": "thread.started"}),
         (lambda: AntigravityStream("m", schema), {"event": "init", "init": {

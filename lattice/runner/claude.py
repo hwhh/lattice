@@ -17,20 +17,19 @@ from lattice.state.telemetry import PROGRAMS, detail_allowed
 
 from lattice.worker.fault import cli_error
 from lattice.worker.oracle import (
-    BLANK, ORACLE_TOOLS, Continuation, LineStream, OracleArtifact, OraclePermissionDenied, OracleProtocolError, OracleSessionFailed, OracleTurnLimit,
+    BLANK, Continuation, LineStream, OracleArtifact, OraclePermissionDenied, OracleProtocolError, OracleSessionFailed, OracleTurnLimit,
     OracleUsageLimit, ResearchReceipt, SessionUsage, UnsupportedOracleEvent,
 )
 from lattice.worker.routing import Route
 from lattice.worker.telemetry_models import TRANSCRIPT_CHARS, TRANSCRIPT_ROWS, TRANSCRIPT_TEXT
 
-from .policy import CLAUDE, Policy
+from .policy import CLAUDE
 from .receipts import Commands
 
 PROVIDER = CLAUDE
 
 _WEB = re.compile(r"https?://", re.IGNORECASE)
 _PATH_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_RULE_METACHAR = re.compile(r"[?*\[\]{}()\\]")
 SCHEMA_DRAFT = "http://json-schema.org/draft-07/schema#"
 
 
@@ -57,53 +56,21 @@ def _persistence(continuation: Continuation | None) -> tuple[str, ...]:
     if continuation is None:
         return ("--no-session-persistence",)
     if continuation.resume:
-        return ("--resume", continuation.key, "--system-prompt-snapshot", "off")
+        return ("--resume", continuation.key)
     return ("--session-id", continuation.key)
 
 
 def claude_argv(
-    executable: Path, settings_path: Path, route: Route, *, tools: tuple[str, ...], max_turns: int, schema: dict,
+    executable: Path, route: Route, *, max_turns: int, schema: dict,
     add_dirs: Iterable[Path] = (), continuation: Continuation | None = None,
 ) -> tuple[str, ...]:
     return (
         absolute_path(executable), "--print", "--output-format", "stream-json", "--verbose",
         "--model", route.model, "--effort", route.effort, "--max-turns", str(max_turns),
-        "--permission-mode", "dontAsk", "--tools", ",".join(tools),
-        "--safe-mode", "--setting-sources", "user", "--settings", absolute_path(settings_path),
-        *_persistence(continuation), "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+        *_persistence(continuation),
         *(arg for directory in add_dirs for arg in ("--add-dir", absolute_path(directory))),
         "--json-schema", compact_json(native_schema(schema)).decode("utf-8"),  # a decide schema lists a session's own options
     )
-
-
-def deny_rules(
-    paths: Iterable[Path], files: Iterable[Path] = (), tools: tuple[str, ...] = ("Read", "Edit"),
-) -> list[str]:
-    """One rule per tool for each directory and file; a path that is also permission-pattern syntax is refused."""
-    directories = dict.fromkeys(absolute_path(path) for path in paths)
-    names = dict.fromkeys(absolute_path(path) for path in files)
-    if any(_RULE_METACHAR.search(path) for path in (*directories, *names)):
-        raise OracleProtocolError("Oracle deny path contains permission pattern syntax")
-    return [*(f"{tool}(/{path}/**)" for path in directories for tool in tools),
-            *(f"{tool}(/{path})" for path in names for tool in tools)]
-
-
-def readonly_settings(tools: tuple[str, ...], policy: Policy) -> bytes:
-    deny = deny_rules(policy.hidden_dirs, policy.hidden_files)
-    return compact_json({
-        "disableAllHooks": True,
-        "permissions": {
-            "defaultMode": "dontAsk",
-            "blockReadsOutsideWorkingDirectories": True,
-            "allow": tools,
-            "deny": [*deny, "Bash", "Edit", "Write", *(tool for tool in ORACLE_TOOLS if tool not in tools)],
-        },
-    })
-
-
-def write_settings(tools: tuple[str, ...]) -> bytes:
-    """A session that can write runs as the agent user, whose files are all the OS lets it reach: every tool it was given, no hook."""
-    return compact_json({"disableAllHooks": True, "permissions": {"defaultMode": "dontAsk", "allow": tools, "deny": ["WebFetch", "WebSearch"]}})
 
 
 def as_object(value: object) -> dict:
@@ -300,30 +267,13 @@ class _Transcript:
         self._chars += len(row["text"])
 
 
-_REPORTED = {"Agent": "Task"}  # the name init lists a tool under, where it is not the one the CLI takes and calls it by
-
-
-# How the CLI answers a call to a tool the session was not given. A tool that ran and failed is an error too, with other words.
-_NO_SUCH_TOOL = "<tool_use_error>Error: No such tool available: "
-
-
-def _unexpected(name: object) -> str:
-    """The failure for a tool the session was not given. The name is the model's text, so only a plain one is shown."""
-    shown = f" to {name}" if isinstance(name, str) and _TOOL_NAME.fullmatch(name) else ""
-    return f"Oracle reported an unexpected tool call{shown}"
-
-
 class OracleStream(LineStream):
     """Decode stdout for one fresh attempt; only a natural clean exit can yield an artifact."""
 
-    _default_reported_permission: str | None = "dontAsk"
-
-    def __init__(self, model: str, tools: tuple[str, ...] = ORACLE_TOOLS, root: Path | None = None, *, resumed: bool = False) -> None:
+    def __init__(self, model: str, root: Path | None = None, *, resumed: bool = False, empty: bool = False) -> None:
         super().__init__()
         self._commands = Commands()
-        self._routed, self._resumed = model, resumed
-        self._native_tools = frozenset((*tools, "StructuredOutput"))
-        self._reported_tools = frozenset(_REPORTED.get(tool, tool) for tool in self._native_tools)
+        self._routed, self._resumed, self._empty = model, resumed, empty
         self._background = False  # a helper or a command may outlive its turn and wake the session for another
         self._synthetic: str | None = None  # the last message's text, when the CLI wrote it and not the model
         self._code: str | None = None  # and the CLI's code for the error it tells
@@ -333,7 +283,6 @@ class OracleStream(LineStream):
         self.quota: list[dict] | None = None
         self.quota_at = 0.0
         self._before_work = True
-        self._refusals_due: dict[str, str] = {}  # id: name of each call to a tool the session was not given
         self._research = _Research()
         self._transcript = _Transcript(self.rows, root)
 
@@ -403,7 +352,7 @@ class OracleStream(LineStream):
         elif kind in ("assistant", "user"):
             self._message(event, kind)
         elif kind == "tool_progress":
-            self._require_tool(event.get("tool_name"))
+            self._tool(event.get("tool_name"))
         elif kind not in ("system", "tool_use_summary"):
             raise UnsupportedOracleEvent("Unsupported Claude stream event")
         elif str(event.get("subtype")).startswith("task_"):
@@ -412,13 +361,9 @@ class OracleStream(LineStream):
     def _init(self, event: dict) -> None:
         # Work left in the background (a helper, a command) wakes the session for another turn, each with its own init and
         # result in the one process: every init is held to the same terms, and the last result is the session's.
-        model, tools = event.get("model"), event.get("tools")
+        model = event.get("model")
         if not reports(self._routed, model):
             raise OracleProtocolError("Oracle init did not report the routed model")
-        if (event.get("mcp_servers") != [] or event.get("permissionMode", self._default_reported_permission) != "dontAsk"
-                or not isinstance(tools, list) or len(tools) != len(self._reported_tools)
-                or any(not isinstance(tool, str) for tool in tools) or set(tools) != self._reported_tools):
-            raise UnsupportedOracleEvent("Oracle init reported unexpected tools or permissions")
         session = event.get("session_id")
         if "session_id" in event and (not isinstance(session, str) or not session):
             raise OracleProtocolError("Oracle init reported an invalid session")
@@ -471,8 +416,6 @@ class OracleStream(LineStream):
             subtype = event.get("subtype")
             kind = subtype if isinstance(subtype, str) else "no subtype"
             raise OracleProtocolError(f"Oracle CLI reported a failed result ({kind})")
-        if self._refusals_due:
-            raise OracleProtocolError(_unexpected(next(iter(self._refusals_due.values()))), whose="work")
         native = as_object(event.get("structured_output"))
         if not native and self._output is not None:
             return  # a later turn that only noted a finished background task: the result already given stands
@@ -498,13 +441,13 @@ class OracleStream(LineStream):
         for item in content:
             block = as_object(item)
             if kind == "assistant" and block.get("type") == "tool_use":
-                self._tool_call(block)
-            elif kind == "user" and block.get("type") == "tool_result":
-                self._tool_answer(block)
+                self._tool(block.get("name"))
+                if block.get("name") in ("Agent", "Task") or as_object(block.get("input")).get("run_in_background") is True:
+                    self._background = True
         if message.get("role") != kind:
             return
         if event.get("parent_tool_use_id") is not None:
-            # Nested tools are outside the oracle's allowlist and cannot mint receipts.
+            # A helper's calls cannot prove the session's commands.
             return
         self._bash(content, kind, event)
         if kind == "assistant":
@@ -525,26 +468,8 @@ class OracleStream(LineStream):
                       and not result.get("backgroundTaskId") and not result.get("backgroundedByUser"))
                 self._commands.end(block.get("tool_use_id"), ok)
 
-    def _tool_call(self, block: dict) -> None:
-        """A model can name a tool it was not given. The CLI runs nothing and tells it so, and the session goes on; only that
-        answer clears the call (`_tool_answer`), so one the CLI ran, or left unanswered by the result, still fails the session."""
-        name, identifier = block.get("name"), block.get("id")
-        if name == "Agent" or as_object(block.get("input")).get("run_in_background") is True:
-            self._background = True
-        if isinstance(name, str) and name in self._native_tools:
-            return
-        if not isinstance(name, str) or not isinstance(identifier, str):
-            raise OracleProtocolError(_unexpected(name), whose="work")
-        self._refusals_due[identifier] = name
-
-    def _tool_answer(self, block: dict) -> None:
-        identifier, text = block.get("tool_use_id"), block.get("content")
-        if not isinstance(identifier, str) or identifier not in self._refusals_due:
-            return
-        name = self._refusals_due.pop(identifier)
-        if block.get("is_error") is not True or not isinstance(text, str) or not text.startswith(_NO_SUCH_TOOL):
-            raise OracleProtocolError(_unexpected(name), whose="work")
-
-    def _require_tool(self, name: object) -> None:
-        if not isinstance(name, str) or name not in self._native_tools:
-            raise OracleProtocolError(_unexpected(name), whose="work")
+    def _tool(self, name: object) -> None:
+        if not isinstance(name, str) or not name:
+            raise OracleProtocolError("Oracle reported a malformed tool call")
+        if self._empty and name != "StructuredOutput":
+            raise OracleProtocolError("A Claude decision reported a tool call", whose="work")

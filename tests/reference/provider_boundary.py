@@ -50,7 +50,7 @@ def sources() -> dict[str, str]:
 
 
 def prove_tree() -> None:
-    require("--resume" in FLAGS and "--session-id" in FLAGS and len(FLAGS) > 20, f"the adapters' flags were not derived: {sorted(FLAGS)}")
+    require({"--resume", "--session-id", "--json-schema", "--output-schema"} <= FLAGS, f"the adapters' flags were not derived: {sorted(FLAGS)}")
     found = sources()
     require(len(found) > 50, f"the scan read {len(found)} files")
     for path, reason in ALLOWED.items():
@@ -75,11 +75,11 @@ def prove_injected() -> None:
     require(not hits(path, shared), "a flag gh also takes was named as native")
     require(hits(path, f'{shared}argv = ("--resume", sid)\n') == [f'{path}:{len(shared.splitlines()) + 1}: argv = ("--resume", sid)'],
             "--resume was not named beside a shared flag")
-    for flag in ("--safe-mode", "--ephemeral", "--settings"):
+    for flag in ("--max-turns", "--ephemeral", "--output-format"):
         extra = f'{clean}\nargv = ("{flag}", path)\n'
         require(len(hits(path, extra)) == 1 and hits(path, extra)[0].startswith(f"{path}:{len(extra.splitlines())}:"),
                 f"{flag} was not named by line")
-    for line in ('argv = (f"--resume={sid}",)', 'argv = ("--add-dir=" + path,)'):
+    for line in ('argv = (f"--resume={sid}",)', 'argv = ("--output-schema=" + path,)'):
         extra = f"{clean}\n{line}\n"
         require(hits(path, extra) == [f"{path}:{len(extra.splitlines())}: {line}"], f"{line!r} was not named by line")
     for line in ("from lattice.runner.claude import PROVIDER", "from lattice.runner.antigravity import x", "model.startswith('claude-opus-')",

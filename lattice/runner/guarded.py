@@ -1,4 +1,4 @@
-"""The tools a session that can write is given, and the result schemas of the stages that write."""
+"""Role hints and result schemas for stages that write."""
 
 import json
 from pathlib import Path
@@ -6,7 +6,6 @@ from pathlib import Path
 from lattice.worker.skills import SKILLS
 
 TOOLS = ("Bash", "Edit", "Read", "Write")
-# A build also has Claude Code's helpers (Agent), its built-in skills and its search tools.
 BUILD_TOOLS = (*TOOLS, "Agent", "Glob", "Grep", "Skill")
 
 

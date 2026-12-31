@@ -118,7 +118,7 @@ def claude_session(role, root, *blocks, model=MODEL):
                "mcp_servers": [], "permissionMode": "dontAsk"}]
     if blocks:
         events.append({"type": "assistant", "message": {"role": "assistant", "content": list(blocks)}, "parent_tool_use_id": None})
-    stream = OracleStream(model, TOOLS, root)
+    stream = OracleStream(model, root)
     stream.feed("".join(json.dumps(event) + "\n" for event in events).encode(), observed_at=datetime.now(UTC))
     return Session(stream, False, role)
 

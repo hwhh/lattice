@@ -326,6 +326,11 @@ def launched(world: World, entry: int, what: str = "prompt", stage: str = "") ->
     return Path(f"{world.claude}.{what}-{entry}{stage}")
 
 
+def reply_target(prompt: str) -> str:
+    (target,) = [line.split(": ", 1)[1] for line in prompt.splitlines() if line.startswith("The message to answer ")]
+    return json.loads(target)
+
+
 async def post_messages(root: Root, ref: str, *bodies: str) -> list[httpx.Response]:
     client, _ = _asgi_client(root.path, root.path / "db/lattice.sqlite")
     async with client:
@@ -389,8 +394,8 @@ def prove_replies_beside_a_build(scratch: Path) -> None:
     require(listed == [(False, False), (False, False), (False, True)], f"the comments list shows {listed}")
     stored = [*query(root, "SELECT body FROM issue_comments"), *query(root, "SELECT payload FROM outbox")]
     require(TOKEN not in str(stored) + launched(world, 2).read_text() + launched(world, 6).read_text(), "a token was stored, emitted or prompted")
-    require("How is it going? [hidden]" in launched(world, 2).read_text().splitlines()[-2]
-            and "And now?" in launched(world, 6).read_text().splitlines()[-2],
+    require(reply_target(launched(world, 2).read_text()) == "How is it going? [hidden]"
+            and reply_target(launched(world, 6).read_text()) == "And now?",
             "the prompt does not set its one message apart")
     root.require_clean("reply-build")
     print("PASS replies: a message during a held build is answered; one held across a kill is refused once the build cancels the ask")
@@ -531,7 +536,7 @@ def prove_reply_holds(scratch: Path) -> None:
     require(replies(root) == [("message 1 of twelve", "pm", "The first.")] and tries(root)[1] == ("message 2 of twelve", 0),
             f"after the limit the replies are {replies(root)}, the tries {tries(root)}")
     prompt = launched(world, 0).read_text()
-    require("message 1 of twelve" in prompt.splitlines()[-2] and "message 2 of twelve" not in prompt and "message 12 of twelve" in prompt,
+    require(reply_target(prompt) == "message 1 of twelve" and "message 2 of twelve" not in prompt and "message 12 of twelve" in prompt,
             "the first prompt does not hold the first message beside the last ten")
 
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
@@ -1376,9 +1381,6 @@ async def _check_routing_constraints(service: AgentService, call: AgentCall, wri
     await _refused(fresh, call, OracleUsageLimit, required_provider="claude", launches=1)
     await _refused(fresh, call, OracleUsageLimit, required_provider="claude")
     fresh.check(replace(call, required_provider="claude"))
-    invalid_host = replace(fresh.runner.host, claude_config=fresh.runner.host.home / "invalid[config]")
-    await _refused(AgentService(replace(fresh.runner, host=invalid_host, health={})), call,
-                   OracleProtocolError, required_provider="claude")
 
     # Unknown providers stay usable. A reported provider-wide denial overrides displayed window headroom.
     write_quota_cache(root, [
@@ -1449,21 +1451,11 @@ async def _check_launch_deadline(runner: SessionRunner, claude_bin: Path, call: 
     (root / "state/quotas.json").unlink()
 
 
-def _check_codex_runtime_profile(runner: SessionRunner, run_obj, schema: dict) -> None:
-    read_spec = SessionSpec(run_obj, "Inspect repo", schema, ("Read",), Route("codex", "gpt-6.1-terra", "medium"), 5, 10_000, access="read")
-    run_obj.pictures.mkdir()
-    _, read_argv = runner.launch(replace(read_spec, add_dirs=(run_obj.pictures,)))
-    joined = " ".join(read_argv)
-    require('GIT_CONFIG_GLOBAL="/dev/null"' in joined and 'GIT_CONFIG_NOSYSTEM="1"' in joined,
-            f"codex read argv missing git env isolation: {joined}")
-    require(f'"{runner.root / "db"}"="deny"' in joined and f'"{runner.host.home / ".codex"}"="deny"' in joined,
-            f"codex read argv missing denied paths: {joined}")
-    require(all(f'"{path}"="read"' in joined for path in (run_obj.repo, run_obj.pictures)) and '="write"' not in joined,
-            "Codex needs a read-only checkout and attachments for a replayable read")
-    require("Runtime note (Codex):" in runner._prompt(read_spec) and "read-only shell commands" in runner._prompt(read_spec),
-            "codex read prompt missing runtime tool-mapping note")
-    claude_spec = SessionSpec(run_obj, "Inspect repo", schema, ("Read",), Route("claude", "sonnet", "medium"), 5, 10_000, access="read")
-    require(runner._prompt(claude_spec) == "Inspect repo", "claude prompt was modified")
+def _check_read_prompt(runner: SessionRunner, run_obj, schema: dict) -> None:
+    for provider in ("claude", "codex"):
+        call = SessionSpec(run_obj, "Inspect repo", schema, ("Read",), Route(provider, "model", "medium"), 5, 10_000)
+        prompt = runner._prompt(call)
+        require(prompt.startswith(call.prompt) and "read-only" in prompt, f"{provider} lost the read-only request")
 
 
 async def _check_pillar4_protocol_failover(
@@ -1488,7 +1480,7 @@ async def _check_pillar4_protocol_failover(
     )
     failing_codex.chmod(0o755)
     runner = _make_runner(root, scratch, claude_bin, failing_codex)
-    _check_codex_runtime_profile(runner, run_obj, schema)
+    _check_read_prompt(runner, run_obj, schema)
     svc = AgentService(runner)
     read = AgentCall("iss-proto", "plan", "high", "read", run_obj, "read", schema, preferred_provider="codex")
     sessions = []
@@ -1550,7 +1542,7 @@ async def _check_pillar4_protocol_failover(
     await _refused(AgentService(replace(runner, codex_bin=bad_answer_codex, health={})), read,
                    InvalidOracleOutput, launches=1)
     _install_claude_standin(claude_bin, {"model": "claude-opus-5-5", "tools": [], "usage_limit": True})
-    print("PASS Pillar 4 Protocol Failover: turn.failed diagnostics, note_failure + Claude failover, cooldown, runtime overrides, and turn-limit/schema-retry propagation verified")
+    print("PASS Pillar 4 Protocol Failover: turn.failed diagnostics, note_failure + Claude failover, cooldown, read-only prompts, and turn-limit/schema-retry propagation verified")
 
 
 async def _check_read_deadline_keeps_provider(root: Path, scratch: Path, claude_bin: Path, run_obj, schema: dict) -> None:
@@ -1596,23 +1588,13 @@ async def _check_read_unroutable_keeps_provider(root: Path, scratch: Path, claud
 async def _check_pillar4_dot_codex(
     root: Path, runner: SessionRunner, claude_bin: Path, run_obj, schema: dict, sessions: list[Session],
 ) -> None:
-    # Clone carrying `.codex` (e.g. `.codex/config.toml` in target repo or PR) skips Codex and routes cleanly to Claude!
-    (run_obj.repo / ".codex").mkdir(exist_ok=True)
-    _install_claude_standin(claude_bin, {"model": "claude-opus-5-5", "effort": "high", "tools": [], "output": {"from": "claude-fallback"}})
-    dot_codex_call = AgentCall(
+    (run_obj.repo / ".codex").mkdir()
+    call = AgentCall(
         issue_id="iss-dc", role="verify", difficulty="high", access="write",
-        run=run_obj, prompt="Verify repo with .codex", schema=schema, writer="claude",
+        run=run_obj, prompt="Verify repo with .codex", schema=schema, writer="claude", preferred_provider="codex",
     )
-    # Antigravity now serves a cross-family write, so it takes the verify while Codex is skipped.
-    agy_route, _ = AgentService(replace(runner, health={})).resolve_route(dot_codex_call)
-    require(agy_route.provider == "antigravity", f"a .codex clone's verify did not route to Antigravity: {agy_route}")
-    no_agy = replace(runner, antigravity_bin=None)
-    await _refused(AgentService(no_agy), dot_codex_call, OracleUsageLimit)
-    runner = replace(no_agy, health={})
-    dc_route, fallback = AgentService(runner).resolve_route(dot_codex_call)
-    require(dc_route.provider == "claude" and fallback, f"missing same-family fallback: {dc_route}")
-    art_dc = await AgentService(runner).execute(dot_codex_call, root / "state", sessions)
-    require(json.loads(art_dc.output) == {"from": "claude-fallback"}, f".codex fallback execution failed: {art_dc}")
+    artifact = await AgentService(replace(runner, health={})).execute(call, root / "state", sessions)
+    require(json.loads(artifact.output) == {"from": "codex"} and not sessions[-1].fallback, "project config displaced Codex")
     _install_claude_standin(claude_bin, {"model": "claude-opus-5-5", "tools": [], "usage_limit": True})
 
 

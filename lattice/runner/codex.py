@@ -1,7 +1,7 @@
-"""The Codex CLI as a session provider: its argv, the permission profile of a read session, and its event stream."""
+"""The Codex CLI as a session provider: its argv and event stream."""
 
-from collections.abc import Iterable
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -18,23 +18,13 @@ from lattice.runner.claude import absolute_path, as_object, compact_json
 from lattice.worker.fault import cli_error, permission_denied
 from lattice.worker.routing import Route
 
-from .policy import CODEX, Policy
+from .policy import CODEX
 from .rundir import Run
 from .receipts import Commands, codex_command
 
 _COMBINERS = ("oneOf", "anyOf", "allOf")
 _NULL = {"type": "null"}
 PROVIDER = CODEX
-PROFILE = "lattice"
-VAR_TMP = "/private/var/tmp"  # macOS's `/var/tmp`, a link to it
-# No shell or code host in a decision's empty directory. Some built-in tools are still advertised;
-# the read-only filesystem profile, disabled network, subagent depth and stream allowlist also apply.
-CONTAINER_OPTIONS = ("--skip-git-repo-check",)  # the working directory holds several repositories, none its own
-EMPTY_RUN_OPTIONS = (
-    *CONTAINER_OPTIONS, "--disable", "shell_tool", "--disable", "code_mode_host", "--disable", "multi_agent",
-    "--disable", "multi_agent_v2", "--disable", "image_generation", "--disable", "view_image", "-c", "agents.max_depth=0",
-)
-SHELL_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PYTHONDONTWRITEBYTECODE": "1"}
 USAGE_LIMIT = "hit your usage limit"
 _ERROR_CHARS = 300
 _ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
@@ -42,11 +32,6 @@ _EVENTS = ("thread.started", "turn.started", "error", *_ITEM_EVENTS, "turn.faile
 _ITEMS = frozenset((
     "agent_message", "reasoning", "command_execution", "file_change", "mcp_tool_call", "collab_tool_call", "web_search", "todo_list", "error",
 ))
-
-
-def _toml(text: str) -> str:
-    """A TOML basic string: JSON's escapes are TOML's."""
-    return json.dumps(text, ensure_ascii=False)
 
 
 def _bounded_error(message: str) -> str:
@@ -57,76 +42,19 @@ def _bounded_error(message: str) -> str:
 
 
 def codex_argv(
-    executable: Path, route: Route, schema_path: Path, overrides: Iterable[str], continuation: NativeContinuation | None = None,
+    executable: Path, route: Route, run: Run, work_dirs: tuple[Path, ...], continuation: NativeContinuation | None = None,
 ) -> tuple[str, ...]:
-    """Never `--sandbox` (it switches Codex to a legacy sandbox that ignores the profile) and never the bypass flag.
-    `--disable apps`: the account's connected apps are not user config, so `--ignore-user-config` leaves them on."""
     mode = ("--ephemeral",) if continuation is None else ()
     session = ()
     if continuation is not None and continuation.resume:
         mode, session = ("resume",), ("--", continuation.key)
+    # An empty decision or multi-repo checkout has no Git root. --add-dir belongs to exec, before resume.
+    container = () if os.path.lexists(run.repo / ".git") else ("--skip-git-repo-check",)
     return (
-        absolute_path(executable), "exec", *mode, "--json", "--ignore-user-config", "--ignore-rules",
-        "--strict-config", "--disable", "apps", "-m", route.model, "-c", f"model_reasoning_effort={_toml(route.effort)}",
-        "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', *overrides,
-        "--output-schema", absolute_path(schema_path), *session, "-",
-    )
-
-
-def _profile_overrides(
-    entries: dict[str, str], policy: Policy, run: Run, extra_read: Iterable[Path], network: str, env_set: dict[str, str],
-) -> tuple[str, ...]:
-    """Beside the policy's hidden paths this denies the run's own `gh` folder, which Codex never needs."""
-    for path in extra_read:
-        if path.exists():
-            entries.setdefault(absolute_path(path), "read")
-    entries.update((absolute_path(path), "deny") for path in (*policy.hidden_dirs, *policy.hidden_files, run.gh))
-    filesystem = ",".join(f"{_toml(path)}={_toml(access)}" for path, access in entries.items())
-    env_pairs = ",".join(f"{key}={_toml(val)}" for key, val in env_set.items())
-    return (
-        "-c", f"default_permissions={_toml(PROFILE)}",
-        "-c", f"permissions.{PROFILE}.filesystem={{{filesystem}}}",
-        "-c", f"permissions.{PROFILE}.network={network}",
-        "-c", f"shell_environment_policy.set={{{env_pairs}}}",
-    )
-
-
-def read_overrides(run: Run, executable: Path, policy: Policy, extra_read: Iterable[Path] = ()) -> tuple[str, ...]:
-    """A read session's shell: it reads the clone, the platform/runtime paths and the Codex `executable` (its sandbox helper
-    re-executes its own binary and cannot follow a link whose folder it may not read, so pass the resolved path) and
-    nothing else, writes nowhere and has no network. Any profile leaves `/var/tmp`
-    writable unless it is denied, which `:tmpdir` and `:slash_tmp` do not reach."""
-    entries = {":minimal": "read", ":tmpdir": "deny", ":slash_tmp": "deny", VAR_TMP: "deny", absolute_path(run.repo): "read",
-               absolute_path(executable): "read"}
-    return _profile_overrides(entries, policy, run, extra_read, "{enabled=false}", dict(SHELL_ENV))
-
-
-def write_overrides(run: Run) -> tuple[str, ...]:
-    """A write session runs as the agent user with the whole machine as that user sees it, so it has no profile and no network
-    filter; only its `TMPDIR` (the run's cache) and the shell's git settings are set."""
-    env_set = {**SHELL_ENV, "TMPDIR": absolute_path(run.cache)}
-    env_pairs = ",".join(f"{key}={_toml(val)}" for key, val in env_set.items())
-    return ("-c", 'sandbox_mode="danger-full-access"', "-c", f"shell_environment_policy.set={{{env_pairs}}}")
-
-
-def runtime_note(access: str, tools: bool) -> str:
-    """What the model is told about this CLI's tools: Codex has none of Claude's, only a shell."""
-    if access == "read" and not tools:
-        return (
-            "Runtime note (Codex): StructuredOutput does not exist in this session. "
-            'Return your final message directly as a JSON object matching the response schema (no {"output": ...} wrapper).'
-        )
-    if access == "read":
-        return (
-            "Runtime note (Codex): In this Codex session the Claude tools Read, Grep, Glob, WebSearch, WebFetch, and "
-            "StructuredOutput do not exist. Inspect the repository using read-only shell commands (e.g. ls, cat, grep, rg, "
-            "find, git show, git log); that is allowed and expected here. Do not modify any files. Return your final "
-            'message directly as a JSON object matching the response schema (no {"output": ...} wrapper).'
-        )
-    return (
-        "Runtime note (Codex): In this Codex session the Claude tools Read, Grep, Glob, Edit, Write, Bash, and "
-        "StructuredOutput do not exist; use your shell and file tools instead. Return your final message directly as "
-        'a JSON object matching the response schema (no {"output": ...} wrapper).'
+        absolute_path(executable), "exec",
+        *(arg for directory in work_dirs for arg in ("--add-dir", absolute_path(directory))),
+        *mode, *container, "--json", "-m", route.model, "-c", f"model_reasoning_effort={json.dumps(route.effort)}",
+        "--output-schema", absolute_path(run.settings), *session, "-",
     )
 
 

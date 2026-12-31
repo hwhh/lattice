@@ -251,12 +251,15 @@ def prove_route(scratch, pinned):
     provider = fixture.runner.codex_bin
     provider.write_text(
         f"#!{sys.executable}\n"
-        "import json, pathlib, sys\n"
+        "import json, pathlib, subprocess, sys\n"
         "if sys.argv[1:2] != ['exec']:\n"
         "    raise SystemExit(0)\n"
+        "runtime = sys.stdin.read().rsplit('\\n\\n', 1)[-1].lower()\n"
+        "assert 'shell' in runtime and 'read-only' in runtime, 'no read-only shell for the critic'\n"
         f"with pathlib.Path({str(count)!r}).open('a') as launches:\n"
-        "    launches.write('exec\\n')\n"
-        "sys.stdin.read()\n"
+        "    assert '--ignore-user-config' not in sys.argv\n"
+        f"    assert pathlib.Path('docs/.codex/config.toml').is_file() is {pinned!r}\n"
+        "    launches.write(subprocess.check_output(['git', '-C', 'docs', 'rev-parse', 'HEAD'], text=True))\n"
         'print(json.dumps({"type": "thread.started", "thread_id": "fake-thread"}))\n'
         'print(json.dumps({"type": "turn.started"}))\n'
         'print(json.dumps({"type": "item.completed", "item": '
@@ -267,19 +270,14 @@ def prove_route(scratch, pinned):
     write_quota_cache(fixture.root.path, [
         {"provider": "claude", "state": "connected", "windows": [{"window": "weekly", "usedPercent": 10}]},
     ])
-    seen = scratch / "claude-critic-head"
-    stored, summary = completed_plan(fixture, top_plan(), passed, observe={2: seen})
+    stored, summary = completed_plan(fixture, top_plan(), passed)
     (row,) = summary["rounds"]
     launches = count.read_text().splitlines() if count.exists() else []
-    require(launches == ([] if pinned else ["exec"]), f"unexpected Codex model launches: {launches}")
-    require(row["fallback"] is pinned, f"unexpected critic fallback: {row}")
-    if pinned:
-        require(seen.read_text().split() == ["docs", "head", head], "the fallback did not review the config-bearing member's pinned head")
-    expected = {"provider": "claude", "repoConfigRefused": ["codex"]} if pinned else {"provider": "codex", "repoConfigRefused": []}
+    require(launches == [head] and row["fallback"] is False, f"unexpected critic launch: {launches}, {row}")
+    expected = {"provider": "codex", "repoConfigRefused": []}
     require(row.get("routing") == expected and summary["rounds"] == stored["rounds"], f"unexpected stored/projected routing: {row}")
     critic = fixture.sql("SELECT json_extract(attrs, '$.refused') FROM run_spans WHERE name = 'critic' AND kind = 'session'")
-    want = [('{"codex":"The clone carries config its CLI would load"}',)] if pinned else [(None,)]
-    require(critic == want, f"the critic span's refused attr was {critic}")
+    require(critic == [(None,)], f"the critic span's refused attr was {critic}")
     print(f"PASS installed review pinned_config={pinned}, Codex model launches={len(launches)}, fallback={row['fallback']}, routing={row['routing']}")
 
 

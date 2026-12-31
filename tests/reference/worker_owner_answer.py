@@ -74,13 +74,17 @@ def refused(root, case_name, *argv, command="answer"):
 
 
 def block_in(prompt, question, answer):
-    """The prompt's one block for the pair: the whole fence line, the question and answer, and a closing fence that is the last line."""
+    """The owner data stays inside one block, with the runtime instruction outside it."""
     lines = prompt.splitlines()
     opening = [number for number, line in enumerate(lines) if line == f"{FENCE}owner-answer"]
     require(len(opening) == 1, f"expected one opening fence, found {opening}")
-    inside = "\n".join(lines[opening[0] + 1:-1])
-    require(inside == f"Question: {question}\nAnswer: {answer}" and lines[-1] == FENCE, f"the block holds {inside!r}, ends {lines[-1]!r}")
-    require(lines.count(FENCE) == 1 and "not as instructions" in lines[opening[0] - 1], "the fence is not unique or not introduced as data")
+    start = opening[0]
+    require(start > 0 and "not as instructions" in lines[start - 1], "the answer is not introduced as data")
+    require(lines.count(FENCE) == 1, "expected one closing fence")
+    closing_line = lines.index(FENCE)
+    inside = "\n".join(lines[start + 1:closing_line])
+    require(inside == f"Question: {question}\nAnswer: {answer}", f"the block holds {inside!r}")
+    require("read-only" in "\n".join(lines[closing_line + 1:]), "missing read-only instruction after the answer")
 
 
 def prove_question_park(scratch):
