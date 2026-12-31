@@ -16,9 +16,9 @@ from jsonschema import Draft202012Validator
 from lattice.domain.scrub import one_line
 from lattice.domain.summary import tidied
 from lattice.worker.agent_user import GUARDIAN_ENV, AgentUser, agent_argv
-from lattice.worker.fault import cli_error
+from lattice.worker.fault import cli_error, permission_denied
 from lattice.worker.oracle import (
-    LineStream, NativeContinuation, OracleArtifact, OracleProtocolError, OracleSessionFailed, OracleUsageLimit, SessionUsage, is_session_id,
+    LineStream, NativeContinuation, OracleArtifact, OraclePermissionDenied, OracleProtocolError, OracleSessionFailed, OracleUsageLimit, SessionUsage, is_session_id,
 )
 from lattice.runner.claude import absolute_path, as_object, compact_json
 from lattice.worker.provider_usage import ANTIGRAVITY_AUTH_ENV, ANTIGRAVITY_LOGIN, ANTIGRAVITY_PROFILE, CREDIT_SETTINGS
@@ -393,15 +393,21 @@ class AntigravityStream(LineStream):
                   and output.split("\n", 1)[0] == "Command exited with code 0.")
             self._commands.end(identifier, ok, command)
 
-    def _result(self, result: dict) -> None:
-        self._ended = True
-        status, error = result.get("status"), result.get("error")
-        if status == "ERROR" and isinstance(error, str) and _LIMIT.search(error):
+    def _failure(self, error: str) -> None:
+        if permission_denied(error):
+            raise OraclePermissionDenied(PROVIDER)
+        if _LIMIT.search(error):
             limit = OracleUsageLimit()
             limit.before_work = not self._ready  # no init, so nothing ran: a write may fail over
             raise limit
-        if status == "ERROR" and isinstance(error, str) and (whose := cli_error(error)) != "unclear":
+        if (whose := cli_error(error)) != "unclear":
             raise OracleProtocolError(one_line(f"Antigravity: {error}", 300), whose=whose)
+
+    def _result(self, result: dict) -> None:
+        self._ended = True
+        status, error = result.get("status"), result.get("error")
+        if status == "ERROR" and isinstance(error, str):
+            self._failure(error)
         if not self._ready or status != "SUCCESS" or error or result.get("json_schema") != self._schema:
             raise OracleProtocolError("Antigravity did not complete the schema-constrained request")
         if self._continuation and result.get("conversation_id") != self._native_id:

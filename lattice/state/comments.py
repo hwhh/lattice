@@ -107,7 +107,7 @@ def owed_message(db: sqlite3.Connection, project_keys: Collection[str]) -> dict 
     """The oldest message in these projects still owed a reply, with the tries already spent on it. A message on a paused ask, or
     on a part of one, waits for its resume; one on a canceled issue is never answered."""
     rows = db.execute(
-        f"""SELECT c.id, c.issue_id, p.key || '-' || i.number, UPPER(p.key), c.body, c.reply_tries
+        f"""SELECT c.id, c.issue_id, p.key || '-' || i.number, UPPER(p.key), c.body, c.reply_tries, c.pending_reply
             FROM issue_comments c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id
             WHERE UPPER(p.key) IN (SELECT value FROM json_each(?)) AND {_OWED}
             ORDER BY c.created_at, c.rowid""",
@@ -117,7 +117,7 @@ def owed_message(db: sqlite3.Connection, project_keys: Collection[str]) -> dict 
         return None
     graph, issues = load_graph(db)
     row = next((row for row in rows if not _held(graph, issues, row[1])), None)
-    return None if row is None else dict(zip(("id", "issueId", "identifier", "project", "body", "tries"), row, strict=True))
+    return None if row is None else dict(zip(("id", "issueId", "identifier", "project", "body", "tries", "pendingReply"), row, strict=True))
 
 
 def count_reply_try(ctx: Context, message_id: str, by: Literal[1, -1]) -> None:
@@ -175,14 +175,18 @@ def reply_to_message(
     ctx: Context, message_id: str, body: str, *, author_role: str, change: Mapping[str, str] | None = None,
 ) -> dict | None:
     """Write the message's one reply and make the change it carries (see `_applied`); None when it is already answered or gone, or its ask is
-    held (paused, or stopped): a reply in flight when the owner pauses or stops adds nothing."""
+    held (paused, or stopped). Save a terminal system reply for a possible resume without posting it while held."""
     def mutate(tx: Context) -> dict | None:
         row = tx.db.execute(
             f"SELECT c.issue_id FROM issue_comments c WHERE c.id = ? AND {_OWED}", (message_id,),
         ).fetchone()
         if row is None:
             return None
-        if _held(*load_graph(tx.db), row[0]):
+        held = _held(*load_graph(tx.db), row[0])
+        if author_role == "system":
+            pending = scrub(sqlite_text(body)) if held else None
+            tx.db.execute("UPDATE issue_comments SET pending_reply = ? WHERE id = ?", (pending, message_id))
+        if held:
             return None
         applied, note = _applied(tx, row[0], change) if change else (None, "")
         text = f"{body} {note}" if note else body

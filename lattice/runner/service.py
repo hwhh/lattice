@@ -11,7 +11,7 @@ from time import monotonic
 from lattice.state.executors import read_executor_tiers
 from lattice.worker.fault import SessionFault
 from lattice.worker.oracle import (
-    Continuation, InvalidOracleOutput, NativeContinuation, OracleArtifact, OracleProtocolError, OracleTurnLimit, OracleUsageLimit,
+    Continuation, InvalidOracleOutput, NativeContinuation, OracleArtifact, OraclePermissionDenied, OracleProtocolError, OracleTurnLimit, OracleUsageLimit,
     RoutingDecision, Session,
 )
 from lattice.worker.oracle_process import OracleCleanupError, OracleExecutableStartError, OracleProcessError
@@ -249,7 +249,7 @@ class AgentService:
 
     def _retry_failure(self, call: AgentCall, bound: NativeContinuation | None, provider: str, failure: SessionFault) -> bool:
         failure.provider, failure.difficulty = provider, call.difficulty
-        if isinstance(failure, (OracleTurnLimit, InvalidOracleOutput, OracleCleanupError)):
+        if isinstance(failure, (OracleTurnLimit, InvalidOracleOutput, OracleCleanupError, OraclePermissionDenied)):
             return False
         self.note_failure(provider, failure)
         if call.access == "read" or isinstance(failure, OracleExecutableStartError):

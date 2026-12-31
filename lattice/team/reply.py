@@ -4,6 +4,7 @@ comment may carry one change to the work under way, which is made as the comment
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
+from functools import partial
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,7 +20,7 @@ from lattice.state.comments import MAX_CHANGE_CHARS
 from lattice.state.errors import DomainError
 from lattice.state.events import sqlite_text
 from lattice.worker.fault import SessionFault
-from lattice.worker.oracle import InvalidOracleOutput
+from lattice.worker.oracle import InvalidOracleOutput, OraclePermissionDenied
 from lattice.worker.oracle_process import OracleCleanupError
 from lattice.worker.processes import ProcessError
 from lattice.worker.wire import QueueBusy
@@ -179,6 +180,11 @@ async def _landed[T](write: Callable[[], T]) -> T:
             return await asyncio.to_thread(write)
 
 
+async def _system_reply(queue: "LocalQueue", message_id: str, reason: str) -> None:
+    if await _landed(lambda: queue.reply(message_id, reason, author_role="system")) is None:
+        raise Held
+
+
 async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: "LocalQueue", message: Mapping[str, Any]) -> None:
     attempt = placeholder_attempt(state, f"{PM_PREFIX}reply")  # the prefix keeps a slot's sweep off a live run
 
@@ -190,14 +196,16 @@ async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: 
         containing = {ask: queue.trace(ask) for ask in dict.fromkeys(ask for asks in changeable.values() for ask in asks)}
         return reply_prompt(head, queue.trace(ref), queue.answers(ref), queue.comments(ref), message, changeable, containing)
 
-    def give_back() -> None:
-        queue.count_reply_try(message["id"], -1)
+    give_back = partial(queue.count_reply_try, message["id"], -1)
 
     try:
         _, _, artifact = await session.run(attempt, prompt, issue=message["issueId"])
         text, change = _reply(artifact.output)
         if await _landed(lambda: queue.reply(message["id"], text, author_role="pm", change=change)) is None:
             raise Held  # the ask was paused or stopped while the session ran: the reply is refused and its try goes back
+    except OraclePermissionDenied as error:
+        reason = f"{error} Send the message again to retry."
+        await _system_reply(queue, message["id"], reason)
     except Held:
         await _landed(give_back)
         raise
@@ -229,12 +237,12 @@ async def reply_next(
     if message is None:
         return "idle", None
     name = f"reply {message['identifier']}"
-    if message["tries"] >= MAX_TRIES:
-        await asyncio.to_thread(queue.reply, message["id"], GAVE_UP, author_role="system")
-        worker.held.pop(message["id"], None)
-        return "done", f"{name} gave up"
-    await asyncio.to_thread(queue.count_reply_try, message["id"], 1)
     try:
+        if message["pendingReply"] or message["tries"] >= MAX_TRIES:
+            await _system_reply(queue, message["id"], message["pendingReply"] or GAVE_UP)
+            worker.held.pop(message["id"], None)
+            return "done", f"{name} gave up"
+        await asyncio.to_thread(queue.count_reply_try, message["id"], 1)
         await _answer(sessions[message["project"]], state, worker, queue, message)
     except Held:
         return "paused", None

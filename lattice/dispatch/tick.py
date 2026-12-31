@@ -21,7 +21,7 @@ from lattice.worker.control import require_current
 from lattice.worker.journal import Journal, RunRecord, read_journal, take_pause_request, update
 from lattice.worker.ladder import INTERRUPTED, KEPT, OVER_BUDGET, carries_on
 from lattice.worker.lease import WorkerLeaseError, claim_stage, recover_stage, run_with_lease
-from lattice.worker.oracle import InvalidOracleOutput, OracleUsageLimit
+from lattice.worker.oracle import InvalidOracleOutput, OraclePermissionDenied, OracleUsageLimit
 from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError
 from lattice.worker.queue_models import Job
 from lattice.worker.wire import Fenced, HttpStatusError
@@ -257,6 +257,8 @@ async def _outcome(stage: Stage, attempt: Attempt, worker: Worker) -> Outcome:
     except TurnLimit as hit:
         stopped = turn_limit(attempt.runs, attempt.claim_id, stage.stage, hit.limit)
         return replan(attempt, stopped, TURN_LIMIT) if isinstance(stopped, Park) else stopped
+    except OraclePermissionDenied as error:
+        return owner_park("needs-input", f"{error} How should this issue proceed?")
     except NoConfiguredExecutor as error:
         return owner_park("needs-input", f"{error}. {error.repair}, then resume this issue.")
     except InvalidOracleOutput:

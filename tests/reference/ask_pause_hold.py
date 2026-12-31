@@ -127,6 +127,25 @@ def prove_done_part(scratch: Path) -> None:
     root.require_clean("hold-done")
 
 
+def prove_held_denial(scratch: Path) -> None:
+    world, root, ask = quiet_root(scratch, "hold-denied")
+    denial = {"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "permission_denied"}
+    reply_script(world, replying("", wait=True, raw=[denial], die=True), replying("Unexpected retry."))
+    asyncio.run(post_messages(root, ask, "Check the file."))
+    worker = quick_worker(root, "--until-idle")
+    wait_for(launched(world, 0, "held", "-start").exists, "the reply session did not start")
+    patch(root, ask, {"paused": True})
+    launched(world, 0, "release", "-start").touch()
+    ended_with(worker, 0, "denied while paused")
+    require(not replies(root), f"a paused ask got a reply: {replies(root)}")
+    patch(root, ask, {"paused": False})
+    ended_with(quick_worker(root, "--until-idle"), 0, "resumed denial")
+    require(len(prompts(world)) == 1 and tries(root) == [("Check the file.", 1)], f"the denied message ran again: {tries(root)}")
+    ((_, role, body),) = replies(root)
+    require(role == "system" and "permission" in body and "claude" in body, body)
+    root.require_clean("hold-denied")
+
+
 def prove_inflight(scratch: Path) -> None:
     """The owner pauses, then stops, an ask while a reply session for its message is running."""
     world, root, ask = quiet_root(scratch, "hold-inflight")
@@ -259,6 +278,7 @@ def main(scratch: Path) -> None:
     prove_replies(scratch)
     prove_done_part(scratch)
     prove_inflight(scratch)
+    prove_held_denial(scratch)
     prove_queue(scratch)
     print("PASS a paused ask's messages, waits, cleared parks and backlog parts are left alone until its resume; a stopped ask's parts are canceled, "
           "claimed by nothing, its messages never answered or counted, and its resume is refused; a reply in flight when the ask is paused or stopped is refused and gives its try back; "

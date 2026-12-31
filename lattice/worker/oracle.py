@@ -215,6 +215,15 @@ class InvalidOracleOutput(OracleProtocolError):
     whose = "work"
 
 
+class OraclePermissionDenied(OracleProtocolError):
+    """The CLI ended the call on a permission decision. Another executor must not retry it."""
+
+    whose = "owner"
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(f"{provider} denied permission. Review its CLI permissions or revise the request.")
+
+
 class UnsupportedOracleEvent(OracleProtocolError):
     """The installed CLI speaks a protocol the adapter cannot read. Repeating the job won't repair it."""
 
