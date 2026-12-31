@@ -106,6 +106,7 @@ class Root:
 
     def __init__(self, world, name, kind="question", text=QUESTION):
         self.world, self.path = world, world.scratch / name
+        self.search_path = os.pathsep.join((str(Path(sys.executable).parent), os.defpath))
         self.state = self.path / "state"
         (self.path / "repos").mkdir(parents=True)
         # Controller git reads only this HOME's .gitconfig: the same insteadOf as the host's, which a session may edit.
@@ -149,7 +150,7 @@ class Root:
         return [sys.executable, "-I", "-B", "-m", "lattice", "--root", str(self.path), *argv]
 
     def env(self):
-        return {"PATH": os.pathsep.join((str(Path(sys.executable).parent), os.defpath)), "HOME": str(self.world.home), "TMPDIR": str(self.world.scratch)}
+        return {"PATH": self.search_path, "HOME": str(self.world.home), "TMPDIR": str(self.world.scratch)}
 
     def run(self, *argv, timeout=120):
         return subprocess.run(self.command(*argv), cwd=self.world.scratch, env=self.env(), stdin=subprocess.DEVNULL,

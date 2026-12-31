@@ -16,7 +16,7 @@ import sys
 from datetime import UTC, datetime
 from tempfile import TemporaryDirectory
 
-from folder_delivery import BUILD, CHECK, PM, SCOPED, asked, controller_of, held_up, names_at, sessions, split_case, tip, verified
+from folder_delivery import AUTHOR, BUILD, CHECK, PM, SCOPED, asked, controller_of, held_up, names_at, sessions, split_case, tip, verified
 from http_oracle import require
 from parent_verify import AUDIT, api_block, block
 from support.project_http import install_wheel
@@ -132,7 +132,7 @@ def prove_split(scratch):
     (contract, contract_check), (api, api_check), (page, page_check) = block("contract.txt"), api_block(), block("page.txt")
     world, root, folder, branch, of, ending = parted(scratch, "split")
     wrong = {"commands": ["test -f contract.txt"], "output": report("rework", findings=[finding("it says one line", lines=[("contract.txt", 1)])])}
-    more = {"commands": ["printf 'two\\n' >> contract.txt", "git add -- contract.txt", COMMIT, *BUNDLE], "output": OPENED}
+    more = {"commands": [*AUTHOR, "printf 'two\\n' >> contract.txt", "git add -- contract.txt", COMMIT, *BUNDLE], "output": OPENED}
 
     # A rebuild and its check run a tier higher until the owner's answer.
     parts = [of("lat-3", "contract", [contract, {**more, "model": SCOPE_MODEL}, more], wrong, {**wrong, "model": SCOPE_MODEL}, contract_check), of("lat-2", "api", [api], api_check), of("lat-4", "page", [page], page_check)]
