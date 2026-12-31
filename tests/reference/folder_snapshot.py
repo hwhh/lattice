@@ -20,6 +20,7 @@ from project_files import FolderApi, profiles
 from support.worker_world import GITHUB, Root, git, require_exit
 from worker_scope import SCOPE, SCOPE_MODEL, query
 
+from lattice.cli.host import hidden_paths, load_host
 from lattice.runner import rundir
 from lattice.runner.session import Controller
 from lattice.stages.readonly import ReadOnlySession, member_targets
@@ -89,6 +90,30 @@ def with_secrets(world, root, folder):
     os.mkfifo(folder / "pipe")
     host = root.path / "host.json"  # a credential folder with an ordinary name, inside the folder that is opened
     host.write_text(json.dumps({**json.loads(host.read_text()), "controllerGithubConfigDir": str(folder / "login")}))
+
+
+def prove_retired_folders(scratch):
+    world = session_world(scratch)
+    root = Root(world, "root", kind=None)
+    folder = plain(world, "upgrade")
+    profile, runs = folder / "profile", folder / "history"
+    path = root.path / "host.json"
+    data = json.loads(path.read_text())
+    data.update(agentUser="retired", agentHome="/retired", sudoBin="/retired/sudo", claudeConfigDir=str(profile), runsDir=str(runs))
+    path.write_text(json.dumps(data))
+    hidden = hidden_paths(root.path, load_host(root.path))
+    require({profile, runs} <= set(hidden.dirs), "eval lacks retired account exclusions")
+    put(profile, "settings.json", "SECRET\n")
+    put(runs, "notes.txt", "SECRET\n")
+    put(folder, "note.txt", "KEPT\n")
+    api = FolderApi(root)
+    with api.running():
+        api.open(profile, 422)
+        api.open(runs, 422)
+        api.open(folder)
+    held = answered(root, "app", 1)
+    require(b"SECRET" not in held and b"KEPT" in held, "the upgraded worker did not isolate retired account files")
+    print("PASS an upgrade excludes the old profile and runs from eval, folder opening and snapshots")
 
 
 def twins_aged(root):
@@ -418,6 +443,7 @@ def main():
     with TemporaryDirectory() as raw:
         scratch = Path(raw).resolve()
         prove_plain_folder(scratch / "plain")
+        prove_retired_folders(scratch / "upgrade")
         prove_refused_folders(scratch / "refused")
         prove_deep_folder(scratch / "deep")
         prove_changed_between(scratch / "changed")

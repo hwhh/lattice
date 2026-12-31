@@ -131,6 +131,7 @@ class OllamaRoutingConfig(BaseModel):
 
 class HostConfig(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+    _retired_dirs: tuple[Path, ...] = ()
 
     claudeBin: Executable
     ghBin: Executable | None = None
@@ -212,7 +213,13 @@ def load_host(root: Path) -> HostConfig:
         raise Refused("host.json: <root>: missing or not valid JSON") from None
     # Old runsDir may grant inherited access to the retired account. Leave it and its files untouched.
     legacy = {"agentUser", "agentHome", "sudoBin", "claudeConfigDir"}
+    retired = []
     if isinstance(data, dict) and legacy <= data.keys():
+        for key in ("claudeConfigDir", "runsDir"):
+            value = data.get(key)
+            if not isinstance(value, str) or "\0" in value or not Path(value).is_absolute():
+                raise Refused(f"host.json: {key}: must be an absolute path")
+            retired.append(Path(value))
         runs = root / "runs"
         try:
             runs.mkdir(mode=0o700, exist_ok=True)
@@ -235,6 +242,7 @@ def load_host(root: Path) -> HostConfig:
         raise Refused("host.json: runsDir: cannot be compared with the private root") from None
     if overlap and runs != private / "runs":
         raise Refused("host.json: runsDir: use <root>/runs or a directory separate from the private root")
+    host._retired_dirs = tuple(retired)
     return host
 
 
@@ -280,7 +288,7 @@ def hidden_paths(root: Path, host: HostConfig) -> Hidden:
     """Paths excluded from folder copies and eval commands."""
     dirs, files = home_credentials(Path.home())
     github = [Path(host.controllerGithubConfigDir)] if host.controllerGithubConfigDir else []
-    return Hidden([root, Path(host.runsDir), *github, *dirs], files)
+    return Hidden([root, Path(host.runsDir), *host._retired_dirs, *github, *dirs], files)
 
 
 def session_runner(
