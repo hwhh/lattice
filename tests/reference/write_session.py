@@ -77,7 +77,7 @@ async def session(world, root, controller, role):
         run = rundir.prepare(root, controller, GITHUB, "verify-1", world.head)
     host = Host(home=world.home, user="agent", claude_config=world.host / "claude-config", path_prepend=())
     runner = SessionRunner(root, host, controller, world.claude)
-    spec = SessionSpec(run, "prompt", transport_schema(SCHEMAS[role]), {"build": BUILD_TOOLS, "verify": TOOLS}[role], ROUTE, 40, 60_000, "write", (world.host,))
+    spec = SessionSpec(run, "prompt", transport_schema(SCHEMAS[role]), {"build": BUILD_TOOLS, "verify": TOOLS}[role], ROUTE, 40, 60_000, "write")
     artifact = await runner.run(spec, root / "state", [])
     require(json.loads(artifact.output) == OUTPUT, f"the {role} result is not the session's output")
     return run
@@ -111,7 +111,7 @@ async def prove_verify_role(world, root, controller):
 
 
 def parse(text, exit_code=0):
-    stream = OracleStream(json.loads(text.splitlines()[0])["model"], TOOLS)
+    stream = OracleStream(json.loads(text.splitlines()[0])["model"])
     stream.feed(text.encode(), observed_at=datetime.now(UTC))
     return stream.finish(exit_code)
 
@@ -128,11 +128,9 @@ def prove_parser():
     build, verify = (path.read_text() for path in RECORDINGS)
     for text in (build, verify, *([REAL.read_text()] if REAL.exists() else [])):
         require(parse(text).output, "a recording did not read to its result")
-    refused(build.replace('"name":"Read"', '"name":"WebFetch"'), 0, "a tool outside the build role's set")
     failed = json.loads(verify.splitlines()[-1]) | {"is_error": True}
     refused("\n".join([*verify.splitlines()[:-1], json.dumps(failed)]), 1, "a result with is_error true and exit 1")
-    print("PASS parser: both Node recordings read to their results with its result; a tool outside "
-          "the role's set and an error result with exit 1 are failed runs")
+    print("PASS parser reads the recordings and rejects a failed result with exit 1")
 
 
 async def main(scratch):

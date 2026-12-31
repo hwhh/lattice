@@ -48,13 +48,8 @@ SCRIPT = Path(__file__).resolve()
 RECORDINGS = SCRIPT.parent / "fixtures/providers"
 
 
-class RecordedStream(OracleStream):
-    """The production parser, set up with the tools of the recording's run."""
-
-    def __init__(self, path):
-        init = json.loads(path.read_bytes().splitlines()[0])
-        super().__init__(init["model"])
-        self._native_tools = self._reported_tools = frozenset(init["tools"])
+def recorded_stream(path):
+    return OracleStream(json.loads(path.read_bytes().splitlines()[0])["model"])
 
 
 async def expect(path, decode):
@@ -87,7 +82,7 @@ async def expect(path, decode):
 
 
 async def decode_bytes(path):
-    stream = RecordedStream(path)
+    stream = recorded_stream(path)
     stream.feed(path.read_bytes(), observed_at=datetime.now(UTC))
     return stream.finish(0)
 
@@ -108,7 +103,7 @@ def stand_in(folder, path):
 async def run_process(state, request_id, path):
     return await run_readonly_process(
         state, request_id, argv=(str(stand_in(state.parent, path)),), cwd=state, env={"PATH": "/usr/bin:/bin"},
-        prompt="prompt", deadline_ms=20_000, stream=RecordedStream(path),
+        prompt="prompt", deadline_ms=20_000, stream=recorded_stream(path),
     )
 
 
@@ -117,10 +112,10 @@ async def prove_preinit_events():
     path = RECORDINGS / "claude-build-tools.jsonl"
     lines = path.read_bytes().splitlines(True)
     notice = b'{"type":"system","subtype":"ui_invalidate","event":"ui.render","session_id":"6a76c252-3c54-4d59-95ba-fe0a61d18edd","uuid":"u"}\n'
-    stream = RecordedStream(path)
+    stream = recorded_stream(path)
     stream.feed(notice + b"".join(lines), observed_at=datetime.now(UTC))
     require(stream.finish(0).model == json.loads(lines[0])["model"], "a system notice before init changed the artifact")
-    stream = RecordedStream(path)
+    stream = recorded_stream(path)
     try:
         stream.feed(b'{"type":"assistant"}\n' + b"".join(lines), observed_at=datetime.now(UTC))
         stream.finish(0)
@@ -131,37 +126,33 @@ async def prove_preinit_events():
     print("PASS a system notice before init is ignored; an assistant event before init is rejected")
 
 
-async def prove_missing_tool_call():
-    """A call to a tool the session was not given is the CLI's to refuse: the session goes on only when it did."""
-    path = RECORDINGS / "claude-build-tools.jsonl"
-    init, *rest = path.read_bytes().splitlines(True)
-    session = json.loads(init)["session_id"]
-
-    def message(role, **block):
-        return json.dumps({"type": role, "session_id": session, "message": {"role": role, "content": [block]}}).encode() + b"\n"
-
-    call = message("assistant", type="tool_use", id="t1", name="bash", input={"command": "ls"})
-    refusal = "<tool_use_error>Error: No such tool available: bash. Tool names are case-sensitive.</tool_use_error>"
-    stream = RecordedStream(path)
-    stream.feed(b"".join((init, call, message("user", type="tool_result", tool_use_id="t1", is_error=True, content=refusal), *rest)),
-                observed_at=datetime.now(UTC))
-    require(stream.finish(0).output and stream.rows[0]["tool"] == "bash", "the refused call ended the session or left no transcript row")
-    for name, answer in (("ran", {"is_error": False, "content": refusal}), ("ran and failed", {"is_error": True, "content": "Exit code 1"}), ("unanswered", None)):
-        answered = (message("user", type="tool_result", tool_use_id="t1", **answer),) if answer else ()
-        try:
-            RecordedStream(path).feed(b"".join((init, call, *answered, *rest)), observed_at=datetime.now(UTC))
-        except OracleProtocolError as error:
-            require(str(error) == "Oracle reported an unexpected tool call to bash", f"{name}: {error}")
-        else:
-            raise AssertionError(f"a call to a missing tool that {name} was accepted")
-    print("PASS a call to a tool the session lacks is survived when the CLI refused it, and fails the session when it ran or went unanswered")
+async def prove_native_tools():
+    """A configured MCP call can report progress, but cannot prove a shell command."""
+    init, *_, last = map(json.loads, (RECORDINGS / "claude-build-tools.jsonl").read_bytes().splitlines())
+    name = "mcp__local__inspect"
+    init.update(tools=[name, "StructuredOutput"], mcp_servers=[{"name": "local"}], permissionMode="default")
+    call = {"type": "tool_use", "id": "custom", "name": name, "input": {"command": "make check"}}
+    events = [init, {"type": "assistant", "message": {"role": "assistant", "content": [call]}},
+              {"type": "tool_progress", "tool_name": name},
+              {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "custom", "is_error": False}]},
+               "tool_use_result": {"interrupted": False}}, last]
+    data = b"".join(json.dumps(event).encode() + b"\n" for event in events)
+    stream = OracleStream(init["model"])
+    stream.feed(data, observed_at=datetime.now(UTC))
+    require(not stream.finish(0).commands and stream.rows[0]["tool"] == name, "native progress missing or minted a receipt")
+    try:
+        OracleStream(init["model"], empty=True).feed(data, observed_at=datetime.now(UTC))
+    except OracleProtocolError:
+        pass
+    else:
+        raise AssertionError("a decision using an external tool was accepted")
+    print("PASS configured MCP tools can report progress but cannot prove a command or a tool-free decision")
 
 
 async def prove_background_work():
     """A helper that outlives the turn that started it wakes the session for another: the process then holds a second init and
     result. The last result is the session's, with its helpers' tokens; a turn on other terms, or an unclean end, is refused."""
     init, *_, last = map(json.loads, (RECORDINGS / "claude-build-tools.jsonl").read_bytes().splitlines())
-    tools = ("Bash", "Read", "Agent")
     init["tools"] = ["Task", "Bash", "Read", "StructuredOutput"]
     spent = {"inputTokens": 10, "outputTokens": 900, "cacheReadInputTokens": 5, "cacheCreationInputTokens": 7}
 
@@ -170,21 +161,20 @@ async def prove_background_work():
         return {**last, "num_turns": 4, "usage": usage, "modelUsage": {"m": spent}, "structured_output": {"output": {"said": text}}, **change}
 
     def read(events, *, resumed=False, code=0):
-        stream = OracleStream(init["model"], tools, resumed=resumed)
+        stream = OracleStream(init["model"], resumed=resumed)
         stream.feed(b"".join(json.dumps(event).encode() + b"\n" for event in events), observed_at=datetime.now(UTC))
         return json.loads(stream.finish(code).output)["said"], stream.usage
 
     helper = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "h1", "name": "Agent", "input": {}}]}}
     turns = (init, helper, result("waiting"), init, result("done"))
-    await prove_missing_exit((init, result("whole")), tools)
-    await quiet_helper(turns, tools)
+    await prove_missing_exit((init, result("whole")))
+    await quiet_helper(turns)
     said, usage = read(turns)
     require((said, usage.output_tokens, usage.cache_creation_tokens, usage.turns) == ("done", 900, 7, 8), f"two turns read as {said}, {usage}")
     require(read(turns, resumed=True)[1].output_tokens == 40, "a resumed conversation counted what its earlier processes spent")
     require(read((*turns, init, result("", structured_output=None)))[0] == "done", "a turn with nothing to add dropped the result")
     for name, events, code in (
         ("another model", (init, result("a"), {**init, "model": "claude-other"}), 0),
-        ("another tool", (init, result("a"), {**init, "tools": [*init["tools"], "WebFetch"]}), 0),
         ("another session", (init, result("a"), {**init, "session_id": "other"}), 0),
         ("a failed last turn", (init, result("a"), init, result("b", is_error=True, subtype="error_during_execution")), 0),
         ("an unclean exit", (init, result("a"), init), 1),
@@ -197,7 +187,7 @@ async def prove_background_work():
     print("PASS a session woken by its background work ends on its last result with its helpers' tokens; a turn on other terms or an unclean end is refused")
 
 
-async def prove_missing_exit(turns, tools):
+async def prove_missing_exit(turns):
     """A process that gives its whole result and stays is ended soon after, its result used; one that says nothing is
     the provider's fault, one that worked and fell silent is not. A line cut short by that end is no part of the result."""
     script = "import sys, time; print(sys.stdin.read(), end='', flush=True); time.sleep(60)"
@@ -210,7 +200,7 @@ async def prove_missing_exit(turns, tools):
                 try:
                     artifact = await run_readonly_process(
                         Path(directory).resolve(), name, argv=(sys.executable, "-I", "-B", "-c", script), cwd=directory, env={"PATH": os.defpath},
-                        prompt="".join(json.dumps(event) + "\n" for event in events) + rest, deadline_ms=20_000, stream=OracleStream(turns[0]["model"], tools),
+                        prompt="".join(json.dumps(event) + "\n" for event in events) + rest, deadline_ms=20_000, stream=OracleStream(turns[0]["model"]),
                     )
                     require(name == "whole" and json.loads(artifact.output)["said"] == "whole", f"{name}: a session with no result gave one")
                 except OracleProcessError as error:
@@ -224,7 +214,7 @@ def prove_error_texts():
     """Whose fault the CLIs' own errors are: as Claude's real sessions ended, then by the text alone."""
     init = json.loads((RECORDINGS / "claude-build-tools.jsonl").read_bytes().splitlines()[0])
     for case in map(json.loads, (RECORDINGS / "session-errors.jsonl").read_bytes().splitlines()):
-        stream = RecordedStream(RECORDINGS / "claude-build-tools.jsonl")
+        stream = recorded_stream(RECORDINGS / "claude-build-tools.jsonl")
         try:
             for event in (init, *({**event, "session_id": init["session_id"]} for event in case["events"])):
                 stream.feed(json.dumps(event).encode() + b"\n", observed_at=datetime.now(UTC))
@@ -245,7 +235,7 @@ def prove_error_texts():
     print("PASS a CLI's own error text is the provider's, the owner's or the work's, or says nothing")
 
 
-async def quiet_helper(turns, tools):
+async def quiet_helper(turns):
     """The process stays alive while its helper works. Blank output must neither hide silence nor delay the next turn."""
     script = """
 import sys, time
@@ -264,7 +254,7 @@ for line in sys.stdin:
             artifact = await run_readonly_process(
                 root, "helper", argv=(sys.executable, "-I", "-B", "-c", script), cwd=root, env={"PATH": os.defpath},
                 prompt="".join(json.dumps(event) + "\n" for event in turns), deadline_ms=10_000,
-                stream=OracleStream(turns[0]["model"], tools),
+                stream=OracleStream(turns[0]["model"]),
             )
     finally:
         oracle_process._QUIET_SECONDS, oracle_process._EXIT_SECONDS = quiet, grace
@@ -288,7 +278,7 @@ async def prove_recordings(scratch):
     require(not (state / "oracle-process-process-1.json").exists(), "a process record was left behind")
     print(f"PASS {path.name} parses through the real process entry point")
     await prove_preinit_events()
-    await prove_missing_tool_call()
+    await prove_native_tools()
     prove_error_texts()
     await prove_background_work()
 

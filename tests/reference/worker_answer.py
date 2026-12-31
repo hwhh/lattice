@@ -43,14 +43,10 @@ def folder_refs(world):
     return git(world.home, world.folder, "for-each-ref", "--format=%(refname) %(objectname)")
 
 
-def require_wiring(world, root, session):
-    """What the actor gave the session: a settings file that existed while it ran, and where it ran."""
-    argv = session["argv"]
-    settings = Path(argv[argv.index("--settings") + 1])
-    run = settings.parent
-    require(settings.name == "settings.json" and run.parent == root.runs, f"settings were at {settings}")
-    require(session["cwd"] == str(run / "repo"), f"the session ran in {session['cwd']}, not {run / 'repo'}")
-    require(session["settings"] is not None, "no settings file was readable while the session ran")
+def require_wiring(root, session):
+    cwd = Path(session["cwd"])
+    require(cwd.name == "repo" and cwd.parent.parent == root.runs, f"unexpected session folder {cwd}")
+    require("--settings" not in session["argv"], "Claude received generated settings")
 
 
 def recorded_spans(root):
@@ -79,7 +75,7 @@ def prove_answer(world):
             and "evidence: src/server/db.ts:334@" + world.head in cites, f"show cited {cites}")
     require(not world.gh_calls.exists() and folder_refs(world) == refs, "the answer opened a PR or changed the folder")
     session = json.loads(seen.read_text())
-    require_wiring(world, root, session)
+    require_wiring(root, session)
     require("owner-only" not in session["prompt"] and "Never answer" not in session["prompt"],
             "the answer prompt still carries the old oracle's owner-only list")
     spans = recorded_spans(root)
@@ -338,32 +334,18 @@ def prove_refused_asks(world):
     print("PASS an ask the model refuses, or that is too large for it, ends in its words, with no wait and no strike of the worker")
 
 
-def prove_other_work_goes_on(world):
-    """Claude's login is gone and one ask may use only Claude: it waits, and the ask that Codex can take is answered."""
-    root = Root(world, "elsewhere")
-    other = world.scratch / "elsewhere-folder"
-    git(world.home, world.scratch, "clone", "-q", str(world.folder), str(other))
-    git(world.home, other, "remote", "remove", "origin")
-    (other / ".codex").mkdir()  # its own Codex settings: Lattice does not run Codex there
-    (other / ".codex/config.toml").write_text("model = 'x'\n")
-    git(world.home, other, "add", "-A")
-    git(world.home, other, "commit", "-qm", "codex settings")
-    profile = root.path / "repos/other.json"
-    profile.write_text(json.dumps({"project": "OTH", "branchPrefix": "work/", "members": {"other": {"local": str(other)}}}))
-    profile.chmod(0o600)
-    require_exit(root.run("init", "--repo", "other"), 0, "init other")
-    pinned = root.run("question", "--repo", "other", QUESTION).stdout.strip()
-    codex_answering(world, root)
+def prove_login_hold(world):
+    """A revoked login without another executor leaves one clear explanation on the ask."""
+    root = Root(world, "revoked")
     world.stand_in(ending(world.scratch, "login", "API Error: 401 OAuth token has been revoked.", is_error=True, api_error_status=401))
     result = root.run("worker", "--until-idle")
-    require_exit(result, 3, "elsewhere")
-    lines = result.stdout.splitlines()
-    require(f"done {root.identifier} answer" in lines and f"held {pinned} answer" in lines, f"other work did not go on: {result.stdout!r} {root.claims()}")
-    require("paused" not in lines and root.journal() == {"infraStreak": 0} and result.stdout.count("claude needs you") == 1, f"{result.stdout!r} {root.journal()}")
+    require_exit(result, 3, "login hold")
+    require(f"held {root.identifier} answer" in result.stdout.splitlines(), f"no hold: {result.stdout!r} {root.claims()}")
+    require("paused" not in result.stdout and root.journal() == {"infraStreak": 0} and result.stdout.count("claude needs you") == 1, f"{result.stdout!r} {root.journal()}")
     with closing(open_db(root.path / "db/lattice.sqlite")) as db:
-        leaf = get_trace(Context(db, lambda: datetime.now(UTC), "owner"), pinned)["leaf"]
+        leaf = get_trace(Context(db, lambda: datetime.now(UTC), "owner"), root.identifier)["leaf"]
     require(leaf["reason"]["class"] == "usage-hold" and "needs you" in leaf["reason"]["label"] and "revoked" in leaf["reason"]["label"], f"the ask that waits says only {leaf}")
-    print("PASS with Claude's login gone, the ask that needs Claude waits and says why, Codex answers the other, the owner is told once and --until-idle exits 3")
+    print("PASS with Claude's login gone, the ask waits and says why, the owner is told once and --until-idle exits 3")
 
 
 def citing(scratch, name, *evidence):
@@ -537,7 +519,7 @@ def prove_probe_pinned(world, *, tool_call=False):
         'if not probe:\n'
         f'    pathlib.Path({str(next_reading)!r}).replace({str(cache)!r})\n'
         'if probe:\n'
-        '    assert "--skip-git-repo-check" in sys.argv and "code_mode_host" in sys.argv\n'
+        '    assert "--skip-git-repo-check" in sys.argv and "--disable" not in sys.argv\n'
         f'    if {tool_call!r}:\n'
         '        print(json.dumps({"type": "item.started", "item": {"type": "command_execution"}}))\n'
         '        print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"ok": True})}}))\n'
@@ -683,29 +665,21 @@ def prove_usage_hold(world):
     print("PASS a rate-limited session releases a usage hold: no strike, no pause, the worker exits 4 for the window")
 
 
-def prove_unusable_session_paths(world):
-    # A root the session settings cannot name (a parenthesis, a space) still files and shows; only the worker refuses it.
+def prove_session_paths(world):
     root = Root(world, "Dropbox (Personal)")
-    shutil.rmtree(root.state / "controller-home")  # the helper seeded it; a refused start must not create it
     seen = world.stand_in(REAL)
     result = root.worker()
-    require_exit(result, 2, "a root the session settings refuse")
-    errors = [line for line in result.stderr.splitlines() if "error:" in line]
-    require(result.stdout == "" and len(errors) == 1 and "--root" in errors[0] and "host.json" in errors[0]
-            and root.claims() == [] and not list(root.runs.iterdir())
-            and not (root.state / "controller-home").exists(),
-            f"the worker said {result.stdout!r} {result.stderr!r}, claims {root.claims()}")
-    require(root.show() == "status: todo\nstage: answer\n", f"show of that root printed {root.show()!r}")
-    require(not seen.exists() and not recorded_spans(root), "a refused start ran the stand-in or recorded a span")
-    print("PASS a root the session settings refuse is refused at start with exit 2 naming the paths, no claim, no run "
-          "directory; init, question and show still work there")
+    require_exit(result, 0, "a root with parentheses and a space")
+    require(f"done {root.identifier} answer" in result.stdout.splitlines(), f"unusable root: {result.stdout}")
+    root.require_clean("space in root", seen)
+    print("PASS a root with parentheses and a space works without a generated permissions pattern")
 
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     require(shutil.which("node", path=str(Path(sys.executable).parent)) is None, "a Node tool is on PATH")
     world = World(scratch)
-    for case in (prove_answer, prove_silent_session, prove_codex_only_answer, prove_uncited, prove_refused_stop_keeps_words, prove_refusal_retried, prove_session_unknown, prove_broken_stream, prove_failed_result, prove_refused_asks, prove_other_work_goes_on, prove_probe_down, prove_probe_pinned, prove_killed_worker, prove_plain_show, prove_unusable_session_paths, prove_one_worker_per_slot, prove_usage_hold):
+    for case in (prove_answer, prove_silent_session, prove_codex_only_answer, prove_uncited, prove_refused_stop_keeps_words, prove_refusal_retried, prove_session_unknown, prove_broken_stream, prove_failed_result, prove_refused_asks, prove_login_hold, prove_probe_down, prove_probe_pinned, prove_killed_worker, prove_plain_show, prove_session_paths, prove_one_worker_per_slot, prove_usage_hold):
         case(world)
     prove_probe_pinned(world, tool_call=True)
     side_root, side = side_world(scratch / "commits")

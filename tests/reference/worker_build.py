@@ -104,9 +104,9 @@ def prove_built(scratch):
     require(sorted(spans) == sorted([("scope", 12, SCOPE_MODEL), ("worker", 12, SONNET), ("worker", 12, SONNET)]),
             f"the session spans were {spans}")
     argv = Path(f"{world.claude}.argv-1").read_text().splitlines()
-    run = Path(argv[argv.index("--settings") + 1]).parent
     added = {Path(argv[i + 1]) for i, flag in enumerate(argv) if flag == "--add-dir"}
-    require(added == {run / "brief", run / "build.git"}, f"the build's workspace includes {added}")
+    run = next(iter(added)).parent
+    require(run.parent == root.runs and added == {run / "brief", run / "build.git"}, f"the build's workspace includes {added}")
     prompt = Path(f"{world.claude}.prompt-1").read_text()
     told = [text for text in ("git push", "pr create", "mutation") if text in prompt]
     require(not told and "git bundle create ../brief/change.bundle" in prompt, f"the build prompt tells the session {told} or no bundle")
@@ -183,6 +183,8 @@ def local_codex_build(scratch, name, blocker_first=False):
         f"#!{sys.executable}\n"
         f"import json, pathlib, subprocess, sys\nsys.path.insert(0, {str(SCRIPT.parent)!r})\n"
         "from support.strict_schema import violations\n"
+        "run = pathlib.Path.cwd().parent\n"
+        "assert {pathlib.Path(sys.argv[i+1]) for i,arg in enumerate(sys.argv) if arg == '--add-dir'} == {run/'brief', run/'build.git'}\n"
         "sys.stdin.read()\n"
         # The real Codex refuses a schema outside its strict subset with an error event, turn.failed and exit 1.
         "schema = json.loads(pathlib.Path(sys.argv[sys.argv.index('--output-schema') + 1]).read_text())\n"
@@ -273,7 +275,7 @@ def prove_init_refusals(scratch):
     host = json.loads((root.path / "host.json").read_text())
     (root.path / "host.json").write_text(json.dumps({**host, "agentGithubConfigDir": str(world.host / "controller-gh")}))
     result = root.worker()
-    require(result.returncode == 2 and "agentGithubConfigDir" in result.stderr and not Path(f"{world.claude}.settings-1").exists(),
+    require(result.returncode == 2 and "agentGithubConfigDir" in result.stderr and not Path(f"{world.claude}.argv-1").exists(),
             f"a host.json naming the removed agentGithubConfigDir was accepted: {result.stderr!r}")
     print("PASS a host.json that still names agentGithubConfigDir is refused at worker start, naming the key")
 
@@ -347,8 +349,7 @@ def prove_decided(scratch):
     codex.write_text(
         f"#!{sys.executable}\nimport json, sys\n"
         f'prompt = sys.stdin.read()\nassert "Use A or B?" in prompt and {token[:30]!r} not in prompt\n'
-        'assert "--skip-git-repo-check" in sys.argv and "shell_tool" in sys.argv and "code_mode_host" in sys.argv\n'
-        'assert "agents.max_depth=0" in sys.argv and "permissions.lattice.network={enabled=false}" in sys.argv\n'
+        'assert "--skip-git-repo-check" in sys.argv and "--disable" not in sys.argv and "--ignore-user-config" not in sys.argv\n'
         'answer = {"option": "B", "confidence": 0.9, "reason": "B is what the repo uses"}\n'
         'print(json.dumps({"type": "thread.started"}))\n'
         'print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(answer)}}))\n'
@@ -378,7 +379,7 @@ def prove_decided(scratch):
     (record,) = [json.loads(line) for line in (root.state / "team.jsonl").read_text().splitlines()]
     require(record["kind"] == "decide" and record["verdict"]["option"] == "B" and f"decide:{record['id']}" in decided["evidence"][0]["cites"], f"decided: the log holds {record}")
     root.require_clean("decided")
-    print("PASS k4: a rate-limited Claude consultation falls back to restricted Codex, records both sessions, and logs the one accepted option; "
+    print("PASS k4: a rate-limited Claude consultation falls back to Codex, records both sessions, and logs the one accepted option; "
           "the rebuild is told it as binding and, asking again, waits for the owner before a second decision")
 
 

@@ -3,7 +3,6 @@
 import asyncio
 from dataclasses import dataclass, field, replace
 from math import ceil
-import os
 from pathlib import Path
 import shlex
 from tempfile import gettempdir
@@ -12,7 +11,7 @@ from typing import Any, Literal
 
 from lattice.state.executors import write_session_quota
 from lattice.worker.oracle import NativeContinuation, OracleArtifact, OracleProtocolError, Session
-from lattice.runner.claude import PROVIDER, OracleStream, claude_argv, compact_json, readonly_settings, write_settings
+from lattice.runner.claude import PROVIDER, OracleStream, claude_argv, compact_json
 from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError, cleanup_oracle_process, run_readonly_process
 from lattice.worker.agent_user import AgentUser
 from lattice.worker.provider_usage import ANTIGRAVITY_AUTH_ENV, ANTIGRAVITY_LOGIN, ANTIGRAVITY_PROFILE
@@ -22,10 +21,7 @@ from .antigravity import (
     PROVIDER as ANTIGRAVITY, AntigravityStream, agent_tools, prepare_antigravity, prepare_tools, restore_tool_policy,
     session_home, tool_authority, tool_settings, unproven,
 )
-from .codex import (
-    CONTAINER_OPTIONS, EMPTY_RUN_OPTIONS, PROVIDER as CODEX, CodexStream, codex_argv, read_overrides, runtime_note,
-    strict_schema, write_overrides,
-)
+from .codex import PROVIDER as CODEX, CodexStream, codex_argv, strict_schema
 from .confined import Hidden, confined_readonly_argv
 from .inrun import InRunError, make_dir, write_file
 from .kept import is_kept
@@ -74,7 +70,7 @@ class SessionRunner:
     ollama_routing: FallbackPolicy = FallbackPolicy()
 
     def policy(self, spec: SessionSpec) -> Policy:
-        """The one policy of this call, which every adapter states in its own CLI's settings."""
+        """Antigravity session policy."""
         return build_policy(
             spec.access, spec.run, held=[self.root / name for name in HELD_OUT],
             held_files=[self.root / "host.json", *(self.root / name for name in HELD_OUT_FILES)], home=self.host.home,
@@ -82,8 +78,8 @@ class SessionRunner:
             add_dirs=spec.add_dirs,
         )
 
-    def launch(self, spec: SessionSpec) -> tuple[bytes, tuple[str, ...]]:
-        """The session's settings (or schema for Codex/Antigravity) and argv."""
+    def launch(self, spec: SessionSpec) -> tuple[bytes | None, tuple[str, ...]]:
+        """The schema file, if any, and the native invocation."""
         provider = spec.route.provider
         if reason := refusal(provider, spec.access, tools=spec.tools, add_dirs=spec.add_dirs,
                              continuation=spec.continuation, run=spec.run):
@@ -92,21 +88,21 @@ class SessionRunner:
             raise OracleProtocolError("Route is not a registered executor route")
         if provider == OLLAMA and self.ollama_url is None:
             raise OracleProtocolError("No Ollama URL is configured")
-        policy = self.policy(spec)
-        if provider == CODEX:
-            return self._launch_codex(spec, policy)
         if provider == ANTIGRAVITY:
-            return self._launch_antigravity(spec, policy)
-        if spec.access == "read":
-            settings = readonly_settings(spec.tools, policy)
-        else:
-            settings = write_settings(spec.tools)
-        argv = claude_argv(
-            self.claude_bin, spec.run.settings, spec.route, tools=spec.tools, max_turns=spec.max_turns,
-            schema=spec.schema, add_dirs=spec.add_dirs,
-            continuation=spec.continuation,
+            return self._launch_antigravity(spec, self.policy(spec))
+        run = spec.run
+        work_dirs = tuple(path for path in spec.add_dirs if path != run.pictures)
+        if any(path not in (run.path / "brief", run.build_git) or spec.access != "write" for path in work_dirs):
+            raise OracleProtocolError("Unexpected session workspace")
+        if provider == CODEX:
+            if self.codex_bin is None:
+                raise OracleProtocolError("No Codex binary is configured")
+            argv = codex_argv(self.codex_bin, spec.route, run, work_dirs, spec.continuation)
+            return compact_json(strict_schema(spec.schema)), argv
+        return None, claude_argv(
+            self.claude_bin, spec.route, max_turns=spec.max_turns, schema=spec.schema,
+            add_dirs=spec.add_dirs, continuation=spec.continuation,
         )
-        return settings, argv
 
     def _launch_antigravity(self, spec: SessionSpec, policy: Policy) -> tuple[bytes, tuple[str, ...]]:
         """Launch Antigravity. A read call with tools or added folders runs on the CLI's own sandbox, a write call without
@@ -135,45 +131,18 @@ class SessionRunner:
         return schema_bytes, confined_readonly_argv(spec.run, hidden, self.sandbox_exec, inner,
                                                      self.host.home / ANTIGRAVITY_PROFILE)
 
-    def _codex_extra_read(self, codex: Path) -> list[Path]:
-        """Host runtime directories (`CommandLineTools`, `path_prepend`) a Codex read session needs for `git` and `python3`."""
-        extra: list[Path] = []
-        clt = Path("/Library/Developer/CommandLineTools")
-        if clt.is_dir():
-            extra.append(clt)
-        for raw in self.host.path_prepend:
-            path = Path(raw)
-            if path.is_absolute() and path.exists() and not path.is_relative_to(self.root):
-                extra.append(path)
-        if any(Path(p).is_relative_to("/opt/homebrew") for p in (*self.host.path_prepend, str(codex))):
-            extra.append(Path("/opt/homebrew"))
-        return extra
-
-    def _launch_codex(self, spec: SessionSpec, policy: Policy) -> tuple[bytes, tuple[str, ...]]:
-        """Launch Codex in read or write mode."""
-        if self.codex_bin is None:
-            raise OracleProtocolError("No Codex binary is configured")
-        codex = self.codex_bin.resolve()
-        if spec.access == "read":
-            overrides = read_overrides(spec.run, codex, policy, (*self._codex_extra_read(codex), *spec.add_dirs))
-        else:
-            overrides = write_overrides(spec.run)
-        if spec.run.empty:
-            overrides += EMPTY_RUN_OPTIONS
-        elif not os.path.lexists(spec.run.repo / ".git"):
-            overrides += CONTAINER_OPTIONS
-        argv = codex_argv(codex, spec.route, spec.run.settings, overrides, spec.continuation)
-        return compact_json(strict_schema(spec.schema)), argv
-
     def _arm(self, spec: SessionSpec) -> tuple[str, ...]:
-        settings, argv = self.launch(spec)
+        schema, argv = self.launch(spec)
         run = spec.run
         try:
             if spec.access != "read":
                 make_dir(run.path, run.cache)
             if spec.route.provider == ANTIGRAVITY:
                 make_dir(run.path, run.path / "tmp")
-            write_file(run.path, run.settings, settings)
+            elif any(not path.is_dir(follow_symlinks=False) for path in spec.add_dirs):
+                raise OracleProtocolError("Missing or linked session workspace")
+            if schema is not None:
+                write_file(run.path, run.settings, schema)
         except InRunError as error:  # a session left a link where the owner writes
             raise OracleProtocolError(f"The run directory holds {error}") from error
         return argv
@@ -192,7 +161,6 @@ class SessionRunner:
         provider, model = spec.route.provider, spec.route.model
         if provider == CODEX:
             env.pop("CLAUDE_CONFIG_DIR", None)
-            env["CODEX_HOME"] = str(self.host.home / ".codex")
             return CodexStream(model, spec.schema, empty=spec.run.empty)
         if provider == ANTIGRAVITY:
             tools = tool_session(spec.access, spec.tools, spec.add_dirs)
@@ -212,19 +180,26 @@ class SessionRunner:
                 ANTHROPIC_DEFAULT_OPUS_MODEL=model,
                 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
             )
-        return OracleStream(model, spec.tools, spec.run.repo, resumed=spec.continuation is not None and spec.continuation.resume)
+        return OracleStream(model, spec.run.repo, empty=spec.run.empty, resumed=spec.continuation is not None and spec.continuation.resume)
 
     @staticmethod
     def _prefix(spec: SessionSpec) -> str:
         return f"cd {shlex.quote(str(spec.run.repo))} && "
 
     def _prompt(self, spec: SessionSpec) -> str:
-        if spec.route.provider == ANTIGRAVITY and tool_session(spec.access, spec.tools, spec.add_dirs):
+        if spec.route.provider == ANTIGRAVITY:
+            if not tool_session(spec.access, spec.tools, spec.add_dirs):
+                return spec.prompt
             # Any added folder moves the CLI's shell off the clone (spike A10b): each command starts there again.
             return f"{spec.prompt}\n\nRuntime note: the shell does not start in the clone. Begin every command with `{self._prefix(spec).rstrip()}`."
-        if spec.route.provider != CODEX:
-            return spec.prompt
-        return f"{spec.prompt}\n\n{runtime_note(spec.access, bool(spec.tools))}"
+        prompt = spec.prompt
+        if spec.access == "read":
+            prompt += "\n\nThis task is read-only. Do not modify files or external state."
+            if not spec.tools:
+                prompt += " Answer from the provided information without calling tools except to return the structured result."
+        if spec.route.provider == CODEX:
+            prompt += "\nReturn the final JSON object directly, matching the response schema with no output wrapper."
+        return prompt
 
     async def run(
         self, spec: SessionSpec, state_dir: Path, sessions: list[Session], *, deadline: float | None = None, launch_floor_ms: int = 0,

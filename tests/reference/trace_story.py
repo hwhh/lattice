@@ -17,7 +17,6 @@ from lattice.domain.trace_spans import sessions_of
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH
 from lattice.runner.claude import OracleStream
 from lattice.runner.codex import CodexStream
-from lattice.runner.guarded import TOOLS
 from lattice.stages.publication import published
 from lattice.stages.results import Finding, VerifyResult, displayed, park
 from lattice.stages.verify import _already_verified, _kept_findings
@@ -829,7 +828,7 @@ def prove_cost(ctx):
     shown = spend(ctx, "an unrecorded Codex cache write shown", (astra, 100, 1, 0, None, None))["runs"][0]["spans"]["children"][0]["tokens"]
     check(shown == {"input": 100, "output": 1, "cacheRead": 0, "cacheCreation": 0}, f"an unrecorded Codex cache write hid the session's tokens: {shown}")
     recorded = RECORDED.read_text().splitlines()
-    stream = OracleStream(json.loads(recorded[0])["model"], TOOLS)
+    stream = OracleStream(json.loads(recorded[0])["model"])
     stream.feed("\n".join(recorded).encode(), observed_at=datetime.now(UTC))
     stream.finish(0)
     usage, billed = stream.usage, json.loads(recorded[-1])["total_cost_usd"]

@@ -6,7 +6,7 @@ and verify. An entry, all data:
   model     the launch's `--model` must resolve to it: an alias to the id the real CLI 2.1.323 gives it (ALIASES), else itself
   reports   optional: the model `init` reports instead of that resolved id
   effort    optional: the launch's `--effort` must equal it
-  tools     the launch's `--tools` must equal these
+  tools     tools the CLI reports on init
   say       texts the assistant says first, one text block each, before any command
   hold      true: after its say and commands the session waits, as a running session does, until the proof creates
             `<executable>.release-<n>-<k>` (n the entry's position, k the stage's from 0); `<executable>.held-<n>-<k>` is written when it waits
@@ -30,9 +30,9 @@ and verify. An entry, all data:
   match     with it on any entry, a launch takes the first entry not yet taken whose `match` its prompt holds (marked by
             `<executable>.taken-<n>`, no counter), so launches that run at once each find their own entry
 The prompt it was given is kept in `<executable>.prompt-<n>`, n the entry's position (from 0), and the argv it was
-launched with, one argument a line, in `<executable>.argv-<n>`; what each of its commands printed, in order, in `<executable>.out-<n>`; a copy of its `--settings` file is in `<executable>.settings-<n>` and its environment, as JSON, in `<executable>.env-<n>`.
+launched with, one argument a line, in `<executable>.argv-<n>`; what each of its commands printed, in order, in `<executable>.out-<n>`; its environment, as JSON, in `<executable>.env-<n>`.
 The provider probe's session (its prompt starts `lattice-provider-probe`) takes no entry and is answered ok.
-A launch is refused (exit 1) when `--tools`, `--model` or (when the entry names one) `--effort` differs, or when the schema holds minContains (the real CLI rejects it).
+A launch is refused (exit 1) when `--model` or (when the entry names one) `--effort` differs, or when the schema holds minContains (the real CLI rejects it).
 """
 
 import hashlib
@@ -49,7 +49,6 @@ SESSION = next((sys.argv[sys.argv.index(flag) + 1] for flag in ("--session-id", 
 # What the real CLI 2.1.323 resolves each family alias to (its initialize catalog, no tokens spent).
 ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "fable": "claude-fable-5-2", "haiku": "claude-haiku-5-5"}
 
-GUARDED = ["Bash", "Edit", "Read", "Write"]
 PROBE = "lattice-provider-probe"
 
 
@@ -59,7 +58,7 @@ def probe_reply() -> int:
         seen.write("probe\n")
     output = {"ok": True}
     print(json.dumps({"type": "system", "subtype": "init", "session_id": "probe", "model": resolve(sys.argv[sys.argv.index("--model") + 1]),
-                      "tools": ["StructuredOutput"], "mcp_servers": [], "permissionMode": "dontAsk"}), flush=True)
+                      "tools": ["StructuredOutput"], "mcp_servers": [], "permissionMode": "default"}), flush=True)
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": "probe",
                       "structured_output": {"output": output}, "terminal_reason": "completed",
                       "usage": {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}), flush=True)
@@ -81,15 +80,7 @@ def resolve(model: str) -> str:
     return ALIASES.get(model, model)
 
 
-def launched(argv: list[str], entry: dict) -> dict:
-    """The entry as launched: a session listed with the tools of every guarded stage also has a build's own when it returns a build result."""
-    build = entry["tools"] == GUARDED and "pr-opened" in argv[argv.index("--json-schema") + 1]
-    return {**entry, "tools": [*GUARDED, "Agent", "Glob", "Grep", "Skill"]} if build else entry
-
-
 def refusal(argv: list[str], entry: dict) -> str | None:
-    if argv[argv.index("--tools") + 1] != ",".join(entry["tools"]):
-        return f"--tools is not {entry['tools']}"
     if resolve(argv[argv.index("--model") + 1]) != entry["model"]:
         return f"--model is not {entry['model']}"
     if "effort" in entry and argv[argv.index("--effort") + 1] != entry["effort"]:
@@ -249,7 +240,7 @@ def init(entry: dict, index: int, session: str) -> None:
         hold(index, "start")
     print(json.dumps({"type": "system", "subtype": "init", "session_id": session, "model": entry.get("reports", entry["model"]),
                       "tools": sorted([*("Task" if tool == "Agent" else tool for tool in entry["tools"]), "StructuredOutput"]), "mcp_servers": [],
-                      "permissionMode": "dontAsk"}), flush=True)
+                      "permissionMode": "default"}), flush=True)
 
 
 def cut_short(entry: dict, session: str) -> bool:
@@ -283,16 +274,14 @@ def main() -> int:
     if index is None:
         sys.stderr.write("stand-in: no entry left that matches the prompt\n")
         return 1
-    entry = launched(sys.argv, {"commands": [], **sessions[index]})
+    entry = {"commands": [], **sessions[index]}
     session = entry.get("session_id", SESSION)
     stages = [entry, *entry.get("then", [])]
-    commands = [command for stage in stages for command in stage.get("commands", [])]
-    if (why := refusal(sys.argv, {**entry, "commands": commands})) is not None:
+    if (why := refusal(sys.argv, entry)) is not None:
         sys.stderr.write(f"stand-in: {why}\n")
         return 1
     Path(f"{sys.argv[0]}.prompt-{index}").write_text(prompt)
     Path(f"{sys.argv[0]}.argv-{index}").write_text("\n".join(sys.argv) + "\n")
-    Path(f"{sys.argv[0]}.settings-{index}").write_text(Path(sys.argv[sys.argv.index("--settings") + 1]).read_text())
     Path(f"{sys.argv[0]}.env-{index}").write_text(json.dumps(dict(os.environ)))
     init(entry, index, session)
     if entry.get("observe"):

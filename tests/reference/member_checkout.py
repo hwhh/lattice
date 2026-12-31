@@ -11,7 +11,6 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-import tomllib
 
 from http_oracle import require
 from support.agent_host import agent_in
@@ -171,7 +170,7 @@ def prove_duo(fixture):
 
 
 def prove_codex(fixture):
-    """The Codex read launch over a container skips the repository check, and its profile never writes."""
+    """Only the Codex launch over a multi-repository container skips the repository check."""
     spec = lambda run: SessionSpec(run, "p", SCHEMA, (), Route("codex", "gpt-5.5", "medium"), 5, 1000, "read")  # noqa: E731
     runs, clone_of = fixture.controller.runs, partial(rundir.clone_path, fixture.root.path)
     both = rundir.prepare_members(fixture.root.path, fixture.controller, "duo-codex", [("api", fixture.primary, clone_of(fixture.primary), fixture.world.head), ("web", fixture.other, clone_of(fixture.other), fixture.second)])
@@ -181,16 +180,11 @@ def prove_codex(fixture):
         plain = fixture.runner.launch(spec(one))[1]
         require("--skip-git-repo-check" in container, f"the Codex container launch lacks --skip-git-repo-check: {container}")
         require("--skip-git-repo-check" not in plain, "a launch over a real repository skips the repository check")
-        for run in (both, one):
-            argv = fixture.runner.launch(spec(run))[1]
-            value = next(arg for arg in argv if arg.startswith("permissions.lattice.filesystem="))
-            entries = tomllib.loads("f = " + value.split("=", 1)[1])["f"]
-            require("write" not in entries.values(), f"the Codex read profile writes: {entries}")
     finally:
         for run in (both, one):
             rundir.remove(run, fixture.controller.agent)
     require(not list(runs.iterdir()), "a run directory remains")
-    print("PASS the Codex read launch over a container carries --skip-git-repo-check and never writes")
+    print("PASS only the Codex read launch over a container carries --skip-git-repo-check")
 
 
 def prove_refused_member(fixture):

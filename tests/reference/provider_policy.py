@@ -1,6 +1,4 @@
-"""Prove the one Policy of a call: every provider states it in its own CLI's settings, and every pairing a provider cannot
-honour is refused with its one reason, both when the service picks a provider and when the runner launches. No model runs:
-`SessionRunner.launch` only renders the settings and argv, so this holds on Linux CI."""
+"""Prove native launch options, the Antigravity policy and shared routing refusals without real provider sessions."""
 
 from contextlib import closing
 from dataclasses import replace
@@ -17,7 +15,6 @@ from support.agent_host import agent_in
 
 from lattice.runner import antigravity
 from lattice.runner import policy as table
-from lattice.runner.codex import runtime_note
 from lattice.runner.guarded import TOOLS
 from lattice.runner.phase import SessionRunner, SessionSpec
 from lattice.runner.rundir import Run
@@ -30,7 +27,6 @@ from lattice.worker.scope import SCOPE_TOOLS
 from lattice.worker.skills import require_pinned_skills
 
 SCHEMA = {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"], "additionalProperties": False}
-WEB_TOOLS = ("WebSearch", "WebFetch")
 
 
 def agy_stub(path: Path, version: str, code: int = 0) -> Path:
@@ -70,116 +66,54 @@ def refused(call, reason: str, *, within: bool = False) -> None:
     raise AssertionError(f"was not refused with {reason!r}")
 
 
-def codex_config(argv) -> dict[str, str]:
-    """The `-c key=value` overrides of a Codex argv."""
-    return dict(item.split("=", 1) for flag, item in zip(argv, argv[1:], strict=False) if flag == "-c")
-
-
-def codex_entries(argv) -> dict[str, str]:
-    """The filesystem profile's `path=access` entries."""
-    body = codex_config(argv)["permissions.lattice.filesystem"].strip("{}")
-    return {key.strip('"'): value.strip('"') for key, value in (entry.split("=", 1) for entry in body.split(","))}
-
-
-def prove_hidden_paths(runner, run):
-    """The policy's hidden paths appear in each CLI's own dialect, for every access level."""
-    for access in ("read", "write"):
-        policy = runner.policy(spec(run, "claude", access))
-        require(policy.hidden_dirs and policy.hidden_files, f"{access} policy hides nothing")
-        settings, _ = runner.launch(spec(run, "claude", access))
-        deny = json.loads(settings)["permissions"]["deny"]
-        if access == "read":
-            for path in policy.hidden_dirs:
-                require(f"Read(/{path}/**)" in deny, f"claude {access} does not deny reading {path}")
-            for path in policy.hidden_files:
-                require(f"Read(/{path})" in deny, f"claude {access} does not deny reading {path}")
-        for provider in ("codex", "antigravity") if access == "read" else ():
-            _, argv = runner.launch(spec(run, provider, access))
-            text = argv[2] if provider == "antigravity" else json.dumps(codex_entries(argv))
-            require(all(str(path) in text for path in (*policy.hidden_dirs, *policy.hidden_files)), f"{provider} {access} lacks a hidden path")
-    print("PASS one policy hides the same held paths and credentials in Claude's rules and sandbox, Codex's profile and Antigravity's seatbelt")
-
-
-def prove_claude_rules(runner, run):
-    """Claude read keeps no Bash, keeps its working-directory rule and has web tools only when listed; write never does."""
-    bare = json.loads(runner.launch(spec(run, "claude", "read"))[0])["permissions"]
-    require("Bash" in bare["deny"] and "Bash" not in bare["allow"], "claude read gives Bash")
-    require(bare["blockReadsOutsideWorkingDirectories"] is True, "claude read lost its working-directory rule")
-    require(not any(tool in bare["allow"] for tool in WEB_TOOLS), "claude read has web tools nobody listed")
-    listed = json.loads(runner.launch(spec(run, "claude", "read", tools=("Read", *WEB_TOOLS)))[0])["permissions"]
-    require(all(tool in listed["allow"] for tool in WEB_TOOLS), "claude read dropped the web tools the call lists")
-    for access in ("write",):
-        permissions = json.loads(runner.launch(spec(run, "claude", access, tools=TOOLS))[0])["permissions"]
-        require(all(tool in permissions["deny"] for tool in WEB_TOOLS), f"claude {access} lets a web tool through")
-    print("PASS Claude read has no Bash, keeps its working-directory rule and web tools only when listed; write denies them")
-
-
-def prove_network(runner, run):
-    """A Codex read session never has network."""
-    _, argv = runner.launch(spec(run, "codex", "read"))
-    require(codex_config(argv)["permissions.lattice.network"] == "{enabled=false}" and "--enable" not in argv, "codex read has network")
-    print("PASS Codex read never has network")
-
-
-def prove_codex_files(runner, run):
-    """Codex write reads all but the hidden paths, read only the clone and toolchain folders; read writes nothing, write only the policy's roots; both refuse every temp folder."""
-    read = codex_entries(runner.launch(spec(run, "codex", "read"))[1])
-    grants = {path for path, access in read.items() if access in ("read", "write") and not path.startswith(":")}
-    require("write" not in read.values(), "codex read can write")
-    require(str(run.repo) in grants and all(Path(path).is_absolute() for path in grants), f"codex read grants {grants}")
-    require(not any(str(run.path.parent) == path or str(runner.root) == path for path in grants), "codex read reaches the root")
-    for entry in (":tmpdir", ":slash_tmp", "/private/var/tmp"):
-        require(read.get(entry) == "deny", f"codex read does not deny {entry}")
-    policy = runner.policy(spec(run, "codex", "write"))
-    hidden = (*policy.hidden_dirs, *policy.hidden_files)
-    config = codex_config(runner.launch(spec(run, "codex", "write"))[1])
-    require(config["sandbox_mode"] == '"danger-full-access"' and not any(key.startswith("permissions.") for key in config), f"codex write has a profile: {config}")
-    require(":root" not in read and read.get(":minimal") == "read" and all(read.get(str(path)) == "deny" for path in hidden), "codex read is not the allowlist with the hidden paths denied")
-    extra = run.path / "brief"
-    extra.mkdir(exist_ok=True)
-    run.pictures.mkdir(exist_ok=True)
-    require(f'TMPDIR="{run.cache}"' in codex_config(runner.launch(spec(run, "codex", "write"))[1])["shell_environment_policy.set"], "codex write TMPDIR is not the cache")
-    for access, tools in (("read", ()), ("read", ("Read",)), ("write", TOOLS)):
-        note = runner._prompt(spec(run, "codex", access, tools=tools))
-        require(note.endswith(runtime_note(access, bool(tools))) and note.startswith("prompt"), f"codex {access} prompt lacks its adapter's note")
-    web = spec(run, "codex", "read", tools=("Read", *WEB_TOOLS))
-    require(codex_config(runner.launch(web)[1])["web_search"] == '"disabled"', "codex read with web tools listed can search the web")
-    require("WebSearch, WebFetch" in runner._prompt(web) and "do not exist" in runner._prompt(web), "codex is not told the web tools are absent")
-    require("Runtime note" not in runner._prompt(spec(run, "claude", "read")), "a non-Codex prompt carries the Codex note")
-    print("PASS Codex write has no profile and runs on the full-access mode, read only the clone and toolchain and writes nothing, temp folders denied; prompt carries the adapter's note")
-
-
-def prove_codex_continuation(runner, run):
-    """An ordinary, persistent and resumed launch all apply the complete policy and schema of this turn."""
+def prove_native_launch(runner, run):
+    """Only task inputs, run-local workspaces and orchestration flags go to either CLI."""
     native_id = "01234567-89ab-7abc-8123-0123456789ab"
-    for access in ("read", "write"):
-        call = spec(run, "codex", access, add_dirs=(run.pictures,))
-        schema, ordinary = runner.launch(call)
-        fresh_schema, fresh = runner.launch(replace(call, continuation=NativeContinuation(native_id, False, "codex")))
-        resume_schema, resumed = runner.launch(replace(call, continuation=NativeContinuation(native_id, True, "codex")))
-        require(ordinary.count("--ephemeral") == 1 and "--ephemeral" not in fresh and native_id not in fresh,
-                f"Codex {access} launch chose the wrong persistence")
-        require(resumed[1:3] == ("exec", "resume") and resumed[-2:] == (native_id, "-"), "missing native resume target")
-        require(schema == fresh_schema == resume_schema and tuple(arg for arg in ordinary if arg != "--ephemeral") == fresh
-                and tuple(arg for arg in resumed if arg not in ("resume", "--", native_id)) == fresh,
-                f"Codex {access} changed its schema or launch options for a continuing turn")
-    print("PASS Codex read and write preserve the complete per-call policy and schema on fresh and resumed conversations")
+    brief = run.path / "brief"
+    for folder in (run.pictures, run.build_git, brief):
+        folder.mkdir()
+    claude = {"--print", "--output-format", "--verbose", "--model", "--effort", "--max-turns", "--json-schema",
+              "--no-session-persistence", "--session-id", "--resume", "--add-dir"}
+    codex = {"--ephemeral", "--json", "-m", "-c", "--output-schema", "--skip-git-repo-check", "--add-dir", "--", "-"}
+    for provider, options in (("claude", claude), ("codex", codex)):
+        for access in ("read", "write"):
+            work = (brief, run.build_git) if access == "write" else ()
+            call = spec(run, provider, access, tools=("Read",), add_dirs=(*work, run.pictures))
+            fresh = NativeContinuation(native_id, False, provider)
+            expected = set(work) | ({run.pictures} if provider == "claude" else set())
+            for continuation in (None, fresh, replace(fresh, resume=True)):
+                schema, argv = runner.launch(replace(call, continuation=continuation))
+                require(set(arg for arg in argv if arg.startswith("-")) <= options, f"unexpected {provider} options: {argv}")
+                dirs = {Path(argv[i + 1]) for i, arg in enumerate(argv) if arg == "--add-dir"}
+                require(dirs == expected, f"{provider} {access} workspace: {dirs}")
+                if provider == "claude":
+                    require(schema is None and json.loads(argv[argv.index("--json-schema") + 1])["required"] == ["output"],
+                            "Claude needs the inline result schema only")
+                    continue
+                require(argv.count("-c") == 1 and argv[argv.index("-c") + 1] == 'model_reasoning_effort="medium"',
+                        f"Codex configuration overrides: {argv}")
+                require(schema and json.loads(schema)["required"] == ["a"] and argv[argv.index("--output-schema") + 1] == str(run.settings),
+                        "Codex lost the schema for this call")
+                require(("--ephemeral" in argv) == (continuation is None), "wrong Codex persistence")
+                if continuation and continuation.resume:
+                    require(argv[-2:] == (native_id, "-") and argv.index("resume") == 2 + 2 * len(work), "wrong Codex resume target")
+    print("PASS native options and schemas on ordinary, fresh and resumed reads and writes, with only task directories added")
 
 
 def prove_bad_inputs(scratch, runner, run):
-    """A bad input is refused before anything launches."""
-    starred, run2 = build(scratch, "star")
-    starred = replace(starred, host=replace(starred.host, claude_config=starred.host.claude_config / "*"))
+    brief = run.path / "brief"
+    brief.rmdir()
+    brief.symlink_to(scratch, target_is_directory=True)
     for provider in ("claude", "codex"):
-        refused(lambda: starred.launch(spec(run2, provider, "read")), table.HIDDEN_PATH)
-    print("PASS a hidden path with a wildcard is refused before launch")
+        denied = spec(run, provider, "write", add_dirs=(brief,))
+        refused(lambda: runner._arm(denied), "Missing or linked session workspace")
+        refused(lambda: runner.launch(replace(denied, add_dirs=(scratch,))), "Unexpected session workspace")
+    print("PASS a symlinked or external workspace is refused before launch")
 
 
 def prove_table(scratch, runner, run):
     """Each refused pairing raises its one reason from the table, from the service and from the runner alike."""
     service = AgentService(runner)
-    dot, dot_run = build(scratch, "dot")
-    (dot_run.repo / ".codex").mkdir()
     agents, agents_run = build(scratch, "agents")
     (agents_run.repo / ".agents").mkdir()
     empty = Run(runner.root / "runs" / "empty", runner.root, True)
@@ -189,7 +123,6 @@ def prove_table(scratch, runner, run):
         ("antigravity", "write", {}, agents_run, table.CLONE_CONFIG),
         ("antigravity", "read", {"tools": ("Read",)}, agents_run, table.CLONE_CONFIG),
         ("antigravity", "read", {"add_dirs": (runner.root,)}, agents_run, table.CLONE_CONFIG),
-        ("codex", "read", {}, dot_run, table.CLONE_CONFIG),
         ("codex", "write", {}, empty, table.EMPTY_RUN),
         ("codex", "read", {"tools": ("Read",)}, empty, table.EMPTY_RUN),
         ("codex", "read", {"add_dirs": (runner.root,)}, empty, table.EMPTY_RUN),
@@ -198,7 +131,7 @@ def prove_table(scratch, runner, run):
         ("antigravity", "write", {}, empty, table.EMPTY_RUN),
     )
     for provider, access, fields, where, reason in cases:
-        owner = dot if where is dot_run else agents if where is agents_run else runner
+        owner = agents if where is agents_run else runner
         refused(lambda: owner.launch(spec(where, provider, access, **fields)), reason)
         call = AgentCall("issue", "build" if access != "read" else "plan", "medium", access, where, "p", SCHEMA,
                          required_provider=provider, **fields)
@@ -320,34 +253,24 @@ def prove_agy_settings(scratch):
 
 
 def prove_clone_config(scratch):
-    """Config the clone, an added folder or a member checkout carries and its CLI would load refuses the call; only the CLI's own."""
+    """Only Antigravity rejects project configuration, and only in the roots it loads."""
     runner, run = build(scratch, "config")
     member = run.repo / "member"
     (member / ".git").mkdir(parents=True)
-    plain = run.repo / "plain"
-    plain.mkdir()
-    (plain / ".codex").mkdir()  # not a checkout: nothing loads it
     added = run.path / "brief"
-    added.mkdir()
-    for name, provider, where in ((".codex", "codex", member), (".codex", "codex", added), (".agents", "antigravity", added)):
-        (where / name).mkdir()
-        fields = {"add_dirs": (added,)}
-        refused(lambda: runner.launch(spec(run, provider, "write", **fields)), table.CLONE_CONFIG)
-        (where / name).rmdir()
-    runner.launch(spec(run, "codex", "write", add_dirs=(added,)))
+    (added / ".agents").mkdir(parents=True)
+    refused(lambda: runner.launch(spec(run, "antigravity", "write", add_dirs=(added,))), table.CLONE_CONFIG)
+    (added / ".agents").rmdir()
     # Antigravity loads hooks from the clone root and each added folder only, never from a member checkout (spike A10a).
     (member / ".agents").mkdir()
     runner.launch(spec(run, "antigravity", "read", tools=("Read",), add_dirs=(added,)))
     call = AgentCall("issue", "plan", "medium", "read", run, "p", SCHEMA, tools=("Read",), required_provider="antigravity")
     require(AgentService(runner).resolve_route(call)[0].provider == "antigravity", "a member's .agents refused an Antigravity read")
-    # A dangling link is config too (lexists), and a tool-free Antigravity or any Claude call is not refused for what its CLI never loads.
+    # A dangling link is config too.
     (run.repo / ".agents").symlink_to(run.path / "nowhere")
     refused(lambda: runner.launch(spec(run, "antigravity", "read", tools=("Read",))), table.CLONE_CONFIG)
     runner.launch(spec(run, "antigravity", "read"))
-    (run.repo / ".codex").mkdir()
-    for access in ("read", "write"):
-        runner.launch(spec(run, "claude", access))
-    print("PASS a clone, added folder or (Codex) member checkout carrying config its CLI loads is refused; an Antigravity member checkout, a tool-free Antigravity or any Claude call is not")
+    print("PASS Antigravity refuses hooks in the clone or added folder, and allows member checkouts and tool-free reads")
 
 
 def prove_agy_version(scratch):
@@ -375,7 +298,7 @@ def prove_agy_version(scratch):
 
 
 def prove_call(runner, run):
-    """An unknown access or tool name is a mistake at construction."""
+    """Access is a Lattice decision. Native tool names are not."""
     base = ("issue", "build", "medium", "write", run, "p", SCHEMA)
     for access in ("admin", "", "Write"):
         try:
@@ -383,24 +306,14 @@ def prove_call(runner, run):
         except OracleProtocolError:
             continue
         raise AssertionError(f"access {access!r} was accepted")
-    for tool in ("Frobnicate", "bash", ""):
-        try:
-            AgentCall(*base, tools=(tool,))
-        except OracleProtocolError:
-            continue
-        raise AssertionError(f"tool {tool!r} was accepted")
-    AgentCall(*base, tools=(*TOOLS, *ORACLE_TOOLS, *SCOPE_TOOLS))
-    print("PASS an unknown access or tool is refused at construction; every tool Lattice passes is accepted")
+    AgentCall(*base, tools=("mcp__local__inspect",))
+    print("PASS unknown access is refused and native tools need no Lattice registration")
 
 
 def main(scratch: Path):
     require_pinned_skills()
     runner, run = build(scratch, "main")
-    prove_hidden_paths(runner, run)
-    prove_claude_rules(runner, run)
-    prove_network(runner, run)
-    prove_codex_files(runner, run)
-    prove_codex_continuation(runner, run)
+    prove_native_launch(runner, run)
     prove_bad_inputs(scratch, runner, run)
     prove_table(scratch, runner, run)
     prove_agy_settings(scratch)
