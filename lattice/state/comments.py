@@ -167,18 +167,19 @@ _OWNER_DECISION = """type IN ('job.answered', 'issue.updated') AND json_extract(
 
 
 def _current_direction(tx: Context, graph: WorkGraph, part: str) -> tuple[str | None, tuple[str, ...]]:
-    """The current PM receipt, if any, and the words that would repeat the last direction. A reply can be on any containing ask."""
+    """The current PM receipt, if any, and the words that would repeat the last direction. Its thread may no longer contain the part."""
+    # Reopening a deleted project can reuse a label. Its old receipts predate this part's creation.
     row = tx.db.execute(
-        f"""SELECT type, payload FROM outbox
-            WHERE key IN (SELECT value FROM json_each(?))
-              AND ((key = ? AND {_OWNER_DECISION})
-                OR (type = 'issue.commented' AND json_extract(payload, '$.comment.authorRole') = 'pm'
-                    AND json_extract(payload, '$.comment.change.part') = ?
-                    AND json_extract(payload, '$.comment.change.appliedAt') IS NOT NULL))
+        f"""SELECT type, payload, seq FROM outbox WHERE key = ? AND (type = 'issue.created' OR ({_OWNER_DECISION}))
+            UNION ALL
+            SELECT type, payload, seq FROM outbox
+            WHERE type = 'issue.commented' AND json_extract(payload, '$.comment.authorRole') = 'pm'
+              AND json_extract(payload, '$.comment.change.appliedAt') IS NOT NULL
+              AND json_extract(payload, '$.comment.change.part') = ?
             ORDER BY seq DESC LIMIT 1""",
-        (json.dumps([part, *graph.ancestors(part)]), part, graph.label(part)),
+        (part, graph.label(part)),
     ).fetchone()
-    if not row:
+    if not row or row[0] == "issue.created":
         return None, ()
     event, data = row[0], json.loads(row[1])
     if event == "issue.commented":

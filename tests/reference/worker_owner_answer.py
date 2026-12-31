@@ -44,6 +44,7 @@ from lattice.team.supervisor import DELIVERY, INFORMATION
 from lattice.state.comments import NOT_CHANGED, TOO_LATE, apply_triage, notify_backlog_overlap
 from lattice.state.dependencies import add_dependency
 from lattice.state.issues import create_issue, delete_issue, update_issue
+from lattice.state.projects import create_project, delete_project
 from lattice.state.dropped import NOTE
 from lattice.localqueue.queue import LOCAL_AGENT
 from lattice.worker.wire import Fenced
@@ -539,6 +540,14 @@ def prove_upgraded_redirect(scratch):
     require(json.dumps({"part": "LAT-1", "direction": direction, "state": "made"}) in planner_prompt(world, 0),
             "the PM lost the actual direction applied before the upgrade")
     print("PASS repeating a pre-upgrade message or its paraphrased direction preserves the active claim")
+    owner(root, delete_project, "LAT", lambda _: None)
+    owner(root, create_project, {"key": "LAT", "name": "lattice"})
+    owner(root, create_issue, {"projectId": "LAT", "title": "Another report", "stage": "plan"})
+    queue = local_queue(root)
+    message = queue.comment("LAT-1", direction)
+    reply = queue.reply(message["id"], "Changing it.", author_role="pm", part="LAT-1")
+    require(reply["change"], "a new part inherited an old direction when its project key was reused")
+    print("PASS a recreated project can reuse a part label without inheriting a previous direction")
 
 
 def prove_renewed_redirect(scratch):
@@ -623,7 +632,8 @@ def prove_change_bound(scratch):
     world, root = published_case(scratch, "change-bound")
     group = {"goal": "Contract", "done_when": ["Every export covers twelve months"], "out_of_scope": [], "chunks": []}
     children = [{"key": key, "title": key, "description": f"{key}.", "stage": "build"} for key in ("pdf", "csv")]
-    settled(root, local_queue(root), 3, "plan", {"plan": f"```json plan\n{json.dumps(group)}\n```"}, "close", {"children": children, "edges": []})
+    queue = local_queue(root)
+    settled(root, queue, 3, "plan", {"plan": f"```json plan\n{json.dumps(group)}\n```"}, "close", {"children": children, "edges": []})
     pause_stages(root)
     (card,) = offered(world, root, "LAT-1", ("LAT-5", "Cover one month."))
     require(card["change"] and card["change"]["part"] == "LAT-5", f"a nested part was not offered: {card}")
@@ -632,6 +642,16 @@ def prove_change_bound(scratch):
     bound = [(sorted(held["binds"]), held["lines"]) for held in facts["must_hold"]]
     require(bound == [(["LAT-2", "LAT-4", "LAT-5"], PLAN["done_when"]), (["LAT-4", "LAT-5"], group["done_when"])], f"the lines that bind the parts are {bound}")
     print("PASS on the top ask's page the prompt holds the lines of the split part between it and a part it may change, bound to that part and not to another")
+    owner(root, update_issue, "LAT-3", {"parentId": None})
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+        db.execute("UPDATE stages SET paused = 0")
+    claim = asyncio.run(queue.claim("plan", LOCAL_AGENT, 90, "detached", repo="lattice"))
+    require(claim.job and claim.job.issue.identifier == "LAT-5", "the detached part did not start planning")
+    before = work(root)
+    duplicate = queue.comment("LAT-5", "Cover one month.")
+    reply = queue.reply(duplicate["id"], "Changing it.", author_role="pm", part="LAT-5")
+    require(not reply["change"] and work(root) == before, "detaching an ancestor let a duplicate revoke the part's claim")
+    print("PASS a direction on a former ancestor still protects the active claim from a duplicate on the part")
 
 
 
