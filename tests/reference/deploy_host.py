@@ -11,9 +11,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
-from support.agent_host import host_keys
 
-from lattice.cli.service import label_for
+from lattice.cli.service import label_for, plist_for
 
 UV = f"""#!{sys.executable}
 import sys
@@ -140,6 +139,20 @@ def unimportable(root, repository, tools, host):
     git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "fixed", cwd=repository)
 
 
+def upgrade(new_root, repository, tools, good):
+    root = new_root("no-host", None)
+    result = deploy(root, repository, tools)
+    require(result.returncode == 0 and (root / "env/current").is_symlink(), f"no host.json must deploy: {result.stderr}")
+
+    legacy = good | {"agentUser": "old", "agentHome": "/old", "sudoBin": "/old/sudo", "claudeConfigDir": "/old/.claude"}
+    root = new_root("legacy", legacy)
+    result = deploy(root, repository, tools)
+    require(result.returncode == 0 and (root / "runs").is_dir(), "a legacy host must deploy with owner-private runs")
+    require(json.loads((root / "host.json").read_bytes()) == legacy, "deploy rewrote host settings")
+    env = plist_for(root, None)["EnvironmentVariables"]
+    require(env["PATH"] == os.environ["PATH"] and env.keys() <= {"HOME", "PATH", "USER"}, "service lost PATH or copied unrelated environment")
+
+
 def main():
     with TemporaryDirectory() as raw:
         scratch = Path(raw).resolve()
@@ -155,8 +168,8 @@ def main():
         git("init", "-q", cwd=repository)
         git("add", "file", cwd=repository)
         git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "c", cwd=repository)
-        good = {"claudeBin": str(uv), "ghBin": str(uv), "claudeConfigDir": str(config),
-                "controllerGithubConfigDir": str(config), "runsDir": str(runs), **host_keys(scratch)}
+        good = {"claudeBin": str(uv), "ghBin": str(uv),
+                "controllerGithubConfigDir": str(config), "runsDir": str(runs)}
 
         def new_root(name, host):
             root = scratch / name
@@ -165,10 +178,7 @@ def main():
                 (root / "host.json").write_text(json.dumps(host))
             return root
 
-        root = new_root("no-host", None)
-        result = deploy(root, repository, tools)
-        require(result.returncode == 0 and (root / "env/current").is_symlink(), f"no host.json must deploy: {result.stderr}")
-
+        upgrade(new_root, repository, tools, good)
         root = new_root("valid", good)
         result = deploy(root, repository, tools)
         require(result.returncode == 0 and (root / "env/current").is_symlink(), f"a loadable host.json must deploy: {result.stderr}")

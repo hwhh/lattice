@@ -116,4 +116,4 @@ class GuardedStage:
             raise TurnLimit(choice.maxTurns) from hit
 
     async def cleanup(self, state: Path, request_id: str) -> None:
-        await cleanup_phase(run_at(self.root, self.controller.runs, request_id), state, self.controller.agent)
+        await cleanup_phase(run_at(self.root, self.controller.runs, request_id), state)

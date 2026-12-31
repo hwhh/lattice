@@ -7,8 +7,6 @@ import shlex
 import sys
 from typing import Any
 
-from lattice.worker.agent_user import AgentUser
-
 from .probe import ProviderProbe
 
 # Nothing to do now: no work, or the provider's window is spent (the queue does not hold the issue, so claiming
@@ -37,7 +35,7 @@ class Hold:
 
 @dataclass
 class Worker:
-    """The owner's root, the folder its runs are made in, the user its agent CLIs run as, and the journal that holds the worker-wide state (the infra streak, the pause and its request: slot 0's journal), the
+    """The owner's root, the folder its runs are made in, and the journal that holds the worker-wide state (the infra streak, the pause and its request: slot 0's journal), the
     lock a streak decision holds from reading the streak to writing it, and whether slots may still claim: `admitting`
     is cleared when the loop records a stop or a failure, and by a usage settle once its release is accepted (under
     `settling`, which every claim also holds from its check to its receipt); only the loop sets it again, when a pause
@@ -49,7 +47,6 @@ class Worker:
     journal: Path
     root: Path
     runs: Path
-    agent: AgentUser
     settling: asyncio.Lock = field(default_factory=asyncio.Lock)
     admitting: bool = True
     provider: ProviderProbe | None = None

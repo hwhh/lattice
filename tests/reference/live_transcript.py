@@ -198,13 +198,13 @@ class Live:
         """One session of the claim, on its own run directory, as a task."""
         self.runs += 1
         run = rundir.prepare(self.world.root, self.world.controller, GITHUB, f"live-{self.runs}", self.head)
-        runner, spec = session_of(self.world.root, self.world.host, self.world.controller, run, self.claude)
+        runner, spec = session_of(self.world.root, self.world.paths, self.world.controller, run, self.claude)
 
         async def go():
             try:
                 return await runner.run(replace(spec, prompt=match), self.world.state, attempt.sessions)
             finally:
-                await cleanup_phase(run, self.world.state, self.world.controller.agent)
+                await cleanup_phase(run, self.world.state)
         return asyncio.create_task(go())
 
     def read(self, issue, claim):

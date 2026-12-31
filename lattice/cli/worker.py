@@ -11,7 +11,7 @@ import sys
 from time import monotonic
 from typing import Any, Literal, NamedTuple
 
-from lattice.cli.host import HostConfig, Refused, agent_user, hidden_paths, session_runner
+from lattice.cli.host import HostConfig, Refused, hidden_paths, session_runner
 from lattice.cli.printable import ERROR_CHARS, printable_line
 from lattice.cli.push import Outbox, digest, message
 from lattice.dispatch.fault import said
@@ -44,7 +44,6 @@ from lattice.team.audit import audit_schema
 from lattice.team.autopilot import Autopilot
 from lattice.team.milestone_audit import milestone_audit
 from lattice.team.pm import ProjectManager
-from lattice.worker.agent_user import agent_can_use_runs
 from lattice.worker.fault import SessionFault
 from lattice.worker.oracle import OracleProtocolError, UnsupportedOracleEvent
 from lattice.worker.control import LockBusy, LockUnavailable, Superseded, locked_state, profile_files, require_current
@@ -102,7 +101,7 @@ def _controller(root: Path, host: HostConfig) -> Controller:
     hidden = hidden_paths(root, host)
     return Controller(home=root / "state" / "controller-home", gh_bin=Path(host.ghBin) if host.ghBin else None,
                       gh_config=Path(host.controllerGithubConfigDir) if host.controllerGithubConfigDir else None,
-                      runs=Path(host.runsDir), agent=agent_user(host), app=host.githubApp,
+                      runs=Path(host.runsDir), app=host.githubApp,
                       protected=(*hidden.dirs, *hidden.files))
 
 
@@ -165,7 +164,7 @@ def _stages(
 ) -> list[Stage]:
     if project.fault is not None:
         _warn(f"project {project.name}: {project.fault}")
-        return [FaultStage(name, project.fault, project.paths, root, controller.runs, controller.agent) for name in CLAIM_ORDER]  # ty: ignore[invalid-explicit-return]
+        return [FaultStage(name, project.fault, project.paths, root, controller.runs) for name in CLAIM_ORDER]  # ty: ignore[invalid-explicit-return]
     try:  # the guarded sessions quote and run the pinned skills: refuse now if they differ from PIN.json
         require_pinned_skills()
         critic_rules()
@@ -190,7 +189,7 @@ def _stages(
     keys = {member.origin: key for key, member in project.members.items()}
     # Each of build, verify and merge runs on the member its leaf is bound to.
     delivery = [MemberRouter(name, {origin: stages[index] for origin, stages in members}, keys,  # ty: ignore[invalid-argument-type]
-                             len(project.members) > 1, project.key.upper(), root, controller.runs, controller.agent)
+                             len(project.members) > 1, project.key.upper(), root, controller.runs)
                 for index, name in enumerate(("build", "verify", "merge"))]
     stages = [AnswerStage(ReadOnlyAnswerActor(answer, protocol)), ScopeStage(scope, protocol, planner, project.name), *delivery]
     _checked(stages)
@@ -768,7 +767,7 @@ async def _ticks(
     outbox = Outbox(state, push_url) if push_url is not None else None
     owner = _Owner(outbox, served)
     starts = await _recover_stranded(root, [(SLOT, state), *stranded], worker, served, outbox)
-    await sweep_pm(root, controller.runs, controller.agent, state)  # no PM or reply session runs yet: a PM directory now is a crashed one's
+    await sweep_pm(root, controller.runs, state)  # no PM or reply session runs yet: a PM directory now is a crashed one's
     await asyncio.to_thread(sweep_unfinished, root)
     slots = _Slots({SLOT: state, **dict(lanes)}, worker, until_idle, starts, last, reload)
     idle = asyncio.Event()
@@ -815,7 +814,7 @@ def drive(root: Path, state: Path, controller: Controller, served: list[Served],
     directory, its lock held too), after recovering each `stranded` slot's run, likewise; STOP_EXIT of the tick that
     stopped it, RESTART_EXIT when a deploy replaced its environment. `reload` puts the projects as they are now into `served`. `service` is recorded as the evidence of an unattended run (`lattice.eval.uptime`)."""
     controller.home.mkdir(mode=0o700, exist_ok=True)
-    worker = Worker(state / "journal.json", root, controller.runs, controller.agent, provider=provider, health={} if health is None else health)
+    worker = Worker(state / "journal.json", root, controller.runs, provider=provider, health={} if health is None else health)
 
     async def probe() -> None:
         await asyncio.to_thread(_git_probe, root, controller)
@@ -864,8 +863,6 @@ def run_worker(
 ) -> int:
     """STOP_EXIT of the tick that stopped it, FAILED_EXIT when a tick raised, RESTART_EXIT when a deploy replaced its environment."""
     controller = _controller(root, host)
-    if not agent_can_use_runs(controller.agent, controller.runs):
-        raise Refused("host.json: runsDir: the agent's read/write preflight failed")
     health: dict[str, Any] = {}
     repos = root / "repos"
 

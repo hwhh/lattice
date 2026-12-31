@@ -35,7 +35,7 @@ class BranchMergeStage:
         """Nothing to refuse at the start: the folder is read as each ask reaches it, and one that cannot be read parks that ask."""
 
     async def cleanup(self, state: Path, request_id: str) -> None:
-        await cleanup_phase(run_at(self.root, self.controller.runs, request_id), state, self.controller.agent)
+        await cleanup_phase(run_at(self.root, self.controller.runs, request_id), state)
 
     async def cleared(self, code: str, runs: Sequence[Mapping[str, Any]], reason: str, stage: str, asked: str = "") -> bool:
         """Whether the checks a publish part waits on have finished, or the folder's disk has space again: no other park of this stage clears by itself."""

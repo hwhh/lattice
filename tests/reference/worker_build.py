@@ -247,19 +247,19 @@ def prove_local_contradictory_answer(scratch):
           "and the honest answer after it reaches verify")
 
 
-def prove_stripped_cache_starts_fresh(scratch):
-    """A session that strips the permissions of its run's cache folder (an agent may) leaves a run no other session can be armed in: the next
+def prove_stripped_brief_starts_fresh(scratch):
+    """A session that strips the permissions of its run's brief folder (an agent may) leaves a run no other session can be armed in: the next
     build starts in a fresh one. It is never a Lattice defect: the worker is not paused and no Traceback appears."""
-    world, root = case(scratch, "stripped-cache", [{"usage_limit": True, "observe": "chmod 000 ../cache"}, {"commands": FIRST, "output": OPENED}])
+    world, root = case(scratch, "stripped-brief", [{"usage_limit": True, "observe": "chmod 000 ../brief"}, {"commands": FIRST, "output": OPENED}])
     try:
         require(root.ticks(2) == [f"advance {root.identifier} plan", f"usage {root.identifier} build"], f"the limit was not a hold: {root.claims()}")
         ticks = root.ticks(1)
-        require(ticks == [f"advance {root.identifier} build"], f"the stripped cache folder stopped the next build: {ticks}, {root.claims()}")
+        require(ticks == [f"advance {root.identifier} build"], f"the stripped brief folder stopped the next build: {ticks}, {root.claims()}")
         require(not root.journal().get("paused"), f"the journal holds a pause: {root.journal()}")
     finally:
-        for cache in root.runs.glob("*/cache"):
-            cache.chmod(0o700)
-    print("PASS a cache folder a session stripped of permissions does not stop the next build, and the worker is not paused")
+        for brief in root.runs.glob("*/brief"):
+            brief.chmod(0o700)
+    print("PASS a brief folder a session stripped of permissions does not stop the next build, and the worker is not paused")
 
 
 def prove_init_refusals(scratch):
@@ -588,7 +588,7 @@ def prove_newer_schema(scratch):
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     prove_changed_files(scratch)
-    for prove in (prove_built, prove_local_quota_fallback, prove_local_contradictory_answer, prove_stripped_cache_starts_fresh, prove_init_refusals, prove_blocked, prove_pm_carries_decisions, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_unusable_bundles, prove_build_infra_close, prove_newer_schema):
+    for prove in (prove_built, prove_local_quota_fallback, prove_local_contradictory_answer, prove_stripped_brief_starts_fresh, prove_init_refusals, prove_blocked, prove_pm_carries_decisions, prove_decided, prove_undecided, prove_owner_only, prove_decision_sees_exclusions, prove_overridden_decision, prove_redirect_reopens_the_ask, prove_state_keeps_exclusions, prove_refusals_count_to_the_issue, prove_unusable_bundles, prove_build_infra_close, prove_newer_schema):
         prove(scratch)
 
 

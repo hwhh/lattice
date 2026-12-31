@@ -18,9 +18,8 @@ from lattice.runner.app_token import GithubApp
 from lattice.runner.confined import Hidden
 from lattice.runner.policy import home_credentials
 from lattice.runner.phase import SessionRunner
-from lattice.runner.session import Controller, Host
+from lattice.runner.session import Controller
 from lattice.team.autopilot import DEFAULT_ENVELOPE, Envelope
-from lattice.worker.agent_user import AgentUser, agent_problem
 from lattice.worker.profile import ProfileError, RepoProfile
 from lattice.worker.project import Project, load_projects, project_named
 from lattice.worker.provider_usage import parse_mac
@@ -46,7 +45,7 @@ def _absolute(check: Callable[[Path], bool], problem: str) -> AfterValidator:
     return AfterValidator(validate)
 
 
-# Only stat is used on the Claude and GitHub directories; nothing inside them is opened or listed.
+# The GitHub config directory is checked by stat alone.
 type Executable = Annotated[str, _absolute(lambda p: p.is_file() and os.access(p, os.X_OK), "must be an executable file")]
 type Directory = Annotated[str, _absolute(Path.is_dir, "must be an existing directory")]
 
@@ -75,7 +74,7 @@ def _runs_dir(value: str) -> str:
         raise ValueError("must be an existing directory") from None
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError("must be a directory, not a link")
-    if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise ValueError("must be owned by you and closed to group and others (mode 0700)")
     return value
 
@@ -143,10 +142,6 @@ class HostConfig(BaseModel):
     ollamaWakeBroadcast: IPv4Host = "255.255.255.255"
     ollamaRouting: OllamaRoutingConfig = OllamaRoutingConfig()
     impeccableBin: Executable | None = None  # the pinned design engine
-    claudeConfigDir: Directory
-    agentUser: Annotated[str, Field(min_length=1)]  # the macOS user every agent CLI runs as
-    agentHome: Directory  # that user's home, outside the owner's
-    sudoBin: Executable  # how the worker becomes agentUser: `sudo -n -u`
     controllerGithubConfigDir: Directory | None = None
     runsDir: RunsDir  # the folder every run directory is made in
     githubApp: GithubApp | None = None  # the controller acts as this App, its key at <controllerGithubConfigDir>/app.pem; absent, as the login in that directory
@@ -161,7 +156,7 @@ class HostConfig(BaseModel):
     def refuse_removed_keys(cls, data: object) -> object:
         """A host.json from before sessions lost their GitHub credential: say what to do, not just that the key is extra."""
         if isinstance(data, dict) and (named := [key for key in REMOVED_KEYS if key in data]):
-            raise ValueError(f"{', '.join(named)}: removed, since no session holds a GitHub credential. Before deleting the key: revoke the agent login's token "
+            raise ValueError(f"{', '.join(named)}: removed. Before deleting the key: revoke the agent login's token "
                              "and remove that account's repo access, then delete the old login directory (a session could read one left on disk)")
         return data
 
@@ -215,6 +210,16 @@ def load_host(root: Path) -> HostConfig:
         data = json.loads((root / "host.json").read_bytes())
     except (OSError, ValueError):
         raise Refused("host.json: <root>: missing or not valid JSON") from None
+    # Old runsDir may grant inherited access to the retired account. Leave it and its files untouched.
+    legacy = {"agentUser", "agentHome", "sudoBin", "claudeConfigDir"}
+    if isinstance(data, dict) and legacy <= data.keys():
+        runs = root / "runs"
+        try:
+            runs.mkdir(mode=0o700, exist_ok=True)
+        except OSError:
+            raise Refused("host.json: runsDir: cannot create the owner's run directory") from None
+        data = {key: value for key, value in data.items() if key not in legacy}
+        data["runsDir"] = str(runs)
     try:
         host = HostConfig.model_validate(data)
     except ValidationError as error:
@@ -225,13 +230,11 @@ def load_host(root: Path) -> HostConfig:
         )) from None
     runs, private = Path(host.runsDir).resolve(), root.resolve()
     try:
-        if within(Path(host.agentHome), Path.home()):
-            raise Refused("host.json: agentHome: must be outside your home")
         overlap = within(runs, private) or within(private, runs)
     except OSError:
         raise Refused("host.json: runsDir: cannot be compared with the private root") from None
-    if overlap:
-        raise Refused("host.json: runsDir: must be beside the private root, not the root, inside it or holding it")
+    if overlap and runs != private / "runs":
+        raise Refused("host.json: runsDir: use <root>/runs or a directory separate from the private root")
     return host
 
 
@@ -274,32 +277,18 @@ def load_repos(root: Path) -> list[Project]:
 
 
 def hidden_paths(root: Path, host: HostConfig) -> Hidden:
-    """The root (the controller's home is in it), the runs folder (a run is re-allowed inside it), the controller's GitHub config, and what
-    no agent session may read. The API opens no folder in one of these, and a copy of a folder leaves them out."""
-    dirs, files = home_credentials(Path.home(), Path(host.claudeConfigDir))
+    """Paths excluded from folder copies and eval commands."""
+    dirs, files = home_credentials(Path.home())
     github = [Path(host.controllerGithubConfigDir)] if host.controllerGithubConfigDir else []
     return Hidden([root, Path(host.runsDir), *github, *dirs], files)
-
-
-def agent_user(host: HostConfig) -> AgentUser:
-    """The user agent CLIs run as, refused before any session when it or the owner's home would let a session reach the owner."""
-    agent = AgentUser(host.agentUser, Path(host.agentHome), Path(host.sudoBin))
-    if problem := agent_problem(agent):
-        raise Refused(problem)
-    return agent
-
-
-def agent_host(host: HostConfig, profiles: Sequence[RepoProfile]) -> Host:
-    """The session's host: every member's path_prepend, once each, so a tool only one member's toolchain provides is found."""
-    path_prepend = tuple(dict.fromkeys(path for profile in profiles for path in profile.path_prepend))
-    return Host(home=Path(host.agentHome), user=host.agentUser, claude_config=Path(host.claudeConfigDir), path_prepend=path_prepend)
 
 
 def session_runner(
     root: Path, host: HostConfig, profiles: Sequence[RepoProfile], controller: Controller, health: dict[str, Any] | None = None,
 ) -> SessionRunner:
+    path_prepend = tuple(dict.fromkeys(path for profile in profiles for path in profile.path_prepend))
     return SessionRunner(
-        root, agent_host(host, profiles), controller, Path(host.claudeBin),
+        root, path_prepend, controller, Path(host.claudeBin),
         Path(host.codexBin) if host.codexBin else None,
         Path(host.antigravityBin) if host.antigravityBin else None,
         health if health is not None else {},

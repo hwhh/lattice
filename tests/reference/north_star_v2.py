@@ -24,7 +24,6 @@ import httpx
 
 from http_oracle import require
 from sqlite_migration import historical
-from support.agent_host import agent_in, host_keys
 from support import stand_in_session
 from support.api_server import OWNER
 from support.plan_world import chunk, plan, review
@@ -48,7 +47,7 @@ from lattice.runner.confined import confined_argv
 from lattice.runner.phase import SessionRunner, SessionSpec
 from lattice.runner.rundir import remove, run_at
 from lattice.runner.service import FAILURE_THRESHOLD, AgentCall, AgentService, NoConfiguredExecutor
-from lattice.runner.session import Controller, Host
+from lattice.runner.session import Controller
 from lattice.team.decide import LATE, Decider
 from lattice.state.comments import NOT_CHANGED, notify_backlog_overlap
 from lattice.stages.consult import OWNER_ONLY
@@ -85,8 +84,8 @@ def _make_runner(
         gh_stub.chmod(0o755)
     return SessionRunner(
         root=root,
-        host=Host(home, "proof", home / ".claude", ()),
-        controller=Controller(home, gh_stub, home / "ctrl-gh", root / "runs", agent_in(scratch)),
+        path_prepend=(),
+        controller=Controller(home, gh_stub, home / "ctrl-gh", root / "runs"),
         claude_bin=claude_bin,
         codex_bin=codex_bin,
         antigravity_bin=agy_bin,
@@ -170,7 +169,7 @@ async def _run_pillar2(scratch: Path) -> None:
     )
     runner = _make_runner(root, scratch, standin)
     pm = ProjectManager(root=root, runner=runner, project="LAT")
-    worker = Worker(root / "state/journal.json", root, root / "runs", agent_in(root))
+    worker = Worker(root / "state/journal.json", root, root / "runs")
 
     # Bad input: PM tries to triage an unknown issue LAT-999 -> rejected as malformed, backlog stays intact,
     # AND atomic claim backoff prevents an immediate retry loop (`0` extra LLM launches)!
@@ -1161,14 +1160,14 @@ async def _run_pillar4(scratch: Path) -> None:
     require(json.loads(art_agy.output) == {"from": "antigravity"} and sessions[-1].usage is not None
             and sessions[-1].usage.model == "gemini-4-hydrogen-high" and sessions[-1].usage.cache_read_tokens == 1, f"agy output mismatch: {art_agy}")
 
-    # Write-stage (`verify`) quota failover on the SAME `Run`: `run.cache` already exists on fallback -> succeeds without FileExistsError!
+    # Write-stage (`verify`) quota failover on the same run.
     (root / "state/quotas.json").unlink(missing_ok=True)
     write_call = AgentCall(
         issue_id="iss-3", role="verify", difficulty="high", access="write",
         run=runs["r3"], prompt="Verify after claude 429", schema=schema, preferred_provider="claude",
     )
     art_write = await service.execute(write_call, root / "state", sessions)
-    require(json.loads(art_write.output) == {"from": "antigravity"} and runs["r3"].cache.is_dir(),
+    require(json.loads(art_write.output) == {"from": "antigravity"},
             f"write-stage failover failed: {art_write}")
     # Separate `AgentService(runner)` instances share `runner.health` so `claude`'s 429 cooldown persists across calls!
     require(AgentService(runner).available_providers("write") == ("codex", "antigravity"),
@@ -1235,7 +1234,7 @@ async def _check_conversations(root: Path, runner: SessionRunner, template: Agen
         if provider in ("codex", "antigravity"):
             await _refused(service, follow, OracleProtocolError, prompt="wrong identity", launches=1)
     await _check_agy_tool_conversation(root, runner, template)
-    remove(run, runner.controller.agent)
+    remove(run)
     assert not (root / "state/conversations" / run.path.name).exists()
     print("PASS all three executors keep their native session across turns, reject foreign or changed scope and honor quota")
 
@@ -1263,15 +1262,15 @@ async def _check_agy_tool_conversation(root: Path, runner: SessionRunner, templa
         alternate = run.path / "alternate-agy"
         shutil.copy2(runner.antigravity_bin, alternate)
         await _refused(AgentService(replace(runner, antigravity_bin=alternate, health={})), follow, OracleProtocolError)
-        changed_path = replace(runner.host, path_prepend=("/another/bin",))
-        await _refused(AgentService(replace(runner, host=changed_path, health={})), follow, OracleProtocolError)
+        changed_path = ("/another/bin",)
+        await _refused(AgentService(replace(runner, path_prepend=changed_path, health={})), follow, OracleProtocolError)
         extra.rename(run.path / "old")
         extra.mkdir()  # Same lexical path and declared grant, different directory.
         await _refused(service, follow, OracleProtocolError)
         extra.rmdir()
         (run.path / "old").rename(extra)
-        changed = replace(runner, host=replace(runner.host, home=root), health={})
-        await _refused(AgentService(changed), follow, OracleProtocolError)
+        with patch.dict(os.environ, {"HOME": str(root)}):
+            await _refused(AgentService(replace(runner, health={})), follow, OracleProtocolError)
         await _refused(AgentService(replace(runner, health={})), follow, OracleUsageLimit, launches=1, prompt="quota after init")
         sessions = []
         second = await service.execute(follow, root / "state", sessions)
@@ -1282,7 +1281,7 @@ async def _check_agy_tool_conversation(root: Path, runner: SessionRunner, templa
         del binding["toolAuthority"]
         record.write_text(json.dumps(binding))
         await _refused(service, follow, OracleProtocolError)
-        remove(run, runner.controller.agent)
+        remove(run)
     print("PASS Antigravity resumes read and write tools on the original ID and refuses changed roles, roots and launch identity before launch")
 
 
@@ -1568,11 +1567,10 @@ async def _check_pillar4_dot_codex(
 
 def prove_credential_boundary(scratch: Path) -> None:
     root = scratch / "state-root"
-    (scratch / "hk").mkdir()
     run = run_at(root, root / "runs", "canary")
     run.repo.mkdir(parents=True)
     runner = _make_runner(root, scratch, Path("/usr/bin/true"))
-    worker_home = runner.host.home
+    worker_home = runner.controller.home
     profile = worker_home / ".gemini"
     canary = profile / "antigravity-cli/settings.json"
     ssh = worker_home / ".ssh/canary"
@@ -1580,8 +1578,8 @@ def prove_credential_boundary(scratch: Path) -> None:
     controller = replace(runner.controller, home=root / "controller")
     controller.home.mkdir()
     sandbox = Path("/usr/bin/sandbox-exec")
-    host = HostConfig(claudeBin="/usr/bin/true", ghBin="/usr/bin/true", claudeConfigDir=str(worker_home / ".claude"),
-                      controllerGithubConfigDir=str(controller.gh_config), runsDir=str(controller.runs), **host_keys(scratch / "hk"))
+    host = HostConfig(claudeBin="/usr/bin/true", ghBin="/usr/bin/true",
+                      controllerGithubConfigDir=str(controller.gh_config), runsDir=str(controller.runs))
     with patch.dict(os.environ, {"HOME": str(worker_home)}):
         hidden = hidden_paths(root, host)
     require(profile in hidden.dirs, "eval and onboard must protect the CLI profile")
@@ -1633,10 +1631,6 @@ async def _check_ollama_fallback(
     full_host = {
         "claudeBin": str(runner.claude_bin),
         "ghBin": str(runner.controller.gh_bin),
-        "claudeConfigDir": str(runner.host.claude_config),
-        "agentUser": runner.controller.agent.name,
-        "agentHome": str(runner.controller.agent.home),
-        "sudoBin": str(runner.controller.agent.sudo),
         "controllerGithubConfigDir": str(runner.controller.gh_config),
         "runsDir": str(runner.controller.runs),
     }
@@ -1728,7 +1722,8 @@ def _installed(scratch: Path) -> None:
                   prove_reply_about_an_answer, prove_reply_offers_a_change):
         prove(scratch)
     prove_pillar3_scope_and_timeline(scratch)
-    asyncio.run(_run_pillar4(scratch))
+    with patch.dict(os.environ, {"HOME": str(scratch / "runner-home")}):
+        asyncio.run(_run_pillar4(scratch))
     prove_repository_question_routing(scratch)
     prove_credential_boundary(scratch)
 

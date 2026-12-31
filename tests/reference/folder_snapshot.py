@@ -17,7 +17,6 @@ from time import sleep, time
 from folder_projects import ask, commit, opened, require_parked, script, session_world
 from http_oracle import require
 from project_files import FolderApi, profiles
-from support.agent_host import agent_in
 from support.worker_world import GITHUB, Root, git, require_exit
 from worker_scope import SCOPE, SCOPE_MODEL, query
 
@@ -320,7 +319,7 @@ def prove_changed_between(scratch):
     put(folder, "passing/x.txt", "x\n")
     secret = world.home / ".ssh"
     put(secret, "plain/app/inner.txt", "SECRET\n")
-    controller = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=(secret,))
+    controller = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, protected=(secret,))
     read = partial(rundir.refresh_clone, root.path, controller, str(folder), checked_out=True)
 
     def swap():
@@ -354,7 +353,7 @@ def prove_capture_chosen(scratch):
     put(folder, "note.txt", "one\n")
     opened(root, "notes", folder)
     targets, read_only = member_targets(project_named("notes", root.path / "repos"))
-    controller = partial(Controller, root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host))
+    controller = partial(Controller, root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs)
     session = partial(ReadOnlySession, root.path, runner=None, targets=targets, read_only=read_only, role="oracle", difficulty="low", tools=ORACLE_TOOLS, schema={})
     asking = session(controller=controller(protected=()))
 
@@ -371,7 +370,7 @@ def prove_capture_chosen(scratch):
     run = rundir.prepare_members(root.path, asking.controller, "chosen-1", chosen.checkouts())
     require((run.repo / "app/note.txt").read_text() == "one\n" and git(world.home, run.repo / "app", "rev-parse", "HEAD") == chosen.members[0].head, "the ask was given another capture's tree")
     require([asking.line_counts(base)("app/note.txt") for base in (chosen, later)] == [1, 2], "a citation is not checked against the capture its ask chose")
-    rundir.remove(run, asking.controller.agent)
+    rundir.remove(run)
     aged(chosen)
     put(folder, "note.txt", "one\ntwo\nthree\n")
     newest = asking.capture_base()

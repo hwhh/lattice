@@ -17,7 +17,6 @@ import tempfile
 from time import time
 
 from lattice.domain.scrub import cut
-from lattice.worker.agent_user import AgentUser, open_to_owner
 from lattice.worker.journal import REQUEST_ID, request_slot
 from lattice.worker.oracle_process import OracleCleanupError, cleanup_oracle_process
 from lattice.worker.processes import ProcessError, ProcessSpawnError, run_bounded
@@ -110,14 +109,6 @@ class Run:
         return self.path / "build.git"
 
     @property
-    def gh(self) -> Path:
-        return self.path / "gh"
-
-    @property
-    def cache(self) -> Path:
-        return self.path / "cache"
-
-    @property
     def settings(self) -> Path:
         return self.path / "settings.json"
 
@@ -156,7 +147,7 @@ def carries_build(run: Run) -> bool:
             with open_dir(run.path, folder) as fd:
                 if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
                     return False
-        for made in (run.path / "brief", run.gh, run.cache, run.path / "tmp", run.pictures):  # made again where they are missing
+        for made in (run.path / "brief", run.path / "tmp", run.pictures):  # made again where they are missing
             if os.path.lexists(made):
                 with open_dir(run.path, made):
                     pass
@@ -783,7 +774,6 @@ def _run_dir(root: Path, controller: Controller, request_id: str) -> Run:
         raise RunDirError("request id is not valid")
     run = run_at(root, controller.runs, request_id)
     _make(run)
-    make_dir(run.path, run.gh)
     return run
 
 
@@ -1014,7 +1004,7 @@ def tree_changes(controller: Controller, clone: Path, run: Run, head: str, key: 
     own attributes, and keeps the paths whose bytes, with every conversion off, are not those of that fresh checkout. A member of a project of
     several (`key`) is the clone at run.repo/<key>, checked through its own fresh git directory, and its paths are named `<key>/path`."""
     tree = run.repo if key is None else run.repo / key
-    _open_work_tree(run, tree, controller.agent)
+    _open_work_tree(run, tree)
     with tempfile.TemporaryDirectory(dir=clone.parent, prefix="check-") as scratch:
         check = Path(scratch) / "check.git"
         _git(controller, clone.parent, "init", "--bare", "--quiet", str(check))
@@ -1031,29 +1021,15 @@ def tree_changes(controller: Controller, clone: Path, run: Run, head: str, key: 
     return sorted(path if key is None else f"{key}/{path}" for path in changed)
 
 
-def _past_agent(run: Run, agent: AgentUser, act: Callable[[], None]) -> None:
-    """Do `act`, a repeatable one, on the run directory; where the owner is refused, have the agent user open up what it made and do it again."""
-    try:
-        act()
-    except OSError as error:
-        if error.errno not in (errno.EACCES, errno.EPERM):
-            raise
-        open_to_owner(agent, run.path)
-        act()
-
-
-def _open_work_tree(run: Run, tree: Path, agent: AgentUser) -> None:
+def _open_work_tree(run: Run, tree: Path) -> None:
     """`add -A` skips, without failing, a directory the session made unreadable, so open them first. The session controls
     this directory: one it deleted, replaced by a link or a file (a link above it, `run.repo` of a member, included), or
     nested too deep is a retry, not a worker defect. It is reached from `run.path` through descriptors, so no link is followed."""
 
-    def open_up() -> None:
+    try:
         with open_dir(run.path, tree) as fd:
             os.fchmod(fd, stat.S_IRWXU)
             _open_children(fd)
-
-    try:
-        _past_agent(run, agent, open_up)
     except (OSError, NotImplementedError, RecursionError) as error:
         raise RunDirError(f"the work tree cannot be opened: {type(error).__name__}") from error
 
@@ -1132,7 +1108,7 @@ def _delete_noted(runs_fd: int, name: str, expected: str) -> None:
     os.rmdir(name, dir_fd=runs_fd)
 
 
-def remove(run: Run, agent: AgentUser) -> None:
+def remove(run: Run) -> None:
     """Delete the run directory only if the root's note holds its identity, so only a directory this root made; anything
     else at that name is left, a leak and never a deletion. A run directory already gone is removed."""
     if REQUEST_ID.fullmatch(run.path.name):
@@ -1142,9 +1118,9 @@ def remove(run: Run, agent: AgentUser) -> None:
     note = run.root / "state" / "runs" / run.path.name
     try:
         expected = note.read_text()
-        runs_fd = os.open(run.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        runs_fd = os.open(run.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            _past_agent(run, agent, lambda: _delete_noted(runs_fd, run.path.name, expected))
+            _delete_noted(runs_fd, run.path.name, expected)
         finally:
             os.close(runs_fd)
     except PermissionError as error:  # something a hostile session locked even against its own user: reported and kept with its note, never a crash
@@ -1167,7 +1143,7 @@ def _made(root: Path, owned: Callable[[str], bool]) -> list[str]:
     return [name for name in sorted(path.name for path in notes.iterdir()) if REQUEST_ID.fullmatch(name) and owned(name)]
 
 
-async def _remove_owned(root: Path, runs: Path, agent: AgentUser, state_dir: Path, owned: Callable[[str], bool]) -> None:
+async def _remove_owned(root: Path, runs: Path, state_dir: Path, owned: Callable[[str], bool]) -> None:
     try:
         info = runs.lstat()
     except OSError as error:
@@ -1177,17 +1153,17 @@ async def _remove_owned(root: Path, runs: Path, agent: AgentUser, state_dir: Pat
     for name in _made(root, owned):
         entry = runs / name
         try:
-            await cleanup_oracle_process(state_dir, name, agent)
+            await cleanup_oracle_process(state_dir, name)
         except OracleCleanupError as error:
             raise OracleCleanupError(f"leftover run directory {entry} kept: {error}") from error
-        remove(Run(entry, root), agent)
+        remove(Run(entry, root))
 
 
-async def sweep(root: Path, runs: Path, agent: AgentUser, state_dir: Path, keep: str | None, slot: int) -> None:
+async def sweep(root: Path, runs: Path, state_dir: Path, keep: str | None, slot: int) -> None:
     """Remove every run of `slot` but the one to keep and those a stopped build may carry on in (`kept.py`), each only after its process group is proven gone. Another slot's
     run is not this slot's to remove: its process record is in that slot's state directory. The PM's run is no slot's:
     the PM removes it itself, and `sweep_pm` removes one a crash left."""
-    await _remove_owned(root, runs, agent, state_dir, lambda name: (
+    await _remove_owned(root, runs, state_dir, lambda name: (
         name != keep and request_slot(name) == slot and not name.startswith(PM_PREFIX) and not is_kept(root, name)))
 
 
@@ -1205,7 +1181,7 @@ def sweep_unfinished(root: Path) -> None:
                     left.unlink()
 
 
-async def sweep_pm(root: Path, runs: Path, agent: AgentUser, state_dir: Path) -> None:
+async def sweep_pm(root: Path, runs: Path, state_dir: Path) -> None:
     """Remove every PM run directory, for the worker's startup phase, when no PM session can be running: each only after its
     process group is proven gone, by the record in `state_dir`, the slot-0 directory the PM runs with."""
-    await _remove_owned(root, runs, agent, state_dir, lambda name: name.startswith(PM_PREFIX))
+    await _remove_owned(root, runs, state_dir, lambda name: name.startswith(PM_PREFIX))

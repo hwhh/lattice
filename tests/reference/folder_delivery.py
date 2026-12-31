@@ -20,7 +20,6 @@ from folder_projects import commit, held, repository, require_no_paths, require_
 from http_oracle import require
 from parent_verify import AUDIT, api_block, block
 from project_files import FolderApi, write
-from support.agent_host import agent_in
 from support.published import PLAN, publish, two
 from support.worker_world import GITHUB, Root, git, project_file, require_exit
 from worker_build import AGAIN, OPENED
@@ -635,7 +634,7 @@ def prove_full_folder(scratch):
 
 
 def controller_of(world, root):
-    return Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=())
+    return Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, protected=())
 
 
 def prove_no_git(scratch):

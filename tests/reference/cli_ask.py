@@ -14,7 +14,6 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from http_oracle import require
-from support.agent_host import host_keys
 from support.project_http import install_wheel
 
 from lattice.localqueue import queue as local
@@ -36,7 +35,7 @@ PROFILE = {"project": "LAT", "branchPrefix": "work/", "members": {"lattice": {
 
 
 def lattice(scratch, root, *argv):
-    env = {"PATH": str(Path(sys.executable).parent), "HOME": str(scratch / "home"), "TMPDIR": str(scratch)}  # the owner home: closed, and not holding the agent's
+    env = {"PATH": str(Path(sys.executable).parent), "HOME": str(scratch / "home"), "TMPDIR": str(scratch)}
     return subprocess.run(
         [sys.executable, "-I", "-B", "-m", "lattice", "--root", root, *argv], cwd=scratch, env=env,
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
@@ -50,11 +49,9 @@ def synthetic_host(scratch):
     (scratch / "home").mkdir(mode=0o700)
     (host / "claude").write_text("#!/bin/sh\n")
     (host / "claude").chmod(0o755)
-    (host / "claude-config").mkdir()
     (host / "runs").mkdir(mode=0o700)
     return {
-        "claudeBin": str(host / "claude"), "claudeConfigDir": str(host / "claude-config"),
-        **host_keys(host),
+        "claudeBin": str(host / "claude"),
         "runsDir": str(host / "runs"),
     }
 
@@ -235,7 +232,6 @@ def prove_codex_usage(scratch, root):
 
 
 def prove_bad_host_and_root(scratch, host):
-    # Nine bad fields and an unknown key: more text than one error line holds.
     broken = {**dict.fromkeys(host, 1), "extraKey": 1}
     root = private_root(scratch, "bad-host", broken)
     result = lattice(scratch, root, "init", "--repo", "lattice")

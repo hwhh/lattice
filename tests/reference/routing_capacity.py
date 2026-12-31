@@ -7,13 +7,12 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from support.agent_host import agent_in
 from support.stand_in_providers import CODEX_ERRORS, claude_initialize, claude_usage
 
 from lattice.runner.phase import SessionRunner
 from lattice.runner.rundir import run_at
 from lattice.runner.service import AgentCall, AgentService, NoConfiguredExecutor
-from lattice.runner.session import Controller, Host
+from lattice.runner.session import Controller
 from lattice.state.database import open_db
 from lattice.state.executors import read_quota_cache, write_quota_cache
 from lattice.worker.oracle import OracleUsageLimit
@@ -53,7 +52,7 @@ async def prove(root):
     (root / "db").mkdir()
     # All three binaries are present. Any unexpected model invocation fails.
     binary = Path("/usr/bin/false")
-    runner = SessionRunner(root, Host(root, "proof", root / "claude", ()), Controller(root, binary, root / "gh", root / "runs", agent_in(root)),
+    runner = SessionRunner(root, (), Controller(root, binary, root / "gh", root / "runs"),
                            binary, codex_bin=binary, antigravity_bin=binary)
     service = AgentService(runner)
     call = AgentCall("one-issue", "plan", "high", "read", run_at(root, root / "runs", "run-0"), "Plan.", {})

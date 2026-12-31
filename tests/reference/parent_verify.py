@@ -16,7 +16,6 @@ import sys
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
-from support.agent_host import agent_in
 from support.plan_world import chunk, plan, review
 from support.published import PLAN, publish, rows, two
 from support.project_http import install_wheel
@@ -88,7 +87,7 @@ async def built_back_to_plan(root):
             run, _ = claimed
             if stage == "build":
                 await queue.telemetry(run["issueId"], run["token"], {"final": True, "spans": spans})
-            require(await settle(queue, Worker(path, root.path, root.runs, agent_in(root.path)), path, run, admitted(Advance(then, "earlier", {}), run["token"])) == "advance",
+            require(await settle(queue, Worker(path, root.path, root.runs), path, run, admitted(Advance(then, "earlier", {}), run["token"])) == "advance",
                     f"the {stage} run did not advance to {then}")
 
 

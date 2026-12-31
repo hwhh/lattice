@@ -12,16 +12,15 @@ from lattice.state.executors import write_session_quota
 from lattice.worker.oracle import NativeContinuation, OracleArtifact, OracleProtocolError, Session
 from lattice.runner.claude import PROVIDER, OracleStream, claude_argv, compact_json
 from lattice.worker.oracle_process import OracleProcessError, cleanup_oracle_process, run_readonly_process
-from lattice.worker.agent_user import AgentUser
 from lattice.worker.routing import FallbackPolicy, Route
 
 from .antigravity import PROVIDER as ANTIGRAVITY, AntigravityStream, antigravity_argv, tool_authority
 from .codex import PROVIDER as CODEX, CodexStream, codex_argv, strict_schema
-from .inrun import InRunError, make_dir, write_file
+from .inrun import InRunError, write_file
 from .kept import is_kept
 from .policy import OLLAMA, refusal
 from .rundir import Run, remove
-from .session import Controller, Host, session_env
+from .session import Controller, session_env
 
 
 class LaunchDeadline(OracleProcessError):
@@ -30,8 +29,7 @@ class LaunchDeadline(OracleProcessError):
 
 @dataclass(frozen=True, slots=True)
 class SessionSpec:
-    """One session, whatever runs it: `run` holds the work directory; `access` is `read` or `write` (may edit its clone,
-    never holds a GitHub credential)."""
+    """The work directory, task and intended access for a native session."""
 
     run: Run
     prompt: str
@@ -53,7 +51,7 @@ class SessionRunner:
     """The one place a session is started across Claude, Codex, Antigravity, and Ollama."""
 
     root: Path
-    host: Host
+    path_prepend: tuple[str, ...]
     controller: Controller
     claude_bin: Path
     codex_bin: Path | None = None
@@ -79,7 +77,7 @@ class SessionRunner:
         if provider == ANTIGRAVITY:
             argv = antigravity_argv(self.antigravity_bin, spec.route, run, spec.add_dirs, spec.continuation)
             if spec.continuation and spec.continuation.resume:
-                authority = tool_authority(run, Path(argv[0]), self._env(spec), spec.add_dirs)
+                authority = tool_authority(run, Path(argv[0]), session_env(self.path_prepend), spec.add_dirs)
                 if spec.continuation.tool_authority != authority:
                     raise OracleProtocolError("Antigravity conversation workspace changed")
             return compact_json(spec.schema), argv
@@ -97,8 +95,6 @@ class SessionRunner:
         schema, argv = self.launch(spec)
         run = spec.run
         try:
-            if spec.access != "read":
-                make_dir(run.path, run.cache)
             if any(not path.is_dir(follow_symlinks=False) for path in spec.add_dirs):
                 raise OracleProtocolError("Missing or linked session workspace")
             if schema is not None:
@@ -107,16 +103,11 @@ class SessionRunner:
             raise OracleProtocolError(f"The run directory holds {error}") from error
         return argv
 
-    def _env(self, spec: SessionSpec) -> dict[str, str]:
-        return session_env(self.host, spec.run.gh, gh_bin=self.controller.gh_bin, cache=None if spec.access == "read" else spec.run.cache)
-
     def _stream(self, spec: SessionSpec, env: dict[str, str]):
         provider, model = spec.route.provider, spec.route.model
         if provider == CODEX:
-            env.pop("CLAUDE_CONFIG_DIR", None)
             return CodexStream(model, spec.schema, empty=spec.run.empty)
         if provider == ANTIGRAVITY:
-            env.pop("CLAUDE_CONFIG_DIR", None)
             tools = spec.access == "write" or bool(spec.tools or spec.add_dirs)
             return AntigravityStream(model, spec.schema, spec.continuation, tools=tools, prefix=self._prefix(spec))
         if provider == OLLAMA:
@@ -162,7 +153,7 @@ class SessionRunner:
     ) -> OracleArtifact:
         """Failures are the stream's and the process's own exceptions; the caller maps them."""
         argv = await asyncio.to_thread(self._arm, spec)
-        env = self._env(spec)
+        env = session_env(self.path_prepend)
         stream = self._stream(spec, env)
         authority = None
         if spec.route.provider == ANTIGRAVITY and spec.continuation and not spec.continuation.resume:
@@ -179,7 +170,7 @@ class SessionRunner:
         try:
             artifact = await run_readonly_process(
                 state_dir, spec.run.path.name, argv=argv, cwd=spec.run.repo, env=env, prompt=prompt,
-                deadline_ms=ceil(remaining_ms), stream=stream, agent=self.controller.agent,
+                deadline_ms=ceil(remaining_ms), stream=stream,
             )
             return replace(artifact, tool_authority=authority) if authority else artifact
         finally:
@@ -188,8 +179,8 @@ class SessionRunner:
                 await asyncio.to_thread(write_session_quota, self.root, stream.quota, stream.quota_at)
 
 
-async def cleanup_phase(run: Run, state_dir: Path, agent: AgentUser) -> None:
+async def cleanup_phase(run: Run, state_dir: Path) -> None:
     """Prove the process group gone, then remove the run directory unless its build may carry on; unproven keeps the directory. Repeatable."""
-    await cleanup_oracle_process(state_dir, run.path.name, agent)
+    await cleanup_oracle_process(state_dir, run.path.name)
     if not is_kept(run.root, run.path.name):
-        remove(run, agent)
+        remove(run)

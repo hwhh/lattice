@@ -1,6 +1,6 @@
 """Deadline-bound execution of trusted POSIX worker helpers."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import os
 import selectors
@@ -105,7 +105,6 @@ def run_bounded(
     env: Mapping[str, str],
     deadline_ms: int,
     max_output_bytes: int,
-    also_kill: Callable[[int], None] | None = None,
     pass_fds: Sequence[int] = (),
 ) -> RunResult:
     """Run a helper in a new session and capture stdout, stderr and exit status.
@@ -113,8 +112,7 @@ def run_bounded(
     Output past max_output_bytes, stdout and stderr together, kills the group
     and fails the run; it is never returned. SIGCHLD must stay at SIG_DFL and
     this call must own all waits for its direct child. Tools must keep their
-    work inside the new process group. `also_kill` gets the group ID after the
-    owner's own kill, for processes of another user that this one cannot signal.
+    work inside the new process group.
     The helper inherits `pass_fds`.
     """
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
@@ -172,14 +170,7 @@ def run_bounded(
                     drain_output = failure is None
                     if not stop_attempted:
                         try:
-                            try:
-                                _kill_owned_group(child.pid)
-                            except PermissionError:
-                                if also_kill is None:
-                                    raise
-                                # the group holds another user's processes, which only `also_kill` can signal
-                            if also_kill is not None:
-                                also_kill(child.pid)
+                            _kill_owned_group(child.pid)
                         except ChildProcessError:
                             raise _record_failure(failure, _ownership_lost(child)) from None
                         except OSError as error:

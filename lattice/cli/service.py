@@ -41,7 +41,7 @@ def plist_for(root: Path, repo: str | None) -> dict:
     stays down (resume kicks it) instead of restarting a worker that would exit at once, again and again. Without a repo
     the worker serves every profile in the root."""
     logs = root / "state"
-    environment = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
+    environment = {"HOME": str(Path.home()), "PATH": os.environ.get("PATH", os.defpath)}
     if "USER" in os.environ:
         environment["USER"] = os.environ["USER"]
     return {

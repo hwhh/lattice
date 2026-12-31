@@ -1,5 +1,6 @@
 """Session eligibility and private paths excluded from folder copies and eval."""
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -16,9 +17,10 @@ CONTINUATION = "The conversation belongs to another executor"
 EMPTY_RUN = "An empty decision directory requires a read-only call without tools or added paths"
 
 
-def home_credentials(home: Path, claude_config: Path) -> tuple[list[Path], list[Path]]:
+def home_credentials(home: Path) -> tuple[list[Path], list[Path]]:
     """Sensitive paths that the controller excludes from copies and eval."""
-    return ([claude_config, home / ".ssh", home / ".config/gh", home / ".codex", home / ".gemini",
+    configured = [Path(os.environ[key]) for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GH_CONFIG_DIR") if os.environ.get(key)]
+    return ([*configured, home / ".claude", home / ".ssh", home / ".config/gh", home / ".codex", home / ".gemini",
              home / ".local/share/lattice-antigravity"],  # A retired profile may still hold credentials.
             [home / name for name in HOME_CREDENTIAL_FILES])
 

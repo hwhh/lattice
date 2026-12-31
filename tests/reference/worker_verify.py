@@ -19,7 +19,6 @@ from tempfile import TemporaryDirectory
 
 from http_oracle import require
 from support import stand_in_session
-from support.agent_host import lets_owner_in
 from support.plan_world import nominate
 from support.project_http import install_wheel
 from support.worker_world import git, require_exit
@@ -42,7 +41,7 @@ FLOORED = {**TWO, "build": {"difficulty": "high", "maxTurns": 20}, "verify": {"d
 MEDIUM = {**TWO, "build": {"difficulty": "medium", "maxTurns": 20}, "verify": {"difficulty": "medium", "maxTurns": 20}}
 OPUS, SONNET = "claude-opus-5-5", "claude-sonnet-5-5"
 TOKEN = "gh" + "s_1234567_" + ".".join(("eyJhbGciOiJSUzI1NiJ9", "eyJpc3MiOiJhcHAifQ", "s-i_g" * 60))  # the shape of an App token, which `scrub` redacts
-PY = shlex.quote(sys.executable)
+PY = shlex.join([sys.executable, "-B"])
 DOUBLES = f"{PY} -c 'import calc, unittest; assert calc.double(2) == 4; unittest.TestCase().assertRaises(TypeError, calc.double, None)'"
 IMPORTS = f"{PY} -c 'import lattice, calc; assert not hasattr(calc, \"triple\")'"
 CLAIM = "calc.double(2) is 6, not 4. " + "x" * 4972
@@ -483,19 +482,6 @@ def prove_hidden_edits(scratch):
           "the directory of an edited file unreadable, is retried naming the path, the filter never runs, and the worker keeps running")
 
 
-def prove_agent_made_folder(scratch):
-    """A verify leaves a folder the owner may not open up (one `uv` cloned into place): the agent user opens it and the issue goes on."""
-    if sys.platform != "darwin":
-        print("SKIP a folder the owner may not open: chflags is macOS only")
-        return
-    locked = {**HONEST, "commands": [*HONEST["commands"], "mkdir deep", "chflags uchg deep"]}
-    world, root = case(scratch, "agent-made", [built(2), locked], scoped=TWO)
-    lets_owner_in(root.path)
-    require_ticks(root, "agent-made", "advance plan", "advance build", "advance verify", "advance merge")
-    root.require_clean("agent-made")
-    print("PASS a verify that leaves a folder the owner may not open up is accepted once the agent user opens it, and its run is removed")
-
-
 def launched(world, number):
     argv = Path(f"{world.claude}.argv-{number}").read_text().splitlines()
     return stand_in_session.resolve(argv[argv.index("--model") + 1]), argv[argv.index("--effort") + 1]
@@ -503,7 +489,7 @@ def launched(world, number):
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    for prove in (prove_reworked, prove_goal_pinned, prove_evidenced, prove_unevidenced, prove_anchor_cap, prove_p2_only, prove_evidence_given, prove_scrubbed_findings, prove_hidden_edits, prove_agent_made_folder):
+    for prove in (prove_reworked, prove_goal_pinned, prove_evidenced, prove_unevidenced, prove_anchor_cap, prove_p2_only, prove_evidence_given, prove_scrubbed_findings, prove_hidden_edits):
         prove(scratch)
 
 

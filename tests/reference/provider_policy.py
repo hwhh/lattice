@@ -10,14 +10,13 @@ from tempfile import TemporaryDirectory
 
 from http_oracle import require
 
-from support.agent_host import agent_in
 
 from lattice.runner import policy as table
 from lattice.runner.guarded import TOOLS
 from lattice.runner.phase import SessionRunner, SessionSpec
 from lattice.runner.rundir import Run
 from lattice.runner.service import AgentCall, AgentService, NoConfiguredExecutor
-from lattice.runner.session import Controller, Host
+from lattice.runner.session import Controller
 from lattice.state.database import open_db
 from lattice.worker.oracle import NativeContinuation, OracleProtocolError
 from lattice.worker.routing import Route
@@ -30,13 +29,13 @@ def build(scratch: Path, name: str) -> tuple[SessionRunner, Run]:
     """A runner over a scratch root; the binaries are any existing file, since nothing is executed."""
     root = scratch / name
     run = Run(root / "runs" / "one", root)
-    for folder in (root / "state", root / "db", run.repo, run.gh):
+    for folder in (root / "state", root / "db", run.repo):
         folder.mkdir(parents=True, exist_ok=True)
     with closing(open_db(root / "db/lattice.sqlite")) as db:
         db.execute("UPDATE executor_tiers SET enabled = 1")
         db.commit()
     binary = Path(sys.executable)
-    runner = SessionRunner(root, Host(root / "home", "proof", root / "home/claude-config", ()), Controller(root / "ctl", binary, root / "ctl/gh", root / "runs", agent_in(root)),
+    runner = SessionRunner(root, (), Controller(root / "ctl", binary, root / "ctl/gh", root / "runs"),
                            binary, codex_bin=binary, antigravity_bin=binary)
     return runner, run
 
