@@ -8,7 +8,6 @@ from lattice.cli.host import HostConfig, Refused, check_root, load_host, load_re
 from lattice.cli.printable import printable_line
 from lattice.cli.worker import SLOT, _controller
 from lattice.runner.rundir import RunDirError
-from lattice.runner.service import NoConfiguredExecutor
 from lattice.runner.session import Controller
 from lattice.stages.critic import PlanQuestion, critic_rules
 from lattice.stages.plan import PlanRefused, PlanStage, ToolMissing, plan_schema
@@ -37,11 +36,8 @@ def _stage(root: Path, host: HostConfig, profile: RepoProfile, controller: Contr
     stage = PlanStage(session)
     try:
         stage.check()
-    except (NoConfiguredExecutor, ToolMissing) as error:
+    except (OracleProtocolError, ToolMissing) as error:
         raise Refused(str(error)) from None
-    except OracleProtocolError:
-        raise Refused("--root and the host.json paths: one is a path the session settings cannot name "
-                      "(a `..` part or a pattern character)") from None
     return stage
 
 

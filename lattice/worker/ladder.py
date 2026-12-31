@@ -409,9 +409,7 @@ def infra_reporters(runs: Sequence[Run], claim_id: str, stage: str, reason: str,
 
 
 def infra_stop(stage: str, said: str, providers: set[str], owner_command: Callable[..., str]) -> str:
-    """What the owner is told of a part stopped by an infra block: its words, who reported, the way out, each as a
-    command from `owner_command`. Only reports all from one non-Claude provider can be cured by switching it off (Claude is
-    the only build provider); turning Claude on first makes the step work whatever its state."""
+    """Show the reporting sessions and how to inspect alternatives without assuming one is installed."""
     named = sorted(providers - {""})
     ends = "produced no verdict" if stage == "verify" else "could not run"
     text = f"The latest {stage} attempts {ends}: the session reported an infra block."
@@ -419,7 +417,7 @@ def infra_stop(stage: str, said: str, providers: set[str], owner_command: Callab
         text += f" It said: {said}."
     if named:
         text += f" Reported by: {', '.join(named)} (the reporter, not necessarily the cause)."
-    if len(named) == 1 and len(providers) == 1 and named != ["claude"]:
-        text += (f" To switch provider, run `{owner_command('provider', 'claude', 'on')}` then"
-                 f" `{owner_command('provider', named[0], 'off')}`, then try again.")
+    if len(named) == 1 and len(providers) == 1:
+        text += (f" Review your provider settings with `{owner_command('provider')}`. "
+                 "If another configured CLI is available, enable it before pausing this one and trying again.")
     return text

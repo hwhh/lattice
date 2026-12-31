@@ -14,13 +14,14 @@ from lattice.cli.deploy import run as deploy
 from lattice.cli.eval import add_eval
 from lattice.cli.gate import add_gate
 from lattice.cli.followup import follow_up
-from lattice.cli.host import Refused, check_root, load_host, load_project, load_repos
+from lattice.cli.host import NATIVE_CLIS, Refused, check_root, load_host, load_project, load_repos
 from lattice.cli import service
 from lattice.cli.listing import cost_lines, issue_lines, outcome_lines, result_lines, structure_lines, worker_lines
 from lattice.cli.log import add_log
 from lattice.cli.plan import plan
 from lattice.cli.printable import ERROR_CHARS, TITLE_CHARS, printable_line
 from lattice.cli.provider import provider
+from lattice.cli.setup import init_folder, private_database
 from lattice.cli.worker import STOP_EXIT, pause, resume, run_worker
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue, capacity_for
 from lattice.state.errors import DomainError
@@ -101,14 +102,16 @@ def _project_queue(root: Path, project: Project, slots: int = 1) -> LocalQueue:
 
 
 def _init(args: argparse.Namespace) -> None:
+    if args.folder is not None:
+        root = Path(args.root)
+        print(init_folder(root, _database(root), args.folder, args.provider))
+        return
+    if args.provider:
+        raise Refused("--provider requires --folder")
     root = check_root(args.root)
     load_host(root)
     project = load_project(root, args.repo)
-    database = _database(root)
-    database.parent.mkdir(mode=0o700, exist_ok=True)
-    database.parent.chmod(0o700)
-    database.touch(mode=0o600)
-    database.chmod(0o600)
+    private_database(_database(root))
     _queue(root, project.name, {project.key.upper(): project.name}).ensure_project(project.title or project.name, project.key.upper(), rename=project.title is not None)
     for key, member in project.members.items():
         deliver = "yes" if member.undeliverable is None else f"no ({member.undeliverable})"
@@ -246,7 +249,11 @@ def _parser() -> argparse.ArgumentParser:
         sub.add_argument("--repo", required=True, help="repo profile name")
         return sub
 
-    with_repo(command("init", _init))
+    init = command("init", _init)
+    source = init.add_mutually_exclusive_group(required=True)
+    source.add_argument("--repo", help="existing profile name")
+    source.add_argument("--folder", help="trusted local folder, creating the private root if needed")
+    init.add_argument("--provider", choices=NATIVE_CLIS, help="choose one installed CLI for a new folder root")
     with_repo(command("question", lambda args: _file(args, "question"), "text"))
     with_repo(command("change", lambda args: _file(args, "change"), "text"))
     with_repo(command("ask", lambda args: _file(args, "change"), "text"))

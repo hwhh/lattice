@@ -16,7 +16,7 @@ from .queue_inputs import _MAX_QUERY_BYTES
 
 def create_work_router(
     refresh_workspace: Callable[[Request], bool], read: Callable[[Callable[[Context], dict]], Response],
-    *, default_repo: str, repos: Mapping[str, str], capacities: Mapping[str, int],
+    *, default_repo: str, repos: Callable[[], Mapping[str, str]], capacities: Mapping[str, int],
 ) -> APIRouter:
     router = APIRouter()
 
@@ -33,7 +33,7 @@ def create_work_router(
             message = f"Invalid string: must match pattern /^{REPO_NAME.pattern}$/"
             raise invalid_request(f"✖ {message}\n  → at repo", {"issues": [{"path": "repo", "message": message}]})
         return read(lambda ctx: get_work(
-            ctx, repo, default_repo=default_repo, repos=repos, capacities=capacities, refresh_leases=refresh_leases,
+            ctx, repo, default_repo=default_repo, repos=repos(), capacities=capacities, refresh_leases=refresh_leases,
         ))
 
     return router

@@ -6,7 +6,7 @@ from pathlib import Path
 from ..cli.host import hidden_paths, within
 from ..state.errors import invalid_request
 from ..worker.profile import FOLDER_PATH
-from .folders import host_of, located, private_to, refused
+from ..cli.folders import host_of, located, private_to, refused
 
 PAGE = 500
 

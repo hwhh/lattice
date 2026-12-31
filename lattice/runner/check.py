@@ -25,7 +25,7 @@ _VERSION_LINES = {
 }
 
 
-def _version(root: Path, provider: str, executable: Path, *, deadline_ms: int = 5_000) -> str:
+def installed_version(root: Path, provider: str, executable: Path, *, deadline_ms: int = 5_000) -> str:
     try:
         done = run_bounded((str(executable), "--version"), cwd=root, env=os.environ,
                            deadline_ms=deadline_ms, max_output_bytes=1 << 16)
@@ -52,7 +52,7 @@ def provider_warning(runner: SessionRunner) -> str | None:
     if not isinstance(version, str) or not version:
         return None
     if (record.get("executable") == str(executable.resolve())
-            and version == _version(runner.root, CODEX, executable, deadline_ms=2_000)):
+            and version == installed_version(runner.root, CODEX, executable, deadline_ms=2_000)):
         return None
     return "Warning: Could not confirm the Codex executable and version match the last check. With the worker stopped, run `lattice --root <root> provider check codex`."
 
@@ -69,7 +69,7 @@ def run_check(runner: SessionRunner, provider: str, executable: Path) -> str:
     """Keep a record for the worker's drift warning under the caller's slot lock."""
     if provider == CLAUDE:
         drop_session_quota(runner.root)
-    version = _version(runner.root, provider, executable)
+    version = installed_version(runner.root, provider, executable)
     record = {"provider": provider, "executable": str(executable.resolve()), "version": version,
               "checked_at": datetime.now(UTC).isoformat(timespec="seconds")}
     path = runner.root / "check" / f"{provider}.json"

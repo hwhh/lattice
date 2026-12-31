@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -15,6 +16,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 
 from lattice.domain.app_return import app_return_url
 from lattice.runner.app_token import GithubApp
+from lattice.runner.check import installed_version
 from lattice.runner.confined import Hidden
 from lattice.runner.policy import home_credentials
 from lattice.runner.phase import SessionRunner
@@ -133,7 +135,7 @@ class HostConfig(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
     _retired_dirs: tuple[Path, ...] = ()
 
-    claudeBin: Executable
+    claudeBin: Executable | None = None
     ghBin: Executable | None = None
     sandboxExecBin: Executable | None = None  # only `eval` needs it
     codexBin: Executable | None = None  # absent means no Codex CLI
@@ -204,6 +206,27 @@ def root_lock(root: Path, busy: str) -> Iterator[None]:
 def within(path: Path, folder: Path) -> bool:
     """Whether `path` is `folder` or inside it, by file identity: a case-insensitive volume spells one folder many ways."""
     return any(step.samefile(folder) for step in (path, *path.parents))
+
+
+NATIVE_CLIS = {"claude": "claude", "codex": "codex", "antigravity": "agy"}
+
+
+def create_host(root: Path, provider: str | None) -> None:
+    """Discover one provider once. A worker restart or PATH change never adds another."""
+    choices = (provider,) if provider else NATIVE_CLIS
+    found = {name: Path(binary).absolute() for name in choices if (binary := shutil.which(NATIVE_CLIS[name]))}
+    if not found:
+        raise Refused("Install and sign in to a CLI on PATH: " + ", ".join(NATIVE_CLIS[name] for name in choices))
+    if len(found) != 1:
+        raise Refused("Choose one installed CLI with --provider: " + ", ".join(found))
+    name, binary = next(iter(found.items()))
+    if not installed_version(root, name, binary):
+        raise Refused(f"{NATIVE_CLIS[name]} --version failed; check the installation on PATH")
+    runs = root / "runs"
+    runs.mkdir(mode=0o700, exist_ok=True)
+    with os.fdopen(os.open(root / "host.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        json.dump({name + "Bin": str(binary), "runsDir": str(runs)}, file, indent=2)
+        file.write("\n")
 
 
 def load_host(root: Path) -> HostConfig:
@@ -296,7 +319,8 @@ def session_runner(
 ) -> SessionRunner:
     path_prepend = tuple(dict.fromkeys(path for profile in profiles for path in profile.path_prepend))
     return SessionRunner(
-        root, path_prepend, controller, Path(host.claudeBin),
+        root, path_prepend, controller,
+        Path(host.claudeBin) if host.claudeBin else None,
         Path(host.codexBin) if host.codexBin else None,
         Path(host.antigravityBin) if host.antigravityBin else None,
         health if health is not None else {},

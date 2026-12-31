@@ -61,9 +61,11 @@ def _persistence(continuation: Continuation | None) -> tuple[str, ...]:
 
 
 def claude_argv(
-    executable: Path, route: Route, *, max_turns: int, schema: dict,
+    executable: Path | None, route: Route, *, max_turns: int, schema: dict,
     add_dirs: Iterable[Path] = (), continuation: Continuation | None = None,
 ) -> tuple[str, ...]:
+    if executable is None:
+        raise OracleProtocolError("No Claude binary is configured")
     return (
         absolute_path(executable), "--print", "--output-format", "stream-json", "--verbose",
         "--model", route.model, "--effort", route.effort, "--max-turns", str(max_turns),

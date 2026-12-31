@@ -303,13 +303,8 @@ ROWS = [
                        failure_signature("verify", VERIFY_INFRA_BLOCK)),
               reported(history(retry(), retry(OTHER_KIND, "verify"), retry(GATE, "verify"), retry(OTHER_TOOL), infra("codex"), infra("codex")))),
      ("backstop", {"codex"})),
-    # The stop offers the provider switch only when every report came from one non-Claude provider.
-    ("one Codex reporter may be switched off",
-     lambda: "To switch provider, run `lattice provider claude on` then `lattice provider codex off`, then try again."
-     in stopped({"codex"}), True),
-    ("a Claude reporter is not offered a switch", lambda: "switch" in stopped({"claude"}), False),
-    ("two providers are not offered a switch", lambda: "switch" in stopped({"claude", "codex"}), False),
-    ("an unknown reporter is not offered a switch", lambda: "switch" in stopped({"codex", ""}), False),
+    ("two providers are not offered a switch", lambda: "`lattice provider" in stopped({"claude", "codex"}), False),
+    ("an unknown reporter is not offered a switch", lambda: "`lattice provider" in stopped({"codex", ""}), False),
     ("the stop names the words and the stage",
      lambda: [part in stopped({"claude"}, stage="build") for part in ("build attempts could not run", "It said: no net")], [True] * 2),
     ("the stop offers no dismiss command", lambda: "dismiss" in stopped({"claude"}), False),
