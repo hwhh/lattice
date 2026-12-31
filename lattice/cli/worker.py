@@ -26,7 +26,6 @@ from lattice.gate.publish import ProbeFailed
 from lattice.localqueue.queue import LOCAL_AGENT, LocalQueue
 from lattice.runner.check import provider_warning
 from lattice.runner.rundir import ControllerGitError, RunDirError, require_git, sweep_pm, sweep_unfinished, takes_files
-from lattice.runner.service import NoConfiguredExecutor
 from lattice.runner.session import Controller
 from lattice.state.model_tiers import TierError
 from lattice.stages.answer import AnswerStage, ReadOnlyAnswerActor
@@ -36,7 +35,7 @@ from lattice.stages.critic import critic_rules
 from lattice.stages.design import DesignCheckError
 from lattice.stages.fault import FaultStage
 from lattice.stages.outcome import INFRA_STREAK, Audit, Closed, Stage
-from lattice.stages.plan import PlanStage, ToolMissing, plan_schema
+from lattice.stages.plan import PlanStage, plan_schema
 from lattice.stages.readonly import ReadOnlySession, Target, member_targets, solo
 from lattice.stages.scope import ScopeStage
 from lattice.stages.verify import VerifyStage
@@ -126,11 +125,8 @@ def _audit_session(
     )
     try:
         session.check()
-    except NoConfiguredExecutor as error:
+    except OracleProtocolError as error:
         raise Refused(str(error)) from None
-    except OracleProtocolError:
-        raise Refused("--root and the host.json paths: one is a path the session settings cannot name "
-                      "(a `..` part or a pattern character)") from None
     return session
 
 
@@ -205,19 +201,14 @@ def _warn(problem: str) -> None:
 def _checked(stages: Sequence[Any]) -> None:
     """Each stage's own start check, refused with the owner's input it names."""
     for stage in stages:
-        try:  # the settings builder holds the path rule; ask it now rather than at the first claim
+        try:
             stage.check()
-        except NoConfiguredExecutor as error:
-            raise Refused(str(error)) from None
-        except OracleProtocolError:
-            raise Refused("--root and the host.json paths: one is a path the session settings cannot name "
-                          "(a `..` part or a pattern character)") from None
-        except ToolMissing as error:
+        except OracleProtocolError as error:
             raise Refused(str(error)) from None
         except DesignCheckError as error:
             raise Refused(f"host.json: impeccableBin: {error}") from None
-        except PinError as error:  # the owner's user settings, which the sessions load, grant more than the sandbox allows
-            raise Refused(f"the agent config directory: {error}") from None
+        except PinError as error:
+            raise Refused(f"the pinned skills: {error}") from None
         except (ControllerGitError, TierError) as error:
             raise Refused(str(error)) from None
 

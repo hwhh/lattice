@@ -23,7 +23,7 @@ from .consult import consulted, for_owner, standing
 from .critic import PlanQuestion, PlanRefused
 from .handoff import redirected
 from .outcome import Advance, Attempt, Closed, Outcome, Park, Retry
-from .plan import Parent, Planned, PlanStage, resumable, split_parent
+from .plan import Parent, Planned, PlanStage, ToolMissing, resumable, split_parent
 from .publication import published
 from .readonly import ReadOnlyBase, ReadOnlySession
 from .prompts import context_lines
@@ -125,6 +125,14 @@ def _forced_answer(issue: Issue, skill: str) -> Outcome:
     return Advance("answer", f"skill:{skill}", routed({}, skill, True))
 
 
+def _check_children(outcome: Outcome) -> None:
+    if not isinstance(outcome, Advance) or not outcome.publication:
+        return
+    over = [child["key"] for child in outcome.publication["children"] if len(child["description"]) > MAX_DESCRIPTION]
+    if over:
+        raise PlanRefused(*(f"chunk {key}'s child description is over {MAX_DESCRIPTION} characters" for key in over))
+
+
 class ScopeStage:
     stage = "plan"
 
@@ -133,7 +141,6 @@ class ScopeStage:
 
     def check(self) -> None:
         self._session.check()
-        self._planner.check()
 
     async def _planned(
         self, attempt: Attempt, base: ReadOnlyBase, skill: str, forced: bool, parent: Parent | None = None,
@@ -145,6 +152,7 @@ class ScopeStage:
             return _undeliverable(base)
         await self._session.cleanup(attempt.state, attempt.request_id)
         try:
+            self._planner.check()
             planned = await self._planner.run(
                 attempt, repo=self._repo, ask=attempt.job.issue.description, base=base,
                 policy=attempt.scope_policy, parent=parent, reading="\n".join(filter(None, (_told(assumed), failure))),
@@ -154,16 +162,15 @@ class ScopeStage:
                 record["resumed"] = planned.resumed
             result = _stored(record, skill, forced, planned)
             outcome = published(result, f"planned@{base.head}: {planned.review}", dict(parent.siblings) if parent else None, skill, solo=base.solo)
-            children = outcome.publication["children"] if isinstance(outcome, Advance) and outcome.publication else []
-            over = [child["key"] for child in children if len(child["description"]) > MAX_DESCRIPTION]
-            if over:
-                raise PlanRefused(*(f"chunk {key}'s child description is over {MAX_DESCRIPTION} characters" for key in over))
+            _check_children(outcome)
             if planned.citation_history and "rounds" not in result:
                 raise PlanQuestion({
                     "q": f"The corrected review record does not fit in the {MAX_RESULT_BYTES}-byte plan result. "
                          f"{planned.citation_history}How should the plan be shortened?",
                     "recommendation": "Shorten the plan so its review record fits.",
                 })
+        except ToolMissing as error:
+            return owner_park("blocked", f"{error}. Install it, then answer to resume.")
         except PlanRefused as refused:
             return Retry("; ".join(refused.args))
         except PlanQuestion as asked:

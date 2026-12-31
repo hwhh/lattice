@@ -1,4 +1,4 @@
-"""Prove verify infra-block closing, Codex provider switching, recorded difficulty floors, autopilot escalation and builder
+"""Prove verify infra-block closing, provider diagnostics, recorded difficulty floors, autopilot escalation and builder
 continuation from an installed wheel."""
 
 from contextlib import closing
@@ -108,8 +108,7 @@ def codex_verify(path, claims):
 
 
 def prove_codex_switch(scratch):
-    """Verify sessions on Codex report the infra block until the ask closes, whose reply prints the switch. Its two provider
-    commands, run as printed, turn Claude on and Codex off."""
+    """When a single provider reports a block, the suggested diagnostic must work without changing settings."""
     world, root = case(scratch, "codex-switch", [built(2), {**HONEST, "model": SONNET}], scoped=MEDIUM)
     codex = world.host / "codex"
     codex_verify(codex, SAID)
@@ -127,23 +126,21 @@ def prove_codex_switch(scratch):
     require(len(runs) == 3, f"codex-switch: Codex verified {len(runs)} times")
     text = json.loads(query(root, "SELECT result FROM claims WHERE code = 'stuck'")[0][0])["questions"][0]["q"]
     require("Reported by: codex" in text and f"question: {text}" in root.show(), f"codex-switch: question {text!r}")
-    switch = re.findall(r"`([^`]+)`", text)[:2]
-    require(len(switch) == 2 and switch[0].endswith("provider claude on") and switch[1].endswith("provider codex off"), f"codex-switch: commands {switch}")
-    for printed_cmd, said in zip(switch, ("claude -> on\n", "codex -> off\n")):
-        done = root.run_printed(printed_cmd)
-        require_exit(done, 0, f"the printed command {printed_cmd!r}")
-        require(done.stdout == said, f"{printed_cmd!r} printed {done.stdout!r}")
+    commands = re.findall(r"`([^`]+)`", text)
+    require(len(commands) == 1 and commands[0].endswith(" provider"), f"codex-switch: commands {commands}")
+    done = root.run_printed(commands[0])
+    require_exit(done, 0, "list providers after a stop")
+    require("codex on" in done.stdout, "the suggested diagnostic hid the reporting provider")
     require(root.show().splitlines()[0] == "status: backlog", f"codex-switch: show printed {root.show()!r}")
     root.require_clean("codex-switch")
-    print("PASS Codex-only infra reports leave the ask stuck with a switch step; its printed provider commands, run as printed, turn "
-          "Claude on and Codex off")
+    print("PASS an infra stop prints a working provider diagnostic and leaves routing with the owner")
 
 
 def prove_infra_close(scratch):
     """Verify reports of an infra block, in different words, are one failure that the infra streak governs, never the same-failure cap: the backstop stops the ask, after three unrelated failures and two reports, with a question
     that names the words, the reporter and the way out, and `show` prints it. The reporter is the
     provider each retry recorded, not the spans the claim holds: a Codex span beside the Claude reports is not named, and
-    a Claude reporter has no switch step (a Codex-only one is in the ladder table). The infra words are chosen under the
+    the diagnostic does not name an assumed alternative. The infra words are chosen under the
     backstop."""
     for name, spans, unrelated in (("infra-claude", None, UNRELATED), ("infra-spans", CODEX, UNRELATED)):
         root, question, reason = closed_infra(scratch, name, spans, unrelated)

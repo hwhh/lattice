@@ -20,6 +20,7 @@ from lattice.worker.difficulty import DIFFICULTIES
 from lattice.worker.routing import PROVIDERS, ROLES, Route, route
 
 from . import conversation
+from .check import configured
 from .phase import LaunchDeadline, SessionRunner, SessionSpec
 from .policy import ACCESS_LEVELS, Access, refusal
 from .rundir import Run
@@ -100,15 +101,8 @@ class AgentService:
 
     def _installed(self) -> tuple[str, ...]:
         """Enabled executors installed on this host, whatever a call asks of them."""
-        providers = ["claude"]
-        if self.runner.codex_bin is not None:
-            providers.append("codex")
-        if self.runner.antigravity_bin is not None:
-            providers.append("antigravity")
-        if self.runner.ollama_url is not None:
-            providers.append("ollama")
         enabled = {name for name, (is_on, _) in read_executor_tiers(self.runner.root).items() if is_on}
-        return tuple(p for p in providers if p in enabled)
+        return tuple(p for p in configured(self.runner) if p in enabled)
 
     def configured_providers(self, access: Access) -> tuple[str, ...]:
         """Installed executors that can run `access` at all."""
@@ -136,7 +130,8 @@ class AgentService:
         required = bound.provider if bound else call.required_provider
         installed = self._installed()
         if not installed or (required is not None and required not in installed):
-            raise NoConfiguredExecutor(f"No eligible executor for {call.access}" + (f" on {required}" if required else ""))
+            target = f" on {required}" if required else ""
+            raise NoConfiguredExecutor(f"No eligible executor for {call.access}{target}. Check host.json and enable a CLI with 'provider NAME on'.")
         reasons = {name: refusal(name, call.access, tools=call.tools, add_dirs=call.add_dirs, continuation=bound, run=call.run)
                    for name in installed if required is None or name == required}
         candidates = tuple(name for name, reason in reasons.items() if reason is None)

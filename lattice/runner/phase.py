@@ -53,7 +53,7 @@ class SessionRunner:
     root: Path
     path_prepend: tuple[str, ...]
     controller: Controller
-    claude_bin: Path
+    claude_bin: Path | None = None
     codex_bin: Path | None = None
     antigravity_bin: Path | None = None
     health: dict[str, Any] = field(default_factory=dict, repr=False, compare=False, hash=False)

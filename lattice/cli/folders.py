@@ -78,12 +78,12 @@ def host_of(root: Path) -> HostConfig:
 
 
 def private_to(hiding: Hidden, folder: Path) -> bool:
-    """Whether `folder` is, or is inside, a path no session may read."""
+    """Whether `folder` is, or is inside, a path excluded from folder copies."""
     return any(within(folder, path) for path in (*hiding.dirs, *hiding.files) if path.exists())
 
 
 def _allow(root: Path, folder: Path) -> None:
-    """Refuse the home folder, the Lattice root and the runs folder and whatever holds one of them, and anything in a path no session may read."""
+    """Refuse the home folder, the Lattice root and the runs folder and whatever holds one of them, and anything in a path excluded from folder copies."""
     host = host_of(root)
     if any(within(kept.resolve(), folder) for kept in (Path.home(), root, Path(host.runsDir))):
         raise refused(f"{folder} holds your home folder or Lattice's own files: open a folder inside it")

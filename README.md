@@ -2,30 +2,59 @@
 
 Lattice is a software engineering team in a box for the owner's repos, a Python and React project that runs on the
 owner's Mac. A question or an ask goes in; a cited answer, or a change built and verified on a branch in the owner's folder, comes out.
-Lattice opens a folder on the Mac, as Codex or Claude Code do. It writes to GitHub only when the owner presses Publish. Nothing merges by itself.
-A worker written in plain code moves each issue through its stages, starts a throwaway Claude session for each phase
+Lattice opens a folder on the Mac, as Codex or Claude Code do. The controller writes to GitHub only when the owner presses Publish.
+A worker written in plain code moves each issue through its stages, starts a native CLI session for each phase
 that needs a model, checks what the session reports against the real artifact, and keeps the state in SQLite.
 [The vision](docs/vision.md) says where Lattice is going and what is built.
 
 ## Run it
 
-`python -m lattice --root <dir> <command>` runs Lattice. It needs no Node process.
+Use a **trusted folder** and one installed, signed-in CLI. Claude Code, Codex and Antigravity run as you,
+with their usual login, settings, tools and permissions. Lattice asks readers to leave files alone and checks
+the resulting work. It adds no sandbox or permission bypass. A session can reach whatever your CLI can.
+
+From the Lattice checkout with uv, Python 3.15.2 and Git installed, point `folder` at your project.
+With the wheel installed, use its Python instead of `.venv/bin/python`.
 
 ```bash
-python -m lattice --root "$ROOT" init --repo lattice
-python -m lattice --root "$ROOT" question --repo lattice "Where is the claim fenced?"
-python -m lattice --root "$ROOT" change --repo lattice "Rename the heartbeat helper"
-python -m lattice --root "$ROOT" worker --repo lattice --until-idle
-python -m lattice --root "$ROOT" show LAT-1
+uv sync --locked --python 3.15.2
+ROOT="$HOME/.lattice"
+folder="$HOME/Projects/my-project"
+lattice() { .venv/bin/python -I -m lattice --root "$ROOT" "$@"; }
+repo=$(lattice init --folder "$folder" --provider codex)
+issue=$(lattice question --repo "$repo" "Where should I start reading this project?")
+lattice worker --until-idle
+lattice show "$issue"
 ```
 
-The root is a private directory that holds `host.json`, one profile per repo in `repos/`, and the database
-`db/lattice.sqlite`. [docs/python-mvp.md](docs/python-mvp.md) is the operator manual: setup, every command, what to do
-about a park, pause and resume, and running from a wheel.
+Choose `claude`, `codex` or `antigravity` (the `agy` executable), or omit `--provider` if only one is on PATH.
+`init --folder` creates a private root and prints the profile name. Run `lattice list` in another shell
+with the same setup to see open work. Leave off `--until-idle` for a continuous worker.
 
-## The Python API
+Questions use a snapshot of a plain folder. For changes, use a local Git repository with a commit and
+a Git identity, then run `lattice change --repo "$repo" "Describe the change"`. Lattice works in a copy
+and delivers the verified result on its own branch, leaving your checked-out files alone.
+No GitHub login, remote, second user or UI build is required. [The operator guide](docs/python-mvp.md)
+covers planning tools, provider settings, progress, recovery and optional integrations.
 
-`python -m lattice.api` serves `/api/*` and `/auth/*` over one issue database, with GitHub sign-in for people.
+## Local browser
+
+Build the optional UI with `pnpm install` and `pnpm build`. Start the API in the checkout with the same
+`ROOT` as the worker.
+
+```bash
+.venv/bin/python -I -m lattice.api --issue-db "$ROOT/db/lattice.sqlite" \
+  --repos-dir "$ROOT/repos" --host-config "$ROOT/host.json" \
+  --ui-dir "$PWD/out" --local-launch "$ROOT/open.html" --port 8765
+```
+
+Open `"$ROOT/open.html"` in your browser (on a Mac, `open "$ROOT/open.html"`). Keep that file private.
+Each use replaces the current owner session. Reopen the file after restarting the API.
+This mode binds to loopback and is for this Mac only. Keep the worker running to process submissions.
+
+## Remote API and GitHub sign-in
+
+For remote access, use the explicit OAuth setup below. Never expose the local launch file through a web server.
 
 With the Lattice wheel installed, use distinct, existing owner-private databases in trusted local
 directories. Provision the auth database with `python -m lattice.auth bootstrap-owner --db PATH
@@ -97,7 +126,7 @@ residual risk. A question ask shows its answer with its sources. The "..." menu 
 cancels the ask.
 
 The UI fetches relative `/api/*` paths, which only the Python API serves. `pnpm build` exports it to `out/`, and
-`python -m lattice.api ... --ui-dir "$PWD/out"` serves it with the API and the GitHub sign-in on one origin: a page
+`python -m lattice.api ... --ui-dir "$PWD/out"` serves it with the API and the chosen sign-in on one origin. a page
 request without a session is redirected to sign-in, and a 401 from `/api/*` sends the UI there too (see
 `docs/python-mvp.md`). `pnpm dev`
 (http://localhost:3000) shows the UI without data.

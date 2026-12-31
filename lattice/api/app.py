@@ -54,7 +54,7 @@ from .paths import (
     FOLDER_LIST_PATH, ISSUE_LIST_PATH, PROJECT_FOLDER_PATH, PROJECT_LIST_PATH, PROJECT_PATH, _raw_path, is_issue_list_path, is_project_list_path,
     is_project_reference,
 )
-from .folders import Folders, folder_input
+from ..cli.folders import Folders, folder_input
 from .project_inputs import project_create, project_update
 from .ui import create_ui_router
 from .work import create_work_router

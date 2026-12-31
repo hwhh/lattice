@@ -1,12 +1,18 @@
 # GitHub identity
 
-Lattice reaches GitHub in three places only: the fetch that starts an ask from the folder's default branch, Publish (push the branch, open the pull request, read its checks, post the verifier's evidence, merge), and the lookup of a `pr:` or `ci:` citation in an answer. All three run as the controller identity. This page is how that identity is set up, and how a GitHub App logs in. Each answer below was observed on a throwaway private repo, not taken from the docs.
+Local questions and branch delivery work without a GitHub account, `gh` or a remote.
+Configure `ghBin` and `controllerGithubConfigDir` only for GitHub operations. The controller
+can then fetch the default branch at startup of an ask, check `pr:` and `ci:` citations
+and, when the owner presses Publish, push the branch and take the pull request through the repo’s gates.
+Remote browser OAuth is separate.
 
-No session holds a GitHub credential. A build session hands back a bundle, and the controller does every push.
+A build session hands back a bundle. Lattice does not inject the controller login into model sessions.
+Native CLIs run as you and retain your own Git configuration, environment and access to files, including
+credentials readable by your account. Only run trusted projects.
 
 ## Which identity
 
-- **A `gh` login** in `controllerGithubConfigDir`, made as `docs/python-mvp.md` (Setup) says. This is the default.
+- **A `gh` login** in `controllerGithubConfigDir` as described in [Setup](python-mvp.md#setup).
 - **A GitHub App**, named in `host.json`'s `githubApp` block (`appId`, `installationId`, `login`; see `docs/python-mvp.md`), with its private key as `app.pem` in `controllerGithubConfigDir`.
 
 For an App:
@@ -34,5 +40,5 @@ So a change under `.github/workflows/` can be pushed only by a `gh` login with t
 ## How the App logs in
 
 - **Spellings.** GraphQL `viewer.login` and REST `merged_by.login` are `<app-slug>[bot]`. `gh api user` fails with `Resource not accessible by integration (HTTP 403)`, so `controller_login` in `lattice/runner/github.py` asks GraphQL `viewer { login }`, and `same_login` reads a pull request author `app/<slug>` as `<slug>[bot]`.
-- **Token.** Every controller `gh` or `git` call signs a JWT (RS256, `iss` = the App id, valid 9 minutes) with the key and posts it to `/app/installations/<installation id>/access_tokens`. The installation token lasts one hour and is minted again once less than 15 minutes of it remain (`lattice/runner/app_token.py`). The key is `app.pem` in `controllerGithubConfigDir`: a regular file (a symlink is refused) of mode 0600 owned by the worker's user, checked at every call; an encrypted, EC or malformed key is refused naming `app.pem`. The token is written to `state/controller-home/app-gh/<installationId>/` under the root, never to `controllerGithubConfigDir`, so a login the owner left there is untouched. Each token is kept only for the App block, key and `hosts.yml` it was minted for, and a lock file there makes concurrent refreshes mint once. A refresh that fails is a GitHub failure of that call: a publish part tries three times and then stops with the reason, and the worker is not paused.
+- **Token.** When the controller needs a new installation token, it signs a JWT (RS256, `iss` = the App id, valid 9 minutes) with the key and posts it to `/app/installations/<installation id>/access_tokens`. The installation token lasts one hour and is minted again once less than 15 minutes of it remain (`lattice/runner/app_token.py`). The key is `app.pem` in `controllerGithubConfigDir`: a regular file (a symlink is refused) of mode 0600 owned by the worker's user, checked at every call; an encrypted, EC or malformed key is refused naming `app.pem`. The token is written to `state/controller-home/app-gh/<installationId>/` under the root, never to `controllerGithubConfigDir`, so a login the owner left there is untouched. Each token is kept only for the App block, key and `hosts.yml` it was minted for, and a lock file there makes concurrent refreshes mint once. A refresh that fails is a GitHub failure of that call: a publish part tries three times and then stops with the reason, and the worker is not paused.
 - **gh and git.** The token goes into `hosts.yml` in a scratch `GH_CONFIG_DIR` (mode 0600) as `oauth_token` with `user: <app-slug>[bot]`. With that directory set, `gh api installation/repositories` lists the installed repos, and `git` authenticates through `credential.helper=!gh auth git-credential`.

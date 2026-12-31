@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from http_oracle import require
-from lattice.api.folders import Folders
+from lattice.cli.folders import Folders
 from lattice.worker.project import project_named
 from lattice.state.workflow import Context
 from process_adapter import end_group
