@@ -254,11 +254,12 @@ def prove_route(scratch, pinned):
         "import json, pathlib, subprocess, sys\n"
         "if sys.argv[1:2] != ['exec']:\n"
         "    raise SystemExit(0)\n"
+        "runtime = sys.stdin.read().rsplit('\\n\\n', 1)[-1].lower()\n"
+        "assert 'shell' in runtime and 'read-only' in runtime, 'no read-only shell for the critic'\n"
         f"with pathlib.Path({str(count)!r}).open('a') as launches:\n"
         "    assert '--ignore-user-config' not in sys.argv\n"
         f"    assert pathlib.Path('docs/.codex/config.toml').is_file() is {pinned!r}\n"
         "    launches.write(subprocess.check_output(['git', '-C', 'docs', 'rev-parse', 'HEAD'], text=True))\n"
-        "sys.stdin.read()\n"
         'print(json.dumps({"type": "thread.started", "thread_id": "fake-thread"}))\n'
         'print(json.dumps({"type": "turn.started"}))\n'
         'print(json.dumps({"type": "item.completed", "item": '

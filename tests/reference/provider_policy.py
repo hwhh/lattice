@@ -76,6 +76,8 @@ def prove_native_launch(runner, run):
               "--no-session-persistence", "--session-id", "--resume", "--add-dir"}
     codex = {"--ephemeral", "--json", "-m", "-c", "--output-schema", "--skip-git-repo-check", "--add-dir", "--", "-"}
     for provider, options in (("claude", claude), ("codex", codex)):
+        decision = runner._prompt(spec(run, provider, "read"))
+        require("shell" not in decision.lower(), f"{provider} gave a tool-free decision shell instructions")
         for access in ("read", "write"):
             work = (brief, run.build_git) if access == "write" else ()
             call = spec(run, provider, access, tools=("Read",), add_dirs=(*work, run.pictures))

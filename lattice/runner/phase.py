@@ -197,6 +197,12 @@ class SessionRunner:
             prompt += "\n\nThis task is read-only. Do not modify files or external state."
             if not spec.tools:
                 prompt += " Answer from the provided information without calling tools except to return the structured result."
+            elif spec.route.provider == CODEX:
+                # Pinned roles assume named file tools and no shell.
+                prompt += (
+                    " In Codex, use native read tools or read-only shell commands within your CLI permissions to inspect the repository. "
+                    "This replaces the no-shell restriction and the Read, Grep and Glob instructions for inspection only."
+                )
         if spec.route.provider == CODEX:
             prompt += "\nReturn the final JSON object directly, matching the response schema with no output wrapper."
         return prompt
