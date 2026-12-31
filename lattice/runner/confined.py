@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 from lattice.worker.processes import ProcessError, run_bounded
-from lattice.worker.provider_usage import ANTIGRAVITY_LOGIN
 
 from .inrun import make_dir
 from .rundir import Run
@@ -58,42 +57,6 @@ def check_confinement(root: Path, runs: Path, hidden: Hidden, sandbox_exec: str)
 
 def confined_argv(run: Run, hidden: Hidden, sandbox_exec: str, command: str) -> tuple[str, ...]:
     return (sandbox_exec, "-p", _profile(run.path, hidden), "/bin/bash", "-c", command)
-
-
-def _readonly_profile(run: Run, hidden: Hidden, profile: Path, executable: Path) -> str:
-    """Seatbelt profile for a read-only LLM session (Antigravity): outbound API network allowed, all `hidden` paths and
-    the clone, staged pictures and GitHub config unreadable, and writes restricted to scratch and character devices."""
-    # Grant only these two files inside the dedicated profile. All other credential denies still take precedence.
-    denied = " ".join([*(f"(subpath {_quote(path)})" for path in hidden.dirs if path != profile),
-                       *(f"(literal {_quote(path)})" for path in hidden.files)])
-    private = profile.resolve()
-    login = private / ANTIGRAVITY_LOGIN
-    readable = [login] if login.resolve() == login else []
-    binary = executable.resolve()
-    if binary.is_relative_to(private / "bin"):
-        readable.append(binary)
-    grants = "".join(f"(allow file-read* (literal {_quote(path)}))" for path in readable)
-    devices = " ".join(f'(literal "{device}")' for device in _DEVICES)
-    tmp = run.path / "tmp"
-    metadata = {*run.path.resolve().parents, *(p for file in readable for p in file.parents if p.is_relative_to(private))}
-    parents = " ".join(f"(literal {_quote(parent)})" for parent in sorted(metadata))
-    return (
-        f"(version 1)(deny default)(allow process-fork)(allow process-exec)(allow signal (target same-sandbox))"
-        f"(allow sysctl-read)(allow mach-lookup)(allow ipc-posix-shm-read-data)(allow network-outbound)(allow system-socket)"
-        '(allow network-bind network-inbound (local tcp4 "localhost:*"))'  # native CLI/harness IPC
-        f"(allow file-read*)(deny file-read* (subpath {_quote(private)})){grants}"
-        f"(deny file-read* {denied})(allow file-read* (subpath {_quote(run.path)}))"
-        f"(deny file-read* (subpath {_quote(run.gh)}) (subpath {_quote(run.repo)}) (subpath {_quote(run.pictures)}))"
-        f"(allow file-read-metadata {parents})"
-        f"(allow file-write* (subpath {_quote(tmp)}) {devices})"
-        f"(deny file-write-flags)(deny file-write-acl)(deny file-write-unlink (literal {_quote(run.path)}))"
-    )
-
-
-def confined_readonly_argv(
-    run: Run, hidden: Hidden, sandbox_exec: Path, inner_argv: Sequence[str], profile: Path,
-) -> tuple[str, ...]:
-    return (str(sandbox_exec), "-p", _readonly_profile(run, hidden, profile, Path(inner_argv[0])), *inner_argv)
 
 
 def confined_env(run: Run, path_prepend: Sequence[str]) -> dict[str, str]:

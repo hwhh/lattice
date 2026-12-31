@@ -21,8 +21,7 @@ from lattice.worker.routing import PROVIDERS, ROLES, Route, route
 
 from . import conversation
 from .phase import LaunchDeadline, SessionRunner, SessionSpec
-from .antigravity import unproven
-from .policy import ACCESS_LEVELS, CLONE_CONFIG, Access, refusal
+from .policy import ACCESS_LEVELS, Access, refusal
 from .rundir import Run
 
 COOLDOWN_SECONDS = 120.0
@@ -104,7 +103,7 @@ class AgentService:
         providers = ["claude"]
         if self.runner.codex_bin is not None:
             providers.append("codex")
-        if self.runner.sandbox_exec is not None and self.runner.antigravity_bin is not None:
+        if self.runner.antigravity_bin is not None:
             providers.append("antigravity")
         if self.runner.ollama_url is not None:
             providers.append("ollama")
@@ -113,17 +112,7 @@ class AgentService:
 
     def configured_providers(self, access: Access) -> tuple[str, ...]:
         """Installed executors that can run `access` at all."""
-        return tuple(p for p in self._installed() if self._refusal(p, access) is None)
-
-    def _refusal(
-        self, name: str, access: Access, *, tools: tuple[str, ...] = (), add_dirs: tuple[Path, ...] = (),
-        continuation: NativeContinuation | None = None, run: Run | None = None,
-    ) -> str | None:
-        """Why `name` cannot run the call: the shared table, then Antigravity's proven CLI version for a tool session."""
-        reason = refusal(name, access, tools=tools, add_dirs=add_dirs, continuation=continuation, run=run)
-        if reason is None and name == "antigravity":
-            return unproven(self.runner.antigravity_bin, access, tools, add_dirs, self.runner.controller.agent)
-        return reason
+        return self._installed()
 
     def _healthy(self, candidates: tuple[str, ...]) -> tuple[str, ...]:
         now = monotonic()
@@ -148,10 +137,7 @@ class AgentService:
         installed = self._installed()
         if not installed or (required is not None and required not in installed):
             raise NoConfiguredExecutor(f"No eligible executor for {call.access}" + (f" on {required}" if required else ""))
-        # A first turn has no binding yet, but is a conversation all the same: judge it as one on each candidate.
-        reasons = {name: self._refusal(name, call.access, tools=call.tools, add_dirs=call.add_dirs,
-                                       continuation=bound or (conversation.fresh(name) if call.continuation else None),
-                                       run=call.run)
+        reasons = {name: refusal(name, call.access, tools=call.tools, add_dirs=call.add_dirs, continuation=bound, run=call.run)
                    for name in installed if required is None or name == required}
         candidates = tuple(name for name, reason in reasons.items() if reason is None)
         if not candidates:
@@ -334,6 +320,6 @@ class AgentService:
                 continue
             conversation.completed(self.runner.root, self.runner.controller.runs, call, scope, spec.continuation, artifact.native_session_id, artifact.tool_authority)
             self.note_success(provider)
-            return replace(artifact, routing=RoutingDecision(provider, tuple(name for name, reason in refused.items() if reason == CLONE_CONFIG)))
+            return replace(artifact, routing=RoutingDecision(provider, ()))
         assert last_error is not None
         raise last_error

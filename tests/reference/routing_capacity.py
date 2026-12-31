@@ -54,7 +54,7 @@ async def prove(root):
     # All three binaries are present. Any unexpected model invocation fails.
     binary = Path("/usr/bin/false")
     runner = SessionRunner(root, Host(root, "proof", root / "claude", ()), Controller(root, binary, root / "gh", root / "runs", agent_in(root)),
-                           binary, codex_bin=binary, antigravity_bin=binary, sandbox_exec=binary)
+                           binary, codex_bin=binary, antigravity_bin=binary)
     service = AgentService(runner)
     call = AgentCall("one-issue", "plan", "high", "read", run_at(root, root / "runs", "run-0"), "Plan.", {})
     with closing(open_db(root / "db/lattice.sqlite")) as db:

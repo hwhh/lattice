@@ -166,7 +166,7 @@ async def prove_roles(scratch):
 def prove_models():
     """A live Codex or Antigravity session carries its model as an open span as soon as its startup event is accepted."""
     schema = {"type": "object"}
-    init = {"event": "init", "init": {"agent": "lattice-read", "model": "gemini-x", "permission_mode": "strict", "json_schema": schema, "tools": []}}
+    init = {"event": "init", "init": {"model": "gemini-x", "json_schema": schema, "tools": []}}
     for stream, event in ((CodexStream("gpt-x", schema), {"type": "thread.started"}), (AntigravityStream("gemini-x", schema), init)):
         stream.feed(json.dumps(event).encode() + b"\n", observed_at=datetime.now(UTC))
         span = _session_span(1, Session(stream, False, "critic"), lambda at: 0)

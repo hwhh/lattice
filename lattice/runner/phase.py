@@ -5,29 +5,23 @@ from dataclasses import dataclass, field, replace
 from math import ceil
 from pathlib import Path
 import shlex
-from tempfile import gettempdir
 from time import monotonic
 from typing import Any, Literal
 
 from lattice.state.executors import write_session_quota
 from lattice.worker.oracle import NativeContinuation, OracleArtifact, OracleProtocolError, Session
 from lattice.runner.claude import PROVIDER, OracleStream, claude_argv, compact_json
-from lattice.worker.oracle_process import OracleCleanupError, OracleProcessError, cleanup_oracle_process, run_readonly_process
+from lattice.worker.oracle_process import OracleProcessError, cleanup_oracle_process, run_readonly_process
 from lattice.worker.agent_user import AgentUser
-from lattice.worker.provider_usage import ANTIGRAVITY_AUTH_ENV, ANTIGRAVITY_LOGIN, ANTIGRAVITY_PROFILE
 from lattice.worker.routing import FallbackPolicy, Route
 
-from .antigravity import (
-    PROVIDER as ANTIGRAVITY, AntigravityStream, agent_tools, prepare_antigravity, prepare_tools, restore_tool_policy,
-    session_home, tool_authority, tool_settings, unproven,
-)
+from .antigravity import PROVIDER as ANTIGRAVITY, AntigravityStream, antigravity_argv, tool_authority
 from .codex import PROVIDER as CODEX, CodexStream, codex_argv, strict_schema
-from .confined import Hidden, confined_readonly_argv
 from .inrun import InRunError, make_dir, write_file
 from .kept import is_kept
-from .policy import OLLAMA, Policy, build_policy, refusal, tool_session
+from .policy import OLLAMA, refusal
 from .rundir import Run, remove
-from .session import HELD_OUT, HELD_OUT_FILES, Controller, Host, session_env
+from .session import Controller, Host, session_env
 
 
 class LaunchDeadline(OracleProcessError):
@@ -64,19 +58,9 @@ class SessionRunner:
     claude_bin: Path
     codex_bin: Path | None = None
     antigravity_bin: Path | None = None
-    sandbox_exec: Path | None = None
     health: dict[str, Any] = field(default_factory=dict, repr=False, compare=False, hash=False)
     ollama_url: str | None = None
     ollama_routing: FallbackPolicy = FallbackPolicy()
-
-    def policy(self, spec: SessionSpec) -> Policy:
-        """Antigravity session policy."""
-        return build_policy(
-            spec.access, spec.run, held=[self.root / name for name in HELD_OUT],
-            held_files=[self.root / "host.json", *(self.root / name for name in HELD_OUT_FILES)], home=self.host.home,
-            claude_config=self.host.claude_config, controller_gh=self.controller.gh_config,
-            add_dirs=spec.add_dirs,
-        )
 
     def launch(self, spec: SessionSpec) -> tuple[bytes | None, tuple[str, ...]]:
         """The schema file, if any, and the native invocation."""
@@ -88,12 +72,17 @@ class SessionRunner:
             raise OracleProtocolError("Route is not a registered executor route")
         if provider == OLLAMA and self.ollama_url is None:
             raise OracleProtocolError("No Ollama URL is configured")
-        if provider == ANTIGRAVITY:
-            return self._launch_antigravity(spec, self.policy(spec))
         run = spec.run
         work_dirs = tuple(path for path in spec.add_dirs if path != run.pictures)
         if any(path not in (run.path / "brief", run.build_git) or spec.access != "write" for path in work_dirs):
             raise OracleProtocolError("Unexpected session workspace")
+        if provider == ANTIGRAVITY:
+            argv = antigravity_argv(self.antigravity_bin, spec.route, run, spec.add_dirs, spec.continuation)
+            if spec.continuation and spec.continuation.resume:
+                authority = tool_authority(run, Path(argv[0]), self._env(spec), spec.add_dirs)
+                if spec.continuation.tool_authority != authority:
+                    raise OracleProtocolError("Antigravity conversation workspace changed")
+            return compact_json(spec.schema), argv
         if provider == CODEX:
             if self.codex_bin is None:
                 raise OracleProtocolError("No Codex binary is configured")
@@ -104,42 +93,13 @@ class SessionRunner:
             add_dirs=spec.add_dirs, continuation=spec.continuation,
         )
 
-    def _launch_antigravity(self, spec: SessionSpec, policy: Policy) -> tuple[bytes, tuple[str, ...]]:
-        """Launch Antigravity. A read call with tools or added folders runs on the CLI's own sandbox, a write call without
-        it; a tool-free one under seatbelt confinement. Both hide its own login folder `~/.gemini` and the controller's home."""
-        if self.sandbox_exec is None:
-            raise OracleProtocolError("Antigravity requires sandboxExecBin confinement")
-        if reason := unproven(self.antigravity_bin, spec.access, spec.tools, spec.add_dirs, self.controller.agent):
-            raise OracleProtocolError(reason)
-        hidden_dirs = [*policy.hidden_dirs, self.host.home / ".gemini", self.controller.home]
-        if tool_session(spec.access, spec.tools, spec.add_dirs):
-            login = self.host.home / ANTIGRAVITY_PROFILE / ANTIGRAVITY_LOGIN
-            settings = tool_settings(
-                spec.run, policy, access=spec.access, host_tmp=Path(gettempdir()), hidden_dirs=hidden_dirs,
-                hidden_files=[*policy.hidden_files, login],
-            )
-            schema, argv = prepare_tools(spec.run, self.antigravity_bin, spec.route, spec.schema, settings, spec.add_dirs, spec.continuation,
-                                          sandbox=spec.access == "read")
-            if spec.continuation and spec.continuation.resume:
-                home = spec.run.path / "tmp" / f"agy-{spec.continuation.scope_key}"
-                env = self._env(spec)
-                self._antigravity_env(spec, env, home)
-                tool_authority(spec.run, argv, env, spec.access, spec.tools, spec.add_dirs, spec.continuation)
-            return schema, argv
-        hidden = Hidden(hidden_dirs, policy.hidden_files)
-        schema_bytes, inner = prepare_antigravity(spec.run, self.antigravity_bin, spec.route, spec.schema, spec.continuation)
-        return schema_bytes, confined_readonly_argv(spec.run, hidden, self.sandbox_exec, inner,
-                                                     self.host.home / ANTIGRAVITY_PROFILE)
-
     def _arm(self, spec: SessionSpec) -> tuple[str, ...]:
         schema, argv = self.launch(spec)
         run = spec.run
         try:
             if spec.access != "read":
                 make_dir(run.path, run.cache)
-            if spec.route.provider == ANTIGRAVITY:
-                make_dir(run.path, run.path / "tmp")
-            elif any(not path.is_dir(follow_symlinks=False) for path in spec.add_dirs):
+            if any(not path.is_dir(follow_symlinks=False) for path in spec.add_dirs):
                 raise OracleProtocolError("Missing or linked session workspace")
             if schema is not None:
                 write_file(run.path, run.settings, schema)
@@ -150,22 +110,14 @@ class SessionRunner:
     def _env(self, spec: SessionSpec) -> dict[str, str]:
         return session_env(self.host, spec.run.gh, gh_bin=self.controller.gh_bin, cache=None if spec.access == "read" else spec.run.cache)
 
-    @staticmethod
-    def _antigravity_env(spec: SessionSpec, env: dict[str, str], home: Path) -> None:
-        env.pop("CLAUDE_CONFIG_DIR", None)
-        env.update(ANTIGRAVITY_AUTH_ENV)
-        env["TMPDIR"] = str(spec.run.cache if spec.access != "read" else spec.run.path / "tmp")
-        env["HOME"] = str(home)
-
     def _stream(self, spec: SessionSpec, env: dict[str, str]):
         provider, model = spec.route.provider, spec.route.model
         if provider == CODEX:
             env.pop("CLAUDE_CONFIG_DIR", None)
             return CodexStream(model, spec.schema, empty=spec.run.empty)
         if provider == ANTIGRAVITY:
-            tools = tool_session(spec.access, spec.tools, spec.add_dirs)
-            home = session_home(spec.run.path, self.host.home, spec.continuation, agent_tools(spec.access, spec.tools) if tools else None)
-            self._antigravity_env(spec, env, home)
+            env.pop("CLAUDE_CONFIG_DIR", None)
+            tools = spec.access == "write" or bool(spec.tools or spec.add_dirs)
             return AntigravityStream(model, spec.schema, spec.continuation, tools=tools, prefix=self._prefix(spec))
         if provider == OLLAMA:
             if self.ollama_url is None:
@@ -187,24 +139,22 @@ class SessionRunner:
         return f"cd {shlex.quote(str(spec.run.repo))} && "
 
     def _prompt(self, spec: SessionSpec) -> str:
-        if spec.route.provider == ANTIGRAVITY:
-            if not tool_session(spec.access, spec.tools, spec.add_dirs):
-                return spec.prompt
-            # Any added folder moves the CLI's shell off the clone (spike A10b): each command starts there again.
-            return f"{spec.prompt}\n\nRuntime note: the shell does not start in the clone. Begin every command with `{self._prefix(spec).rstrip()}`."
         prompt = spec.prompt
         if spec.access == "read":
             prompt += "\n\nThis task is read-only. Do not modify files or external state."
             if not spec.tools:
                 prompt += " Answer from the provided information without calling tools except to return the structured result."
-            elif spec.route.provider == CODEX:
+            elif spec.route.provider in (CODEX, ANTIGRAVITY):
                 # Pinned roles assume named file tools and no shell.
                 prompt += (
-                    " In Codex, use native read tools or read-only shell commands within your CLI permissions to inspect the repository. "
+                    " Use native read tools or read-only shell commands within your CLI permissions to inspect the repository. "
                     "This replaces the no-shell restriction and the Read, Grep and Glob instructions for inspection only."
                 )
         if spec.route.provider == CODEX:
             prompt += "\nReturn the final JSON object directly, matching the response schema with no output wrapper."
+        if spec.route.provider == ANTIGRAVITY and (spec.access == "write" or spec.tools):
+            # Added folders can change the shell's starting directory. Require the same explicit checkout in receipts.
+            prompt += f"\n\nBegin every shell command with `{self._prefix(spec).rstrip()}`."
         return prompt
 
     async def run(
@@ -215,13 +165,10 @@ class SessionRunner:
         env = self._env(spec)
         stream = self._stream(spec, env)
         authority = None
-        if spec.route.provider == ANTIGRAVITY and spec.continuation and tool_session(spec.access, spec.tools, spec.add_dirs):
-            authority = tool_authority(spec.run, argv, env, spec.access, spec.tools, spec.add_dirs, spec.continuation)
-        cwd = spec.run.repo
+        if spec.route.provider == ANTIGRAVITY and spec.continuation and not spec.continuation.resume:
+            authority = tool_authority(spec.run, Path(argv[0]), env, spec.add_dirs)
         prompt = self._prompt(spec)
         if spec.route.provider == ANTIGRAVITY:
-            if not tool_session(spec.access, spec.tools, spec.add_dirs):
-                cwd = Path(env["HOME"]) / "work"
             prompt += "\nReturn only one JSON object matching this JSON Schema.\n" + compact_json(spec.schema).decode()
             prompt = compact_json({"event": "user", "message": {"content": prompt}}).decode() + "\n"
         remaining_ms = spec.deadline_ms if deadline is None else (deadline - monotonic()) * 1000
@@ -231,19 +178,10 @@ class SessionRunner:
         sessions.append(session)
         try:
             artifact = await run_readonly_process(
-                state_dir, spec.run.path.name, argv=argv, cwd=cwd, env=env, prompt=prompt,
+                state_dir, spec.run.path.name, argv=argv, cwd=spec.run.repo, env=env, prompt=prompt,
                 deadline_ms=ceil(remaining_ms), stream=stream, agent=self.controller.agent,
             )
-        except (OracleProtocolError, OracleProcessError) as error:
-            # The supervisor has torn down the process group unless it reports unproven cleanup.
-            if authority is not None and not isinstance(error, OracleCleanupError):
-                restore_tool_policy(spec.run.path, Path(env["HOME"]), agent_tools(spec.access, spec.tools))
-            raise
-        else:
-            if authority is not None:
-                restore_tool_policy(spec.run.path, Path(env["HOME"]), agent_tools(spec.access, spec.tools))
-                return replace(artifact, tool_authority=authority)
-            return artifact
+            return replace(artifact, tool_authority=authority) if authority else artifact
         finally:
             session.ended = monotonic()
             if spec.route.provider == PROVIDER and isinstance(stream, OracleStream) and stream.quota:

@@ -74,15 +74,14 @@ def resolve(root: Path, runs: Path, call: AgentCall, scope: dict | None) -> Nati
         raise OracleProtocolError("Conversation already started")
     if record.get("scope") != scope:
         raise OracleProtocolError("Conversation belongs to a different issue or scope")
-    provider, native, home = record.get("provider"), record.get("native"), record.get("home")
-    if provider not in PROVIDERS or not is_session_id(native) or not is_session_id(home):
+    provider, native = record.get("provider"), record.get("native")
+    if provider not in PROVIDERS or not is_session_id(native):
         raise OracleProtocolError("Invalid conversation binding")
-    return NativeContinuation(native, True, provider, home, record.get("toolAuthority"))
+    return NativeContinuation(native, True, provider, record.get("toolAuthority"))
 
 
 def fresh(provider: str) -> NativeContinuation:
-    key = str(uuid4())
-    return NativeContinuation(key, False, provider, key)
+    return NativeContinuation(str(uuid4()), False, provider)
 
 
 def completed(root: Path, runs: Path, call: AgentCall, scope: dict | None, native: NativeContinuation | None,
@@ -93,9 +92,9 @@ def completed(root: Path, runs: Path, call: AgentCall, scope: dict | None, nativ
         error = OracleProtocolError("Executor did not confirm the native conversation")
         error.provider = native.provider
         raise error
-    if not native.resume and native.scope_key is not None:
+    if not native.resume:
         assert call.continuation is not None
-        record = {"provider": native.provider, "native": observed, "home": native.scope_key, "scope": scope}
+        record = {"provider": native.provider, "native": observed, "scope": scope}
         if tool_authority is not None:
             record["toolAuthority"] = tool_authority
         path = _record(root, runs, call.run.path, call.continuation.key)

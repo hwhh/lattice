@@ -302,7 +302,6 @@ def session_runner(
         root, agent_host(host, profiles), controller, Path(host.claudeBin),
         Path(host.codexBin) if host.codexBin else None,
         Path(host.antigravityBin) if host.antigravityBin else None,
-        Path(host.sandboxExecBin) if host.sandboxExecBin else None,
         health if health is not None else {},
         host.ollamaUrl,
         host.ollamaRouting.to_policy(),
