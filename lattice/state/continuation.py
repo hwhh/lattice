@@ -88,14 +88,32 @@ def _related(tx: Context, source: dict) -> list[dict]:
     return [get_issue(tx.db, row[0]) for row in ids]
 
 
-def prior_work(tx: Context, source: dict, body: str) -> tuple[dict | None, str]:
+def _stopped_since(tx: Context, source_id: str, message_id: str, related: list[dict]) -> bool:
+    # A retry or an edit changes the words. The link and outbox order survive both.
+    return tx.db.execute(
+        """SELECT 1 FROM outbox
+           WHERE key IN (SELECT value FROM json_each(?))
+             AND seq > (SELECT seq FROM outbox WHERE key = ? AND type = 'issue.commented'
+                        AND json_extract(payload, '$.comment.id') = ?)
+             AND type = 'issue.updated' AND json_extract(payload, '$.actor') = 'owner'
+             AND json_extract(payload, '$.issue.status') = 'canceled'
+             AND 'status' IN (SELECT value FROM json_each(payload, '$.changes'))
+           LIMIT 1""",
+        (json.dumps([issue["id"] for issue in related]), source_id, message_id),
+    ).fetchone() is not None
+
+
+def prior_work(tx: Context, source: dict, body: str, message_id: str | None = None) -> tuple[dict | None, str]:
     """Reuse the same open request or refuse conflicting work, including for a retry."""
     if source["status"] != "done" or source["parentId"] or source["publishFor"]:
         return None, "I didn't start work. Only a completed answer can start a follow-up here."
     card = publish_card(tx, source, "")
     if card and any(repo["state"] != "published" for repo in card["repos"]):
         return None, UNPUBLISHED
-    for earlier in _related(tx, source):
+    related = _related(tx, source)
+    if message_id and related and _stopped_since(tx, source["id"], message_id, related):
+        return None, "I didn't start work because you stopped a follow-up after sending this message."
+    for earlier in related:
         if earlier["status"] not in RESOLVED_STATUSES:
             if earlier["description"] == body:
                 return earlier, "This request is already in progress."
@@ -115,7 +133,7 @@ def continue_answer(tx: Context, source: dict, message_id: str | None, body: str
     answers = stage_answers(tx, key)
     if not current or current[0] != claim_id or current[1] != "answer" or not answers or not all(item["evidence"] for item in answers):
         return None, "I couldn't confirm a completed, cited answer for this message. No work started."
-    existing, note = prior_work(tx, source, body)
+    existing, note = prior_work(tx, source, body, message_id)
     if note:
         return existing, note
     quoted = sqlite_text(json.dumps(scrub_all({

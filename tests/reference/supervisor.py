@@ -389,6 +389,29 @@ def prove_no_authority(world):
     print("PASS non-owner, quotes, low confidence and permission denial refused. Concurrent settlement once. Ambiguous scope stopped at planning")
 
 
+def prove_stop(world):
+    root = answered(world, "stop")
+    queue = local_queue(root)
+    pause_stages(root)
+    first, duplicate = asyncio.run(post_messages(root, "LAT-1", FIX, FIX))
+    answer = queue.trace("LAT-1")["latestRunId"]
+    reply = queue.reply(first.json()["comment"]["id"], "Proposed.", author_role="pm", answer_id=answer)
+    owner(root, update_issue, reply["followup"], {"status": "canceled"})
+    retry = queue.try_again(reply["followup"], "")
+    during_retry = queue.comment("LAT-1", FIX)
+    owner(root, update_issue, retry, {"description": "Just fix the first finding.", "status": "canceled"})
+    fresh = queue.comment("LAT-1", FIX)
+    scripted(world, *((START, deciding(DELIVERY, 0.99)) * 3))
+    require_exit(root.worker(), 0, "settle across owner stops")
+    links = {c["replyTo"]: c["followup"] for c in queue.comments("LAT-1") if c["authorRole"] == "pm"}
+    require([links[m["id"]] for m in (duplicate.json()["comment"], during_retry, fresh)] == [None, None, "LAT-4"]
+            and query(root, "SELECT status FROM issues ORDER BY number") == [("done",), ("canceled",), ("canceled",), ("todo",)],
+            f"queued messages restarted stopped work or a fresh request was refused: {links}")
+    owner(root, update_issue, "LAT-4", {"status": "canceled"})
+    require(recommendation(root)["issue"]["identifier"] == "LAT-5", "a fresh card after the stop was refused")
+    print("PASS queued messages cannot undo an owner stop. Fresh chat, card and retry requests still work")
+
+
 def prove_retry(world):
     root = Root(world, "retry-audits", "ask", "Audit exports.")
     queue = local_queue(root)
@@ -450,7 +473,7 @@ if __name__ == "__main__":
         require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
         world = session_world(Path(sys.argv[2]) / "world")
         for proof in (prove_delivery, prove_plan_only, prove_owner, prove_edit, prove_resume, prove_refusal,
-                      prove_continue, prove_no_authority, prove_retry, prove_park_race):
+                      prove_continue, prove_no_authority, prove_stop, prove_retry, prove_park_race):
             proof(world)
         prove_recommendation(session_world(Path(sys.argv[2]) / "recommendation"))
     else:
