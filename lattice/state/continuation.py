@@ -54,16 +54,16 @@ def stage_answers(ctx: Context, issue_id: str) -> list[dict] | None:
     return answers
 
 
-def previous(tx: Context, issue_id: str, message_id: str | None) -> list[dict]:
+def previous(tx: Context, issue_id: str, message_id: str | None) -> list[tuple[str, dict]]:
     """Only earlier messages and their changes, even when a batch of posts arrived before the first reply."""
     rows = tx.db.execute(
-        """SELECT c.author_role, c.body, c.change FROM issue_comments c
+        """SELECT c.id, c.author_role, c.body, c.change FROM issue_comments c
            LEFT JOIN issue_comments m ON c.change IS NOT NULL AND m.id = c.reply_to
            WHERE c.issue_id = ? AND (? IS NULL OR COALESCE(m.rowid, c.rowid) < (SELECT rowid FROM issue_comments WHERE id = ?))
            ORDER BY c.rowid DESC LIMIT ?""",
         (issue_id, message_id, message_id, RECENT),
     ).fetchall()
-    return [{"authorRole": role, "body": body, "change": json.loads(change) if change else None} for role, body, change in reversed(rows)]
+    return [(cid, {"authorRole": role, "body": body, "change": json.loads(change) if change else None}) for cid, role, body, change in reversed(rows)]
 
 
 def quoted_context(tx: Context, issue: dict) -> str | None:
@@ -138,7 +138,7 @@ def continue_answer(tx: Context, source: dict, message_id: str | None, body: str
         return existing, note
     quoted = sqlite_text(json.dumps(scrub_all({
         "source": source["identifier"], "title": source["title"], "goal": source["description"],
-        "answers": answers, "earlierMessages": previous(tx, key, message_id),
+        "answers": answers, "earlierMessages": [comment for _, comment in previous(tx, key, message_id)],
     }), ensure_ascii=False))
     if len(quoted) > MAX_CONTEXT:
         return None, "The earlier conversation is too long to carry safely. No work started. Specify the findings and citations in a shorter ask."

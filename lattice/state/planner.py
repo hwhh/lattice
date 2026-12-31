@@ -9,14 +9,14 @@ from ..domain.graph import RESOLVED_STATUSES
 from ..domain.merged import LANDING
 from ..domain.planning import is_plannable
 from .errors import conflict
-from .events import ISSUES_TOPIC, emit, iso_timestamp, sqlite_text
+from .events import iso_timestamp, sqlite_text
 from .issues import UpdateIssueInput, update_issue_in_transaction
 from .park import (
     PARK_INPUT_ACTIONS, REDIRECTED, answer_with_text, current_park, park_remedy, parse_park_record, redirect_text, store_redirect,
 )
 from .result_json import MAX_RESULT_BYTES
 from .rows import get_issue, load_graph
-from .workflow import Context, claim_stamp, has_pending_publication, revoke_claim, write
+from .workflow import Context, claim_stamp, emit_issue_updated, has_pending_publication, revoke_claim, write
 
 _OPEN = ("todo", "in_progress")
 
@@ -105,17 +105,16 @@ def _redirect_running(tx: Context, issue: dict, text: str) -> dict:
            VALUES (?, ?, 'owner', ?, 'released', ?, ?, 0, ?, ?, 'plan', 'owner', ?, ?)""",
         (str(uuid4()), issue_id, secrets.token_urlsafe(24), reason, stamp, now, stamp, REDIRECTED, json.dumps({"redirect": text})),
     )
-    return _replan(tx, issue_id, text)
+    return _replan(tx, issue_id)
 
 
-def _replan(tx: Context, issue_id: str, direction: str) -> dict:
+def _replan(tx: Context, issue_id: str) -> dict:
     tx.db.execute(
         "UPDATE issues SET stage = 'plan', status = 'todo', updated_at = ? WHERE id = ?",
         (iso_timestamp(tx.now()), issue_id),
     )
-    issue = get_issue(tx.db, issue_id)
-    emit(tx, ISSUES_TOPIC, issue_id, "issue.updated", {"issue": issue, "changes": ["stage", "status"], "redirect": direction})
-    return issue
+    emit_issue_updated(tx, issue_id, ["stage", "status"])
+    return get_issue(tx.db, issue_id)
 
 
 def redirect(tx: Context, ref: str, park_claim_id: str | None, direction: str) -> dict:
@@ -142,7 +141,7 @@ def redirect(tx: Context, ref: str, park_claim_id: str | None, direction: str) -
     if parse_park_record(stored) is not None:
         answer_with_text(tx, ref, claim_id, text)
     store_redirect(tx, claim_id, text)
-    return _replan(tx, issue_id, text)
+    return _replan(tx, issue_id)
 
 
 def send_to_planner(ctx: Context, ref: str, park_claim_id: str | None, direction: str) -> dict:

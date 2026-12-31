@@ -128,9 +128,8 @@ def count_reply_try(ctx: Context, message_id: str, by: Literal[1, -1]) -> None:
         f"UPDATE issue_comments AS c SET reply_tries = MAX(0, reply_tries + ?) WHERE id = ? AND {_OWED}", (by, message_id)))
 
 
-def _ask_and_parts(db: sqlite3.Connection, issue_id: str) -> dict[str, str]:
+def _ask_and_parts(graph: WorkGraph, issue_id: str) -> dict[str, str]:
     """The ids of the ask itself and of everything under it, by identifier."""
-    graph, _ = load_graph(db)
     return {graph.label(id_): id_ for id_ in (issue_id, *graph.descendants(issue_id))}
 
 
@@ -138,7 +137,7 @@ def changeable(tx: Context, ref: str) -> dict[str, list[str]]:
     """What a change on this ask may name, the ask itself while it is not split, else its unmerged parts: each by identifier, with
     every ask that contains it, the outermost first."""
     graph, _ = load_graph(tx.db)
-    found = _ask_and_parts(tx.db, get_issue(tx.db, ref)["id"])
+    found = _ask_and_parts(graph, get_issue(tx.db, ref)["id"])
     return {name: [graph.label(ask) for ask in reversed(graph.ancestors(id_))]
             for name, id_ in found.items() if redirectable(tx, issue := get_issue(tx.db, id_)) and not current_park(tx, issue)}
 
@@ -155,7 +154,8 @@ def owes_reply(db: sqlite3.Connection, issue_id: str, since: str) -> bool:
 
 
 def refusal(tx: Context, issue_id: str, name: str) -> str:
-    part = _ask_and_parts(tx.db, issue_id).get(name)
+    graph, _ = load_graph(tx.db)
+    part = _ask_and_parts(graph, issue_id).get(name)
     if part and current_park(tx, get_issue(tx.db, part)):
         return "Nothing changed. Please answer the open question using its controls."
     return TOO_LATE if part and too_late(tx.db, part) else NOT_CHANGED
@@ -166,26 +166,56 @@ _OWNER_DECISION = """type IN ('job.answered', 'issue.updated') AND json_extract(
                          SELECT 1 FROM json_each(payload, '$.changes') WHERE value IN ('stage', 'title', 'description')))"""
 
 
-def _current_direction(tx: Context, part: str) -> str | None:
-    """An owner answer or edit supersedes a redirect, including one made from a different thread."""
+def _current_direction(tx: Context, graph: WorkGraph, part: str) -> tuple[str | None, tuple[str, ...]]:
+    """The current PM receipt, if any, and the words that would repeat the last direction. A reply can be on any containing ask."""
     row = tx.db.execute(
-        f"""SELECT json_extract(payload, '$.redirect') FROM outbox
-            WHERE key = ? AND ((type = 'issue.updated' AND json_type(payload, '$.redirect') = 'text') OR ({_OWNER_DECISION}))
+        f"""SELECT type, payload FROM outbox
+            WHERE key IN (SELECT value FROM json_each(?))
+              AND ((key = ? AND {_OWNER_DECISION})
+                OR (type = 'issue.commented' AND json_extract(payload, '$.comment.authorRole') = 'pm'
+                    AND json_extract(payload, '$.comment.change.part') = ?
+                    AND json_extract(payload, '$.comment.change.appliedAt') IS NOT NULL))
             ORDER BY seq DESC LIMIT 1""",
-        (part,),
+        (json.dumps([part, *graph.ancestors(part)]), part, graph.label(part)),
     ).fetchone()
-    return row[0] if row else None
+    if not row:
+        return None, ()
+    event, data = row[0], json.loads(row[1])
+    if event == "issue.commented":
+        # Before version 36 the PM could paraphrase the owner's message. Neither text grants a new action.
+        receipt = data["comment"]
+        original = tx.db.execute(
+            "SELECT body FROM issue_comments WHERE id = ? AND author_role = 'owner'", (receipt["replyTo"],),
+        ).fetchone()
+        direction = receipt["change"]["direction"]
+        return receipt["id"], (direction, scrub(original[0]).strip(TRIM)) if original else (direction,)
+    if event == "issue.updated" and set(data["changes"]) == {"stage", "status"} and data["issue"]["stage"] == "plan":
+        # Direct owner redirects have always stored their direction on the released claim.
+        claim = tx.db.execute(
+            """SELECT json_extract(result, '$.redirect') FROM claims
+               WHERE issue_id = ? AND state = 'released' AND kind = 'owner'
+                 AND CASE WHEN json_valid(result) THEN json_type(result, '$.redirect') = 'text' END
+               ORDER BY rowid DESC LIMIT 1""",
+            (part,),
+        ).fetchone()
+        if claim:
+            return None, (claim[0],)
+    return None, ()
 
 
 def reply_history(tx: Context, issue_id: str, message_id: str) -> list[dict]:
     comments = previous(tx, issue_id, message_id)
-    parts = _ask_and_parts(tx.db, issue_id)
-    for comment in comments:
+    graph, _ = load_graph(tx.db)
+    parts = _ask_and_parts(graph, issue_id)
+    current = {}
+    for receipt, comment in comments:
         change = comment["change"]
         if change and change["appliedAt"]:
             part = parts.get(change["part"])
-            change["superseded"] = not part or _current_direction(tx, part) != change["direction"]
-    return comments
+            if part and part not in current:
+                current[part], _ = _current_direction(tx, graph, part)
+            change["superseded"] = current.get(part) != receipt
+    return [comment for _, comment in comments]
 
 
 def _superseded(tx: Context, issue_id: str, message_id: str, part: str) -> bool:
@@ -204,14 +234,16 @@ def _superseded(tx: Context, issue_id: str, message_id: str, part: str) -> bool:
 def _applied(tx: Context, issue_id: str, message_id: str, name: str, body: str) -> tuple[dict | None, str]:
     """Only the message itself may redirect a part. A new park since the session started still belongs to the owner."""
     direction = scrub(body).strip(TRIM)
-    part = _ask_and_parts(tx.db, issue_id).get(name)
+    graph, _ = load_graph(tx.db)
+    part = _ask_and_parts(graph, issue_id).get(name)
     if not 1 <= len(direction) <= MAX_CHANGE_CHARS or part is None:
         return None, NOT_CHANGED
     if current_park(tx, get_issue(tx.db, part)):
         return None, refusal(tx, issue_id, name)
     if _superseded(tx, issue_id, message_id, part):
         return None, "I left this part unchanged because you gave a newer direction or answer."
-    if _current_direction(tx, part) == direction:
+    _, repeats = _current_direction(tx, graph, part)
+    if direction in repeats:
         return None, "That was already the latest direction for this part. I made no further change."
     try:
         redirect(tx, part, None, direction)

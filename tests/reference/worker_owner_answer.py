@@ -22,6 +22,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
+from sqlite_migration import CURRENT, historical
 from support.plan_world import CONTRACT, chunk, plan, review, sub_plan
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.published import PLAN, publish, rows, two
@@ -502,6 +503,44 @@ def duplicate_redirect(world, root, queue):
     return waits
 
 
+def prove_upgraded_redirect(scratch):
+    """A schema-35 PM could paraphrase an instruction. Both the owner's words and the direction actually applied are repeats."""
+    world, root = world_and_root(scratch, "upgraded", kind=None)
+    old = world.scratch / "prior.sqlite"
+    historical(old, 35)
+    original, direction = "Export CSV.", "Export the report as CSV."
+    stamp = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    change = {"part": "LAT-1", "direction": direction, "appliedAt": stamp}
+    with closing(sqlite3.connect(old)) as db, db:
+        db.executescript("""
+            INSERT INTO projects (id,key,name,color,issue_seq,created_at,updated_at) VALUES ('p','LAT','lattice','#000',1,'now','now');
+            INSERT INTO issues (id,project_id,number,title,status,stage,origin,created_at,updated_at)
+              VALUES ('i','p',1,'Export the report','in_progress','build','ordinary','now','now');
+            UPDATE stages SET paused = 1;
+        """)
+        db.execute("""INSERT INTO claims (id,issue_id,agent,token,state,claimed_at,lease_seconds,lease_expires_at,ended_at,stage,kind,code,result) VALUES
+            ('redirect','i','owner','r','released',?,0,?,?,'plan','owner','redirected',?),
+            ('live','i','worker','w','active',?,900,strftime('%Y-%m-%dT%H:%M:%fZ','now','+15 minutes'),NULL,'build',NULL,NULL,NULL)""",
+            (stamp, stamp, stamp, json.dumps({"redirect": direction}), stamp))
+        db.execute("""INSERT INTO issue_comments (id,issue_id,author_role,author,body,created_at,reply_tries,reply_to,change) VALUES
+            ('m','i','owner','owner',?,?,1,NULL,NULL), ('r','i','pm','lattice','Changing it.',?,NULL,'m',?)""",
+            (original, stamp, stamp, json.dumps(change)))
+        for kind, event in (
+            ("issue.commented", {"actor": "owner", "comment": {"id": "m", "authorRole": "owner", "body": original}}),
+            ("issue.updated", {"actor": "dispatcher", "changes": ["stage", "status"]}),
+            ("issue.commented", {"actor": "dispatcher", "comment": {"id": "r", "authorRole": "pm", "replyTo": "m", "change": change}}),
+        ):
+            db.execute("INSERT INTO outbox (topic,key,type,payload,created_at) VALUES ('lattice.issues','i',?,?,?)", (kind, json.dumps(event), stamp))
+    old.replace(root.path / "db/lattice.sqlite")
+    before = rows(root, "SELECT * FROM claims")
+    repeats = offered(world, root, "LAT-1", ("LAT-1", original), ("LAT-1", direction))
+    require(rows(root, "PRAGMA user_version") == [(CURRENT,)] and not any(reply["change"] for reply in repeats)
+            and rows(root, "SELECT * FROM claims") == before, f"a duplicate revoked active work across the upgrade: {repeats}")
+    require(json.dumps({"part": "LAT-1", "direction": direction, "state": "made"}) in planner_prompt(world, 0),
+            "the PM lost the actual direction applied before the upgrade")
+    print("PASS repeating a pre-upgrade message or its paraphrased direction preserves the active claim")
+
+
 def prove_renewed_redirect(scratch):
     world, root = world_and_root(scratch, "renewed")
     queue = local_queue(root)
@@ -620,6 +659,10 @@ def prove_change_part(scratch):
     require(own["change"] and own["change"]["part"] == "LAT-2", f"on the part's own page the reply holds {own}")
     require(all(json.dumps(line) in Path(f"{world.claude}.prompt-0").read_text() for line in lines),
             "on a part's page the prompt lacks a done-when line of the ask it is part of")
+    (renewed,) = offered(world, root, "LAT-1", ("LAT-2", "Return CSV."))
+    require(json.dumps({"part": "LAT-2", "direction": "Return CSV.", "state": "superseded"}) in planner_prompt(world, 0)
+            and renewed["change"] and rows(root, REDIRECTS)[-1] == (2, "Return CSV."),
+            "the parent thread did not respect the part's later direction and then renew its own")
     with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE stages SET paused = 0")
     # Merged with its live check queued: still open and not parked, so only its merge says it cannot be planned again.
@@ -746,7 +789,7 @@ def prove_stale_decisions():
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_permission_stop, prove_question_park, prove_build_park, prove_dropped, prove_dropped_split,
-                 prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_change_made, prove_renewed_redirect, prove_change_bound, prove_change_part, prove_change_parked,
+                 prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_change_made, prove_upgraded_redirect, prove_renewed_redirect, prove_change_bound, prove_change_part, prove_change_parked,
                  prove_redirect_split_child,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
 
