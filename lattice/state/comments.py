@@ -11,7 +11,7 @@ from lattice.domain.graph import RESOLVED_STATUSES, WorkGraph
 from lattice.domain.scrub import scrub
 
 from .board import history_by_issue, parked_at
-from .continuation import continue_answer
+from .continuation import continue_answer, previous
 from .errors import DomainError, conflict, invalid_request
 from .events import ISSUES_TOPIC, emit, iso_timestamp, sqlite_text
 from .input_text import TRIM
@@ -161,16 +161,41 @@ def refusal(tx: Context, issue_id: str, name: str) -> str:
     return TOO_LATE if part and too_late(tx.db, part) else NOT_CHANGED
 
 
+_OWNER_DECISION = """type IN ('job.answered', 'issue.updated') AND json_extract(payload, '$.actor') = 'owner'
+                     AND (type = 'job.answered' OR EXISTS (
+                         SELECT 1 FROM json_each(payload, '$.changes') WHERE value IN ('stage', 'title', 'description')))"""
+
+
+def _current_direction(tx: Context, part: str) -> str | None:
+    """An owner answer or edit supersedes a redirect, including one made from a different thread."""
+    row = tx.db.execute(
+        f"""SELECT json_extract(payload, '$.redirect') FROM outbox
+            WHERE key = ? AND ((type = 'issue.updated' AND json_type(payload, '$.redirect') = 'text') OR ({_OWNER_DECISION}))
+            ORDER BY seq DESC LIMIT 1""",
+        (part,),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def reply_history(tx: Context, issue_id: str, message_id: str) -> list[dict]:
+    comments = previous(tx, issue_id, message_id)
+    parts = _ask_and_parts(tx.db, issue_id)
+    for comment in comments:
+        change = comment["change"]
+        if change and change["appliedAt"]:
+            part = parts.get(change["part"])
+            change["superseded"] = not part or _current_direction(tx, part) != change["direction"]
+    return comments
+
+
 def _superseded(tx: Context, issue_id: str, message_id: str, part: str) -> bool:
     # Outbox order survives clock ties and a held reply. Direct redirects update the stage as owner,
     # while an earlier chat message settled after this one was posted is applied by the dispatcher.
     return tx.db.execute(
-        """SELECT 1 FROM outbox
+        f"""SELECT 1 FROM outbox
            WHERE key = ? AND seq > (SELECT seq FROM outbox WHERE key = ? AND type = 'issue.commented'
                                     AND json_extract(payload, '$.comment.id') = ?)
-             AND type IN ('job.answered', 'issue.updated') AND json_extract(payload, '$.actor') = 'owner'
-             AND (type = 'job.answered' OR EXISTS (
-                 SELECT 1 FROM json_each(payload, '$.changes') WHERE value IN ('stage', 'title', 'description')))
+             AND {_OWNER_DECISION}
            LIMIT 1""",
         (part, issue_id, message_id),
     ).fetchone() is not None
@@ -186,15 +211,7 @@ def _applied(tx: Context, issue_id: str, message_id: str, name: str, body: str) 
         return None, refusal(tx, issue_id, name)
     if _superseded(tx, issue_id, message_id, part):
         return None, "I left this part unchanged because you gave a newer direction or answer."
-    # The part's latest direction can come from a different thread or a direct owner redirect.
-    latest = tx.db.execute(
-        """SELECT json_extract(result, '$.redirect') FROM claims
-           WHERE issue_id = ? AND state = 'released' AND kind = 'owner'
-             AND CASE WHEN json_valid(result) THEN json_type(result, '$.redirect') = 'text' END
-           ORDER BY rowid DESC LIMIT 1""",
-        (part,),
-    ).fetchone()
-    if latest and latest[0] == direction:
+    if _current_direction(tx, part) == direction:
         return None, "That was already the latest direction for this part. I made no further change."
     try:
         redirect(tx, part, None, direction)

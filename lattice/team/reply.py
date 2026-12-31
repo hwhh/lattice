@@ -75,6 +75,8 @@ def _said(comment: Mapping[str, Any]) -> dict[str, Any]:
     if not change:
         return said
     state = "made" if change["appliedAt"] else "not made"  # a reply from before changes were made at once offered one that was never made
+    if change.get("superseded"):
+        state = "superseded"
     return {**said, "change": {"part": change["part"], "direction": change["direction"], "state": state}}
 
 

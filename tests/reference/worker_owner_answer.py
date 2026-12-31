@@ -502,6 +502,26 @@ def duplicate_redirect(world, root, queue):
     return waits
 
 
+def prove_renewed_redirect(scratch):
+    world, root = world_and_root(scratch, "renewed")
+    queue = local_queue(root)
+    first = queue.comment("LAT-1", "Export CSV.")
+    queue.reply(first["id"], "Changing it.", author_role="pm", part="LAT-1")
+    claim = asyncio.run(queue.claim("plan", LOCAL_AGENT, 90, "format", repo="lattice"))
+    asyncio.run(queue.release(claim.job.issue.id, claim.claim.token, {"kind": "owner", "code": "needs-input", "reason": "Choose",
+        "questions": [{"q": "Which format?", "options": ["PDF", "CSV"], "recommendation": "PDF", "blocking": True}]}))
+    require_exit(root.run("answer", "LAT-1", "Export PDF."), 0, "answer")
+    for decision in ("answer", "edit"):
+        if decision == "edit":
+            owner(root, update_issue, "LAT-1", {"description": "Export PDF."})
+        waits = merging(root, queue, decision)
+        (renewed,) = offered(world, root, "LAT-1", ("LAT-1", "Export CSV."))
+        require(renewed["change"] and renewed["change"]["direction"] == "Export CSV." and fenced(queue, waits),
+                f"a renewed direction after an owner {decision} was dropped: {renewed}")
+        require('"state": "made"' not in planner_prompt(world, 0), f"the PM still saw a current redirect after the {decision}")
+    print("PASS an owner answer or edit supersedes the earlier redirect in the PM prompt and allows the owner to renew it")
+
+
 def prove_change_made(scratch):
     """A reply's change is made in the reply's own write, and a reply with none writes nothing (north_star_v2 drops the changes that do not
     fit). A merge claim that waits is stopped by a change; once it is marked landing, or after a marked one expired, a change is too late and the reply says so. Landing
@@ -726,7 +746,7 @@ def prove_stale_decisions():
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_permission_stop, prove_question_park, prove_build_park, prove_dropped, prove_dropped_split,
-                 prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_change_made, prove_change_bound, prove_change_part, prove_change_parked,
+                 prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_change_made, prove_renewed_redirect, prove_change_bound, prove_change_part, prove_change_parked,
                  prove_redirect_split_child,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
 

@@ -18,7 +18,7 @@ from lattice.state.board import history_by_issue, parked_at, paused_stages, resu
 from lattice.state.budget import AskSpend, ask_spend
 from lattice.state.comments import (
     add_comment, apply_triage, backlog_due_for_pm, changeable, claim_backlog_for_pm, count_reply_try, list_comments, notify_backlog_overlap,
-    owed_message, refusal, reply_to_message,
+    owed_message, refusal, reply_history, reply_to_message,
 )
 from lattice.state.database import open_db
 from lattice.state.discovery import repair_of
@@ -29,7 +29,7 @@ from lattice.state.entries import assemble_brief, record_entry
 from lattice.state.entry_inputs import entry_input, role_kinds
 from lattice.state.errors import DomainError
 from lattice.state.executors import list_executors, set_executor_tier
-from lattice.state.continuation import previous, stage_answers
+from lattice.state.continuation import stage_answers
 from lattice.state.issue_runs import list_runs
 from lattice.state.landing import begin_landing
 from lattice.state.planner import send_to_planner
@@ -423,7 +423,7 @@ class LocalQueue:
         return self._run(lambda ctx: get_trace(ctx, identifier, refresh_leases=False))
 
     def reply_context(self, issue_id: str, message_id: str) -> tuple[list[dict], list[dict]]:
-        return self._run(lambda ctx: (stage_answers(ctx, issue_id) or [], previous(ctx, issue_id, message_id)))
+        return self._run(lambda ctx: (stage_answers(ctx, issue_id) or [], reply_history(ctx, issue_id, message_id)))
 
     def owed_message(self, projects: Collection[str]) -> dict | None:
         return self._run(lambda ctx: owed_message(ctx.db, projects))
