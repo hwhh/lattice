@@ -169,6 +169,16 @@ def _applied(tx: Context, issue_id: str, name: str, body: str) -> tuple[dict | N
         return None, NOT_CHANGED
     if current_park(tx, get_issue(tx.db, part)):
         return None, refusal(tx, issue_id, name)
+    # The part's latest direction can come from a different thread or a direct owner redirect.
+    latest = tx.db.execute(
+        """SELECT json_extract(result, '$.redirect') FROM claims
+           WHERE issue_id = ? AND state = 'released' AND kind = 'owner'
+             AND CASE WHEN json_valid(result) THEN json_type(result, '$.redirect') = 'text' END
+           ORDER BY rowid DESC LIMIT 1""",
+        (part,),
+    ).fetchone()
+    if latest and latest[0] == direction:
+        return None, "That was already the latest direction for this part. I made no further change."
     try:
         redirect(tx, part, None, direction)
     except DomainError:

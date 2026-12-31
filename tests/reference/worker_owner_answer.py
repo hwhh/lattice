@@ -485,6 +485,23 @@ def prove_wait_awake(root, queue, claimed):
     wake._LIBC = libc
 
 
+def duplicate_redirect(world, root, queue):
+    first = queue.comment("LAT-1", "Export CSV.")
+    queue.comment("LAT-1", "Export CSV.")
+    card = queue.reply(first["id"], "Changing LAT-1 now.", author_role="pm", part="LAT-1")
+    require(card["change"]["appliedAt"] and card["body"] == "Changing LAT-1 now." and rows(root, REDIRECTS) == [(1, "Export CSV.")]
+            and issue_row(root, 1)[:2] == ("plan", "todo"), f"the change was not made in the reply's write: {card} {rows(root, REDIRECTS)}")
+    waits = merging(root, queue, "waits")
+    before = work(root)
+    scripted(world, {key: value for key, value in offering("LAT-1").items() if key != "match"}, deciding(DELIVERY, 0.95))
+    require_exit(root.worker(), 0, "duplicate redirect")
+    require(not queue.comments("LAT-1")[-1]["change"] and work(root) == before,
+            f"a duplicate redirect stopped the intervening claim: {rows(root, REDIRECTS)}")
+    require(json.dumps({"part": "LAT-1", "direction": "Export CSV.", "state": "made"}) in Path(f"{world.claude}.prompt-0").read_text(),
+            "the next reply's prompt does not say the change was made")
+    return waits
+
+
 def prove_change_made(scratch):
     """A reply's change is made in the reply's own write, and a reply with none writes nothing (north_star_v2 drops the changes that do not
     fit). A merge claim that waits is stopped by a change; once it is marked landing, or after a marked one expired, a change is too late and the reply says so. Landing
@@ -495,13 +512,7 @@ def prove_change_made(scratch):
     before = work(root)
     (plain,) = replied(world, root, "LAT-1", {**REPLYING, "output": {"reply": "Glad it helps."}})
     require(plain["change"] is None and work(root) == before, f"a thank-you holds {plain}, or moved the work")
-    (card,) = offered(world, root, "LAT-1", ("LAT-1", "Export CSV."))
-    require(card["change"]["appliedAt"] and card["body"] == "Changing LAT-1 now." and rows(root, REDIRECTS) == [(1, "Export CSV.")]
-            and issue_row(root, 1)[:2] == ("plan", "todo"), f"the change was not made in the reply's write: {card} {rows(root, REDIRECTS)}")
-    replied(world, root, "LAT-1", REPLYING)
-    require(json.dumps({"part": "LAT-1", "direction": "Export CSV.", "state": "made"}) in Path(f"{world.claude}.prompt-0").read_text(),
-            "the next reply's prompt does not say the change was made")
-    waits = merging(root, queue, "waits")
+    waits = duplicate_redirect(world, root, queue)
     before = work(root)
     (invented,) = replied(world, root, "LAT-1", {**offering("LAT-1"), "message": "Did they say 'Export PDF'?", "intent": INFORMATION})
     require(not invented["change"] and work(root) == before, "an invented redirect stopped a live merge claim")
@@ -539,8 +550,8 @@ def prove_change_made(scratch):
         db.execute("UPDATE stages SET paused = 0")
     settled(root, queue, 1, "verify", {"pr": 1, "head": "a" * 40}, "merge")  # verified again, as after a rework
     pause_stages(root)
-    (again,) = offered(world, root, "LAT-1", ("LAT-1", "Export INI."))
-    require(again["change"] and again["change"]["appliedAt"] and rows(root, REDIRECTS)[-1] == (1, "Export INI."),
+    (again,) = offered(world, root, "LAT-1", ("LAT-1", "Export CSV."))
+    require(again["change"] and again["change"]["appliedAt"] and rows(root, REDIRECTS)[-1] == (1, "Export CSV."),
             f"a mark from before the latest verify still refused the change: {again}")
     print("PASS a reply's change is made in its own write and a reply with none writes nothing; a change stops a waiting merge, whose claim is then "
           "fenced; after the landing mark, after a marked claim expired or was released as a retry, a change is too late and the reply says so, "
@@ -576,14 +587,14 @@ def prove_change_part(scratch):
     queue = local_queue(root)
     others = "SELECT * FROM issues WHERE number <> 2 ORDER BY number"
     untouched = rows(root, others)
-    (api,) = offered(world, root, "LAT-1", ("LAT-2", "Return CSV."))
-    (whole,) = offered(world, root, "LAT-1", ("LAT-1", "Start over."))
+    api, whole = offered(world, root, "LAT-1", ("LAT-2", "Return CSV."), ("LAT-1", "Start over."))
     require(api["change"] and api["change"]["part"] == "LAT-2" and api["change"]["appliedAt"] and whole["change"] is None
             and whole["body"].endswith(NOT_CHANGED), f"the replies hold {api}, {whole}")
     require(issue_row(root, 2)[:2] == ("plan", "todo") and rows(root, others) == untouched and rows(root, REDIRECTS) == [(2, "Return CSV.")],
             f"the change on one part changed another, or the ask: {rows(root, REDIRECTS)}")
     require(all(json.dumps(line) in Path(f"{world.claude}.prompt-0").read_text() for line in lines), "the prompt lacks a done-when line of the split ask")
-    require(json.dumps({"part": "LAT-2", "direction": "Return CSV.", "state": "made"}) in Path(f"{world.claude}.prompt-0").read_text(),
+    require("Start over." not in planner_prompt(world, 0) and
+            json.dumps({"part": "LAT-2", "direction": "Return CSV.", "state": "made"}) in planner_prompt(world, 2),
             "the prompt does not say an earlier change was made")
     (own,) = offered(world, root, "LAT-2", ("LAT-2", "Return JSON."))
     require(own["change"] and own["change"]["part"] == "LAT-2", f"on the part's own page the reply holds {own}")

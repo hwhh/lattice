@@ -54,10 +54,12 @@ def stage_answers(ctx: Context, issue_id: str) -> list[dict] | None:
 
 
 def previous(tx: Context, issue_id: str, message_id: str | None) -> list[dict]:
-    """Only messages already present when the owner wrote this one, even for posts in the same millisecond."""
+    """Only earlier messages and their changes, even when a batch of posts arrived before the first reply."""
     rows = tx.db.execute(
-        """SELECT author_role, body, change FROM issue_comments
-           WHERE issue_id = ? AND (? IS NULL OR rowid < (SELECT rowid FROM issue_comments WHERE id = ?)) ORDER BY rowid DESC LIMIT ?""",
+        """SELECT c.author_role, c.body, c.change FROM issue_comments c
+           LEFT JOIN issue_comments m ON c.change IS NOT NULL AND m.id = c.reply_to
+           WHERE c.issue_id = ? AND (? IS NULL OR COALESCE(m.rowid, c.rowid) < (SELECT rowid FROM issue_comments WHERE id = ?))
+           ORDER BY c.rowid DESC LIMIT ?""",
         (issue_id, message_id, message_id, RECENT),
     ).fetchall()
     return [{"authorRole": role, "body": body, "change": json.loads(change) if change else None} for role, body, change in reversed(rows)]

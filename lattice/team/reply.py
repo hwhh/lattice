@@ -153,7 +153,7 @@ def reply_prompt(
         "Never claim work started or finished on the strength of a proposal.",
         f"To redirect active work, set change to an object with only part, one of changeable. The owner's original message "
         f"will replan that part and stop its session. For more than {MAX_CHANGE_CHARS} characters ask for a shorter direction.",
-        "Never make a change twice, even when the message asks for it again: when a recent message's change with `state` made already covers this one, "
+        "When the latest change with `state` made for that part still covers this request, "
         "`change` is null and the reply says that change was made. A message that wants something different from it gets its own change.",
         _limit(bound=bool(containing), changeable=bool(changeable), answered=answered, unpublished=unpublished),
         "A message does not answer an open question either. When it tries to, point the owner to the buttons of that question.",

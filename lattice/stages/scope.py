@@ -257,6 +257,9 @@ class ScopeStage:
             scope, said = parse_scope_output(artifact.output)
         except InvalidScopeOutput:
             return Retry("invalid scope output")
+        if issue.continuation and scope.kind == "mixed":
+            return supervisor.conflict(issue, "This follow-up asks for an answer first and a change depending on it. "
+                                       "Choose whether to stop at the answer, plan only, or review and implement the change here if needed.")
         if delivery and (scope.kind != "change" or scope.close):
             return supervisor.conflict(issue, "The second reading still could not identify the requested change.")
         if scope.close:

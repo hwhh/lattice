@@ -353,6 +353,18 @@ def prove_recommendation(world):
             and "P1 missing" in prompt(world, 2) and question in prompt(world, 2), "a question on the card authorized work or lost its context")
     print("PASS editing the recommendation into a question preserves the cited context without authorizing work")
 
+    root = answered(world, "mixed-card")
+    request = "First tell me whether refunds are omitted, then fix them if so."
+    recommendation(root, title=request, description=request)
+    scripted(world, planning({**QUESTION, "kind": "mixed", "change": "Include refunds in exports."}))
+    require(root.ticks(1) == ["park LAT-2 plan"] and query(root, "SELECT count(*) FROM issues") == [(2,)],
+            f"mixed card left planning without an owner decision: {root.claims()}")
+    require_exit(root.run("answer", "LAT-2", DELIVERY), 0, "choose implementation")
+    scripted(world, CHANGE, planning(plan(chunk("refunds", ["exports.py"]))), planning(review("pass")))
+    require(root.ticks(1) == ["advance LAT-2 plan"] and taken(world) == 3
+            and query(root, "SELECT stage FROM issues WHERE number = 2") == [("close",)], "small card change skipped review")
+    print("PASS a mixed recommendation waits for the owner, then reviews even a small change on the linked ask")
+
 
 def prove_no_authority(world):
     root = answered(world, "discussion")
