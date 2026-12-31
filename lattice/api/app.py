@@ -91,7 +91,6 @@ def create_app(
         origin = github.origin
     folders = Folders(repos_dir, host_config, {}, {})
     folders.remember(projects)
-    repos = folders.repos
     capacities = dict.fromkeys(STAGES, 1)
 
     @app.exception_handler(DomainError)
@@ -168,7 +167,7 @@ def create_app(
     app.include_router(create_decisions_router(session, state_response))
     app.include_router(create_insights_router(session, state_response))
     app.include_router(create_work_router(refresh_workspace, state_response, default_repo=default_repo,
-                                          repos=repos, capacities=capacities))
+                                          repos=folders.repo_map, capacities=capacities))
     app.include_router(create_issue_runs_router(refresh_workspace, state_response, owner))
 
     def mutate(
@@ -232,7 +231,7 @@ def create_app(
         with closing(open_issue_db()) as db:
             rows = list_projects(db)
         return JSONResponse(
-            {"projects": [folders.shown(row, owner=owner_browser, default_repo=default_repo) for row in rows]},
+            {"projects": folders.listed(rows, owner=owner_browser, default_repo=default_repo)},
             headers=_HEADERS,
         )
 

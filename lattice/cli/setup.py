@@ -63,6 +63,8 @@ def _register(root: Path, database: Path, folder: str, provider: str | None) -> 
 def init_folder(root: Path, database: Path, path: str, provider: str | None) -> str:
     if not root.is_absolute():
         raise Refused("--root: use an absolute path outside the project")
+    if not path:
+        raise Refused("--folder: supply a path or use '.' for the current directory")
     folder = located(path)
     try:
         existing = next(parent for parent in (root, *root.parents) if parent.exists())

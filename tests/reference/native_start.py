@@ -6,8 +6,10 @@ import shutil
 import stat
 import subprocess
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from http_oracle import require
+from support.api_server import api_start, available_port, get, serve
 from support.project_http import install_wheel
 
 CLI = r"""
@@ -41,6 +43,33 @@ else:
 """
 
 
+def prove_bad_init(run, root, tools):
+    run("init", "--folder", "", code=2)
+    require(not (root / "db").exists() and not (root / "repos").exists(), "empty folder registered the working directory")
+    (tools / "claude").symlink_to("/usr/bin/false")
+    init = ("init", "--folder", ".")
+    run(*init, code=2)
+    run(*init, "--provider", "antigravity", code=2)
+    run(*init, "--provider", "claude", code=2)  # wrong executable
+
+
+def prove_running_api(python, home, root, run):
+    port = available_port()
+    command, env, owner, session, _ = api_start(SimpleNamespace(path=root), home, port)
+    command[0] = python
+    with serve(command, home, env, port, [session]):
+        get(port, owner, "/api/work?repo=notes", 404)
+        for name in ("notes", "Other Notes"):
+            folder = home / name
+            folder.mkdir()
+            repo = run("init", "--folder", folder)
+            if name == "notes":  # Work can be requested without first listing projects.
+                get(port, owner, f"/api/work?repo={repo}")
+            projects = get(port, owner, "/api/projects")["projects"]
+            require(any(p["repo"] == repo and p.get("folder") == str(folder) for p in projects), f"missing {repo}")
+    print("PASS the running API sees CLI registrations on both direct work lookup and project listing")
+
+
 def prove(python, scratch, provider, name):
     home = scratch / provider
     folder, root, tools = home / "My Notes", home / "data", home / "bin"
@@ -65,10 +94,7 @@ def prove(python, scratch, provider, name):
     binary.write_text(f"#!{python}\n" + CLI)
     binary.chmod(0o700)
     if name == "codex":
-        (tools / "claude").symlink_to("/usr/bin/false")
-        run(*init, code=2)
-        run(*init, "--provider", "antigravity", code=2)
-        run(*init, "--provider", "claude", code=2)  # wrong executable
+        prove_bad_init(run, root, tools)
         init += ("--provider", provider)
     repo = run(*init)
     host = root / "host.json"
@@ -77,6 +103,7 @@ def prove(python, scratch, provider, name):
     require(json.loads(host.read_bytes()).keys() == {provider + "Bin", "runsDir"}, "unselected integration configured")
     require([line for line in run("provider").splitlines() if line.endswith(" on")] == [f"{provider} on"], "unexpected route enabled")
     if name == "codex":
+        prove_running_api(python, home, root, run)
         custom = home / "codex"
         binary.rename(custom)
         host.write_text(json.dumps({"runsDir": str(root / "runs"), "codexBin": str(custom),

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from threading import Lock
 import unicodedata
 from uuid import uuid4
@@ -18,9 +19,10 @@ from ..state.errors import DomainError, conflict, invalid_request
 from ..state.input_text import TRIM
 from ..state.projects import ProjectInput, create_project, delete_project, insert_project, list_projects
 from ..state.workflow import Context, reconcile_expiry, writer_transaction
+from ..worker.control import profile_files
 from ..worker.discovery import discover, unusable
 from ..worker.profile import FOLDER_PATH, ProfileError
-from ..worker.project import Project, catalogue, parse_project, read_project, read_projects
+from ..worker.project import Project, catalogue, load_projects, parse_project, read_project, read_projects
 
 _NAME_CHARS, _KEY_CHARS, _STEM_CHARS = 100, 10, 32  # what project_inputs.py and the loader take
 
@@ -196,7 +198,7 @@ def _retired(repos_dir: Path, folder: Path | None) -> tuple[set[str], set[str]]:
     return keys, stems
 
 
-@dataclass(frozen=True)
+@dataclass
 class Folders:
     """The projects that have a file: each key's file stem, and its folder when it is of one on this Mac."""
 
@@ -206,6 +208,7 @@ class Folders:
     paths: dict[str, str]
     # Held through the commit, the undoing of a failed one and the two maps: SQLite's lock ends at the commit or the rollback.
     _turn: Lock = field(default_factory=Lock)
+    _seen: list[tuple[str, int, int]] | None = None
 
     def root(self) -> Path:
         if self.repos_dir is None or self.host_config is None or self.host_config.resolve() != self.repos_dir.resolve().with_name("host.json"):
@@ -255,7 +258,7 @@ class Folders:
                 raise refused(f"{folder} cannot be opened: {error}") from None
             raise
         self.remember([project])
-        return {"project": self.shown(row, owner=True)}
+        return {"project": self._shown(row, owner=True)}
 
     def remove(self, ctx: Context, ref: str) -> None:
         """Delete the project and set its file aside, where no loader looks: it may hold settings written by hand. The file goes
@@ -292,7 +295,37 @@ class Folders:
             if project.folders:
                 self.paths[project.key.upper()] = project.folders[0]
 
-    def shown(self, project: dict, *, owner: bool, default_repo: str | None = None) -> dict:
+    def _refresh(self) -> None:
+        """Another process can register a folder. Like the worker, keep the last valid catalogue while a file is broken."""
+        if self.repos_dir is None:
+            return
+        try:
+            files = profile_files(self.repos_dir)
+        except OSError:
+            raise DomainError(503, "profiles_unavailable", "Cannot inspect project profiles") from None
+        if files == self._seen:
+            return
+        self._seen = files
+        try:
+            projects = load_projects(self.repos_dir)
+        except ProfileError:
+            print("Cannot reload project profiles, keeping the last valid catalogue", file=sys.stderr)
+            return
+        self.repos.clear()
+        self.paths.clear()
+        self.remember(projects)
+
+    def repo_map(self) -> dict[str, str]:
+        with self._turn:
+            self._refresh()
+            return self.repos.copy()
+
+    def listed(self, rows: list[dict], *, owner: bool, default_repo: str) -> list[dict]:
+        with self._turn:
+            self._refresh()
+            return [self._shown(row, owner=owner, default_repo=default_repo) for row in rows]
+
+    def _shown(self, project: dict, *, owner: bool, default_repo: str | None = None) -> dict:
         """A project as a list shows it. Only the owner's browser is told where the folder is."""
         key = project["key"].upper()
         place = {"folder": self.paths[key]} if owner and key in self.paths else {}
