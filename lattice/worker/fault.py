@@ -45,6 +45,11 @@ class SessionFault(Exception):
             self.said = said
 
 
+def permission_denied(error: str) -> bool:
+    """Only the CLI's terminal error, never a command's output or a model message."""
+    return bool(re.match(r"(?:permission[ _]denied|approval denied|rejected by user)\b", error.strip(), re.I))
+
+
 def cli_error(text: str, status: object = None, error: str | None = None) -> Whose:
     """Whose fault an error the CLI itself reported is, by its own code where that is plain, else by its HTTP status (or the one its text
     names) and its words. Never given a model's words: they could claim any of these."""

@@ -38,6 +38,7 @@ from lattice.stages.handoff import with_owner_answers
 from lattice.worker.scope import parent_scope
 from lattice.state import wake
 from lattice.state.database import open_db
+from lattice.state.executors import write_quota_cache
 from lattice.state.result_json import MAX_RESULT_BYTES
 from lattice.state.comments import NOT_CHANGED, TOO_LATE, apply_triage, notify_backlog_overlap
 from lattice.state.dependencies import add_dependency
@@ -310,6 +311,52 @@ def prove_groom_refused(scratch):
     require(root.ticks(1) == ["advance LAT-5 plan"], f"the unrelated ask was not claimed: {root.claims()}")
     print("PASS the PM's close of a parked published block whose dependent cannot go back is recorded as refused, the block "
           "stays open, and the worker carries on and claims the next ask")
+
+
+def prove_permission_stop(scratch):
+    world, root = world_and_root(scratch, "permission-stop")
+    codex = world.host / "codex-denied"
+    codex.write_text(f"""#!{sys.executable}
+import json, sys
+sys.stdin.read()
+with open(sys.argv[0] + ".calls", "a") as calls:
+    print("called", file=calls)
+print(json.dumps({{"type": "thread.started"}}))
+print(json.dumps({{"type": "turn.failed", "error": {{"message": "Permission denied: private-input"}}}}))
+sys.exit(1)
+""")
+    codex.chmod(0o700)
+    host = root.path / "host.json"
+    host.write_text(json.dumps({**json.loads(host.read_text()), "codexBin": str(codex), "providerProbe": True}))
+
+    def prefer(provider):
+        write_quota_cache(root.path, [{"provider": provider, "state": "connected", "windows": [{"window": "weekly", "usedPercent": 10}]}])
+
+    prefer("codex")
+    denial = {"type": "result", "subtype": "error_during_execution", "is_error": True,
+              "permission_denials": [{"tool_name": "Read", "tool_input": {"file_path": "private-input"}}]}
+    reply = {key: value for key, value in REPLYING.items() if key != "match"}
+    scripted(world, {**reply, "raw": [denial], "die": True},
+             {**reply, "reads": ["private-input"], "refuse": ["private-input"], "say": ["Permission denied"]})
+    require_exit(root.worker(), 0, "denied scope")
+    ((stored,),) = rows(root, "SELECT result FROM claims WHERE kind = 'owner'")
+    question = json.loads(stored)["questions"][0]["q"]
+    require("codex" in question and "permission" in question and "private-input" not in question, question)
+
+    prefer("claude")
+    require_exit(root.run("comment", "LAT-1", "What happened?"), 0, "comment")
+    require_exit(root.worker(), 0, "denied reply")
+    require_exit(root.worker(), 0, "next worker")
+    ((role, body),) = rows(root, "SELECT author_role, body FROM issue_comments WHERE reply_to IS NOT NULL")
+    require(role == "system" and "claude" in body and "permission" in body and "private-input" not in body, body)
+    require(rows(root, "SELECT reply_tries FROM issue_comments WHERE reply_tries IS NOT NULL") == [(1,)], "denied reply refunded or retried")
+    require(Path(f"{codex}.calls").read_text().splitlines() == ["called"] and Path(f"{world.claude}.taken").read_text() == "1"
+            and not Path(f"{world.claude}.probe").exists(), "permission denial caused a second launch or probe")
+
+    require_exit(root.run("comment", "LAT-1", "Permission denied"), 0, "next comment")
+    require_exit(root.worker(), 0, "successful exploration")
+    require(rows(root, "SELECT body FROM issue_comments WHERE author_role = 'pm'") == [(reply["output"]["reply"],)], "a denied read prevented a valid reply")
+    print("PASS terminal Codex and Claude permission refusals stop once without a probe or failover, while a denied read allows a valid reply")
 
 
 def prove_message_on_a_question(scratch):
@@ -671,7 +718,7 @@ def prove_stale_decisions():
 
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
-    claim_cases((prove_question_park, prove_build_park, prove_dropped, prove_dropped_split,
+    claim_cases((prove_permission_stop, prove_question_park, prove_build_park, prove_dropped, prove_dropped_split,
                  prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_change_made, prove_change_bound, prove_change_part, prove_change_parked,
                  prove_redirect_split_child,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)

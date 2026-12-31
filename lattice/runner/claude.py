@@ -17,7 +17,7 @@ from lattice.state.telemetry import PROGRAMS, detail_allowed
 
 from lattice.worker.fault import cli_error
 from lattice.worker.oracle import (
-    BLANK, ORACLE_TOOLS, Continuation, LineStream, OracleArtifact, OracleProtocolError, OracleSessionFailed, OracleTurnLimit,
+    BLANK, ORACLE_TOOLS, Continuation, LineStream, OracleArtifact, OraclePermissionDenied, OracleProtocolError, OracleSessionFailed, OracleTurnLimit,
     OracleUsageLimit, ResearchReceipt, SessionUsage, UnsupportedOracleEvent,
 )
 from lattice.worker.routing import Route
@@ -392,6 +392,8 @@ class OracleStream(LineStream):
         if kind == "result":
             try:
                 self._result(event)
+            except OraclePermissionDenied:
+                raise
             except OracleProtocolError:
                 if self._limit is not None:
                     raise self._limit from None
@@ -447,6 +449,13 @@ class OracleStream(LineStream):
             self.model, given, written, cache_read, cache_written,  # ty: ignore[invalid-argument-type]
             turns if before is None or before.turns is None or turns is None else before.turns + turns, _count(event.get("duration_api_ms")), ok,
         )
+        # A completed turn can report earlier denied tools and still deliver the requested result.
+        denials = event.get("permission_denials")
+        if event.get("terminal_reason") == "permission_denied" or (
+            event.get("subtype") == "error_during_execution" and event.get("is_error") is True
+            and isinstance(denials, list) and any(as_object(item).get("tool_name") for item in denials)
+        ):
+            raise OraclePermissionDenied(PROVIDER)
         if event.get("subtype") == "error_max_turns":
             raise OracleTurnLimit("Oracle CLI stopped at its turn limit")
         text = event["result"] if isinstance(event.get("result"), str) else ""

@@ -11,11 +11,11 @@ from jsonschema.exceptions import best_match
 from lattice.domain.scrub import scrub
 from lattice.domain.summary import tidied
 from lattice.worker.oracle import (
-    BLANK, InvalidOracleOutput, LineStream, NativeContinuation, OracleArtifact, OracleProtocolError, OracleSessionFailed,
+    BLANK, InvalidOracleOutput, LineStream, NativeContinuation, OracleArtifact, OraclePermissionDenied, OracleProtocolError, OracleSessionFailed,
     OracleUsageLimit, SessionUsage, UnsupportedOracleEvent,
 )
 from lattice.runner.claude import absolute_path, as_object, compact_json
-from lattice.worker.fault import cli_error
+from lattice.worker.fault import cli_error, permission_denied
 from lattice.worker.routing import Route
 
 from .policy import CODEX, Policy
@@ -292,6 +292,8 @@ class CodexStream(LineStream):
         message = as_object(event.get("error")).get("message")
         if not isinstance(message, str) or not message.strip():
             raise OracleProtocolError("Codex failed turn did not report an error")
+        if permission_denied(message):
+            raise OraclePermissionDenied(PROVIDER)
         self._turn_error = _bounded_error(message)
         if USAGE_LIMIT in message:
             self._limit = OracleUsageLimit()

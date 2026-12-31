@@ -4,6 +4,7 @@ comment may carry one change to the work under way, which is made as the comment
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
+from functools import partial
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,7 +20,7 @@ from lattice.state.comments import MAX_CHANGE_CHARS
 from lattice.state.errors import DomainError
 from lattice.state.events import sqlite_text
 from lattice.worker.fault import SessionFault
-from lattice.worker.oracle import InvalidOracleOutput
+from lattice.worker.oracle import InvalidOracleOutput, OraclePermissionDenied
 from lattice.worker.oracle_process import OracleCleanupError
 from lattice.worker.processes import ProcessError
 from lattice.worker.wire import QueueBusy
@@ -190,14 +191,16 @@ async def _answer(session: ReadOnlySession, state: Path, worker: Worker, queue: 
         containing = {ask: queue.trace(ask) for ask in dict.fromkeys(ask for asks in changeable.values() for ask in asks)}
         return reply_prompt(head, queue.trace(ref), queue.answers(ref), queue.comments(ref), message, changeable, containing)
 
-    def give_back() -> None:
-        queue.count_reply_try(message["id"], -1)
+    give_back = partial(queue.count_reply_try, message["id"], -1)
 
     try:
         _, _, artifact = await session.run(attempt, prompt, issue=message["issueId"])
         text, change = _reply(artifact.output)
         if await _landed(lambda: queue.reply(message["id"], text, author_role="pm", change=change)) is None:
             raise Held  # the ask was paused or stopped while the session ran: the reply is refused and its try goes back
+    except OraclePermissionDenied as error:
+        reason = f"{error} Send the message again to retry."
+        await _landed(lambda: queue.reply(message["id"], reason, author_role="system"))
     except Held:
         await _landed(give_back)
         raise
