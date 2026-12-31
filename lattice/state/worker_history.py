@@ -1,11 +1,25 @@
 """Answers recorded on a parked run."""
 from collections.abc import Mapping
+import hashlib
+import json
 import re
 from typing import Any
 
+from .park import chose
+
+INTENT_CHOICES = ("Answer only", "Plan only", "Plan and implement")
+INTENT_PARK = "parked:needs-input:intent"
 STANDING = "decide:standing"  # Lattice's standing answer to a question, which no session decided
 # The one writer, lattice/stages/consult.py, cites that or `decide:` and the 12-hex log id (lattice/team/log.py); a reason that starts the same way is not a marker.
 _DECIDE_MARKER = re.compile(rf"decide:[0-9a-f]{{12}}|{STANDING}")
+
+
+def ask_digest(title: str, description: str) -> str:
+    return hashlib.sha256(json.dumps([title, description]).encode()).hexdigest()
+
+
+def intent_choice(answer: str) -> str | None:
+    return next((option for option in INTENT_CHOICES if chose(answer, option)), None)
 
 
 def _wire_text(value: str) -> str:

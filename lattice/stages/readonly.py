@@ -23,7 +23,7 @@ from lattice.worker.project import Project, folder_hash
 from lattice.worker.queue_models import Job
 
 from .anchors import plain
-from .handoff import with_owner_answers, with_pictures, with_refusal
+from .handoff import with_history, with_pictures
 from .outcome import Attempt
 
 DEADLINE_MS = 15 * 60 * 1000
@@ -225,7 +225,7 @@ class ReadOnlySession:
         run = await asyncio.to_thread(prepare_members, self.root, self.controller, attempt.request_id, base.checkouts())
         await asyncio.to_thread(write_pictures, run, attempt.pictures)
         text = base.with_members(base.with_goal(await asyncio.to_thread(prompt, base.head)))
-        text = with_owner_answers(with_refusal(text, attempt.runs, attempt.claim_id), attempt.runs)
+        text = with_history(text, attempt)
         text = with_pictures(text, picture_paths(run, attempt.pictures))
         call = self._call(run, text, issue or attempt.job.issue.id, attempt.pictures, writer)
         artifact = await AgentService(self.runner).execute(call, attempt.state, attempt.sessions)

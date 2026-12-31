@@ -58,13 +58,16 @@ class ReadOnlyAnswerActor:
 
     async def answer(self, attempt: Attempt) -> AnswerAttempt:
         issue = attempt.job.issue
+        question = issue.description if issue.description.strip() else issue.title
         session = self.session
+        record = mixed.plan_result(attempt.runs)
+        plan_only = isinstance(record, dict) and record.get("planOnly") is True and record.get("askDigest") == mixed.ask_digest(issue)
         base = await asyncio.to_thread(session.capture_base, ask_branch(attempt.job))
         run, head, artifact = await session.run(attempt, lambda head: "\n".join((oracle_prompt(
-            protocol=self.protocol, ask=issue.title, questions=[issue.description], decisions=[], head=head,
+            protocol=self.protocol, ask=issue.title, questions=[question], decisions=[], head=head,
             date=datetime.now(UTC).date().isoformat(), history=self._history(base),
             members=None if base.solo else {key: member.head for member in base.members if (key := member.target.key) is not None},
-            skill=_skill(attempt.runs), reading=_reading(issue, attempt.runs),
+            skill=_skill(attempt.runs), reading=_reading(issue, attempt.runs), plan_only=plan_only,
         ), *context_lines(attempt.context))), base=base)
         try:  # the stream no longer checks the output, so a session off the answer schema is still a failed run
             _parse(artifact.output)

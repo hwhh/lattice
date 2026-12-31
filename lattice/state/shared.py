@@ -3,6 +3,7 @@ written or rewritten by an agent."""
 
 from collections.abc import Iterator, Mapping
 import json
+import sqlite3
 from typing import Any
 
 from lattice.domain.scrub import one_line
@@ -10,7 +11,7 @@ from lattice.domain.scrub import one_line
 from .ownership import workflows
 from .park import TRY_AGAIN, chose
 from .rows import get_issue, load_graph
-from .worker_history import owner_pairs, redirect_of
+from .worker_history import INTENT_PARK, ask_digest, intent_choice, owner_pairs, redirect_of
 from .workflow import Context
 
 TEXT_CHARS = 500
@@ -20,15 +21,30 @@ SETTLED = ("owner said", "left out", "decided")
 _WORKING = (*SETTLED, "went wrong", "noticed")
 _KINDS = {"planner": _WORKING, "builder": _WORKING, "verifier": ("owner said", "left out"), "pm": ("noticed",)}
 
-# What the owner said on each part, its newest plan, its send-backs and its builds, since the owner last redirected the part or its ask.
-_RUNS = """SELECT c.issue_id, c.stage, c.next_stage, c.state, c.kind, c.result FROM claims c
-WHERE c.issue_id IN (SELECT value FROM json_each(:parts)) AND json_valid(c.result)
-  AND (c.state = 'completed' AND c.stage IN ('plan', 'build', 'verify') OR c.state = 'released' AND c.kind = 'owner')
+SHARED_CLAIMS = """c.issue_id IN (SELECT value FROM json_each(:parts)) AND json_valid(c.result)
   AND NOT EXISTS (SELECT 1 FROM claims r WHERE r.issue_id IN (c.issue_id, :root) AND r.rowid > c.rowid
-                  AND r.kind = 'owner' AND CASE WHEN json_valid(r.result) THEN json_type(r.result, '$.redirect') = 'text' END)
+                  AND r.kind = 'owner' AND CASE WHEN json_valid(r.result) THEN json_type(r.result, '$.redirect') = 'text' END)"""
+
+# What the owner said on each part, its newest plan, its send-backs and its builds, since the owner last redirected the part or its ask.
+_RUNS = f"""SELECT c.issue_id, c.stage, c.next_stage, c.state, c.kind, c.end_reason, c.result FROM claims c
+WHERE {SHARED_CLAIMS}
+  AND (c.state = 'completed' AND c.stage IN ('plan', 'build', 'verify') OR c.state = 'released' AND c.kind = 'owner')
   AND NOT (c.state = 'completed' AND c.stage = 'plan' AND EXISTS (SELECT 1 FROM claims n WHERE n.issue_id = c.issue_id AND n.rowid > c.rowid
                                         AND n.stage = 'plan' AND n.state = 'completed'))
 ORDER BY c.rowid"""
+
+
+def shared_result(db: sqlite3.Connection, part: str, reason: str | None, stored: str) -> Mapping[str, Any]:
+    """Routing choices stay local. Share redirects and free-text constraints on the current ask."""
+    record = _dict(json.loads(stored))
+    if not reason or not reason.startswith(INTENT_PARK + ":") or "redirect" in record:
+        return record
+    pairs = owner_pairs(record)
+    if not pairs or intent_choice(pairs[0][2]):
+        return {}
+    issue = get_issue(db, part)
+    digest = ask_digest(issue["title"], issue["description"])
+    return record if reason.startswith(f"{INTENT_PARK}:{digest}:") else {}
 
 
 def _dict(value: object) -> Mapping[str, Any]:
@@ -104,8 +120,8 @@ def shared(ctx: Context, ref: str, role: str) -> list[dict[str, Any]]:
         return []
     told = []
     asked = role != "verifier"  # a question can hold the reasons or findings of the agent that asked it
-    for part, stage, next_stage, state, kind, stored in ctx.db.execute(_RUNS, {"parts": json.dumps(parts), "root": root}):
-        result = _dict(json.loads(stored))
+    for part, stage, next_stage, state, kind, reason, stored in ctx.db.execute(_RUNS, {"parts": json.dumps(parts), "root": root}):
+        result = shared_result(ctx.db, part, reason, stored)
         said = ([("owner said", text, []) for text in _owner_said({"state": state, "kind": kind, "result": result}, asked)] if state == "released"
                 else _said(stage, next_stage, result))
         told += [{"part": f"{graph.label(part)} {one_line(rows[part]['title'], 100)}", "kind": what, "text": text, "evidence": cited}

@@ -236,6 +236,9 @@ def plan_prompt(
         f"--- skills/plan-work/references/headless.md ---\n{_skill('references/headless.md')}",
         f"--- skills/plan-work/template.md ---\n{_skill('template.md')}",
         f"Caller scope policy: {_policy(repo, head, policy, parent, keys)}",
+        "Trace every requested outcome to a deliverable and its check. Test assumptions against the original ask and "
+        "later owner decisions. Preserve explicit work even when scope suggested a narrower reading. Split at small "
+        "independently verifiable outcomes. Declare real dependencies and leave independent work free to run in parallel.",
         "When the ask specifies viable PR boundaries and order, use them. Check the affected files, consumers and "
         "gates before considering a different split. Keep prose to a short rationale (aim for 100 words). "
         "State each decision briefly. Put binding details in the relevant chunk's criteria, the part its builder sees. "

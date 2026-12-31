@@ -1,0 +1,232 @@
+"""Run the installed worker from ask to reviewed dependencies, read-only answer, or an owner stop.
+Only the external sessions are scripted. This proves routing and limits, not a model's judgement."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from tempfile import TemporaryDirectory
+
+from folder_projects import session_world
+from http_oracle import require
+from parent_verify import AUDIT as MILESTONE, PM, block, shared_with
+from support.plan_world import PAGE, independent_api, review
+from support.project_http import install_wheel, run_installed
+from support.published import BUILD, VERIFY
+from support.worker_world import Root, require_exit
+from worker_build import asking_about, decided_state
+from worker_owner_answer import owner
+from worker_plan import DECIDE, building, deciding, planning, prompt, scripted, taken
+from worker_scope import SCOPE, SCOPE_MODEL, query
+
+from lattice.cli import worker as cli_worker
+from lattice.state.errors import DomainError
+from lattice.state.issues import update_issue
+from lattice.state.park import answer_park
+from lattice.state.pause import set_paused
+from lattice.team.decide import replays
+from lattice.team.supervisor import DELIVERY, INFORMATION, PLAN_ONLY
+from lattice.worker.oracle import ORACLE_TOOLS
+
+ASK = "Review recent runs and implement the insights API and page. Include tests."
+CONSTRAINT = "Leave the database schema unchanged."
+READING = "Only inspect the database."
+QUESTION = {**SCOPE, "kind": "question", "skill": "audit", "done_when": []}
+AUDIT = planning({**QUESTION, "assumption": READING})
+CHANGE = planning({**SCOPE, "goal": "Build insights", "done_when": ["Recent runs are visible on the page."]})
+ANSWER = "1. Add the endpoint and check empty history.\n2. After the endpoint, render runs and test invalid responses. No blockers."
+
+
+def answering(world):
+    answer = {"index": 0, "answer": ANSWER, "evidence": [f"lattice/state/database.py:15@{world.head}"]}
+    return {"model": SCOPE_MODEL, "tools": list(ORACLE_TOOLS),
+            "output": {"verdict": "answered", "findings": [], "answers": [answer]}}
+
+
+def reviewed(root):
+    require(root.ticks(1) == ["advance LAT-1 plan"], f"expected a reviewed plan, got {root.claims()}")
+    ((record,),) = query(root, "SELECT result FROM claims WHERE next_stage = 'close'")
+    require(json.loads(record)["rounds"][-1]["verdict"] == "pass", "no accepted review")
+    require(query(root, "SELECT number, stage, ready_at IS NOT NULL FROM issues ORDER BY number") ==
+            [(1, "close", 0), (2, "build", 1), (3, "build", 1), (4, "build", 0)], "wrong readiness for independent and dependent children")
+    require(query(root, "SELECT a.number, b.number FROM dependencies JOIN issues a ON a.id = issue_id JOIN issues b ON b.id = depends_on_id") ==
+            [(4, 3)], "unreviewed dependency order")
+    root.require_clean("reviewed")
+
+
+def missing_dependency():
+    bad = independent_api()
+    bad["plan"]["chunks"][-1]["depends"] = []
+    fix = review("fix", ("P1", "page", "Missing API prerequisite", "page depends on api", [PAGE]))
+    return bad, fix
+
+
+def prove_delivery(world):
+    root = Root(world, "delivery", "ask", ASK)
+    bad, fix = missing_dependency()
+    decision = deciding(DELIVERY, 0.9)
+    decision["output"]["reason"] = "private judgement"
+    scripted(world, AUDIT, decision, CHANGE, planning(bad), planning(fix), planning(independent_api()), planning(review("pass")))
+    reviewed(root)
+    require(taken(world) == 7 and all(ASK in prompt(world, n) for n in range(7)), "missing correction, repair, or original ask")
+    (log,) = (root.state / "team.jsonl").read_text().splitlines()
+    state = decided_state(world, 1)
+    require(replays(json.loads(log)) and state["ask"] == ASK and state["proposal"]["reading"] == READING and READING not in prompt(world, 3),
+            "the scope proposal was not independently checked or its assumption survived")
+    ((posted,),) = query(root, "SELECT body FROM issue_comments WHERE body LIKE 'Assumed: %'")
+    require(READING not in posted and decision["output"]["reason"] not in posted, "an obsolete reading or private judgement was posted")
+    print("PASS automatic audit corrected once, original ask reviewed, missing dependency repaired, two ready and one blocked")
+
+
+def prove_plan_only(world):
+    title = "Plan an insights page. No implementation."
+    root = Root(world, "plan-only", "ask", title)
+    owner(root, update_issue, root.identifier, {"description": ""})
+    scripted(world, AUDIT, deciding(PLAN_ONLY, 0.9), answering(world))
+    result = root.worker()
+    require_exit(result, 0, "title-only plan")
+    require(result.stdout.splitlines() == ["advance LAT-1 plan", "done LAT-1 answer", "idle"], f"plan not answered: {root.claims()}")
+    require(f'"question": "{title}"' in prompt(world, 2), "the title was not passed as the question")
+    ((plan,), (answer,)) = query(root, "SELECT result FROM claims ORDER BY rowid")
+    require(json.loads(plan)["planOnly"] and json.loads(answer)["answers"][0]["answer"] == ANSWER and READING not in prompt(world, 2)
+            and query(root, "SELECT status FROM issues") == [("done",)] and taken(world) == 3, "plan-only request lost or work started")
+    root.require_clean("plan-only")
+    print("PASS title-only plan request returned cited delivery steps without a build, a child or the original audit assumption")
+
+
+def parked(root):
+    require(root.worker().stdout.splitlines() == ["park LAT-1 plan", "idle"], f"no owner stop: {root.claims()}")
+    ((claim, verdict, result),) = query(root, "SELECT id, oracle_verdict, result FROM claims")
+    require(verdict == "owner-only" and json.loads(result)["questions"][0]["options"] == [INFORMATION, PLAN_ONLY, DELIVERY],
+            "the owner cannot choose a route")
+    root.require_clean("conflict")
+    return claim
+
+
+def constrain(world, root):
+    require_exit(root.run("answer", root.identifier, CONSTRAINT), 0, "restrict the change")
+    scripted(world, AUDIT, deciding(DELIVERY, 0.79))
+    require(root.ticks(1) == ["park LAT-1 plan"] and decided_state(world, 1)["ownerAnswersNewestFirst"][0][1] == CONSTRAINT,
+            "the supervisor missed the restriction or inferred a route from it")
+
+
+def prove_owner(world):
+    root = Root(world, "conflict", "ask", ASK)
+    scripted(world, planning(QUESTION), deciding(DELIVERY, 0.9), AUDIT)
+    claim = parked(root)
+    require(taken(world) == 3, "the correction was not bounded")
+    require_exit(root.run("answer", root.identifier, INFORMATION), 0, "choose information")
+    try:
+        owner(root, answer_park, root.identifier, claim, [{"index": 0, "answer": DELIVERY}])
+    except DomainError as error:
+        require(error.code == "already_answered", f"wrong rejection: {error.code}")
+    else:
+        raise AssertionError("a stale choice started work")
+    scripted(world, answering(world))
+    require(root.worker().stdout.splitlines() == ["advance LAT-1 plan", "done LAT-1 answer", "idle"]
+            and taken(world) == 1 and INFORMATION in prompt(world, 0), "owner's answer-only choice did not bind")
+
+    root = Root(world, "low-confidence", "ask", ASK)
+    scripted(world, AUDIT, deciding(DELIVERY, 0.79))
+    parked(root)
+    require(taken(world) == 2, "an uncertain decision triggered a correction")
+    constrain(world, root)
+    require_exit(root.run("answer", root.identifier, DELIVERY), 0, "choose delivery")
+    (world.folder / ".git").rename(world.scratch / "away")
+    scripted(world, CHANGE)
+    require(root.ticks(1) == ["park LAT-1 plan"], "a folder without Git did not park")
+    (world.scratch / "away").rename(world.folder / ".git")
+    require_exit(root.run("answer", root.identifier, "Ready"), 0, "confirm setup")
+    scripted(world, CHANGE, planning(independent_api()), planning(review("pass")))
+    reviewed(root)
+    require(taken(world) == 3 and all(DELIVERY in prompt(world, n) for n in range(3)), "owner choice missing from scope or review")
+    require(all(CONSTRAINT in prompt(world, n) for n in range(3)), "choosing delivery erased the restriction in scope, planning or critique")
+    question = asking_about("Which format?", ["JSON", "CSV"], "JSON")
+    scripted(world, building({"output": question}), deciding("JSON", 0.9), *(building(item) for item in block("api.txt")))
+    ticks = root.ticks(3)
+    require(ticks[-1].endswith(" verify") and taken(world) == 4, f"the child did not reach verification: {ticks}")
+    recent = [item["answer"] for item in decided_state(world, 1)["otherParts"]]
+    require(CONSTRAINT in recent and DELIVERY not in recent, "the child's decision lost the restriction or inherited the route")
+    for n in (0, 2, 3):
+        said = "\n".join(shared_with(prompt(world, n))["owner said"])
+        require(CONSTRAINT in said and DELIVERY not in said, "the child's brief lost the restriction or inherited the route")
+    root.require_clean("constrained")
+    print("PASS reviewed delivery keeps owner restrictions through another intent question, setup, child build and verification. Stale reply refused")
+
+
+def edited(world, name, ask):
+    root = Root(world, name, "ask", "Plan an insights page.")
+    scripted(world, AUDIT, deciding(PLAN_ONLY, 0.79))
+    parked(root)
+    constrain(world, root)
+    require_exit(root.run("answer", root.identifier, PLAN_ONLY), 0, "choose plan")
+    owner(root, set_paused, root.identifier, True)
+    owner(root, update_issue, root.identifier, {"description": ask})
+    owner(root, set_paused, root.identifier, False)
+    return root
+
+
+def obsolete(text):
+    return f"Answer: {PLAN_ONLY}" in text or CONSTRAINT in text
+
+
+def prove_edit(world):
+    root = edited(world, "edit", ASK)
+    scripted(world, AUDIT, deciding(DELIVERY, 0.9), CHANGE, planning(independent_api()), planning(review("pass")))
+    reviewed(root)
+    require(not decided_state(world, 1)["ownerAnswersNewestFirst"] and all(not obsolete(prompt(world, n)) for n in (0, 2, 3, 4)),
+            "the edited ask inherited an obsolete choice")
+    question = asking_about("Which format?", ["JSON", "CSV"], "JSON")
+    parts = [building(session) for name in ("api.txt", "contract.txt", "page.txt") for session in block(name)]
+    scripted(world, building({"output": question}), deciding("JSON", 0.9), *parts, building(block("page.txt")[1]), MILESTONE, PM)
+    result = root.worker()
+    require("done LAT-1 verify" in result.stdout and taken(world) == 11, f"the edited ask did not reach its audit: {root.claims()}")
+    require(not decided_state(world, 1).get("otherParts"), "a child's decision inherited the obsolete route")
+    require(all("owner said" not in shared_with(prompt(world, n)) for n in (0, *range(2, 8))), "a child inherited the obsolete route")
+    require(all(not obsolete(prompt(world, n)) for n in (8, 9)), "parent verification or audit inherited the obsolete route")
+    root.require_clean("reviewed edit")
+
+    root = edited(world, "direct", "Create a nonempty change.txt.")
+    direct = {**SCOPE, "goal": "Create change.txt", "scope": "change.txt", "done_when": ["change.txt exists", "change.txt is nonempty"]}
+    scripted(world, planning(direct), building(BUILD), building(VERIFY))
+    require(root.ticks(3) == ["advance LAT-1 plan", "advance LAT-1 build", "advance LAT-1 verify"], f"direct change failed: {root.claims()}")
+    stale = [stage for n, stage in enumerate(("scope", "build", "verify")) if obsolete(prompt(world, n))]
+    require(not stale, f"the edited ask inherited an obsolete choice in {stale}")
+    root.require_clean("direct")
+    print("PASS editing the paused ask supersedes its plan-only choice in scope, supervision, reviewed planning, child and direct work, and audit")
+
+
+def prove_resume(world):
+    root = Root(world, "resume", "ask", ASK)
+    bad, fix = missing_dependency()
+    scripted(world, AUDIT, deciding(DELIVERY, 0.9), CHANGE, planning(bad), planning(fix), planning(bad),
+             planning(independent_api()), planning(review("pass")))
+    require(root.ticks(1) == ["park LAT-1 plan"], "unresolved plan did not park")
+    reviewed(root)
+    ((posted,),) = query(root, "SELECT body FROM issue_comments WHERE body LIKE 'Assumed: %'")
+    require(READING not in posted and taken(world) == 8, "the plan did not resume with its correction")
+    print("PASS a resumed plan posts the supervisor intervention once")
+
+
+def prove_refusal(world):
+    root = Root(world, "denial", "ask", ASK)
+    denial = {"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "permission_denied"}
+    scripted(world, AUDIT, {**DECIDE, "raw": [denial], "die": True}, CHANGE)
+    require(root.worker().stdout.splitlines() == ["park LAT-1 plan", "idle"] and taken(world) == 2 and "permission" in root.run("list").stdout,
+            f"permission denial was not preserved: {root.claims()}")
+    root.require_clean("denial")
+    print("PASS terminal permission refusal stops the claim without correction, another provider, or build")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--installed":
+        require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
+        world = session_world(Path(sys.argv[2]) / "world")
+        for proof in (prove_delivery, prove_plan_only, prove_owner, prove_edit, prove_resume, prove_refusal):
+            proof(world)
+    else:
+        with TemporaryDirectory(prefix="lattice-supervisor-") as directory:
+            scratch = Path(directory).resolve()
+            python = install_wheel(shutil.which("uv"), scratch)
+            run_installed(python, Path(__file__).resolve(), scratch, {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}, 1)

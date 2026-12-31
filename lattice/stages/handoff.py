@@ -10,7 +10,10 @@ from typing import Any
 from lattice.domain.merged import is_merge
 from lattice.domain.scrub import one_line
 from lattice.state.worker_history import decided_pairs, owner_pairs, redirect_of
+from lattice.team.supervisor import current_intent
 from lattice.worker.ladder import failure_window
+
+from .outcome import Attempt
 
 type Run = Mapping[str, Any]
 
@@ -185,3 +188,9 @@ def with_owner_answers(prompt: str, runs: Sequence[Run]) -> str:
         if _binds(runs, index):
             blocks += [_quoted(_DECISION_LEAD, "lattice-decision", question, answer) for _, question, answer in decided_pairs(record)]
     return "\n".join((prompt, *blocks))
+
+
+def with_history(prompt: str, attempt: Attempt) -> str:
+    """Account for refusals on the original runs. Only current answers can direct a session."""
+    current, _ = current_intent(attempt)
+    return with_owner_answers(with_refusal(prompt, attempt.runs, attempt.claim_id), current.runs)

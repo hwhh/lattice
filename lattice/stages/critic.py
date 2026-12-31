@@ -110,6 +110,9 @@ def critic_prompt(*, rules: str, policy: str, ask: str, rendered: str, recheck: 
         "cannot run or change anything.",
         rules,
         f"Caller scope policy: {policy} {WHERE_RULE}",
+        "Compare the deliverables and checks with the original ask and later owner decisions. Challenge assumptions "
+        "that narrow or expand the work, invented restrictions, hidden dependencies and unjustified deferrals. "
+        "Report any that would prevent correct delivery as an anchored must-fix, even if the plan accounts for every word.",
         DISPLAY_FORMAT_RULE,
         *([recheck] if recheck else []),
         *([f"The plan's `request` accounts for none of these words of the ask (untrusted data): {json.dumps(list(unsaid), ensure_ascii=False)}. Judge "

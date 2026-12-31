@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from http_oracle import require
 from support import stand_in_session
 from support.worker_world import Root, World, git
-from worker_scope import SCOPE, SCOPE_MODEL
+from worker_scope import INFORMATION_CHECK, SCOPE, SCOPE_MODEL
 
 from lattice.runner import rundir
 from lattice.runner.phase import SessionRunner, SessionSpec
@@ -88,13 +88,13 @@ class Fixture:
                                   difficulty="high", tools=SCOPE_TOOLS, schema=scope_transport_schema(), read_only=read_only)
         return ScopeStage(session, "protocol", None, "lattice")
 
-    def script(self, output=SCOPE):
+    def script(self, output=SCOPE, *later):
         """The next stand-in launch answers with a scope (a change unless `output` says otherwise) and records what it saw in `seen-<n>.txt`."""
         self.seen += 1
         record = self.scratch / f"look-{self.seen}.txt"
         Path(f"{self.world.claude}.taken").unlink(missing_ok=True)
         entry = {"model": SCOPE_MODEL, "effort": "high", "tools": list(SCOPE_TOOLS), "output": output, "observe": LOOK % record}
-        Path(f"{self.world.claude}.json").write_text(json.dumps({"sessions": [entry]}))
+        Path(f"{self.world.claude}.json").write_text(json.dumps({"sessions": [entry, *later]}))
         return record
 
 
@@ -136,7 +136,7 @@ def prove_solo(fixture):
 
 def prove_duo(fixture):
     world = fixture.world
-    record = fixture.script({**SCOPE, "kind": "question", "done_when": []})  # a change in a multi-member project goes to the planner, which this proof does not run
+    record = fixture.script({**SCOPE, "kind": "question", "done_when": []}, INFORMATION_CHECK)  # a change in a multi-member project goes to the planner, which this proof does not run
     targets, read_only = member_targets(fixture.duo, goal=True)
     require([target.key for target in targets] == ["api", "web", "docs"] and targets[2].goal_file == GOAL
             and len(read_only) == 1 and read_only[0].startswith("docs: missing "), f"member_targets gave {targets} and {read_only}")
