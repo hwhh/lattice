@@ -56,7 +56,7 @@ async def recover(
     path = state / "journal.json"
     journal = read_journal(path)
     # A leftover that cannot be proven dead stops the step here: nothing is claimed.
-    await sweep(private_root, worker.runs, worker.agent, state, journal.get("run", {}).get("requestId"), slot)
+    await sweep(private_root, worker.runs, state, journal.get("run", {}).get("requestId"), slot)
     if "run" not in journal:
         return None
     registered = {stage.stage: stage for stage in stages}

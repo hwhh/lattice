@@ -7,7 +7,6 @@ import sys
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
-from support.agent_host import host_keys
 from support.worker_world import Root, World, require_exit
 
 from lattice.cli.worker import SLOT
@@ -28,7 +27,7 @@ echo '{version}'
 def make_root(scratch, name, *, unconfigured=()):
     root = scratch / name
     host = root / "host"
-    for folder in (root, host, host / "agent-home/.claude", host / "controller-gh", scratch / "home", scratch / "tmp"):
+    for folder in (root, host, host / "controller-gh", scratch / "home", scratch / "tmp"):
         folder.mkdir(parents=True, exist_ok=True)
     runs = scratch / f"{name}-runs"  # beside the root, never in it
     runs.mkdir(mode=0o700, exist_ok=True)
@@ -37,7 +36,7 @@ def make_root(scratch, name, *, unconfigured=()):
     gh = host / "gh"
     gh.write_text("#!/bin/sh\nexit 0\n")
     gh.chmod(0o700)
-    config = {"ghBin": str(gh), "claudeConfigDir": str(host / "agent-home/.claude"), "controllerGithubConfigDir": str(host / "controller-gh"), "runsDir": str(runs), **host_keys(host)}
+    config = {"ghBin": str(gh), "controllerGithubConfigDir": str(host / "controller-gh"), "runsDir": str(runs)}
     install(host / "claude", "2.1.1 (Claude Code)")
     install(host / "codex", "codex-cli 0.8.0")
     install(host / "agy", "1.5.21")

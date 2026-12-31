@@ -311,6 +311,7 @@ def prove_discovery(world):
     """`paths` names the members: each work tree under it is a folder member, read from its `.git` files with no git on the PATH, whatever its
     remote; a child with no commit is left out naming it, and no token in an origin reaches an output or the root."""
     root = Root(world, "discovery", kind=None)
+    root.search_path = str(world.host)
     require(shutil.which("git", path=root.env()["PATH"]) is None, "git is on the proof's PATH")
     fixture = world.scratch / "fixture"
     fixture.mkdir()

@@ -1,11 +1,11 @@
-"""Prove one read-only phase runs in a throwaway clone with a clean environment and leaves nothing, from an installed wheel.
+"""Prove one read-only phase runs in a throwaway clone with the owner environment and leaves nothing, from an installed wheel.
 
 A local bare repository stands in for GitHub through an insteadOf entry in a scratch home. No Node tool is on PATH and
 no real model runs: the Claude binary is the stand-in replaying a recording.
 """
 
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -18,14 +18,13 @@ from tempfile import TemporaryDirectory
 
 from http_oracle import require
 from process_adapter import group_alive
-from support.agent_host import agent_in
 from support.project_http import install_wheel
 from support.stand_in_claude import RECORDED_HEAD
 from support import worker_world
 
 from lattice.runner import phase, rundir
 from lattice.runner.phase import SessionRunner, SessionSpec, cleanup_phase
-from lattice.runner.session import Controller, Host, controller_env, git_config_env, session_env
+from lattice.runner.session import Controller, controller_env
 from lattice.worker.oracle import ORACLE_OUTPUT_SCHEMA, ORACLE_TOOLS
 from lattice.worker.oracle_process import OracleCleanupError
 from lattice.worker.routing import Route
@@ -36,12 +35,6 @@ RECORDING = SCRIPT.parent / "fixtures/stand-in/answer-real.jsonl"
 GITHUB = "example-owner/lattice"
 ROUTE = Route("claude", "claude-sonnet-5-5", "medium")
 DEADLINE_MS = 60_000
-SESSION_KEYS = {
-    "HOME", "USER", "PATH", "CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "GH_PROMPT_DISABLED", "GIT_TERMINAL_PROMPT",
-    "GIT_CONFIG_COUNT", *(f"GIT_CONFIG_{part}_{index}" for part in ("KEY", "VALUE") for index in range(9)),
-    "DISABLE_UPDATES", "DISABLE_AUTOUPDATER", "PYTHONDONTWRITEBYTECODE",
-    "NODE_USE_ENV_PROXY", "GIT_TEST_ASSUME_DIFFERENT_OWNER",  # the last is the stand-in sudo's, not the session's
-}
 
 
 @dataclass(frozen=True)
@@ -51,7 +44,7 @@ class World:
     state: Path
     home: Path
     work: Path
-    host: Host
+    paths: tuple[str, ...]
     controller: Controller
 
 
@@ -80,12 +73,12 @@ def make_world(scratch):
     git(home, scratch, "init", "--bare", "-b", "main", str(github / f"{GITHUB}.git"))
     git(home, work, "init", "-b", "main")
     git(home, work, "remote", "add", "origin", rundir.github_url(GITHUB))
-    root, state, claude = scratch / "root", scratch / "root/state", scratch / "claude-config"
-    for folder in (root, state, claude, root / "runs"):
+    root, state = scratch / "root", scratch / "root/state"
+    for folder in (root, state, root / "runs"):
         folder.mkdir(mode=0o700)
-    host = Host(home=home, user="agent", claude_config=claude, path_prepend=(str(scratch / "tools"),))
-    controller = Controller(home=home, gh_bin=scratch / "tools/gh", gh_config=scratch / "controller-gh", runs=root / "runs", agent=agent_in(scratch))
-    return World(scratch, root, state, home, work, host, controller)
+    paths = (str(scratch / "tools"),)
+    controller = Controller(home=home, gh_bin=scratch / "tools/gh", gh_config=scratch / "controller-gh", runs=root / "runs")
+    return World(scratch, root, state, home, work, paths, controller)
 
 
 def install_stand_in(world, name, **config):
@@ -97,32 +90,17 @@ def install_stand_in(world, name, **config):
     return executable
 
 
-def session_of(root, host, controller, run, executable):
+def session_of(root, paths, controller, run, executable):
     """The runner of the stand-in executable, and the spec of one read-only session in the run."""
-    return (SessionRunner(root, host, controller, executable),
+    return (SessionRunner(root, paths, controller, executable),
             SessionSpec(run, "prompt", ORACLE_OUTPUT_SCHEMA, ORACLE_TOOLS, ROUTE, 200, DEADLINE_MS))
-
-
-def helpers(env):
-    """The values of the credential.helper entries in a git environment, in order."""
-    count = int(env["GIT_CONFIG_COUNT"])
-    return [env[f"GIT_CONFIG_VALUE_{index}"] for index in range(count) if env[f"GIT_CONFIG_KEY_{index}"] == "credential.helper"]
 
 
 def check_environment(world, run, seen):
     env = seen["env"]
-    require(set(env) == SESSION_KEYS, f"session environment keys differ: {sorted(set(env) ^ SESSION_KEYS)}")
-    require(env["CLAUDE_CONFIG_DIR"] == str(world.host.claude_config), "CLAUDE_CONFIG_DIR is not the login directory")
-    require(env["GH_CONFIG_DIR"] == str(run.gh) and not any(run.gh.iterdir()), "GH_CONFIG_DIR is not the empty directory")
-    require(env["GIT_TERMINAL_PROMPT"] == "0", "git prompts were not disabled")
-    require(env["GIT_CONFIG_KEY_0"] == "credential.helper" and env["GIT_CONFIG_VALUE_0"] == "", "helper not reset")
-    require(helpers(env) == [""], f"the session has a credential helper beyond the reset: {helpers(env)}")
-    tools = world.scratch / "tools"
-    require(env["PATH"] == f"{tools}:{tools}:/usr/bin:/bin", "the session did not get the profile entry, the gh directory, then the system")
-    # In this world both are one directory, so the order is checked with a gh binary somewhere else.
-    other = world.scratch / "gh-elsewhere"
-    path = session_env(world.host, run.gh, gh_bin=other / "gh")["PATH"]
-    require(path == f"{tools}:{other}:/usr/bin:/bin", "PATH is not the profile entries, the gh directory, then the system")
+    require(env["HOME"] == os.environ["HOME"] and env["CLAUDE_CONFIG_DIR"] == os.environ["CLAUDE_CONFIG_DIR"], "the owner login changed")
+    require(env["PATH"] == os.pathsep.join((*world.paths, os.environ["PATH"])), "the session lost the profile or owner PATH")
+    require("GH_CONFIG_DIR" not in env and "GIT_CONFIG_COUNT" not in env, "controller Git configuration leaked into the session")
     require(seen["cwd"] == str(run.repo), "the session did not run in the run directory's clone")
 
 
@@ -152,7 +130,7 @@ async def prove_phase(world, head):
     seen_path = world.scratch / "seen-phase.json"
     executable = install_stand_in(world, "claude-phase", head=head, record=str(seen_path))
     sessions = []
-    runner, spec = session_of(world.root, world.host, world.controller, run, executable)
+    runner, spec = session_of(world.root, world.paths, world.controller, run, executable)
     artifact = await runner.run(spec, world.state, sessions)
     require([session.usage.model for session in sessions] == [ROUTE.model], f"the phase recorded {sessions}")
     require(artifact.model == ROUTE.model and head.encode() in artifact.output
@@ -160,12 +138,12 @@ async def prove_phase(world, head):
     seen = json.loads(seen_path.read_text())
     check_environment(world, run, seen)
     check_clone(world, run, head)
-    await cleanup_phase(run, world.state, world.controller.agent)
+    await cleanup_phase(run, world.state)
     check_gone(world, run, seen)
-    await cleanup_phase(run, world.state, world.controller.agent)
-    await cleanup_phase(rundir.run_at(world.root, world.controller.runs, "never-made-1"), world.state, world.controller.agent)
-    print("PASS one read-only phase: clone detached at the head, sharing nothing with the controller clone, exact "
-          "environment with no token, artifact returned, then run directory and process group gone; cleanup then repeats, and succeeds for a run never made")
+    await cleanup_phase(run, world.state)
+    await cleanup_phase(rundir.run_at(world.root, world.controller.runs, "never-made-1"), world.state)
+    print("PASS one read-only phase: clone detached at the head, sharing nothing with the controller clone, owner "
+          "environment, artifact returned, then run directory and process group gone; cleanup then repeats, and succeeds for a run never made")
 
 
 async def seen_by(path):
@@ -184,7 +162,7 @@ async def crash(world, request_id, head, *, freeze=False, **plant):
     spec = world.scratch / f"{request_id}.spec.json"
     spec.write_text(json.dumps({
         "root": str(world.root), "state": str(world.state), "id": request_id, "executable": str(executable),
-        "home": str(world.home), "claude": str(world.host.claude_config), "prepend": world.host.path_prepend,
+        "home": str(world.home), "prepend": world.paths,
         "gh_bin": str(world.controller.gh_bin), "gh_config": str(world.controller.gh_config),
         "runs": str(world.controller.runs),
     }))
@@ -206,7 +184,7 @@ async def prove_planted_link(world, head):
     outside.write_text("keep")
     run, seen = await crash(world, "planted-1", head, plant={"link": "planted", "target": str(outside)})
     require((run.repo / "planted").is_symlink(), "the stand-in did not plant its link")
-    await cleanup_phase(run, world.state, world.controller.agent)
+    await cleanup_phase(run, world.state)
     require(outside.read_text() == "keep", "removing the run directory followed a symlink out of it")
     check_gone(world, run, seen)
     print("PASS a planted symlink and a TERM-ignoring process: run directory removed, link target intact, group gone")
@@ -216,8 +194,8 @@ async def prove_cleanup_waits_for_the_group(world, head):
     run, seen = await crash(world, "frozen-1", head, freeze=True)
     try:
         require(group_alive(seen["pgid"]), "the proof's group is not alive")
-        try:  # a `sudo` that kills nothing, as when the agent user's group could not be signalled
-            await cleanup_phase(run, world.state, replace(world.controller.agent, sudo=Path("/usr/bin/false")))
+        try:
+            await cleanup_phase(run, world.state)
         except OracleCleanupError:
             pass
         else:
@@ -225,7 +203,7 @@ async def prove_cleanup_waits_for_the_group(world, head):
         require(run.path.exists(), "the run directory was removed before the group was proven gone")
     finally:
         os.kill(seen["pgid"], signal.SIGCONT)
-    await cleanup_phase(run, world.state, world.controller.agent)
+    await cleanup_phase(run, world.state)
     check_gone(world, run, seen)
     print("PASS cleanup keeps the run directory while the recorded group is alive, then succeeds once it is gone")
 
@@ -234,7 +212,7 @@ async def prove_sweep(world, head):
     (world.root / "runs/.DS_Store").write_text("stray")
     kept = rundir.prepare(world.root, world.controller, GITHUB, "keep-1", head)
     run, seen = await crash(world, "crashed-1", head)
-    await rundir.sweep(world.root, world.controller.runs, world.controller.agent, world.state, kept.path.name, 0)
+    await rundir.sweep(world.root, world.controller.runs, world.state, kept.path.name, 0)
     require(kept.path.exists(), "the sweep removed the run it was told to keep")
     check_gone(world, run, seen)
     print("PASS the sweep proves a crashed worker's group gone and removes its run, keeping the live one")
@@ -243,7 +221,7 @@ async def prove_sweep(world, head):
     record.write_text("{not json")
     record.chmod(0o600)
     try:
-        await rundir.sweep(world.root, world.controller.runs, world.controller.agent, world.state, kept.path.name, 0)
+        await rundir.sweep(world.root, world.controller.runs, world.state, kept.path.name, 0)
     except OracleCleanupError as error:
         require(str(bad.path) in str(error), f"the refusal does not name the directory: {error}")
     else:
@@ -270,20 +248,20 @@ async def prove_late_writer(world, head):
     writer = threading.Thread(target=write)
     writer.start()
     try:
-        rundir.remove(run, world.controller.agent)
+        rundir.remove(run)
         require(not run.path.exists() or (world.root / "state" / "runs" / run.path.name).exists(),
                 "a run directory the removal could not empty was left with no note")
     finally:
         stop.set()
         writer.join()
-    await rundir.sweep(world.root, world.controller.runs, world.controller.agent, world.state, None, 0)
+    await rundir.sweep(world.root, world.controller.runs, world.state, None, 0)
     require(not run.path.exists(), "the sweep left the run directory a late writer had filled")
     print("PASS a writer still filling the run directory at its removal leaves its note, and the sweep then removes it")
 
 
 async def refused_sweep(world, runs, expect):
     try:
-        await rundir.sweep(world.root, runs, world.controller.agent, world.state, None, 0)
+        await rundir.sweep(world.root, runs, world.state, None, 0)
     except rundir.RunDirError as error:
         require(expect in str(error), f"the refusal does not name {expect}: {error}")
     else:
@@ -338,7 +316,7 @@ def credential_fill(env, cwd):
 
 
 def fill_credential(world):
-    """git asks for a GitHub credential: the controller gets gh's, from a path with a space; the session gets none."""
+    """git asks for a GitHub credential: the controller gets gh's, from a path with a space."""
     home, tools = world.scratch / "credential-home", world.scratch / "tools with space"
     for folder in (home, tools):
         folder.mkdir()
@@ -346,13 +324,10 @@ def fill_credential(world):
     gh = tools / "gh"
     gh.write_text('#!/bin/sh\n[ "$*" = "auth git-credential get" ] && printf "username=stand-in\\npassword=stand-in\\n"\n')
     gh.chmod(0o700)
-    controller = Controller(home=home, gh_bin=gh, gh_config=world.scratch / "controller-gh", runs=world.controller.runs, agent=world.controller.agent)
+    controller = Controller(home=home, gh_bin=gh, gh_config=world.scratch / "controller-gh", runs=world.controller.runs)
     got = credential_fill(controller_env(controller), world.scratch)
     require("password=stand-in" in got.stdout and "owner" not in got.stdout,
             f"the controller did not get gh's credential, only: {got.stdout!r} {got.stderr!r}")
-    session = {**git_config_env(), "HOME": str(home), "PATH": "/usr/bin:/bin", "GIT_TERMINAL_PROMPT": "0"}
-    got = credential_fill(session, world.scratch)
-    require(got.returncode != 0 and "password=" not in got.stdout, f"the session got a credential: {got.stdout!r}")
 
 
 def refuse_ssh(env, home, canary):
@@ -370,9 +345,8 @@ def check_ssh_refused(world):
     home.mkdir()
     (home / ".gitconfig").write_text(
         f'[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n[core]\n\tsshCommand = touch {canary}; false\n')
-    refuse_ssh(controller_env(Controller(home=home, gh_bin=world.scratch / "tools/gh", gh_config=world.scratch / "controller-gh", runs=world.controller.runs, agent=world.controller.agent)),
+    refuse_ssh(controller_env(Controller(home=home, gh_bin=world.scratch / "tools/gh", gh_config=world.scratch / "controller-gh", runs=world.controller.runs)),
                home, canary)
-    refuse_ssh({**git_config_env(), "PATH": "/usr/bin:/bin", "GIT_TERMINAL_PROMPT": "0"}, home, canary)
 
 
 def check_fetch_launches_no_maintenance(world):
@@ -392,7 +366,7 @@ def prove_controller_environment(world):
     check_ssh_refused(world)
     check_fetch_launches_no_maintenance(world)
     print("PASS the controller git environment names its identity's directory; git credential fill gives the controller gh's "
-          "credential (path with a space, owner helper reset) and the session none; git refuses the ssh transport in both, "
+          "credential (path with a space, owner helper reset) and refuses the ssh transport, "
           "whether rewritten from a GitHub URL or direct, and never starts the owner's ssh command; a fetch launches no maintenance")
 
 
@@ -463,10 +437,10 @@ def installed(scratch):
 def worker(spec):
     """The dying worker: run one phase and never finish it."""
     spec = json.loads(Path(spec).read_text())
-    host = Host(home=Path(spec["home"]), user="agent", claude_config=Path(spec["claude"]), path_prepend=spec["prepend"])
-    controller = Controller(Path(spec["home"]), Path(spec["gh_bin"]), Path(spec["gh_config"]), Path(spec["runs"]), agent_in(Path(spec["root"]).parent))
+    paths = tuple(spec["prepend"])
+    controller = Controller(Path(spec["home"]), Path(spec["gh_bin"]), Path(spec["gh_config"]), Path(spec["runs"]))
     root = Path(spec["root"])
-    runner, session = session_of(root, host, controller, rundir.run_at(root, controller.runs, spec["id"]),
+    runner, session = session_of(root, paths, controller, rundir.run_at(root, controller.runs, spec["id"]),
                                  Path(spec["executable"]))
     asyncio.run(runner.run(session, Path(spec["state"]), []))
 
@@ -482,5 +456,5 @@ if __name__ == "__main__":
         with TemporaryDirectory(prefix="lattice-phase-") as directory:
             scratch = Path(directory).resolve()
             python = install_wheel(uv, scratch)
-            env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory}
+            env = {"PATH": os.defpath, "HOME": directory, "TMPDIR": directory, "CLAUDE_CONFIG_DIR": str(scratch / "claude-config")}
             subprocess.run([python, "-B", SCRIPT, "--installed", scratch], cwd=scratch, env=env, check=True)

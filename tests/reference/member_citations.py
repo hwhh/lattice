@@ -14,7 +14,6 @@ from tempfile import TemporaryDirectory
 
 from http_oracle import require
 from member_checkout import Fixture
-from support.agent_host import agent_in
 from support.worker_world import git
 
 from lattice.dispatch.tick import step
@@ -73,7 +72,7 @@ class Pair(Fixture):
     async def tick(self, stage):
         root = self.root.path
         with locked_state(root, 1) as state:
-            return (await step(root, state, worker=Worker(state / "journal.json", root, self.root.runs, agent_in(root)), slot=1, queue=self.queue, agent=LOCAL_AGENT,
+            return (await step(root, state, worker=Worker(state / "journal.json", root, self.root.runs), slot=1, queue=self.queue, agent=LOCAL_AGENT,
                                repo="lattice", stages=[stage])).word
 
     def sql(self, statement, *values):

@@ -1,11 +1,10 @@
-"""The environment of one agent session: login directory by path, no token of any kind."""
+"""Native CLI environment and separate controller Git configuration."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import shlex
-
-from lattice.worker.agent_user import AgentUser
 
 from .app_token import AppTokenError, GithubApp, ensure
 
@@ -31,15 +30,12 @@ _GIT_CONFIG = (
 
 @dataclass(frozen=True, slots=True)
 class Controller:
-    """The controller's own GitHub access: the `gh` binary and the config directory of its identity, by path; and `runs`,
-    the folder every run directory is made in; and `agent`, the user every agent CLI runs as. `protected` is what no session may
-    read: no local folder in it is read, and a copy of a folder leaves it out. A controller not told it reads no local folder."""
+    """Controller GitHub settings, run storage and paths excluded from local folder copies."""
 
     home: Path
     gh_bin: Path | None
     gh_config: Path | None
     runs: Path
-    agent: AgentUser
     app: GithubApp | None = None  # the App whose key is `gh_config/app.pem`; none while the host still logs in as a user
     protected: tuple[Path, ...] | None = None
 
@@ -48,19 +44,11 @@ class Controller:
         return self.gh_bin is not None and self.gh_config is not None
 
 
-@dataclass(frozen=True, slots=True)
-class Host:
-    """Explicit values from the host: nothing here is read from the process environment."""
-
-    home: Path
-    user: str
-    claude_config: Path
-    path_prepend: Sequence[str]
-
-
-def config_env(entries: Sequence[tuple[str, str]]) -> dict[str, str]:
-    env = {"GIT_CONFIG_COUNT": str(len(entries))}
-    for index, (key, value) in enumerate(entries):
+def config_env(entries: Sequence[tuple[str, str]], base: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(base or {})
+    first = int(env.get("GIT_CONFIG_COUNT", "0"))
+    env["GIT_CONFIG_COUNT"] = str(first + len(entries))
+    for index, (key, value) in enumerate(entries, first):
         env[f"GIT_CONFIG_KEY_{index}"] = key
         env[f"GIT_CONFIG_VALUE_{index}"] = value
     return env
@@ -108,27 +96,9 @@ def controller_env(controller: Controller, *, login: bool = True) -> dict[str, s
     return {**env, "GH_CONFIG_DIR": str(controller_gh_config(controller)), **git_config_env(controller.gh_bin)}
 
 
-def session_env(host: Host, gh_config: Path, *, gh_bin: Path | None, cache: Path | None = None) -> dict[str, str]:
-    """`gh_config` is the run's own empty `gh` folder, passed by path and never opened here: no session holds a GitHub
-    credential, so `gh` has no login and git has no credential helper. Given a `cache`
-    directory, uv and corepack (the session runs the profile's install line) keep their downloads there, not in the
-    home the owner's shells read: both fall back to `$XDG_CACHE_HOME` (corepack at `node/corepack`), and pnpm keeps its
-    store lock in `$XDG_RUNTIME_DIR` (else `/tmp`, which the sandbox refuses)."""
-    tools = (str(gh_bin.parent),) if gh_bin else ()
-    return {
-        "HOME": str(host.home),
-        "USER": host.user,
-        "PATH": ":".join((*host.path_prepend, *tools, "/usr/bin", "/bin")),
-        "CLAUDE_CONFIG_DIR": str(host.claude_config),
-        "GH_CONFIG_DIR": str(gh_config),
-        "GH_PROMPT_DISABLED": "1",
-        "GIT_TERMINAL_PROMPT": "0",
-        **git_config_env(),
-        # The repository's .gitignore has no __pycache__ entry: a session's python must not dirty its tree.
-        "PYTHONDONTWRITEBYTECODE": "1",
-        **({} if cache is None else {"XDG_CACHE_HOME": str(cache), "XDG_RUNTIME_DIR": str(cache)}),
-        "DISABLE_UPDATES": "1",
-        "DISABLE_AUTOUPDATER": "1",
-        # Node's built-in fetch (corepack's download) ignores the sandbox's HTTPS_PROXY unless told to use it.
-        "NODE_USE_ENV_PROXY": "1",
-    }
+def session_env(path_prepend: Sequence[str]) -> dict[str, str]:
+    """The owner's environment, with any explicit project search paths first."""
+    env = os.environ.copy()
+    env.setdefault("HOME", str(Path.home()))
+    env["PATH"] = os.pathsep.join((*path_prepend, *os.get_exec_path(env)))
+    return env

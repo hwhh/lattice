@@ -11,13 +11,12 @@ import sys
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
-from support.agent_host import agent_in
 from support.stand_in_claude import ALIASES
 
 from lattice.runner.phase import SessionRunner, cleanup_phase
 from lattice.runner.rundir import empty_run
 from lattice.runner.service import AgentCall, AgentService
-from lattice.runner.session import Controller, Host
+from lattice.runner.session import Controller
 from lattice.state.database import open_db
 from lattice.state.executors import read_quota_cache, read_session_quota, write_session_quota
 from lattice.worker.oracle import OracleUsageLimit
@@ -62,7 +61,7 @@ async def launched(service: AgentService, call: AgentCall, name: str) -> bool:
         require(not sessions, "a quota hold started a session")
         return False
     finally:
-        await cleanup_phase(run, root / "state", service.runner.controller.agent)
+        await cleanup_phase(run, root / "state")
     require(len(sessions) == 1, f"one call started {len(sessions)} sessions")
     return True
 
@@ -75,8 +74,8 @@ async def prove(root: Path) -> None:
     claude.write_text(f"#!{sys.executable}\n{STAND_IN.read_text()}")
     claude.chmod(0o700)
     sidecar = root / "claude-bin.json"
-    runner = SessionRunner(root, Host(root, "proof", root / "claude", ()),
-                           Controller(root, Path("/usr/bin/false"), root / "gh", root / "runs", agent_in(root)), claude)
+    runner = SessionRunner(root, (),
+                           Controller(root, Path("/usr/bin/false"), root / "gh", root / "runs"), claude)
     service = AgentService(runner)
     call = AgentCall("quota-issue", "decide", "low", "read", empty_run(root, runner.controller.runs, "preview"), "Answer.", SCHEMA)
     model = service.to_spec(call).route.model

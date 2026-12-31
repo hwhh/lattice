@@ -19,7 +19,6 @@ from threading import Thread
 from time import monotonic, sleep, time
 
 from http_oracle import LOOPBACK, require
-from support.agent_host import agent_in
 from support.api_server import OWNER, args, available_port, request, serve
 from support.project_http import install_wheel
 from support.stand_in_providers import CANARIES, PLAN_CANARY
@@ -30,7 +29,7 @@ from lattice.auth.store import AuthStore
 from lattice.runner.phase import SessionRunner
 from lattice.runner.rundir import run_at
 from lattice.runner.service import AgentCall, AgentService
-from lattice.runner.session import Controller, Host
+from lattice.runner.session import Controller
 from lattice.state.database import open_db
 from lattice.worker.oracle import OracleUsageLimit
 
@@ -272,7 +271,7 @@ async def prove_worker_quota(world):
     root = world.scratch / "worker-quota"
     (root / "state").mkdir(parents=True)
     runner = SessionRunner(
-        root, Host(world.home, "worker", world.claude_config, ()), Controller(world.home, Path("/usr/bin/false"), root / "ctrl", root / "runs", agent_in(world.scratch)),
+        root, (), Controller(world.home, Path("/usr/bin/false"), root / "ctrl", root / "runs"),
         world.stand_in("limit", "claude"), codex_bin=world.stand_in("exhausted", "codex"),
     )
     before = set(world.runs())

@@ -153,27 +153,6 @@ async def prove_term_ignoring_grandchild(root):
     await assert_clean(root, "grandchild", "a grandchild that ignores TERM")
 
 
-async def prove_agent_kill_after_owner_refused(root):
-    # On a real host the group holds only another user's processes: the owner's killpg is refused and `also_kill` must still run.
-    real, called = os.killpg, []
-
-    def refused(pgid, sig):
-        raise PermissionError(1, "Operation not permitted")
-
-    def also_kill(pgid):
-        called.append(pgid)
-        real(pgid, signal.SIGKILL)
-
-    os.killpg = refused
-    try:
-        result = await asyncio.to_thread(run_bounded, fake("hold", root, "refused"), cwd=root, env=ENV, deadline_ms=500, max_output_bytes=CAP,
-                                         also_kill=also_kill)
-    finally:
-        os.killpg = real
-    require(result.timed_out and len(called) == 1, f"refused: the owner's refused kill skipped the agent kill ({called}, {result})")
-    await assert_clean(root, "refused", "an owner kill the group's other user refuses")
-
-
 async def prove_worker_dies(root):
     controller = subprocess.Popen(
         (sys.executable, "-B", str(SOURCE), "--controller", str(root)), cwd=root, env=ENV,
@@ -292,7 +271,6 @@ async def main():
         await asyncio.gather(prove_deadline(root), prove_held_terminal(root))
         await prove_cancel(root)
         await prove_term_ignoring_grandchild(root)
-        await prove_agent_kill_after_owner_refused(root)
         await prove_worker_dies(root)
         await prove_reused_number(root)
         await prove_slow_process_list(root)

@@ -17,7 +17,6 @@ from lattice.runner.rundir import is_folder, run_at, shown_origin
 from lattice.state.assignments import Landed, LeafAssignment
 from lattice.state.park import PUT_BACK, chose
 from lattice.state.worker_history import owner_pairs
-from lattice.worker.agent_user import AgentUser
 from lattice.worker.queue_models import Stage as StageName
 
 from .handoff import latest
@@ -49,7 +48,6 @@ class MemberRouter:
     project: str  # its key, which the park probe matches the queue's issue identifiers against
     root: Path  # the worker's private root
     runs: Path  # the folder a run's directory lives in, whatever the members are now
-    agent: AgentUser  # whose process groups a cleanup also kills
 
     @staticmethod
     def _gone(origin: str) -> Closed:
@@ -110,4 +108,4 @@ class MemberRouter:
         """Prove the journaled run's process group gone and remove its directory, as every member's stage does: by root, not by
         the members now in the file, so a project that no longer delivers still cleans up a run it left. A run that made no
         directory (merge) is harmless."""
-        await cleanup_phase(run_at(self.root, self.runs, request_id), state, self.agent)
+        await cleanup_phase(run_at(self.root, self.runs, request_id), state)

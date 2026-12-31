@@ -17,7 +17,6 @@ import sys
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
-from support.agent_host import agent_in
 from support.project_http import install_wheel
 
 from lattice.dispatch.settle import admitted, settle
@@ -95,7 +94,7 @@ class Worker:
             require(claimed is not None, f"nothing was ready at {stage}; expected {title!r}")
             run, job = claimed
             require(job.issue.title == title, f"the {stage} claim took {job.issue.title!r}, not {title!r}")
-            return await settle(self.queue, Handle(path, self.root, self.runs, agent_in(self.root)), path, run, admitted(outcome, run["token"]))
+            return await settle(self.queue, Handle(path, self.root, self.runs), path, run, admitted(outcome, run["token"]))
 
     async def nothing(self, stage):
         with locked_state(self.root, 0) as state:
@@ -115,7 +114,7 @@ class Worker:
     async def tick(self, stage):
         """One tick of the real worker loop, with `stage` its only stage: the word the tick says."""
         with locked_state(self.root, 0) as state:
-            return (await step(self.root, state, worker=Handle(state / "journal.json", self.root, self.runs, agent_in(self.root)), slot=0, queue=self.queue, agent=LOCAL_AGENT, repo=REPO,
+            return (await step(self.root, state, worker=Handle(state / "journal.json", self.root, self.runs), slot=0, queue=self.queue, agent=LOCAL_AGENT, repo=REPO,
                                  stages=[stage])).word
 
     def file(self, title, priority):

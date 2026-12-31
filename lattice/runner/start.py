@@ -13,13 +13,12 @@ import re
 from typing import NamedTuple
 
 from lattice.domain.scrub import one_line
-from lattice.worker.agent_user import with_git_config
 
 from .rundir import (
     _CHECKED_OUT, _clones_locked, _git, _tip, GitLoginError, RunDirError, branch_tip, folder_failures, in_history, is_capture,
     refresh_clone,
 )
-from .session import Controller, controller_env
+from .session import Controller, config_env, controller_env
 
 LISTED = 5  # the unpushed commits a pin names, and the card lists
 _PINNED = "refs/lattice/start/"  # in the controller's clone, by the ask's branch
@@ -80,7 +79,7 @@ def _filters_off(controller: Controller, clone: Path, git_dir: Path) -> dict[str
         if "\n" in section:
             raise RunDirError("a filter's name has a line break, which no setting can name")
         entries += [(f"{section}.clean", ""), (f"{section}.smudge", ""), (f"{section}.process", ""), (f"{section}.required", "false")]
-    return with_git_config(controller_env(controller, login=False), entries)
+    return config_env(entries, controller_env(controller, login=False))
 
 
 def _dirty(controller: Controller, clone: Path, folder: Path) -> bool | None:

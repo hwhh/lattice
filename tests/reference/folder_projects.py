@@ -18,7 +18,6 @@ from http_oracle import require
 from project_files import FolderApi, write
 from support import stand_in_session
 from support.api_server import api_start, available_port, get, request, serve
-from support.agent_host import agent_in
 from support.worker_world import Root, World, git, require_exit
 from worker_scope import query
 
@@ -534,7 +533,7 @@ def prove_cut_fetch(scratch):
     folder = repository(world, "cut")
     commit(world, folder, "first")
     opened(root, "cut", folder)
-    refresh = (root.path, Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=()), str(folder))
+    refresh = (root.path, Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, protected=()), str(folder))
     lock = rundir.refresh_clone(*refresh) / "refs/heads/main.lock"
     cited = commit(world, folder, "second")
     owners = folder / ".git/refs/heads/theirs.lock"
@@ -687,7 +686,7 @@ def prove_old_clone(scratch):
     root = Root(world, "root", kind=None)
     folder = repository(world, "mine")
     commit(world, folder, "one")
-    controller = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=())
+    controller = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, protected=())
     clone = rundir.clone_path(root.path, str(folder))
     old = clone.with_name("local-app")
     git(world.home, world.scratch, "clone", "-q", "--bare", str(folder), str(old))

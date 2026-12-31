@@ -229,8 +229,8 @@ def prove_cache_write_budget():
     print("PASS a malformed Codex cache write counts the session's uncached input and output toward the ask's spend")
 
 
-def prove_collaboration():
-    """Codex 0.171.0 exec_events.rs: a wait starts and completes before the main thread answers."""
+def prove_tool_calls():
+    """Collaboration and tool wrappers are progress. Only a command execution proves a check."""
     sender, receiver = (f"00000000-0000-0000-0000-00000000000{i}" for i in (1, 2))
     wait = [{"type": f"item.{event}", "item": {
         "type": "collab_tool_call", "id": "item_0", "tool": "wait", "sender_thread_id": sender,
@@ -243,9 +243,17 @@ def prove_collaboration():
                       {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": answer}},
                       {"type": "turn.completed", "usage": {"input_tokens": 150, "output_tokens": 12, "cached_input_tokens": 0}}):
             stream.feed(json.dumps(event).encode() + b"\n", observed_at=datetime.now(UTC))
-        return json.loads(stream.finish(0).output)
+        return stream.finish(0)
 
-    require(replay(wait) == {"ok": True}, "the collaboration hid the main thread's answer")
+    require(json.loads(replay(wait).output) == {"ok": True}, "the collaboration hid the main thread's answer")
+    # Codex 0.180.0 wraps a command in a separate tool_call.
+    wrapper = {"id": "call", "type": "tool_call", "tool": "exec_command"}
+    start, end = ({"type": f"item.{event}", "item": wrapper} for event in ("started", "completed"))
+    command = {"id": "exec", "type": "command_execution", "command": "test -s file"}
+    wrapped = [start, {"type": "item.started", "item": command},
+               {"type": "item.completed", "item": command | {"status": "completed", "exit_code": 0}}, end]
+    require(replay(wrapped).commands == {command_key(command["command"]): True}, "a wrapped command lost its proof")
+    require(not replay([start, end]).commands, "a tool wrapper alone proved a command")
     for kind, expected in (("future.event", UnsupportedOracleEvent), ("turn.started", OracleProtocolError), ([], OracleProtocolError)):
         try:
             CodexStream("m", PROBE).feed(json.dumps({"type": kind}).encode() + b"\n", observed_at=datetime.now(UTC))
@@ -255,6 +263,8 @@ def prove_collaboration():
             require(False, "accepted a first event other than thread.started")
     for items, empty, answer, expected in (
         (wait, True, '{"ok":true}', OracleProtocolError),
+        ([start, end], True, '{"ok":true}', OracleProtocolError),
+        ([{"type": "item.completed", "item": {"type": "future_tool_call"}}], False, '{"ok":true}', UnsupportedOracleEvent),
         ([{"type": "private-marker"}], False, '{"ok":true}', UnsupportedOracleEvent),
         ([{"type": "item.completed", "item": {"type": ["private-marker"]}}], False, '{"ok":true}', UnsupportedOracleEvent),
         (wait, False, '{"ok":"private-marker"}', InvalidOracleOutput),
@@ -265,7 +275,7 @@ def prove_collaboration():
             require(type(error) is expected and "private-marker" not in str(error), "wrong failure or leaked payload")
         else:
             require(False, "an invalid Codex stream succeeded")
-    print("PASS collaboration requires tools and a valid final answer, with unknown events and private data refused")
+    print("PASS Codex tool calls require tools, only command executions prove checks and unknown items are refused")
 
 
 def prove_commands():
@@ -452,7 +462,7 @@ if __name__ == "__main__":
     prove_checked()
     prove_cache_write()
     prove_cache_write_budget()
-    prove_collaboration()
+    prove_tool_calls()
     prove_commands()
     prove_invalid_final_payloads()
     prove_terminal_session_failure()

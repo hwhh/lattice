@@ -17,7 +17,6 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from http_oracle import require
-from support.agent_host import agent_in
 from support.project_http import install_wheel
 
 from lattice.domain.summary import tidied
@@ -394,7 +393,7 @@ class Slot:
     async def tick(self, stage=None):
         stages = [stage or AnswerStage(ScriptedActor(self.scripts))]
         with locked_state(self.root, 1) as state:
-            word = (await step(self.root, state, worker=Worker(state / "journal.json", self.root, self.root / "runs", agent_in(self.root)), slot=1, queue=self.broken, agent=LOCAL_AGENT,
+            word = (await step(self.root, state, worker=Worker(state / "journal.json", self.root, self.root / "runs"), slot=1, queue=self.broken, agent=LOCAL_AGENT,
                                  repo="lattice", stages=stages)).word
         require("run" not in self.journal(), f"a tick that returned {word} left its run in the journal")
         return word
@@ -558,7 +557,7 @@ async def prove_memberless_router_keeps_run(scratch):
     no longer has a delivering member; once no group is recorded the same recovery releases it."""
     slot = Slot(scratch, "memberless", {})
     identifier = slot.queue.file("LAT", stage="build", title="Leaf", description="A leaf whose run was journaled")
-    router = MemberRouter("build", {}, {}, False, "LAT", slot.root, slot.root / "runs", agent_in(slot.root))
+    router = MemberRouter("build", {}, {}, False, "LAT", slot.root, slot.root / "runs")
     slot.broken.fail = {"runs"}
     try:
         await slot.tick(router)
@@ -596,7 +595,7 @@ async def prove_machine_trouble(scratch):
     pauses until it is over."""
     def no_git():
         with patch("subprocess.Popen", side_effect=OSError(errno.EMFILE, "Too many open files")):
-            require_git(scratch, Controller(scratch, scratch / "gh", scratch, scratch, agent_in(scratch)))
+            require_git(scratch, Controller(scratch, scratch / "gh", scratch, scratch))
 
     def raising(trouble):
         raise trouble

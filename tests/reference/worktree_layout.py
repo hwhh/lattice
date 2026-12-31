@@ -16,7 +16,6 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from http_oracle import require
-from support.agent_host import agent_in
 from support.worker_world import GITHUB, Root, World, git, require_exit
 
 from lattice.runner import rundir
@@ -94,7 +93,7 @@ def prove_runs(world, root, controller):
     (readonly.repo / "lattice/state/database.py").write_text("changed\n")
     require(rundir.tree_changes(controller, clone, readonly, world.head) == ["lattice/state/database.py"], "tree_changes does not name the planted change")
     require(rundir.tree_changes(controller, clone, build, world.head) == [], "tree_changes names a change in an untouched run")
-    asyncio.run(rundir.sweep(root.path, runs, controller.agent, root.state, None, 0))
+    asyncio.run(rundir.sweep(root.path, runs, root.state, None, 0))
     require(not list(runs.iterdir()), f"the sweep left {sorted(path.name for path in runs.iterdir())}")
     print("PASS the controller checks the private linked build worktree and the reader's detached clone, and the sweep removes both")
 
@@ -118,7 +117,7 @@ def prove_private_refs(world, root, controller):
     require(rundir.take_bundle(controller, clone, bundle, BRANCH, head, world.head) is None, "the controller refused a valid bundle")
     retry = rundir.prepare_branch(root.path, controller, str(folder), "build-retry", BRANCH, rundir.accepted_tip(controller, clone, BRANCH))
     require(git(world.home, retry.repo, "rev-parse", "HEAD") == head, "the retry lost a commit held only by the controller's accepted ref")
-    asyncio.run(rundir.sweep(root.path, root.runs, controller.agent, root.state, None, 0))
+    asyncio.run(rundir.sweep(root.path, root.runs, root.state, None, 0))
     require(not list(root.runs.iterdir()), "the sweep left private build repositories")
     print("PASS same-branch builds leave peers, the owner and controller alone, and a retry starts from the accepted local bundle")
 
@@ -141,7 +140,7 @@ def prove_sweep_is_owned(world, root):
     for name, text in foreign.items():
         require((root.runs / name / "file").read_text() == text, f"the sweep touched the foreign folder {name}")
     for name in (*foreign, "theirs-1"):
-        rundir.remove(rundir.run_at(other.path if name == "theirs-1" else root.path, root.runs, name), agent_in(world.host))
+        rundir.remove(rundir.run_at(other.path if name == "theirs-1" else root.path, root.runs, name))
     print("PASS the worker's sweep removes this root's own leftover run and its note, and leaves a foreign folder named like a run "
           "and another root's run in the same runsDir untouched")
 
@@ -159,8 +158,8 @@ def prove_foreign_directory_is_never_removed(world, root):
         pass
     else:
         raise AssertionError("a run was made over a directory already in runsDir")
-    asyncio.run(cleanup_phase(rundir.run_at(root.path, root.runs, "collide-1"), root.state, agent_in(world.host)))
-    asyncio.run(rundir.sweep(root.path, root.runs, agent_in(world.host), root.state, None, 0))
+    asyncio.run(cleanup_phase(rundir.run_at(root.path, root.runs, "collide-1"), root.state))
+    asyncio.run(rundir.sweep(root.path, root.runs, root.state, None, 0))
     require((foreign / "file").read_text() == "kept", "the cleanup or the sweep removed a directory Lattice did not make")
     require(not (root.state / "runs" / "collide-1").exists(), "a refused run left its note")
     (foreign / "file").unlink()
@@ -170,12 +169,12 @@ def prove_foreign_directory_is_never_removed(world, root):
     other.mkdir(mode=0o700)
     (other / "stale-1").mkdir()
     (other / "stale-1" / "file").write_text("kept")
-    asyncio.run(rundir.sweep(root.path, other, agent_in(world.host), root.state, None, 0))
+    asyncio.run(rundir.sweep(root.path, other, root.state, None, 0))
     require((other / "stale-1" / "file").read_text() == "kept", "a stale note removed a foreign directory in a new runsDir")
     require(not (root.state / "runs" / "stale-1").exists(), "the sweep left the stale note")
     rundir.empty_run(root.path, root.runs, "stale-2")  # the same, with a foreign directory the worker cannot read
     (other / "stale-2").mkdir(mode=0)
-    asyncio.run(rundir.sweep(root.path, other, agent_in(world.host), root.state, None, 0))
+    asyncio.run(rundir.sweep(root.path, other, root.state, None, 0))
     require((other / "stale-2").exists(), "a stale note removed an unreadable foreign directory")
     require(not (root.state / "runs" / "stale-2").exists(), "an unreadable foreign directory kept the stale note")
     print("PASS a directory Lattice did not make survives the attempt's cleanup, the sweep and a stale note from another runsDir")
@@ -187,7 +186,7 @@ def prove_sweep_works_from_the_notes(world, root):
     the link's target is not followed."""
     gone = rundir.empty_run(root.path, root.runs, "gone-1")
     shutil.rmtree(gone.path)
-    asyncio.run(rundir.sweep(root.path, root.runs, agent_in(world.host), root.state, None, 0))
+    asyncio.run(rundir.sweep(root.path, root.runs, root.state, None, 0))
     require(not (root.state / "runs" / "gone-1").exists(), "the sweep left the note of a run whose directory was gone")
     rundir.empty_run(root.path, root.runs, "gone-1")
     outside = world.scratch / "outside"
@@ -198,12 +197,12 @@ def prove_sweep_works_from_the_notes(world, root):
     (locked / "file").write_text("x")
     (locked.parent / "link").symlink_to(outside)
     locked.chmod(0)
-    asyncio.run(rundir.sweep(root.path, root.runs, agent_in(world.host), root.state, None, 0))
+    asyncio.run(rundir.sweep(root.path, root.runs, root.state, None, 0))
     require(not (root.runs / "gone-1").exists(), "the sweep left a run holding a locked directory")
     require((outside / "file").read_text() == "kept", "the sweep followed a link out of a run")
     rundir.empty_run(root.path, root.runs, "gone-1")
     (root.runs / "gone-1").chmod(0)
-    asyncio.run(rundir.sweep(root.path, root.runs, agent_in(world.host), root.state, None, 0))
+    asyncio.run(rundir.sweep(root.path, root.runs, root.state, None, 0))
     require(not (root.runs / "gone-1").exists(), "the sweep left a run whose own directory was locked")
     require(not (root.state / "runs" / "gone-1").exists(), "the sweep left the note of a run whose own directory was locked")
     print("PASS the sweep clears the note of a run whose directory is gone, and removes a run with a locked directory, a link out and a locked top")
@@ -228,11 +227,11 @@ def prove_unopenable_directory(world, root, controller):
             pass
         else:
             require(False, "tree_changes read a tree holding a directory the owner cannot open")
-        asyncio.run(cleanup_phase(run, root.state, controller.agent))
+        asyncio.run(cleanup_phase(run, root.state))
         require(run.path.exists() and (root.state / "runs" / run.path.name).exists(), "the cleanup removed a run it could not open, or its note")
     finally:
         subprocess.run(["/usr/bin/chflags", "-R", "nouchg", str(run.path)], check=False)
-    asyncio.run(rundir.sweep(root.path, root.runs, controller.agent, root.state, None, 0))
+    asyncio.run(rundir.sweep(root.path, root.runs, root.state, None, 0))
     require(not run.path.exists(), "the sweep left the run once it could be opened")
     print("PASS a directory the owner cannot open makes the tree check a retry and the cleanup keep the run, which the sweep later removes")
 
@@ -279,14 +278,14 @@ def prove_check_git_out_of_reach(world, root, controller, scratch):
     require("lattice/state/database.py" in changed, f"tree_changes lost the planted change: {changed}")
     require(not list(run.path.glob("check*")), "a verification git directory was left in the run")
     require(not list((root.path / "clones").glob("check-*")), "a verification git directory was left in the clones folder")
-    asyncio.run(rundir.sweep(root.path, root.runs, controller.agent, root.state, None, 0))
+    asyncio.run(rundir.sweep(root.path, root.runs, root.state, None, 0))
     print("PASS the verification git directory is out of the run's reach: a filter planted in it by another run's session never runs, and nothing is left behind")
 
 
 def main(scratch):
     world = World(scratch)
     root = Root(world, "root", None)
-    controller = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, agent_in(world.host), protected=(root.path, root.runs))
+    controller = Controller(root.state / "controller-home", world.gh, world.host / "controller-gh", root.runs, protected=(root.path, root.runs))
     prove_refused_at_load(world, root)
     prove_runs(world, root, controller)
     prove_private_refs(world, root, controller)

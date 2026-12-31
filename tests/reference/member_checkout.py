@@ -13,14 +13,13 @@ import sys
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
-from support.agent_host import agent_in
 from support import stand_in_session
 from support.worker_world import Root, World, git
 from worker_scope import SCOPE, SCOPE_MODEL
 
 from lattice.runner import rundir
 from lattice.runner.phase import SessionRunner, SessionSpec
-from lattice.runner.session import Controller, Host
+from lattice.runner.session import Controller
 from lattice.stages.outcome import Advance
 from lattice.stages.readonly import ReadOnlySession, member_targets, placeholder_attempt, solo
 from lattice.stages.scope import ScopeStage
@@ -47,10 +46,9 @@ class Fixture:
         self.root = Root(self.world, "root", None)
         self.primary, self.other, self.docs = str(self.world.folder), str(scratch / "other"), str(scratch / "docs")
         self.second = self.add_folders()
-        self.controller = Controller(self.root.state / "controller-home", self.world.gh, self.world.host / "controller-gh", self.root.runs, agent_in(self.world.host), protected=())
-        host = Host(self.world.home, "agent", self.world.host / "claude-config", ())
+        self.controller = Controller(self.root.state / "controller-home", self.world.gh, self.world.host / "controller-gh", self.root.runs, protected=())
         require_pinned_skills()
-        self.runner = SessionRunner(self.root.path, host, self.controller, self.world.claude,
+        self.runner = SessionRunner(self.root.path, (), self.controller, self.world.claude,
                                     codex_bin=self.touch("codex"))
         self.solo = self.project("solo", "SOL", {"lattice": self.member(self.primary)})
         read_only = {"local": self.docs}  # an install it names not at all
@@ -182,7 +180,7 @@ def prove_codex(fixture):
         require("--skip-git-repo-check" not in plain, "a launch over a real repository skips the repository check")
     finally:
         for run in (both, one):
-            rundir.remove(run, fixture.controller.agent)
+            rundir.remove(run)
     require(not list(runs.iterdir()), "a run directory remains")
     print("PASS only the Codex read launch over a container carries --skip-git-repo-check")
 

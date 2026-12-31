@@ -72,7 +72,7 @@ def carry_on(root: Path, controller: Controller, attempt: Attempt, branch: str) 
         run = run_at(root, controller.runs, name)
         if carried or not _stopped(earlier, held.claim) or held.branch != branch or not owns_run(run) or not carries_build(run):
             drop(root, name)
-            remove(run, controller.agent)
+            remove(run)
             continue
         carried = replace(held, claim=attempt.claim_id)
         move(root, controller.runs, name, attempt.request_id, carried)
@@ -124,8 +124,7 @@ class BuildStage(GuardedStage):
         carried = carry_on(self.root, self.controller, attempt, branch)
         if carried is not None:
             run, base = run_at(self.root, self.controller.runs, attempt.request_id), carried.base
-            for made in (run.path / "brief", run.gh):
-                make_dir(run.path, made)
+            make_dir(run.path, run.path / "brief")
         else:
             start = integration[0] if integration else base if split else self._own_work(issue, built) or base
             also = [base] if integration else [back.main] if back is not None and back.main else []

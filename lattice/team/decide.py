@@ -125,7 +125,7 @@ class Decider:
                 raise
             return b"", f"{type(error).__name__}: {one_line(str(error), 300)}"
         finally:
-            await cleanup_phase(run, state_dir, self.runner.controller.agent)
+            await cleanup_phase(run, state_dir)
 
     async def decide(
         self, state_dir: Path, name: str, question: str, options: Sequence[str], state: str, sessions: list[Session],

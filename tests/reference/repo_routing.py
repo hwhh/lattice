@@ -16,7 +16,6 @@ from tempfile import TemporaryDirectory
 
 from http_oracle import require
 from member_plan import Trio, member_plan, settle
-from support.agent_host import agent_in
 from support.plan_world import review
 from support.worker_world import git
 from worker_build import BUNDLE, COMMIT, OPENED
@@ -53,7 +52,7 @@ class Routed(Trio):
         stages = {"build": {profile.origin: BuildStage(*guarded(profile), autopilot=autopilot) for profile in profiles},
                   "verify": {profile.origin: VerifyStage(*guarded(profile), autopilot=autopilot, impeccable=str(self.world.impeccable)) for profile in profiles},
                   "merge": {profile.origin: BranchMergeStage(self.root.path, self.controller, profile) for profile in profiles}}
-        return {name: MemberRouter(name, found, keys, len(members) > 1, "LAT", self.root.path, self.root.runs, agent_in(self.root.path)) for name, found in stages.items()}  # ty: ignore[invalid-argument-type]
+        return {name: MemberRouter(name, found, keys, len(members) > 1, "LAT", self.root.path, self.root.runs) for name, found in stages.items()}  # ty: ignore[invalid-argument-type]
 
     def without_b(self, act):
         """`act` on the routers and queue of the project once member b is removed from its file; the queue is restored after."""
@@ -217,7 +216,7 @@ def prove_merge_folders_removed(fixture):
 def prove_no_member(fixture):
     """An unbound leaf of a project of one member that cannot deliver (so no member stage) parks before any gh call or session."""
     bare = fixture.queue.file("LAT", stage="build", title="Block bare", description="A leaf in a project nothing can deliver to")
-    word, calls, started = fixture.run(MemberRouter("build", {}, {}, False, "LAT", fixture.root.path, fixture.root.runs, agent_in(fixture.root.path)))
+    word, calls, started = fixture.run(MemberRouter("build", {}, {}, False, "LAT", fixture.root.path, fixture.root.runs))
     require(word == "closed" and not calls and not started, f"bare, in a project with no member to deliver: {word} {calls} {started}")
     refused(fixture, bare, "no member repo bound", "closed")
     print("PASS an unbound leaf of a project with no member that can deliver closes the ask before any gh call or session")

@@ -21,7 +21,6 @@ from typing import Protocol
 
 from lattice.worker.oracle import OracleArtifact
 from .fault import SessionFault
-from .agent_user import GUARDIAN_ENV, AgentUser, agent_argv, kill_agent_group
 from .journal import REQUEST_ID, _write_durable
 from .oracle import _distinct_keys
 from .processes import ProcessError, _kill_owned_group, _reap, run_bounded
@@ -163,15 +162,11 @@ async def _group_alive(pid: int) -> bool:
     return False
 
 
-async def _recover(path: Path, record: _Identity, agent: AgentUser | None) -> None:
-    killed = False
+async def _recover(path: Path, record: _Identity) -> None:
     while await _group_alive(record.pid):
         current = _process(record.pid)
         if current is not None and current != record:
             break  # a number goes to a new process only once no process and no group has it, so the recorded group is gone
-        if agent is not None and not killed:  # the owner cannot signal the agent user's processes; a group ID stays allocated while any member lives
-            await asyncio.to_thread(kill_agent_group, agent, record.pid)
-            killed = True
         # The group was sent SIGKILL by its guardian, or by the worker that holds the unreaped guardian
         # (_finish). Either can prove the group is the one it started; recovery cannot, so it only waits
         # for the members to disappear, and a group that outlives the cleanup deadline stays recorded.
@@ -181,7 +176,7 @@ async def _recover(path: Path, record: _Identity, agent: AgentUser | None) -> No
     _forget(path)
 
 
-async def cleanup_oracle_process(state_dir: Path, request_id: str, agent: AgentUser | None = None) -> None:
+async def cleanup_oracle_process(state_dir: Path, request_id: str) -> None:
     """Prove the old guardian's group gone before clearing its durable identity."""
     path = _record_path(state_dir, request_id)
     record = _read_record(path)
@@ -189,7 +184,7 @@ async def cleanup_oracle_process(state_dir: Path, request_id: str, agent: AgentU
         return
     try:
         async with asyncio.timeout(_CLEANUP_SECONDS):
-            await _recover(path, record, agent)
+            await _recover(path, record)
     except (OSError, TimeoutError):
         raise OracleCleanupError("Native process cleanup remains unproven") from None
 
@@ -276,7 +271,7 @@ async def _reap_child(child: subprocess.Popen[bytes]) -> None:
     child.returncode = code
 
 
-async def _finish(child: subprocess.Popen[bytes], path: Path, record: _Identity | None, agent: AgentUser | None) -> None:
+async def _finish(child: subprocess.Popen[bytes], path: Path, record: _Identity | None) -> None:
     try:
         async with asyncio.timeout(_CLEANUP_SECONDS):
             # Until it is reaped, the guardian pins its group ID, so this ends only the group this worker
@@ -285,11 +280,9 @@ async def _finish(child: subprocess.Popen[bytes], path: Path, record: _Identity 
                 _kill_owned_group(child.pid)
             except PermissionError:
                 pass  # macOS refuses a group of zombies; _recover still proves every member gone.
-            if agent is not None:
-                await asyncio.to_thread(kill_agent_group, agent, child.pid)
             await _reap_child(child)
             if record is not None:
-                await _recover(path, record, agent)
+                await _recover(path, record)
     except (OSError, TimeoutError):
         raise OracleCleanupError("Native process cleanup remains unproven") from None
 
@@ -309,10 +302,9 @@ async def _shield_cleanup(task: asyncio.Task[None]) -> None:
 @asynccontextmanager  # ty: ignore[deprecated]
 async def supervised_process(
     state_dir: Path, request_id: str, *, argv: Sequence[str], cwd: Path,
-    env: Mapping[str, str], deadline_ms: int, agent: AgentUser | None = None,
+    env: Mapping[str, str], deadline_ms: int,
 ) -> AsyncIterator[OracleProcessSession]:
-    """Hold the slot lock and supply a trusted command whose descendants stay in its group. Given an `agent`, the command runs
-    as that user with exactly `env` (the guardian, which stays this user, gets none of it), and a kill reaches its group too."""
+    """Supervise a trusted executable and its process group under the current user."""
     path = _record_path(state_dir, request_id)
     if _read_record(path) is not None:
         raise OracleCleanupError("A native process identity already needs recovery")
@@ -320,10 +312,6 @@ async def supervised_process(
             or not argv or not Path(argv[0]).is_absolute() or type(deadline_ms) is not int or deadline_ms < 1):
         raise OracleProcessError("Invalid native process launch conditions")
 
-    if agent is not None:
-        if not os.access(argv[0], os.X_OK):  # `sudo` and `env` always start, so a missing CLI would show only as exit 127
-            raise OracleExecutableStartError("Native executable failed to start")
-        argv, env = agent_argv(agent, argv, dict(env)), GUARDIAN_ENV
     control_read, control_write = os.pipe()
     try:
         status_read, status_write = os.pipe()
@@ -380,7 +368,7 @@ async def supervised_process(
         os.close(control_write)
         try:
             if child is not None:
-                await _shield_cleanup(asyncio.create_task(_finish(child, path, record, agent)))
+                await _shield_cleanup(asyncio.create_task(_finish(child, path, record)))
         finally:
             try:
                 if stderr is not None:
@@ -444,11 +432,11 @@ async def _converse(child: OracleProcessSession, prompt: str, stream: ProcessStr
 
 async def run_readonly_process(
     state_dir: Path, request_id: str, *, argv: Sequence[str], cwd: Path,
-    env: Mapping[str, str], prompt: str, deadline_ms: int, stream: ProcessStream, agent: AgentUser | None = None,
+    env: Mapping[str, str], prompt: str, deadline_ms: int, stream: ProcessStream,
 ) -> OracleArtifact:
     """Feed the same owned transport to a phase's strict parser."""
     try:
-        async with supervised_process(state_dir, request_id, argv=argv, cwd=cwd, env=env, deadline_ms=deadline_ms, agent=agent) as child:
+        async with supervised_process(state_dir, request_id, argv=argv, cwd=cwd, env=env, deadline_ms=deadline_ms) as child:
             return await _converse(child, prompt, stream)
     except OracleDeadlineError as error:
         if not stream.worked:

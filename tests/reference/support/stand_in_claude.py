@@ -26,8 +26,7 @@ import time
 
 RECORDED_MODEL = b"claude-sonnet-5-5"
 RECORDED_HEAD = b"cd9daaac081274fcdce217ae3d17c7dd58713d80"
-# Added by this Python (locale coercion) and by macOS to every process it starts, so not by the session's own environment.
-STARTUP_ADDED = ("LC_CTYPE", "__CF_USER_TEXT_ENCODING")
+PATH_KEYS = ("HOME", "PATH", "CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "GIT_CONFIG_COUNT")
 IGNORE_TERM = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
 
 PROBE = "lattice-provider-probe"
@@ -75,7 +74,7 @@ def lock(name: str) -> None:
 
 
 def record(path: str, prompt: str) -> None:
-    env = {key: value for key, value in os.environ.items() if key not in STARTUP_ADDED}
+    env = {key: os.environ[key] for key in PATH_KEYS if key in os.environ}
     seen = {"env": env, "cwd": os.getcwd(), "argv": sys.argv[1:], "prompt": prompt,
             "pgid": os.getpgrp()}
     Path(path + ".tmp").write_text(json.dumps(seen))

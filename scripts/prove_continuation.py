@@ -11,7 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from lattice.cli.host import agent_user, load_host, load_repo, session_runner
+from lattice.cli.host import load_host, load_repo, session_runner
 from lattice.cli.worker import _controller
 from lattice.runner.guarded import TOOLS
 from lattice.runner.phase import cleanup_phase
@@ -88,7 +88,7 @@ def prove(root: Path, repo: str, provider: str, tools: bool) -> None:
             if tools:
                 evidence += ", exact Git HEAD, tracked edit"
         finally:
-            asyncio.run(cleanup_phase(run, state, agent_user(host)))
+            asyncio.run(cleanup_phase(run, state))
         print(f"PASS {provider} ({model}): {evidence}", flush=True)
 
 

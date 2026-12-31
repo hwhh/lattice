@@ -7,7 +7,6 @@ from pathlib import Path
 import sqlite3
 
 from http_oracle import require
-from support.agent_host import agent_in
 from worker_build import FIRST, OPENED
 from worker_verify import report, row
 
@@ -48,7 +47,7 @@ async def publish(root, plan):
             issue = job.issue
             native = NativeCompletion(issue.projectId, None, queue.members)
             outcome = replace(outcome, native=native)
-        worker = Worker(path, root.path, root.runs, agent_in(root.path))
+        worker = Worker(path, root.path, root.runs)
         return await settle(queue, worker, path, run, admitted(outcome, run["token"]))
 
 

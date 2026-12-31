@@ -44,4 +44,4 @@ class ProviderProbe:
                 AgentService(self.runner).note_failure(error.provider, error)
             return error
         finally:
-            await cleanup_phase(run, state, self.runner.controller.agent)
+            await cleanup_phase(run, state)

@@ -67,7 +67,7 @@ def prove_limit_and_refused(scratch):
     """A usage limit, then a result the controller refuses: both carry on, though the session removed folders Lattice can make again. A resumed conversation that then fails is replaced, its files kept."""
     wrong = {**OPENED, "head": "0" * 40}
     world, root = case(scratch, "limit", [
-        {"commands": [*HALF, "rm -rf ../brief ../gh"], "usage_limit": True}, {"commands": ["test -f loose.txt"], "output": wrong}, {"commands": CARRIED, "output": OPENED}])
+        {"commands": [*HALF, "rm -rf ../brief"], "usage_limit": True}, {"commands": ["test -f loose.txt"], "output": wrong}, {"commands": CARRIED, "output": OPENED}])
     require(root.ticks(2) == [f"advance {root.identifier} plan", f"usage {root.identifier} build"], f"the limit was not a hold: {root.claims()}")
     require(len(list(root.runs.iterdir())) == 1, "the held build's files are gone")
     require(root.ticks(2) == [f"retry {root.identifier} build", f"advance {root.identifier} build"], f"the build did not carry on: {root.claims()}")
@@ -130,7 +130,7 @@ def prove_unusable(scratch):
     planted = f"printf '#!/bin/sh\\ntouch {ran}\\n' > ../build.git/hooks/post-checkout && chmod +x ../build.git/hooks/post-checkout"
     for name, broken in {
         "no-checkout": "cd .. && rm -rf repo", "linked-checkout": f"cd .. && rm -rf repo && ln -s {outside} repo",
-        "linked-cache": f"rm -rf ../cache && ln -s {outside} ../cache", "own-repository": "rm .git && git init -q .", "no-repository": "rm -rf ../build.git",
+        "linked-brief": f"rm -rf ../brief && ln -s {outside} ../brief", "own-repository": "rm .git && git init -q .", "no-repository": "rm -rf ../build.git",
     }.items():
         world, root = case(scratch, name, [{"commands": ["mkdir -p ../build.git/hooks", planted, broken], "usage_limit": True}, {"commands": FIRST, "output": OPENED}])
         root.ticks(2)

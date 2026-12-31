@@ -17,7 +17,6 @@ from joserfc.jwk import RSAKey
 from process_adapter import group_alive
 
 from lattice.worker.journal import read_journal, update
-from support.agent_host import host_keys
 from support.fake_app import FakeApp
 
 STAND_IN = Path(__file__).resolve().parent / "stand_in_claude.py"
@@ -57,7 +56,7 @@ class World:
     def __init__(self, scratch):
         self.scratch, self.home = scratch, scratch / "home"
         origin, work = scratch / f"github/{GITHUB}.git", scratch / "work"
-        self.home.mkdir(mode=0o700)  # the owner's home, closed as the start-up check requires
+        self.home.mkdir(mode=0o700)
         work.mkdir()
         self.instead_of = f'[url "{scratch / "github"}/"]\n\tinsteadOf = https://github.com/\n'
         (self.home / ".gitconfig").write_text(self.instead_of)
@@ -86,9 +85,6 @@ class World:
         for tool in (self.claude, self.gh, self.impeccable):
             tool.chmod(0o700)
         (self.host / "controller-gh").mkdir()
-        self.agent = host_keys(self.host)
-        (Path(self.agent["agentHome"]) / ".gitconfig").write_text(self.instead_of)  # the agent's own, as the origin's stand-in for GitHub
-        (Path(self.agent["agentHome"]) / ".claude").mkdir()
         self.seen = 0
 
     def shut_gh(self):
@@ -110,6 +106,7 @@ class Root:
 
     def __init__(self, world, name, kind="question", text=QUESTION):
         self.world, self.path = world, world.scratch / name
+        self.search_path = os.pathsep.join((str(Path(sys.executable).parent), os.defpath))
         self.state = self.path / "state"
         (self.path / "repos").mkdir(parents=True)
         # Controller git reads only this HOME's .gitconfig: the same insteadOf as the host's, which a session may edit.
@@ -119,7 +116,7 @@ class Root:
         self.runs.mkdir(mode=0o700)
         (self.state / "controller-home/.gitconfig").write_text(world.instead_of)
         host = {
-            "claudeBin": str(world.claude), "ghBin": str(world.gh), "impeccableBin": str(world.impeccable), "claudeConfigDir": str(Path(world.agent["agentHome"]) / ".claude"), **world.agent,
+            "claudeBin": str(world.claude), "ghBin": str(world.gh), "impeccableBin": str(world.impeccable),
             "controllerGithubConfigDir": str(world.host / "controller-gh"),
             "runsDir": str(self.runs),
         }
@@ -153,7 +150,7 @@ class Root:
         return [sys.executable, "-I", "-B", "-m", "lattice", "--root", str(self.path), *argv]
 
     def env(self):
-        return {"PATH": str(Path(sys.executable).parent), "HOME": str(self.world.home), "TMPDIR": str(self.world.scratch)}
+        return {"PATH": self.search_path, "HOME": str(self.world.home), "TMPDIR": str(self.world.scratch)}
 
     def run(self, *argv, timeout=120):
         return subprocess.run(self.command(*argv), cwd=self.world.scratch, env=self.env(), stdin=subprocess.DEVNULL,

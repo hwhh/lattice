@@ -469,7 +469,7 @@ def _uncorrected(refused: Exception) -> str:
 class PlanStage:
     def __init__(self, session: ReadOnlySession):
         self._session = session
-        self._tool_path = os.pathsep.join((*session.runner.host.path_prepend, *os.get_exec_path(), "/usr/bin", "/bin"))
+        self._tool_path = os.pathsep.join((*session.runner.path_prepend, *os.get_exec_path(), "/usr/bin", "/bin"))
         self._critic = replace(session, schema=critic_schema(), role="critic")
 
     def check(self) -> None:

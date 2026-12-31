@@ -30,7 +30,7 @@ and verify. An entry, all data:
   match     with it on any entry, a launch takes the first entry not yet taken whose `match` its prompt holds (marked by
             `<executable>.taken-<n>`, no counter), so launches that run at once each find their own entry
 The prompt it was given is kept in `<executable>.prompt-<n>`, n the entry's position (from 0), and the argv it was
-launched with, one argument a line, in `<executable>.argv-<n>`; what each of its commands printed, in order, in `<executable>.out-<n>`; its environment, as JSON, in `<executable>.env-<n>`.
+launched with, one argument a line, in `<executable>.argv-<n>`; what each of its commands printed, in order, in `<executable>.out-<n>`; its search path, as JSON, in `<executable>.env-<n>`.
 The provider probe's session (its prompt starts `lattice-provider-probe`) takes no entry and is answered ok.
 A launch is refused (exit 1) when `--model` or (when the entry names one) `--effort` differs, or when the schema holds minContains (the real CLI rejects it).
 """
@@ -282,7 +282,7 @@ def main() -> int:
         return 1
     Path(f"{sys.argv[0]}.prompt-{index}").write_text(prompt)
     Path(f"{sys.argv[0]}.argv-{index}").write_text("\n".join(sys.argv) + "\n")
-    Path(f"{sys.argv[0]}.env-{index}").write_text(json.dumps(dict(os.environ)))
+    Path(f"{sys.argv[0]}.env-{index}").write_text(json.dumps({"PATH": os.environ["PATH"]}))
     init(entry, index, session)
     if entry.get("observe"):
         subprocess.run(["/bin/bash", "-c", entry["observe"]], check=True)
