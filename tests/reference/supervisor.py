@@ -80,14 +80,19 @@ def prove_delivery(world):
 
 
 def prove_plan_only(world):
-    root = Root(world, "plan-only", "ask", "Plan an insights page. No implementation.")
+    title = "Plan an insights page. No implementation."
+    root = Root(world, "plan-only", "ask", title)
+    owner(root, update_issue, root.identifier, {"description": ""})
     scripted(world, AUDIT, deciding(PLAN_ONLY, 0.9), answering(world))
-    require(root.worker().stdout.splitlines() == ["advance LAT-1 plan", "done LAT-1 answer", "idle"], f"plan not answered: {root.claims()}")
+    result = root.worker()
+    require_exit(result, 0, "title-only plan")
+    require(result.stdout.splitlines() == ["advance LAT-1 plan", "done LAT-1 answer", "idle"], f"plan not answered: {root.claims()}")
+    require(f'"question": "{title}"' in prompt(world, 2), "the title was not passed as the question")
     ((plan,), (answer,)) = query(root, "SELECT result FROM claims ORDER BY rowid")
     require(json.loads(plan)["planOnly"] and json.loads(answer)["answers"][0]["answer"] == ANSWER and READING not in prompt(world, 2)
             and query(root, "SELECT status FROM issues") == [("done",)] and taken(world) == 3, "plan-only request lost or work started")
     root.require_clean("plan-only")
-    print("PASS plan-only ask returned cited delivery steps without a build, a child or the original audit assumption")
+    print("PASS title-only plan request returned cited delivery steps without a build, a child or the original audit assumption")
 
 
 def parked(root):
