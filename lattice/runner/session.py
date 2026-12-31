@@ -11,13 +11,10 @@ from .app_token import AppTokenError, GithubApp, ensure
 
 GITHUB_REQUIRED = "Configure ghBin and controllerGithubConfigDir in host.json to use GitHub."
 
-# Under the root, what no stage session may read or write: the controller's state, the profiles, the clones, and the eval's held-out asks, run records and gate evidence records, plus the one file of gate thresholds.
 ASKS_DIR = "eval/asks"
 RUNS_DIR = "eval/runs"
 EVIDENCE_DIR = "eval/evidence"
 THRESHOLDS = "eval/thresholds.json"
-HELD_OUT = ("db", "state", "repos", "clones", ASKS_DIR, RUNS_DIR, EVIDENCE_DIR)
-HELD_OUT_FILES = (THRESHOLDS,)
 
 # The owner's git credential helper holds their GitHub login and ~/.ssh their key: reset the helper and
 # refuse ssh, so git can authenticate only through what a later chunk adds after these. No background

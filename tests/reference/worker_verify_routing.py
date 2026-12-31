@@ -113,11 +113,8 @@ def prove_codex_switch(scratch):
     world, root = case(scratch, "codex-switch", [built(2), {**HONEST, "model": SONNET}], scoped=MEDIUM)
     codex = world.host / "codex"
     codex_verify(codex, SAID)
-    sandbox = world.host / "sandbox-exec"
-    sandbox.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
-    sandbox.chmod(0o700)
     host_file = root.path / "host.json"
-    host_file.write_text(json.dumps({**json.loads(host_file.read_text()), "codexBin": str(codex), "sandboxExecBin": str(sandbox)}))
+    host_file.write_text(json.dumps({**json.loads(host_file.read_text()), "codexBin": str(codex)}))
     write_quota_cache(root.path, [{"provider": provider, "state": "connected", "windows": [{"window": "weekly", "usedPercent": 10}]}
                                   for provider in ("claude", "codex")])
     require(root.run("provider", "codex", "off").returncode == 0, "codex-switch: Codex did not go off")  # Codex would also take the scope

@@ -202,10 +202,9 @@ def is_session_id(value: object) -> TypeGuard[str]:
 
 @dataclass(frozen=True, slots=True)
 class NativeContinuation(Continuation):
-    """Resolved by the controller. The adapter's HOME, where needed, is named by scope_key."""
+    """Resolved by the controller from a logical conversation and its scope."""
 
     provider: str
-    scope_key: str | None = None
     tool_authority: str | None = None
 
 

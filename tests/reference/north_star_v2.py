@@ -44,7 +44,6 @@ from lattice.cli.host import HostConfig, hidden_paths
 from lattice.dispatch.worker import Worker
 from lattice.domain.timeline import ScopePolicy, parse_execution_settings
 from lattice.localqueue.queue import LOCAL_AGENT, ONE_SLOT_EACH, LocalQueue
-from lattice.runner.antigravity import session_home
 from lattice.runner.confined import confined_argv
 from lattice.runner.phase import SessionRunner, SessionSpec
 from lattice.runner.rundir import remove, run_at
@@ -60,10 +59,10 @@ from lattice.state.queue import DispatchConfig, QueueScope
 from lattice.state.workflow import Context
 from lattice.team.pm import ProjectManager
 from lattice.worker.oracle import (
-    ORACLE_TOOLS, Continuation, InvalidOracleOutput, OracleProtocolError, OracleSessionFailed, OracleTurnLimit, OracleUsageLimit, Session,
+    ORACLE_TOOLS, Continuation, InvalidOracleOutput, OraclePermissionDenied, OracleProtocolError, OracleSessionFailed, OracleTurnLimit, OracleUsageLimit, Session, command_key,
 )
 from lattice.worker.oracle_process import OracleProcessError
-from lattice.worker.provider_usage import ANTIGRAVITY_LOGIN, ANTIGRAVITY_PROFILE, codex_reading
+from lattice.worker.provider_usage import codex_reading
 from lattice.worker.routing import Route
 from lattice.worker.scope import SCOPE_TOOLS
 from lattice.worker.skills import require_pinned_skills
@@ -72,28 +71,18 @@ from lattice.team.reply import GAVE_UP
 
 def _make_runner(
     root: Path, scratch: Path, claude_bin: Path, codex_bin: Path | None = None, agy_bin: Path | None = None,
-    *, with_sandbox: bool = True,
 ) -> SessionRunner:
     home = scratch / "runner-home"
     for sub in (home, home / ".claude", home / ".ssh", home / "ctrl-gh"):
         sub.mkdir(parents=True, exist_ok=True)
     (root / "runs").mkdir(mode=0o700, parents=True, exist_ok=True)
+    settings = home / ".gemini/antigravity-cli/settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text('{"agentMode":"auto"}')
     gh_stub = home / "gh"
     if not gh_stub.exists():
         gh_stub.write_text("#!/bin/sh\nexit 0\n")
         gh_stub.chmod(0o755)
-    sandbox_stub: Path | None = None
-    if with_sandbox:
-        sandbox_stub = home / "fake-sandbox-exec"
-        if not sandbox_stub.exists():
-            sandbox_stub.write_text(
-                f"#!{sys.executable}\nimport os, pathlib, sys\n"
-                "assert sys.argv[1] == '-p', sys.argv\n"
-                f"pathlib.Path({str(sandbox_stub) + '.profile'!r}).write_text(sys.argv[2])\n"
-                "os.execv(sys.argv[3], sys.argv[3:])\n",
-                encoding="utf-8",
-            )
-            sandbox_stub.chmod(0o755)
     return SessionRunner(
         root=root,
         host=Host(home, "proof", home / ".claude", ()),
@@ -101,7 +90,6 @@ def _make_runner(
         claude_bin=claude_bin,
         codex_bin=codex_bin,
         antigravity_bin=agy_bin,
-        sandbox_exec=sandbox_stub,
     )
 
 
@@ -942,80 +930,56 @@ def prove_pillar3_scope_and_timeline(scratch: Path) -> None:
 
 # External process stand-in. Consume the actual CLI contract, including the single user event on stdin.
 _NATIVE_AGY = r"""
-import json, os, re, shlex, subprocess, sys
+import json, os, shlex, subprocess, sys
 from pathlib import Path
 
 args = sys.argv[1:]
-if args == ["--version"]:
-    print("1.5.20")
-    sys.exit(0)
 def flag(key):
     return args[args.index(key) + 1]
 
 assert flag("--input-format") == flag("--output-format") == "stream-json"
-if json.loads(Path(flag("--json-schema")).read_bytes()).get("type") != "object":  # as the real CLI 1.5.20 does, before init
-    sys.exit('Error: invalid --json-schema: schema root must specify "type": "object"')
-if "lattice-tools" in args:  # a tool session: the CLI's own sandbox applies, so only the stream shape matters here
-    prompt = json.loads(sys.stdin.read())["message"]["content"].splitlines()[0]
-    if prompt == "quota before init":
-        print(json.dumps({"event":"result","result":{"status":"ERROR","error":"RESOURCE_EXHAUSTED"}}))
-        sys.exit(1)
-    schema = json.loads(Path(flag("--json-schema")).read_bytes())
-    native = "ab112233-4455-4677-8899-aabbccddeeff"
-    home = Path(os.environ["HOME"])
-    config = home / ".gemini/config"
-    history = home / ".gemini/antigravity-cli/history"
-    if prompt == "remember":
-        assert "--conversation" not in args
-        history.write_text(native)
-    elif prompt in ("recall", "quota after init"):
-        assert flag("--conversation") == history.read_text() == native
-        assert not (config / "config.json").exists()
-    (config / "config.json").write_text('{"plugins":{}}')
-    print(json.dumps({"event":"init","conversation_id":native,"init":{"model":flag("--model"),"agent":flag("--agent"),"tools":["view_file","run_command"],
-                     "permission_mode":"proceed-in-sandbox","json_schema":schema}}))
-    if prompt == "quota after init":
-        print(json.dumps({"event":"result","result":{"status":"ERROR","error":"RESOURCE_EXHAUSTED"}}))
-        sys.exit(1)
-    print(json.dumps({"event":"result","result":{"status":"SUCCESS","conversation_id":native,"json_schema":schema,"structured_output":{"from":"antigravity-sandbox"},
-                     "usage":{"input_tokens":1,"output_tokens":1},"num_turns":1}}))
-    sys.exit(0)
-assert "--mode" not in args and "--disable-slash-commands" in args
-assert json.loads(flag("--settings")) == {"toolPermission":"strict","agentMode":"","useG1Credits":False}
-assert "--dangerously-skip-permissions" not in args and "--add-dir" not in args
-schema = json.loads(Path(flag("--json-schema")).read_bytes())
+assert not {"--mode", "--settings", "--agent", "--sandbox", "--dangerously-skip-permissions"} & set(args)
+schema_path = Path(flag("--json-schema"))
+schema = json.loads(schema_path.read_bytes())
+assert Path.cwd() == schema_path.parent / "repo"
 home = Path(os.environ["HOME"])
-assert home.parent == Path(os.environ["TMPDIR"])
-assert Path.cwd() == home / "work" and not list(Path.cwd().iterdir())
-settings = json.loads((home / ".gemini/antigravity-cli/settings.json").read_bytes())
-assert not settings["allowNonWorkspaceAccess"] and {"command(*)","read_file(*)"} <= set(settings["permissions"]["deny"])
-assert settings["toolPermission"] == "strict" and settings["agentMode"] == "" and settings["useG1Credits"] is False
-policy = json.loads((home / ".gemini/config/hooks.json").read_bytes())["lattice"]
-matcher = policy["PreToolUse"][0]["matcher"]
-assert "(?" not in matcher.replace("(?:", "")  # Go's RE2: no lookaround
-assert policy["enabled"] and not re.search(matcher, "finish") and all(re.search(matcher, name) for name in ("read_file", "manage_task", "finishing", ""))
-hook = shlex.split(policy["PreToolUse"][0]["hooks"][0]["command"])
-for payload in (b'{"toolCall":{"name":"read_file","args":{"Path":"marker"}}}', b'invalid'):
-    result = subprocess.run(hook, input=payload, capture_output=True, check=True)
-    assert json.loads(result.stdout) == {"decision":"deny"}
-agent = (home / ".gemini/config/agents" / (flag("--agent") + ".md")).read_text()
-assert "tools: [finish]" in agent.splitlines()
+assert home == Path(__file__).parent / "runner-home"
+assert "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" not in os.environ
+settings = home / ".gemini/antigravity-cli/settings.json"
+assert json.loads(settings.read_text()) == {"agentMode":"auto"}
 msg = json.loads(sys.stdin.read())
 assert msg["event"] == "user"
-prompt, _, instructions = msg["message"]["content"].partition("\nReturn only one JSON object matching this JSON Schema.\n")
+task, _, instructions = msg["message"]["content"].partition("\nReturn only one JSON object matching this JSON Schema.\n")
 assert json.loads(instructions) == schema
-assert flag("--model") == "gemini-4-hydrogen-high" and flag("--effort") == "high"
-if prompt.startswith("error "):
-    print(json.dumps({"event":"result","result":{"status":"ERROR","error":prompt.removeprefix("error ")}}))
+prompt = task.splitlines()[0]
+if prompt == "quota before init" or prompt.startswith("error "):
+    error = "RESOURCE_EXHAUSTED" if prompt == "quota before init" else prompt.removeprefix("error ")
+    print(json.dumps({"event":"result","result":{"status":"ERROR","error":error}}))
     sys.exit(1)
 native = "00112233-4455-4677-8899-aabbccddeeff"
+history = settings.with_name("history")
 if prompt == "remember":
-    (home / "first-turn").write_text(native)
-elif prompt == "recall":
-    assert flag("--conversation") == (home / "first-turn").read_text() == native
-print(json.dumps({"event":"init","conversation_id":native,"init":{"model":flag("--model"),"agent":flag("--agent"),
+    assert "--conversation" not in args
+    history.write_text(native)
+elif prompt in ("recall", "quota after init"):
+    assert flag("--conversation") == history.read_text() == native
+elif prompt == "wrong identity":
+    native = "ffffffff-4455-4677-8899-aabbccddeeff"
+model = "other" if prompt == "wrong model" else flag("--model")
+print(json.dumps({"event":"init","conversation_id":native,"init":{"model":model,"agent":"owner-default",
                  "tools":["view_file","run_command","manage_task","send_message","browser_open"],
-                 "permission_mode":"allow" if prompt == "wrong mode" else "strict","json_schema":schema}}))
+                 "permission_mode":"auto","json_schema":schema}}))
+if prompt == "quota after init":
+    print(json.dumps({"event":"result","result":{"status":"ERROR","error":"RESOURCE_EXHAUSTED"}}))
+    sys.exit(1)
+if prompt == "run check":
+    command = f"cd {shlex.quote(str(Path.cwd()))} && test -d .agents"
+    assert command.split(" test ")[0] in task
+    code = subprocess.run(["/bin/sh", "-c", command], cwd=home).returncode
+    for state in ("ACTIVE", "DONE"):
+        info = {"parameters":{"CommandLine":command},"output":f"Command exited with code {code}." if state=="DONE" else ""}
+        print(json.dumps({"event":"step_update","step_update":{"step_type":"tool","step_index":0,"state":state,
+                         "tool_name":"run_command","tool_info":info}}))
 if prompt in ("denied read", "unexpected tool", "unfinished tool", "unconfirmed denial", "failed with output"):
     states = {"denied read":["ACTIVE","ERROR"], "unexpected tool":["DONE"], "unfinished tool":["ACTIVE"],
               "unconfirmed denial":["ERROR"], "failed with output":["ERROR"]}[prompt]
@@ -1070,10 +1034,8 @@ def prove_repository_question_routing(scratch: Path) -> None:
     world = World(directory)
     root = Root(world, "root")
     _, _, agy = _write_provider_bins(directory)
-    runner = _make_runner(root.path, directory, world.claude, agy_bin=agy)
     path = root.path / "host.json"
-    path.write_text(json.dumps({**json.loads(path.read_bytes()), "antigravityBin": str(agy),
-                                "sandboxExecBin": str(runner.sandbox_exec)}))
+    path.write_text(json.dumps({**json.loads(path.read_bytes()), "antigravityBin": str(agy)}))
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE executor_tiers SET enabled = 1 WHERE provider = 'antigravity'")
     write_quota_cache(root.path, [
@@ -1171,7 +1133,6 @@ async def _run_pillar4(scratch: Path) -> None:
         await check_tier_settings(client, service, runs["r1"])
 
     schema = {"type": "object", "properties": {"from": {"type": "string"}}, "required": ["from"], "additionalProperties": False}
-    _check_pillar4_confinement(root, scratch, claude_bin, codex_bin, agy_bin, runner, service, runs["r1"], schema)
 
     # Cross-family critic routing: writer="claude" must pick codex or antigravity with fallback=False.
     critic_call = AgentCall(
@@ -1207,16 +1168,18 @@ async def _run_pillar4(scratch: Path) -> None:
         run=runs["r3"], prompt="Verify after claude 429", schema=schema, preferred_provider="claude",
     )
     art_write = await service.execute(write_call, root / "state", sessions)
-    require(json.loads(art_write.output) == {"from": "antigravity-sandbox"} and runs["r3"].cache.is_dir(),
+    require(json.loads(art_write.output) == {"from": "antigravity"} and runs["r3"].cache.is_dir(),
             f"write-stage failover failed: {art_write}")
     # Separate `AgentService(runner)` instances share `runner.health` so `claude`'s 429 cooldown persists across calls!
     require(AgentService(runner).available_providers("write") == ("codex", "antigravity"),
             f"cooldown did not persist on SessionRunner.health: {AgentService(runner).available_providers('write')}")
+    unconstrained = replace(plan_call, preferred_provider=None, tools=())
+    await _refused(service, unconstrained, OraclePermissionDenied, preferred_provider="antigravity",
+                   prompt="error permission denied", launches=1)
     # An Antigravity write whose quota ran out before init did no work, so it falls through to the next route.
     agy_first = replace(write_call, preferred_provider="antigravity", prompt="quota before init")
     art_quota = await AgentService(replace(runner, health=dict(runner.health))).execute(agy_first, root / "state", sessions)
     require(json.loads(art_quota.output) == {"from": "codex"}, f"an Antigravity write out of quota before init did not fall through: {art_quota}")
-    unconstrained = replace(plan_call, preferred_provider=None, tools=())
     await _check_routing_constraints(service, unconstrained, write_call, claude_bin)
     await _check_pillar4_dot_codex(root, runner, claude_bin, runs["r5"], schema, sessions)
     await _check_pillar4_protocol_failover(root, scratch, claude_bin, runs["r6"], schema)
@@ -1269,7 +1232,7 @@ async def _check_conversations(root: Path, runner: SessionRunner, template: Agen
         if provider == "claude":
             argv = Path(f"{runner.claude_bin}.argv-1").read_text().splitlines()
             assert argv[argv.index("--resume") + 1] == first.native_session_id
-        if provider == "codex":
+        if provider in ("codex", "antigravity"):
             await _refused(service, follow, OracleProtocolError, prompt="wrong identity", launches=1)
     await _check_agy_tool_conversation(root, runner, template)
     remove(run, runner.controller.agent)
@@ -1281,11 +1244,13 @@ async def _check_agy_tool_conversation(root: Path, runner: SessionRunner, templa
     for access in ("read", "write"):
         run = run_at(root, root / "runs", f"conversation-tools-{access}")
         run.repo.mkdir(parents=True)
-        extra = run.path / "approved"
-        extra.mkdir()
+        extra = run.path / "brief" if access == "write" else run.pictures
+        dirs = (extra, run.pictures) if access == "write" else (run.pictures,)
+        if access == "write":
+            extra.mkdir()
         run.pictures.mkdir()
         start = replace(template, preferred_provider=None, required_provider="antigravity", run=run, access=access,
-                        tools=("Read",), add_dirs=(extra, run.pictures), prompt="remember", continuation=Continuation("tools", False))
+                        tools=("Read",), add_dirs=dirs, prompt="remember", continuation=Continuation("tools", False))
         first = await AgentService(replace(runner, health={})).execute(start, root / "state", [])
         follow = replace(start, required_provider=None, difficulty="low", prompt="recall", continuation=Continuation("tools", True),
                          schema={**start.schema, "title": "Follow-up"})
@@ -1293,7 +1258,8 @@ async def _check_agy_tool_conversation(root: Path, runner: SessionRunner, templa
         service = AgentService(replace(runner, health={}))
         await _refused(service, follow, OracleProtocolError, tools=("Bash",))
         await _refused(service, follow, OracleProtocolError, continuation=Continuation("missing", True))
-        await _refused(service, follow, OracleProtocolError, add_dirs=(run.pictures, extra))
+        await _refused(service, follow, OracleProtocolError, role="scope")
+        await _refused(service, follow, OracleProtocolError, add_dirs=tuple(reversed(dirs)) if access == "write" else ())
         alternate = run.path / "alternate-agy"
         shutil.copy2(runner.antigravity_bin, alternate)
         await _refused(AgentService(replace(runner, antigravity_bin=alternate, health={})), follow, OracleProtocolError)
@@ -1304,26 +1270,20 @@ async def _check_agy_tool_conversation(root: Path, runner: SessionRunner, templa
         await _refused(service, follow, OracleProtocolError)
         extra.rmdir()
         (run.path / "old").rename(extra)
-        changed = replace(runner, controller=replace(runner.controller, home=root / "new-home"), health={})
+        changed = replace(runner, host=replace(runner.host, home=root), health={})
         await _refused(AgentService(changed), follow, OracleProtocolError)
-        home = next((run.path / "tmp").glob("agy-*"))
-        for relative in (".gemini/config/hooks.json", ".gemini/AGENTS.md"):
-            policy = home / relative
-            policy.write_text("{}")
-            await _refused(AgentService(replace(runner, health={})), follow, OracleProtocolError)
-            policy.unlink()
         await _refused(AgentService(replace(runner, health={})), follow, OracleUsageLimit, launches=1, prompt="quota after init")
         sessions = []
         second = await service.execute(follow, root / "state", sessions)
         assert first.native_session_id and first.native_session_id == second.native_session_id and len(sessions) == 1
-        assert second.model != first.model and json.loads(second.output) == {"from": "antigravity-sandbox"}
+        assert second.model != first.model and json.loads(second.output) == {"from": "antigravity"}
         record = next((root / "state/conversations" / run.path.name).iterdir())
         binding = json.loads(record.read_bytes())
         del binding["toolAuthority"]
         record.write_text(json.dumps(binding))
-        await _refused(service, follow, NoConfiguredExecutor)
+        await _refused(service, follow, OracleProtocolError)
         remove(run, runner.controller.agent)
-    print("PASS Antigravity resumes read and write tools on the original ID and refuses changed grants, roots and HOME policy before launch")
+    print("PASS Antigravity resumes read and write tools on the original ID and refuses changed roles, roots and launch identity before launch")
 
 
 async def _check_native_errors(root: Path, db_file: Path, host_cfg: Path, runner: SessionRunner, call: AgentCall) -> None:
@@ -1333,14 +1293,22 @@ async def _check_native_errors(root: Path, db_file: Path, host_cfg: Path, runner
             response = await client.patch("/api/executors", json={"provider": provider, "enabled": provider == "antigravity"})
             require(response.status_code == 200, response.text)
     service = AgentService(replace(runner, health={}))
+    call.run.pictures.mkdir()
+    (call.run.repo / ".agents").mkdir()
+    sessions = []
+    check = replace(call, tools=("Bash",), add_dirs=(call.run.pictures,))
+    done = await service.execute(replace(check, prompt="run check"), root / "state", sessions)
+    assert sessions[-1].stream.worked and done.commands == {command_key("test -d .agents"): True}
+    missing = await service.execute(replace(check, prompt="test -d .agents"), root / "state", [])
+    assert not missing.commands
     for grant in ({"tools": ("Read",)}, {"add_dirs": (call.run.pictures,)}, {"access": "write"}):
         served = await service.execute(replace(call, **grant), root / "state", [])
-        require(json.loads(served.output) == {"from": "antigravity-sandbox"}, f"Antigravity did not serve {grant} on its sandbox")
+        require(json.loads(served.output) == {"from": "antigravity"}, f"Antigravity did not serve {grant}")
     # The CLI takes the planner's schema, so the session fails only on the stand-in's answer, which is no plan.
     await _refused(service, replace(call, tools=SCOPE_TOOLS, schema=plan_schema()), OracleSessionFailed, launches=1)
     result = await service.execute(replace(call, prompt="denied read"), root / "state", [])
     require(json.loads(result.output) == {"from": "antigravity"}, "missing canonical tool-free answer")
-    invalid = ("unexpected tool", "unfinished tool", "unconfirmed denial", "failed with output", "wrong mode", "error could not read quota")
+    invalid = ("unexpected tool", "unfinished tool", "unconfirmed denial", "failed with output", "wrong model", "error could not read quota")
     incomplete = ("malformed", "text only", "conflicting", "schema-invalid native")
     limits = ("error RESOURCE_EXHAUSTED", "error HTTP 429", "error model quota exceeded")
     for prompt, expected in [*((p, OracleProtocolError) for p in invalid), *((p, OracleSessionFailed) for p in incomplete),
@@ -1452,7 +1420,7 @@ async def _check_launch_deadline(runner: SessionRunner, claude_bin: Path, call: 
 
 
 def _check_read_prompt(runner: SessionRunner, run_obj, schema: dict) -> None:
-    for provider in ("claude", "codex"):
+    for provider in ("claude", "codex", "antigravity"):
         call = SessionSpec(run_obj, "Inspect repo", schema, ("Read",), Route(provider, "model", "medium"), 5, 10_000)
         prompt = runner._prompt(call)
         require(prompt.startswith(call.prompt) and "read-only" in prompt, f"{provider} lost the read-only request")
@@ -1598,57 +1566,17 @@ async def _check_pillar4_dot_codex(
     _install_claude_standin(claude_bin, {"model": "claude-opus-5-5", "tools": [], "usage_limit": True})
 
 
-def _check_pillar4_confinement(
-    root: Path, scratch: Path, claude_bin: Path, codex_bin: Path, agy_bin: Path, runner: SessionRunner,
-    service: AgentService, run_obj, schema: dict,
-) -> None:
-    unconfined = _make_runner(root, scratch, claude_bin, codex_bin, agy_bin, with_sandbox=False)
-    require("antigravity" not in AgentService(unconfined).configured_providers("read"),
-            "antigravity must not be runnable without sandboxExecBin")
-    for bad_runner, bad_spec in (
-        (unconfined, SessionSpec(run_obj, "p", schema, (), Route("antigravity", "gemini-4-hydrogen-high", "high"), 10, 10_000, access="read")),
-        (unconfined, SessionSpec(run_obj, "w", schema, (), Route("antigravity", "gemini-4-hydrogen-high", "high"), 10, 10_000, access="write")),
-    ):
-        try:
-            bad_runner.launch(bad_spec)
-        except OracleProtocolError:
-            pass
-        else:
-            raise AssertionError(f"unconfined/disallowed launch was not refused: {bad_spec.route} {bad_spec.access}")
-    for access, tools in (("write", ()), ("read", ("Bash",))):  # the CLI's own sandbox serves these, not a seatbelt profile
-        _, tool_argv = runner.launch(SessionSpec(run_obj, "p", schema, tools, Route("antigravity", "gemini-4-hydrogen-high", "high"), 10, 10_000, access=access))
-        require(("--sandbox" in tool_argv) == (access == "read") and "--add-dir" not in tool_argv and not any("sandbox-exec" in arg for arg in tool_argv), f"{access} tools on Antigravity did not launch on its own sandbox")
-    _, agy_argv = runner.launch(SessionSpec(run_obj, "p", schema, (), Route("antigravity", "gemini-4-hydrogen-high", "high"), 10, 10_000, access="read"))
-    profile = agy_argv[2]
-    require(f'(subpath "{run_obj.repo.resolve()}")' in profile.split("(allow file-read* (subpath")[-1],
-            "the clone must remain unreadable after the per-run read allowance")
-    for secret in (root / "db", root / "state", root / "host.json", runner.controller.gh_config, runner.host.home / ".ssh"):
-        require(str(secret.resolve()) in profile and "(deny file-read*" in profile, f"missing seatbelt deny for {secret}")
-
-
 def prove_credential_boundary(scratch: Path) -> None:
     root = scratch / "state-root"
     (scratch / "hk").mkdir()
     run = run_at(root, root / "runs", "canary")
     run.repo.mkdir(parents=True)
-    tmp = run.path / "tmp"
-    tmp.mkdir()
     runner = _make_runner(root, scratch, Path("/usr/bin/true"))
     worker_home = runner.host.home
-    profile = worker_home / ANTIGRAVITY_PROFILE
-    login = profile / ANTIGRAVITY_LOGIN
-    binary = profile / "bin/agy"
-    login.parent.mkdir(parents=True)
-    binary.parent.mkdir()
-    sibling = login.with_name("sibling")
+    profile = worker_home / ".gemini"
+    canary = profile / "antigravity-cli/settings.json"
     ssh = worker_home / ".ssh/canary"
-    for path in (login, sibling, ssh):
-        path.write_text("synthetic canary")
-    # This executable only tests open permissions. No bytes leave scratch.
-    binary.write_text("#!/bin/sh\n"
-                      'if ! (: < "$HOME/$LOGIN") || (: < "$SIBLING") || (: < "$SSH_CANARY"); then exit 13; fi\n'
-                      'if /bin/ls "$PRIVATE" > /dev/null; then exit 14; fi\nexit 0\n')
-    binary.chmod(0o700)
+    ssh.write_text("synthetic canary")
     controller = replace(runner.controller, home=root / "controller")
     controller.home.mkdir()
     sandbox = Path("/usr/bin/sandbox-exec")
@@ -1656,19 +1584,13 @@ def prove_credential_boundary(scratch: Path) -> None:
                       controllerGithubConfigDir=str(controller.gh_config), runsDir=str(controller.runs), **host_keys(scratch / "hk"))
     with patch.dict(os.environ, {"HOME": str(worker_home)}):
         hidden = hidden_paths(root, host)
-    require(profile in hidden.dirs, "eval and onboard must protect the entire dedicated CLI profile")
+    require(profile in hidden.dirs, "eval and onboard must protect the CLI profile")
     if sys.platform != "darwin":
         return
-    native = replace(runner, controller=controller, antigravity_bin=binary, sandbox_exec=sandbox)
-    _, agy = native.launch(SessionSpec(run, "canary", {}, (), Route("antigravity", "model", "low"), 1, 3000))
-    env = {"HOME": str(session_home(run.path, worker_home)), "PATH": os.defpath, "LOGIN": str(ANTIGRAVITY_LOGIN),
-           "PRIVATE": str(login.parent), "SIBLING": str(sibling), "SSH_CANARY": str(ssh), "BINARY": str(binary)}
-    blocked = confined_argv(run, hidden, str(sandbox), 'for p in "$HOME/$LOGIN" "$SIBLING" "$SSH_CANARY" "$BINARY"; '
-                            'do if (: < "$p"); then exit 15; fi; done; exit 0')
-    for argv, cwd, home in ((blocked, run.repo, str(profile)), (agy, Path(env["HOME"]) / "work", env["HOME"])):
-        result = subprocess.run(argv, cwd=cwd, env={**env, "HOME": home}, capture_output=True, timeout=5)
-        require(result.returncode == 0, f"credential canary failed under Seatbelt (exit {result.returncode})")
-    print("PASS actual Seatbelt denied eval all canaries and granted the native CLI its login and executable only")
+    blocked = confined_argv(run, hidden, str(sandbox), 'if (: < "$CANARY") || (: < "$SSH"); then exit 15; fi; exit 0')
+    result = subprocess.run(blocked, cwd=run.repo, env={"CANARY": str(canary), "SSH": str(ssh)}, capture_output=True, timeout=5)
+    require(result.returncode == 0, f"credential canary failed under Seatbelt (exit {result.returncode})")
+    print("PASS actual Seatbelt denied eval access to the native CLI profile")
 
 
 async def _check_pillar4_exhaustion(

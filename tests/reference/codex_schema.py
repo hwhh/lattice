@@ -284,7 +284,7 @@ def prove_commands():
 
     first, last = "test ! -e produced", "exit 2"
     cx = [{"type": "thread.started"}]
-    ag = [{"event": "init", "init": {"agent": "lattice-tools", "model": "m", "permission_mode": "proceed-in-sandbox", "tools": [], "json_schema": schema}}]
+    ag = [{"event": "init", "init": {"model": "m", "tools": [], "json_schema": schema}}]
     for i, (command, exit_code) in enumerate(((first, 0), (arg, 1), (arg, 0), (first, 1), ("denied", 0), ("malformed", False), (last, None))):
         cx.append(codex(i, command, "started"))
         ag.append(agy(i, command, "ACTIVE"))
@@ -306,10 +306,10 @@ def prove_commands():
 
 
 def prove_invalid_final_payloads():
-    """An unusable final answer can park an incomplete plan review. An unconfirmed stream policy is a protocol failure."""
+    """An unusable final answer can park an incomplete plan review. A mismatched schema is a protocol failure."""
     schema = {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]}
     lone = '{"a": "x\\ud800y"}'
-    init = {"event": "init", "init": {"agent": "lattice-read", "model": "m", "permission_mode": "strict", "json_schema": schema, "tools": []}}
+    init = {"event": "init", "init": {"model": "m", "json_schema": schema, "tools": []}}
     result = {"status": "SUCCESS", "json_schema": schema}
     claude_model = "claude-sonnet-5-5"
     claude_init = {"type": "system", "subtype": "init", "model": claude_model, "tools": ["StructuredOutput"], "mcp_servers": []}
@@ -341,19 +341,19 @@ def prove_invalid_final_payloads():
     for event in (init, {"event": "result", "result": {**result, "structured_output": {"a": "b"}}}):
         whole.feed(json.dumps(event).encode() + b"\n", observed_at=datetime.now(UTC))
     require(whole.answered and whole.terminal, "an Antigravity whose whole result is in is not told to exit")
-    wrong_policy = {**init, "init": {**init["init"], "permission_mode": "proceed-in-sandbox"}}
+    wrong_schema = {**init, "init": {**init["init"], "json_schema": {}}}
     tool_active = {"event": "step_update", "step_update": {"step_type": "tool", "step_index": 1, "state": "ACTIVE"}}
-    for events in ([wrong_policy], [init, tool_active], [init, tool_active, {"event": "result", "result": result}]):
+    for events in ([wrong_schema], [init, tool_active], [init, tool_active, {"event": "result", "result": result}]):
         agy = AntigravityStream("m", schema)
         try:
             for event in events:
                 agy.feed(json.dumps(event).encode() + b"\n", observed_at=datetime.now(UTC))
             agy.finish(0)
         except OracleProtocolError as error:
-            require(type(error) is OracleProtocolError, "unconfirmed tool policy was treated as a completed session failure")
+            require(type(error) is OracleProtocolError, "invalid stream was treated as a completed session failure")
         else:
-            require(False, "unconfirmed tool policy was accepted")
-    print("PASS an unusable final result remains a recoverable session failure while unconfirmed tool policy is a protocol error")
+            require(False, "invalid stream was accepted")
+    print("PASS an unusable final result remains a recoverable session failure while an invalid stream is a protocol error")
 
 
 def prove_terminal_session_failure():
@@ -365,7 +365,7 @@ def prove_terminal_session_failure():
          {"type": "system", "subtype": "init", "model": model, "tools": ["StructuredOutput"], "mcp_servers": []}),
         (lambda: CodexStream("m", schema), {"type": "thread.started"}),
         (lambda: AntigravityStream("m", schema), {"event": "init", "init": {
-            "agent": "lattice-read", "model": "m", "permission_mode": "strict", "json_schema": schema, "tools": [],
+            "model": "m", "json_schema": schema, "tools": [],
         }}),
     )
     for create, init in providers:

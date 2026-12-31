@@ -1,4 +1,4 @@
-"""The eval's asks: one private JSON file each under `<root>/eval/asks`, held out from stage sessions by HELD_OUT."""
+"""The eval's asks: one private JSON file each under `<root>/eval/asks`."""
 
 from dataclasses import dataclass
 import hashlib

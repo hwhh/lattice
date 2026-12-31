@@ -86,19 +86,6 @@ def write_file(base: Path, path: Path, data: bytes, mode: int = 0o600) -> None:
             os.fchmod(out.fileno(), mode)
 
 
-def make_link(base: Path, path: Path, target: Path) -> None:
-    """`path` below `base` as a link to `target`, replacing what is there (a link or file; never a directory's contents)."""
-    *parents, name = _parts(base, path)
-    with _walk(base, tuple(parents), make=True, mode=0o700) as fd:
-        try:
-            os.unlink(name, dir_fd=fd)
-        except FileNotFoundError:
-            pass
-        except OSError as error:
-            raise _refuse(error, path) from error
-        os.symlink(target, name, dir_fd=fd)
-
-
 def remove(base: Path, path: Path) -> None:
     """`path` below `base` removed (a directory with its contents; nothing if it is not there), through its parent's descriptor: a link on the way is refused, a link at `path` is only unlinked."""
     *parents, name = _parts(base, path)

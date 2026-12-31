@@ -70,7 +70,6 @@ _WINDOW_ORDER = ("five_hour", "weekly")
 _CODEX_WINDOWS = {300: "five_hour", 10080: "weekly"}
 
 ANTIGRAVITY_PROFILE = Path(".local/share/lattice-antigravity")
-ANTIGRAVITY_LOGIN = Path(".gemini/antigravity-cli/antigravity-oauth-token")
 ANTIGRAVITY_AUTH_ENV = {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1"}
 CREDIT_SETTINGS = '{"useG1Credits":false}'
 

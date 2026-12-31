@@ -175,9 +175,6 @@ def local_codex_build(scratch, name, blocker_first=False):
     """A change whose routed Claude process hits quota, so its builds run on a stand-in Codex that answers like the
     real one (strict schema only, every key present). With `blocker_first` its first answer opens no PR yet reports a blocker."""
     world, root = case(scratch, name, [{"usage_limit": True}])
-    sandbox = world.host / "sandbox-exec"
-    sandbox.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
-    sandbox.chmod(0o700)
     codex = world.host / "codex"
     codex.write_text(
         f"#!{sys.executable}\n"
@@ -212,7 +209,7 @@ def local_codex_build(scratch, name, blocker_first=False):
     codex.chmod(0o700)
     host_file = root.path / "host.json"
     host = json.loads(host_file.read_text())
-    host_file.write_text(json.dumps({**host, "codexBin": str(codex), "sandboxExecBin": str(sandbox)}))
+    host_file.write_text(json.dumps({**host, "codexBin": str(codex)}))
     first_attempt_on_claude(root)
     return world, root
 
