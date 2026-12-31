@@ -12,10 +12,11 @@ from folder_projects import session_world
 from http_oracle import require
 from support.plan_world import PAGE, independent_api, review
 from support.project_http import install_wheel, run_installed
+from support.published import BUILD, VERIFY
 from support.worker_world import Root, require_exit
 from worker_build import decided_state
 from worker_owner_answer import owner
-from worker_plan import DECIDE, deciding, planning, prompt, scripted, taken
+from worker_plan import DECIDE, building, deciding, planning, prompt, scripted, taken
 from worker_scope import SCOPE, SCOPE_MODEL, query
 
 from lattice.cli import worker as cli_worker
@@ -128,19 +129,31 @@ def prove_owner(world):
     print("PASS scope conflict or low confidence waits at plan. Reviewed delivery survives a setup acknowledgement. Stale reply refused")
 
 
-def prove_edit(world):
-    root = Root(world, "edit", "ask", "Plan an insights page.")
+def edited(world, name, ask):
+    root = Root(world, name, "ask", "Plan an insights page.")
     scripted(world, AUDIT, deciding(PLAN_ONLY, 0.79))
     parked(root)
     require_exit(root.run("answer", root.identifier, PLAN_ONLY), 0, "choose plan")
     owner(root, set_paused, root.identifier, True)
-    owner(root, update_issue, root.identifier, {"description": ASK})
+    owner(root, update_issue, root.identifier, {"description": ask})
     owner(root, set_paused, root.identifier, False)
+    return root
+
+
+def prove_edit(world):
+    root = edited(world, "edit", ASK)
     scripted(world, AUDIT, deciding(DELIVERY, 0.9), CHANGE, planning(independent_api()), planning(review("pass")))
     reviewed(root)
     require(not decided_state(world, 1)["ownerAnswersNewestFirst"] and all(f"Answer: {PLAN_ONLY}" not in prompt(world, n) for n in (0, 2, 3, 4)),
             "the edited ask inherited an obsolete choice")
-    print("PASS editing the paused ask supersedes its plan-only choice in scope, supervision and reviewed planning")
+    root = edited(world, "direct", "Create a nonempty change.txt.")
+    direct = {**SCOPE, "goal": "Create change.txt", "scope": "change.txt", "done_when": ["change.txt exists", "change.txt is nonempty"]}
+    scripted(world, planning(direct), building(BUILD), building(VERIFY))
+    require(root.ticks(3) == ["advance LAT-1 plan", "advance LAT-1 build", "advance LAT-1 verify"], f"direct change failed: {root.claims()}")
+    stale = [stage for n, stage in enumerate(("scope", "build", "verify")) if f"Answer: {PLAN_ONLY}" in prompt(world, n)]
+    require(not stale, f"the edited ask inherited an obsolete choice in {stale}")
+    root.require_clean("direct")
+    print("PASS editing the paused ask supersedes its plan-only choice in scope, supervision, reviewed planning, build and verify")
 
 
 def prove_resume(world):
