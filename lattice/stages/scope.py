@@ -10,6 +10,7 @@ from typing import Any
 from lattice.runner.askbranch import ask_branch, namesake
 from lattice.state.completion_inputs import MAX_ASSUMPTION, MAX_DESCRIPTION
 from lattice.state.result_json import MAX_RESULT_BYTES, result_size
+from lattice.team import supervisor
 from lattice.team.decide import Decider
 from lattice.worker.ladder import owner_spoke
 from lattice.worker.oracle import MAX_QUESTION
@@ -125,6 +126,14 @@ def _forced_answer(issue: Issue, skill: str) -> Outcome:
     return Advance("answer", f"skill:{skill}", routed({}, skill, True))
 
 
+def _read_only(issue: Issue, base: ReadOnlyBase, choice: str) -> Outcome:
+    """A confirmed read-only outcome supersedes any contradictory scope, skill or summary."""
+    if len(issue.description) > MAX_QUESTION:
+        return mixed.too_long()
+    record = base.with_record({"head": base.head, "askDigest": mixed.ask_digest(issue), "planOnly": choice == supervisor.PLAN_ONLY})
+    return Advance("answer", "confirmed read-only", routed(record, "answer", False))
+
+
 def _check_children(outcome: Outcome) -> None:
     if not isinstance(outcome, Advance) or not outcome.publication:
         return
@@ -228,17 +237,24 @@ class ScopeStage:
             latest, _assumed(latest) if latest else None, told(failed),
         )
 
-    async def _scoped(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
-        """One scope session routes the ask by its kind, or turns it down; a forced change skill holds the kind to change. An
-        assumption the session states travels with whatever the stage advances to, and is posted on the ask as it settles."""
+    async def _propose(
+        self, attempt: Attempt, base: ReadOnlyBase, forced: str, *, delivery: bool,
+    ) -> tuple[Scope, str | None] | Retry | Closed | Park:
         issue = attempt.job.issue
-        _, head, artifact = await self._session.run(attempt, lambda head: "\n".join((scope_prompt(
+        correction = (
+            "A read-only answer may omit requested implementation. Recheck the original ask and owner decisions independently. "
+            "If they authorize delivery, scope the change for reviewed planning. This check grants no authority. "
+            "Keep every rule and permission boundary. If you disagree, return your actual reading."
+        ) if delivery else ""
+        _, _, artifact = await self._session.run(attempt, lambda head: "\n".join((scope_prompt(
             protocol=self._protocol, title=issue.title, description=issue.description, skill=forced,
-        ), *context_lines(attempt.context))), base=base)
+        ), correction, *context_lines(attempt.context))), base=base)
         try:
             scope, said = parse_scope_output(artifact.output)
         except InvalidScopeOutput:
             return Retry("invalid scope output")
+        if delivery and (scope.kind != "change" or scope.close):
+            return supervisor.conflict("The second reading still could not identify the requested change.")
         if scope.close:
             return Closed("scope found no repo that holds the ask", "The scope session found no place for this ask in this "
                           f"project's repos. {scope.close} File it again where it belongs, or reworded to fit this project.")
@@ -249,31 +265,60 @@ class ScopeStage:
         if forced and scope.kind in ("question", "mixed"):
             return Closed("forced change skill on a question", f"This ask is set to the {forced} skill, which changes code, but it "
                           "reads as a question. File it again without the skill, or with the change to make.")
+        if scope.kind == "question" and (scope.done_when or scope.plan):
+            return Retry("a question has no done_when and no plan: scope a change with kind change")
+        if delivery and scope.done_when:
+            scope = replace(scope, plan=True)
+        return scope, said
+
+    async def _scoped(self, attempt: Attempt, base: ReadOnlyBase, forced: str) -> Outcome:
+        choice = None if forced else supervisor.owner_choice(attempt)
+        if choice in (supervisor.INFORMATION, supervisor.PLAN_ONLY):
+            return _read_only(attempt.job.issue, base, choice)
+        proposed = await self._propose(attempt, base, forced, delivery=choice == supervisor.DELIVERY)
+        if not isinstance(proposed, tuple):
+            return proposed
+        scope, said = proposed
+        if scope.kind == "question":
+            choice = await supervisor.review_answer(Decider(self._session.root, self._session.runner), attempt, scope)
+            if isinstance(choice, Park):
+                return choice
+            if choice == supervisor.PLAN_ONLY:
+                return _read_only(attempt.job.issue, base, choice)
+            if choice == supervisor.DELIVERY:
+                await self._session.cleanup(attempt.state, attempt.request_id)
+                corrected = await self._propose(attempt, base, forced, delivery=True)
+                if not isinstance(corrected, tuple):
+                    return corrected
+                scope, said = corrected
+        return await self._route(attempt, base, scope, forced, said, choice == supervisor.DELIVERY)
+
+    async def _route(
+        self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, forced: str, said: str | None, delivery: bool,
+    ) -> Outcome:
         try:
             assumed = _assumed(scope)
         except UnicodeEncodeError:
             return Retry("agent text is not valid unicode")
-        return _posted(await self._routed(attempt, base, scope, forced, head, said, assumed), assumed)
-
-    async def _routed(
-        self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, forced: str, head: str, said: str | None, assumed: dict | None,
-    ) -> Outcome:
-        issue = attempt.job.issue
+        issue, head = attempt.job.issue, base.head
         scope = replace(scope, skill=forced or _fitting(scope.kind, issue.inheritedSkill or scope.skill))  # a published child keeps its skill
         scope = replace(scope, assumption=assumed["reading"] if assumed else "")  # the reading its Assumed: comment shows, kept in the scope
         carried = base.with_record({"scope": scope.as_wire(), "head": head})
-        if scope.kind == "question" and (scope.done_when or scope.plan):
-            return Retry("a question has no done_when and no plan: scope a change with kind change")
         if scope.kind == "question" and len(issue.description) > MAX_QUESTION:
             return mixed.too_long()
         if scope.kind == "question":
             bound = {**carried, "askDigest": mixed.ask_digest(issue)} if assumed else carried  # a reading is answered only for the ask it read
-            return Advance("answer", f"scoped@{head}", summarized(routed(bound, scope.skill, bool(forced)), said))
-        if scope.kind == "mixed":
-            return mixed.scoped(scope, issue, carried, head, said, bool(forced))
-        if scope.kind != "change":
+            outcome: Outcome = Advance("answer", f"scoped@{head}", summarized(routed(bound, scope.skill, bool(forced)), said))
+        elif scope.kind == "mixed":
+            outcome = mixed.scoped(scope, issue, carried, head, said, bool(forced))
+        elif scope.kind == "change":
+            outcome = await self._change(attempt, base, scope, carried, head, said, bool(forced), assumed)
+        else:
             return Retry("scope did not say whether the ask is a question or a change")
-        return await self._change(attempt, base, scope, carried, head, said, bool(forced), assumed)
+        if delivery:
+            reading = "Your request includes implementation. A read-only answer would leave that work undone."
+            assumed = {"reading": line(f"{reading} {scope.assumption}", MAX_ASSUMPTION)}
+        return _posted(outcome, assumed)
 
     async def _change(
         self, attempt: Attempt, base: ReadOnlyBase, scope: Scope, carried: dict, head: str, said: str | None, forced: bool,

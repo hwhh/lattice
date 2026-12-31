@@ -24,7 +24,7 @@ from project_files import FolderApi
 from support.plan_world import CONTRACT, chunk, plan, review
 from support.worker_world import GITHUB, Root, git, project_file, require_exit
 from worker_plan import near_cap, planning, scope
-from worker_scope import SCOPE, query
+from worker_scope import INFORMATION_CHECK, SCOPE, query
 from worker_verify import report, row
 
 BOTH = "test -s contract.txt && test -s api.txt"
@@ -426,10 +426,10 @@ def prove_question(scratch):
     """A question's answer reads the commit its thread names, though GitHub moved after the scope session."""
     cited = {"verdict": "answered", "findings": [], "answers": [{"index": 0, "answer": "As cited.", "evidence": []}]}
     scoped = {**SCOPED, "output": {**SCOPE, "kind": "question", "done_when": []}}
-    world, root, folder = asked(scratch, "question", scoped, {"model": SCOPED["model"], "tools": list(ORACLE_TOOLS), "output": cited})
+    world, root, folder = asked(scratch, "question", scoped, INFORMATION_CHECK, {"model": SCOPED["model"], "tools": list(ORACLE_TOOLS), "output": cited})
     pinned = pushed(world, "before")
     cited["answers"][0]["evidence"].append(f"before.txt:1@{pinned}")
-    sessions(world, scoped, {"model": SCOPED["model"], "tools": list(ORACLE_TOOLS), "output": cited})
+    sessions(world, scoped, INFORMATION_CHECK, {"model": SCOPED["model"], "tools": list(ORACLE_TOOLS), "output": cited})
     lat = root.identifier
     require(root.ticks(1) == [f"advance {lat} plan"], f"not scoped: {root.claims()}")
     later = pushed(world, "later")

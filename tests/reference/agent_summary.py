@@ -23,7 +23,7 @@ from support.published import rows
 from support.worker_world import World
 from worker_build import FIRST, OPENED, blocked, case as build_case
 from worker_plan import planning, prompt, scope as plan_scope, scripted, world_and_root
-from worker_scope import SCOPE, asked, change, query, sized
+from worker_scope import INFORMATION_CHECK, SCOPE, asked, change, query, sized
 from worker_verify import FOUND, HONEST, REWORK, TWO, built, case as verify_case
 
 from lattice.cli import worker as cli_worker
@@ -168,14 +168,14 @@ def prove_answer(world):
         cited = {"verdict": "answered", "findings": [], "summary": value,
                  "answers": [{"index": 0, "answer": "Line 15 of the module.", "evidence": [cite]}]}
         session = {"model": "claude-opus-5-5", "effort": "high", "tools": list(ORACLE_TOOLS), "output": cited}
-        root = asked(world, f"answer-{name}", {**SCOPE, "kind": "question", "done_when": []}, "What does the database module check?", session)
+        root = asked(world, f"answer-{name}", {**SCOPE, "kind": "question", "done_when": []}, "What does the database module check?", INFORMATION_CHECK, session)
         lat = root.identifier
         require(root.worker().stdout == f"advance {lat} plan\ndone {lat} answer\nidle\n", f"{name}: the answer did not settle")
         result = stored(root, "answer")
         require(result.get("summary") == (CLEAN if name == "good" else None) and result["answers"][0]["evidence"] == [cite],
                 f"{name}: the answer claim holds {result}")
         if name == "good":
-            require_rule(Path(f"{world.claude}.prompt-1").read_text(), "answer")
+            require_rule(Path(f"{world.claude}.prompt-2").read_text(), "answer")
     print("PASS an answer's summary is stored cleaned at result.summary; a 5,000-character or object one is dropped and the "
           "cited answer still settles")
 

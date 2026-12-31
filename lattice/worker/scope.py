@@ -22,7 +22,9 @@ from .skills import READ_ONLY, SKILL_NAMES
 SCOPE_TOOLS = ("Read", "Grep", "Glob")
 _KIND_RULE = (
     "Choose kind by the requested deliverable. Use change for work to deliver or fix code, including investigation, "
-    "baselining, measurement, QA, and reporting in service of that work. Use question for information alone. "
+    "baselining, measurement, QA, and reporting in service of that work. Never narrow delivery to a review or defer "
+    "explicit work on an assumption. Use question for information or a review alone, or a plan without execution "
+    "(skill answer, plan false). A request for advice or a proposed approach alone does not authorize changes. "
     "Use mixed only when the user asks for a separate answer first and authorizes a follow-up change contingent on that answer."
 )
 _SKILL_RULE = (
@@ -32,10 +34,10 @@ _SKILL_RULE = (
     f"{' and '.join(READ_ONLY)} go with question or mixed, none and the other modes with change."
 )
 _PLAN_RULE = (
-    "Set plan true when the work is too big for one builder in one PR (more than about 1,000 changed lines), when its approach is "
+    "Set plan true for separate deliverables or dependent steps that need independent verification, when the work is too big for one builder in one PR (more than about 1,000 changed lines), when its approach is "
     "unknown, or when a mistake in its design would lose data or let someone in: it moves data people already have to a new layout, must "
     "keep concurrent processes or separate stores (a database and a file, say) consistent, or changes sign-in, permissions or another "
-    "security control. A list of fixes and additions is one change while together they stay under that size, however long the list. "
+    "security control. Keep small related fixes together when a single check proves the outcome. "
     "Money, a public API, a new dependency or service, or a new field in stored data make a small change risky, which is no reason to "
     "plan it: rate its verify high instead. Judge what the change does, not where it is: a wording, style or test-only edit beside such "
     "code is not risky. Otherwise plan false."
