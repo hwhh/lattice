@@ -10,7 +10,7 @@ from lattice.domain.scrub import one_line
 from .ownership import workflows
 from .park import TRY_AGAIN, chose
 from .rows import get_issue, load_graph
-from .worker_history import owner_pairs, redirect_of
+from .worker_history import INTENT_PARK, owner_pairs, redirect_of
 from .workflow import Context
 
 TEXT_CHARS = 500
@@ -20,12 +20,16 @@ SETTLED = ("owner said", "left out", "decided")
 _WORKING = (*SETTLED, "went wrong", "noticed")
 _KINDS = {"planner": _WORKING, "builder": _WORKING, "verifier": ("owner said", "left out"), "pm": ("noticed",)}
 
-# What the owner said on each part, its newest plan, its send-backs and its builds, since the owner last redirected the part or its ask.
-_RUNS = """SELECT c.issue_id, c.stage, c.next_stage, c.state, c.kind, c.result FROM claims c
-WHERE c.issue_id IN (SELECT value FROM json_each(:parts)) AND json_valid(c.result)
-  AND (c.state = 'completed' AND c.stage IN ('plan', 'build', 'verify') OR c.state = 'released' AND c.kind = 'owner')
+# Routing choices belong to the ask that raised them. A redirect on that same park is still a direction for the other parts.
+SHARED_CLAIMS = f"""c.issue_id IN (SELECT value FROM json_each(:parts)) AND json_valid(c.result)
+  AND (coalesce(c.end_reason, '') NOT GLOB '{INTENT_PARK}:*' OR json_type(c.result, '$.redirect') = 'text')
   AND NOT EXISTS (SELECT 1 FROM claims r WHERE r.issue_id IN (c.issue_id, :root) AND r.rowid > c.rowid
-                  AND r.kind = 'owner' AND CASE WHEN json_valid(r.result) THEN json_type(r.result, '$.redirect') = 'text' END)
+                  AND r.kind = 'owner' AND CASE WHEN json_valid(r.result) THEN json_type(r.result, '$.redirect') = 'text' END)"""
+
+# What the owner said on each part, its newest plan, its send-backs and its builds, since the owner last redirected the part or its ask.
+_RUNS = f"""SELECT c.issue_id, c.stage, c.next_stage, c.state, c.kind, c.result FROM claims c
+WHERE {SHARED_CLAIMS}
+  AND (c.state = 'completed' AND c.stage IN ('plan', 'build', 'verify') OR c.state = 'released' AND c.kind = 'owner')
   AND NOT (c.state = 'completed' AND c.stage = 'plan' AND EXISTS (SELECT 1 FROM claims n WHERE n.issue_id = c.issue_id AND n.rowid > c.rowid
                                         AND n.stage = 'plan' AND n.state = 'completed'))
 ORDER BY c.rowid"""

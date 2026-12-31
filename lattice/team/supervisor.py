@@ -10,7 +10,7 @@ from lattice.stages.outcome import Attempt, Park
 from lattice.stages.results import question
 from lattice.state.park import chose
 from lattice.state.result_json import MAX_RESULT_BYTES
-from lattice.state.worker_history import owner_pairs, redirect_of
+from lattice.state.worker_history import INTENT_PARK, owner_pairs, redirect_of
 from lattice.worker.queue_models import Issue
 from lattice.worker.scope import Scope
 
@@ -21,7 +21,6 @@ PLAN_ONLY = "Plan only"
 DELIVERY = "Plan and implement"
 _CHOICES = (INFORMATION, PLAN_ONLY, DELIVERY)
 _UNCLEAR = "Ask the owner"
-_CONFLICT = "parked:needs-input:intent"
 
 _INTENT = (
     "Which outcome did the owner request? Classify intent only. The proposed reading and exclusions are a fallible "
@@ -35,7 +34,7 @@ _INTENT = (
 
 def conflict(issue: Issue, why: str) -> Park:
     ask = question(f"{why} What should I deliver for this ask?", *_CHOICES)
-    return for_owner(Park("needs-input", f"{_CONFLICT}:{ask_digest(issue)}", ask), why)
+    return for_owner(Park("needs-input", f"{INTENT_PARK}:{ask_digest(issue)}", ask), why)
 
 
 def current_intent(attempt: Attempt) -> tuple[Attempt, str | None]:
@@ -50,9 +49,9 @@ def current_intent(attempt: Attempt) -> tuple[Attempt, str | None]:
             superseded = True
             continue
         reason = str(run.get("endReason"))
-        if run.get("kind") != "owner" or run.get("stage") != "plan" or not reason.startswith(_CONFLICT + ":"):
+        if run.get("kind") != "owner" or run.get("stage") != "plan" or not reason.startswith(INTENT_PARK + ":"):
             continue
-        if superseded or not reason.startswith(f"{_CONFLICT}:{ask_digest(issue)}:"):
+        if superseded or not reason.startswith(f"{INTENT_PARK}:{ask_digest(issue)}:"):
             runs[index] = {**run, "result": None}
         elif pairs := owner_pairs(run.get("result")):
             choice = next((option for option in _CHOICES if chose(pairs[0][2], option)), None)

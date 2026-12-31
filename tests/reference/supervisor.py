@@ -10,11 +10,12 @@ from tempfile import TemporaryDirectory
 
 from folder_projects import session_world
 from http_oracle import require
+from parent_verify import AUDIT as MILESTONE, PM, block, shared_with
 from support.plan_world import PAGE, independent_api, review
 from support.project_http import install_wheel, run_installed
 from support.published import BUILD, VERIFY
 from support.worker_world import Root, require_exit
-from worker_build import decided_state
+from worker_build import asking_about, decided_state
 from worker_owner_answer import owner
 from worker_plan import DECIDE, building, deciding, planning, prompt, scripted, taken
 from worker_scope import SCOPE, SCOPE_MODEL, query
@@ -146,6 +147,16 @@ def prove_edit(world):
     reviewed(root)
     require(not decided_state(world, 1)["ownerAnswersNewestFirst"] and all(f"Answer: {PLAN_ONLY}" not in prompt(world, n) for n in (0, 2, 3, 4)),
             "the edited ask inherited an obsolete choice")
+    question = asking_about("Which format?", ["JSON", "CSV"], "JSON")
+    parts = [building(session) for name in ("api.txt", "contract.txt", "page.txt") for session in block(name)]
+    scripted(world, building({"output": question}), deciding("JSON", 0.9), *parts, building(block("page.txt")[1]), MILESTONE, PM)
+    result = root.worker()
+    require("done LAT-1 verify" in result.stdout and taken(world) == 11, f"the edited ask did not reach its audit: {root.claims()}")
+    require(not decided_state(world, 1).get("otherParts"), "a child's decision inherited the obsolete route")
+    require(all("owner said" not in shared_with(prompt(world, n)) for n in (0, *range(2, 8))), "a child inherited the obsolete route")
+    require(all(f"Answer: {PLAN_ONLY}" not in prompt(world, n) for n in (8, 9)), "parent verification or audit inherited the obsolete route")
+    root.require_clean("reviewed edit")
+
     root = edited(world, "direct", "Create a nonempty change.txt.")
     direct = {**SCOPE, "goal": "Create change.txt", "scope": "change.txt", "done_when": ["change.txt exists", "change.txt is nonempty"]}
     scripted(world, planning(direct), building(BUILD), building(VERIFY))
@@ -153,7 +164,7 @@ def prove_edit(world):
     stale = [stage for n, stage in enumerate(("scope", "build", "verify")) if f"Answer: {PLAN_ONLY}" in prompt(world, n)]
     require(not stale, f"the edited ask inherited an obsolete choice in {stale}")
     root.require_clean("direct")
-    print("PASS editing the paused ask supersedes its plan-only choice in scope, supervision, reviewed planning, build and verify")
+    print("PASS editing the paused ask supersedes its plan-only choice in scope, supervision, reviewed planning, child and direct work, and audit")
 
 
 def prove_resume(world):

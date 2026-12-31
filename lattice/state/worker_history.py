@@ -3,6 +3,7 @@ from collections.abc import Mapping
 import re
 from typing import Any
 
+INTENT_PARK = "parked:needs-input:intent"
 STANDING = "decide:standing"  # Lattice's standing answer to a question, which no session decided
 # The one writer, lattice/stages/consult.py, cites that or `decide:` and the 12-hex log id (lattice/team/log.py); a reason that starts the same way is not a marker.
 _DECIDE_MARKER = re.compile(rf"decide:[0-9a-f]{{12}}|{STANDING}")

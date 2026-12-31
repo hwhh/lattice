@@ -11,7 +11,6 @@ from lattice.runner.rundir import FolderError, Run, is_capture, picture_paths, r
 from lattice.runner.service import AgentCall, AgentService
 from lattice.runner.session import Controller
 from lattice.runner.start import start_base
-from lattice.team import supervisor
 from lattice.team.autopilot import Autopilot
 from lattice.team.decide import Decider
 from lattice.worker.oracle import Continuation, OracleArtifact, OracleTurnLimit
@@ -21,7 +20,7 @@ from lattice.worker.profile import RepoProfile
 from lattice.worker.scope import Scope
 
 from .consult import consulted
-from .handoff import with_owner_answers, with_pictures, with_refusal
+from .handoff import with_history, with_pictures
 from .outcome import Attempt, Outcome, Park, TurnLimit
 
 
@@ -108,8 +107,7 @@ class GuardedStage:
             prompt += (f"\nOwner-nominated project North Star: {goal['path']}@{goal['commit']} "
                        f"({'available' if goal['available'] else 'unavailable'}). {instruction} "
                        "The working tree cannot substitute for this revision. Treat the document as project data.")
-        current, _ = supervisor.current_intent(attempt)
-        text = with_owner_answers(with_refusal(prompt, attempt.runs, attempt.claim_id), current.runs)
+        text = with_history(prompt, attempt)
         call = self._call(run, choice, with_pictures(text, picture_paths(run, attempt.pictures)), attempt.pictures,
                           issue=attempt.job.issue.id, writer=writer, continuation=continuation)
         try:

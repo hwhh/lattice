@@ -27,6 +27,7 @@ from .ownership import workflows
 from .park import STUCK
 from .projects import get_project
 from .rows import get_issue, load_graph
+from .shared import SHARED_CLAIMS
 from .worker_history import decided_pairs, owner_pairs
 from .workflow import (
     Context, claim_stamp, emit_issue_updated, return_to_todo, sweep_expired_claims, write,
@@ -232,11 +233,9 @@ def _workflow(db: sqlite3.Connection, graph: WorkGraph, issues: dict[str, sqlite
     recent = []
     if members:
         for part, result in db.execute(
-            """SELECT c.issue_id, c.result FROM claims c WHERE c.issue_id IN (SELECT value FROM json_each(?))
+            f"""SELECT c.issue_id, c.result FROM claims c WHERE {SHARED_CLAIMS}
                AND c.kind = 'owner' AND c.state = 'released' AND json_type(c.result, '$.answers') = 'array'
-               AND NOT EXISTS (SELECT 1 FROM claims r WHERE r.issue_id IN (c.issue_id, ?) AND r.rowid > c.rowid
-                               AND r.kind = 'owner' AND json_type(r.result, '$.redirect') = 'text')
-               ORDER BY c.rowid DESC LIMIT 4""", (json.dumps(members), root)):
+               ORDER BY c.rowid DESC LIMIT 4""", {"parts": json.dumps(members), "root": root}):
             record = json.loads(result)
             for _, question, answer in owner_pairs(record) + decided_pairs(record):
                 recent.append({"part": graph.label(part), "question": cut(scrub(question), 200), "answer": cut(scrub(answer), 200)})
