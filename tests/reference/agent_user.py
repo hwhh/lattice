@@ -1,5 +1,5 @@
-"""Prove every agent CLI the worker starts runs as the agent user, through the real worker and `provider check` entry points, with a
-stand-in `sudo` that records each call and runs the command as this same user. A build, a verify and a provider check launch only through
+"""Prove worker model sessions run as the agent user, through the real worker and `provider check` entry points, with a
+stand-in `sudo` that records each call and runs the command as this same user. A build and a verify launch only through
 `<sudo> -n -u <agentUser> -- /usr/bin/env -i ...`, with the agent's own HOME and logins and nothing of the owner's home; a finished
 session's group is killed as the agent user; and a host that cannot separate the agent from the owner is refused before any session."""
 
@@ -77,12 +77,8 @@ def prove_provider_check(scratch):
     host = root / "host"
     done = check(scratch, root)
     require_exit(done, 0, "provider check")
-    calls = sudo_calls(host)
-    found = launches(calls)
-    require(sorted((Path(argv[0]).name, *argv[1:]) for _, argv in found) ==
-            [("agy", "--version"), ("claude", "--version"), ("codex", "--version")], "unexpected provider launch")
-    require_agent_only(calls, scratch / "home", host / "agent-home", scratch / "check-runs", "provider check")
-    print("PASS provider checks run only --version as the agent user")
+    require(not sudo_calls(host), "version checks used the agent account")
+    print("PASS provider checks run directly as the owner")
 
 
 def refused(scratch, name, change, words):

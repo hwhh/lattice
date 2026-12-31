@@ -1,16 +1,16 @@
 """Prove the owner's GET /api/connections through the installed API against stand-in Claude and Codex CLIs: states,
 windows and plans from each reply, the owner-only gate before any spawn, broken and hanging CLIs and their process
-groups, one provider isolated from the other, the scrubbed probe environment, identity canaries, a session revoked while
+groups, one provider isolated from the other, the owner's CLI environment, identity canaries, a session revoked while
 its request waits for the probe lock, and --host-config."""
 
 import asyncio
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import pwd
 import shutil
 import subprocess
 import sys
@@ -19,7 +19,7 @@ from threading import Thread
 from time import monotonic, sleep, time
 
 from http_oracle import LOOPBACK, require
-from support.agent_host import agent_in, host_keys
+from support.agent_host import agent_in
 from support.api_server import OWNER, args, available_port, request, serve
 from support.project_http import install_wheel
 from support.stand_in_providers import CANARIES, PLAN_CANARY
@@ -44,7 +44,6 @@ EXPECTED_METHODS = {
     "claude": [("control_request", "initialize"), ("control_request", "get_usage")],
     "codex": [(None, "initialize"), (None, "initialized"), (None, "account/rateLimits/read")],
 }
-CLAUDE_FLAGS = ("--tools", "--no-session-persistence", "--strict-mcp-config", "--safe-mode")
 
 
 def alive(pid):
@@ -71,7 +70,6 @@ class World:
     def __init__(self, scratch, port, owner, member):
         self.scratch, self.port = scratch, port
         self.home = scratch / "home"
-        self.agent_home = scratch / "agent-home"  # where `host_keys(scratch)` puts the agent user's home
         self.host = scratch / "host.json"
         self.claude_config = scratch / "claude-config"
         self.owner = {"host": f"{LOOPBACK}:{port}", "cookies": {SESSION_COOKIE: owner}}
@@ -93,7 +91,6 @@ class World:
         os.replace(staged, self.host)
 
     def configure(self, claude=None, codex=None, **fields):
-        fields = {"claudeConfigDir": str(self.claude_config), "ghBin": "/usr/bin/false", **host_keys(self.scratch), **fields}
         if claude:
             fields["claudeBin"] = str(self.stand_in(claude, "claude"))
         if codex:
@@ -211,7 +208,7 @@ def prove_codex(world):
     print("PASS codex: manual reset counts distinguish positive and zero from absent, null and malformed summaries")
 
 
-def prove_hygiene(world, user):
+def prove_hygiene(world):
     for runs in world.runs().values():
         require(runs["messages"], "a stand-in run received nothing")
     before = set(world.runs())
@@ -220,27 +217,19 @@ def prove_hygiene(world, user):
     fresh = {path: run for path, run in world.runs().items() if path not in before}
     require(sorted((path.parent.name, run["provider"]) for path, run in fresh.items()) == [
         ("plan-canary", "claude"), ("plan-canary", "codex")], f"one GET started {sorted(fresh)}")
-    for path, run in fresh.items():
+    for run in fresh.values():
         provider = run["provider"]
-        expected = {"HOME": str(world.agent_home), "USER": "nobody", "PATH": f"{path.parent}:/usr/bin:/bin",
-                    "GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*",
-                    "GIT_CONFIG_KEY_1": "user.name", "GIT_CONFIG_VALUE_1": "Lattice",
-                    "GIT_CONFIG_KEY_2": "user.email", "GIT_CONFIG_VALUE_2": "lattice@localhost",
-                    "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",  # the stand-in sudo's model of another user
-                    **({"CLAUDE_CONFIG_DIR": str(world.claude_config)} if provider == "claude"
-                       else {"CODEX_HOME": str(world.agent_home / ".codex")})}
-        require(run["env"] == expected, f"{provider} environment {sorted(run['env'])} is not {sorted(expected)}")
+        require(run["env"] == owner_paths(world.scratch), f"{provider} did not inherit the owner's CLI paths")
         require(run["cwd"] == "/", f"{provider} ran in {run['cwd']}")
         methods = [(message.get("type"), (message.get("request") or {}).get("subtype") or message.get("method"))
                    for message in run["messages"]]
         require(methods == EXPECTED_METHODS[provider], f"{provider} received {methods}")
         require(run["clean_exit"], f"{provider} was killed instead of exiting on stdin EOF")
     claude_argv = next(run["argv"] for run in fresh.values() if run["provider"] == "claude")
-    require(all(flag in claude_argv for flag in CLAUDE_FLAGS) and claude_argv[claude_argv.index("--tools") + 1] == ""
-            and '{"disableAllHooks":true}' in claude_argv, f"claude argv {claude_argv}")
+    require(claude_argv == ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                            "--no-session-persistence"], "Claude quota should use native settings")
     require(next(run["argv"] for run in fresh.values() if run["provider"] == "codex") == ["app-server"], "codex argv")
-    print("PASS probes get only HOME, USER, PATH and their config folder, no GH_TOKEN, only the usage messages, "
-          "the tool-free argv, exit on stdin EOF, and a canary plan reads null")
+    print("PASS probes inherit the owner's CLI paths, use only the usage protocol, exit on EOF, and exclude unknown plans")
 
 
 def prove_broken(world):
@@ -288,20 +277,29 @@ async def prove_worker_quota(world):
     )
     before = set(world.runs())
 
-    async def exhausted(name):
-        call = AgentCall(name, "decide", "low", "read", run_at(root, root / "runs", name), "unused", {})
+    async def exhausted(worker, name, required=None):
+        run = run_at(worker.root, worker.controller.runs, name)
+        call = AgentCall(name, "decide", "low", "read", run, "unused", {}, required_provider=required)
         sessions = []
         try:
-            await AgentService(runner).execute(call, root / "state", sessions)
+            await AgentService(worker).execute(call, worker.root / "state", sessions)
         except OracleUsageLimit:
             require(not sessions, "a worker launched a model against a known limit")
             return
         raise AssertionError("fresh worker quota did not hold the call")
 
-    await asyncio.gather(exhausted("one"), exhausted("two"))
+    await asyncio.gather(exhausted(runner, "one"), exhausted(runner, "two"))
     fresh = [run for path, run in world.runs().items() if path not in before]
     require(sorted(run["provider"] for run in fresh) == ["claude", "codex"], "concurrent calls duplicated a quota refresh")
+    require(all(run["env"] == {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]} for run in fresh),
+            "worker preflight used a different login from the process owner")
     print("PASS worker admission reads usage without a Settings request, coalesces two calls, and starts zero model sessions")
+
+    root = world.scratch / "mixed-quota"
+    (root / "state").mkdir(parents=True)
+    mixed = replace(runner, root=root, claude_bin=world.stand_in("bad-type", "claude"))
+    await exhausted(mixed, "mixed", required="codex")
+    print("PASS an invalid Claude reading cannot bypass a required Codex quota hold")
 
 
 def prove_antigravity(world):
@@ -315,9 +313,7 @@ def prove_antigravity(world):
     state(codex, "limit_reached")
     state(agy, "connected")
     quota_run, = (run for run in world.runs().values() if run["provider"] == "antigravity")
-    require(quota_run["env"].get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "1", "quota must use file token storage")
-    require(Path(quota_run["env"]["HOME"]) == world.agent_home / ".local/share/lattice-antigravity",
-            "usage and generation must use the worker's dedicated login")
+    require(quota_run["env"] == owner_paths(world.scratch), "Antigravity changed the owner's login or token storage")
     require(windows(agy) == [("five_hour", 18, "2030-01-01T12:00:00Z"), ("weekly", 25, "2030-01-02T03:04:05Z")],
             "the CLI's Gemini group was not decoded independently")
     require(agy["manualResetsAvailable"] is None, "Antigravity's manual reset count must stay unknown")
@@ -360,6 +356,11 @@ def prove_ollama(world):
     state(claude, "connected")
     state(codex, "connected")
     state(ollama, "error", "Ollama server is unreachable")
+    world.configure(claude="connected", codex="connected", ollamaUrl="http://[")
+    claude, codex, ollama = world.get()["connections"]
+    state(claude, "connected")
+    state(codex, "connected")
+    state(ollama, "error")
     # Wake-on-LAN: 400 when unconfigured, 403 for member or missing Origin, 200 when configured.
     origin = f"https://{world.owner['host']}"
     request(world.port, "POST", "/api/connections/ollama/wake", 400, **world.owner, origin=origin)
@@ -429,9 +430,13 @@ def prove_flag(launch, scratch):
     print("PASS a relative, missing or group-readable --host-config exits 2 naming the flag")
 
 
+def owner_paths(scratch):
+    return {"HOME": str(scratch / "home"), "PATH": str(Path(sys.executable).parent),
+            "CLAUDE_CONFIG_DIR": str(scratch / "custom-claude"), "CODEX_HOME": str(scratch / "custom-codex")}
+
+
 def launch_env(scratch):
-    return {"PATH": str(Path(sys.executable).parent), "HOME": str(scratch / "home"), "TMPDIR": str(scratch),
-            "GH_TOKEN": GH_CANARY}
+    return {**owner_paths(scratch), "TMPDIR": str(scratch), "GH_TOKEN": GH_CANARY}
 
 
 def installed(scratch):
@@ -466,7 +471,7 @@ def installed(scratch):
         prove_owner_only(world)
         prove_claude(world)
         prove_codex(world)
-        prove_hygiene(world, pwd.getpwuid(os.getuid()).pw_name)
+        prove_hygiene(world)
         asyncio.run(prove_worker_quota(world))
         prove_antigravity(world)
         prove_ollama(world)

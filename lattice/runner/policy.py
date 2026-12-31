@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Literal
 
 from lattice.worker.oracle import NativeContinuation
-from lattice.worker.provider_usage import ANTIGRAVITY_PROFILE
 
 from .rundir import Run
 
@@ -19,7 +18,8 @@ EMPTY_RUN = "An empty decision directory requires a read-only call without tools
 
 def home_credentials(home: Path, claude_config: Path) -> tuple[list[Path], list[Path]]:
     """Sensitive paths that the controller excludes from copies and eval."""
-    return ([claude_config, home / ".ssh", home / ".config/gh", home / ".codex", home / ".gemini", home / ANTIGRAVITY_PROFILE],
+    return ([claude_config, home / ".ssh", home / ".config/gh", home / ".codex", home / ".gemini",
+             home / ".local/share/lattice-antigravity"],  # A retired profile may still hold credentials.
             [home / name for name in HOME_CREDENTIAL_FILES])
 
 

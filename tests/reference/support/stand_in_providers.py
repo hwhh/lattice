@@ -2,7 +2,7 @@
 
 A proof copies this file to `<scratch>/<scenario>/claude` or `<scratch>/<scenario>/codex` behind a shebang for its own
 Python. The file name picks the provider and the folder name the scenario. Each run writes `run-<pid>.json` in its
-folder: its environment (less what Python and macOS add to every process), working directory, argv, the messages it
+folder: selected environment paths, working directory, argv, the messages it
 received, any grandchild it started and whether it ran to its end rather than being killed."""
 
 import json
@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-STARTUP_ADDED = ("LC_CTYPE", "__CF_USER_TEXT_ENCODING")
+PATH_KEYS = ("HOME", "PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GH_CONFIG_DIR", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
 EMAIL, ORG, ACCOUNT, USER = "canary.owner@example.invalid", "org_canary_5e1", "acct_canary_7c2", "user_canary_9d4"
 CANARIES = (EMAIL, ORG, ACCOUNT, USER)
 PLAN_CANARY = "account_canary"
@@ -68,7 +68,7 @@ class Run:
     def __init__(self):
         self.folder = Path(sys.argv[0]).parent
         self.seen = {"provider": Path(sys.argv[0]).name, "pid": os.getpid(), "cwd": os.getcwd(), "argv": sys.argv[1:], "messages": [], "grandchild": None, "clean_exit": False,
-                     "env": {key: value for key, value in os.environ.items() if key not in STARTUP_ADDED}}
+                     "env": {key: os.environ[key] for key in PATH_KEYS if key in os.environ}}
         self.save()
 
     def save(self):
@@ -162,7 +162,7 @@ def main():
             time.sleep(0.02)
         claude(run, "connected")
     elif provider == "antigravity":
-        if run.seen["argv"] != ["--settings", '{"useG1Credits":false}', "--print", "/usage", "--output-format", "json"]:
+        if run.seen["argv"] != ["--print", "/usage", "--output-format", "json"]:
             return
         send(json.loads((run.folder / "usage.json").read_text()))
     else:

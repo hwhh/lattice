@@ -2,7 +2,7 @@
 
 Nothing a CLI prints is returned, logged or put in an exception: only allowlisted fields and fixed detail sentences."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -21,7 +21,6 @@ from time import monotonic, sleep
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
-from .agent_user import GUARDIAN_ENV, AgentUser, agent_argv, kill_agent_group
 from .processes import ProcessError, run_bounded
 
 DEADLINE_SECONDS = 10
@@ -69,15 +68,9 @@ CODEX_PLANS = frozenset({
 _WINDOW_ORDER = ("five_hour", "weekly")
 _CODEX_WINDOWS = {300: "five_hour", 10080: "weekly"}
 
-ANTIGRAVITY_PROFILE = Path(".local/share/lattice-antigravity")
-ANTIGRAVITY_AUTH_ENV = {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1"}
-CREDIT_SETTINGS = '{"useG1Credits":false}'
-
 CLAUDE_ARGS = (
     "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-    "--safe-mode", "--setting-sources", "user", "--settings", '{"disableAllHooks":true}',
-    "--tools", "", "--permission-mode", "dontAsk",
-    "--no-session-persistence", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+    "--no-session-persistence",
 )
 
 
@@ -141,7 +134,7 @@ def _message(line: bytes) -> dict | None:
     return message if isinstance(message, dict) else None
 
 
-def _end_group(child: subprocess.Popen[bytes], deadline: float, agent: AgentUser) -> None:
+def _end_group(child: subprocess.Popen[bytes], deadline: float) -> None:
     """Give the leader a short grace, never past the deadline, then kill its whole group, descendants that outlived it
     included, and reap it.
 
@@ -154,19 +147,18 @@ def _end_group(child: subprocess.Popen[bytes], deadline: float, agent: AgentUser
     except ProcessLookupError:
         pass  # The group has already exited.
     except PermissionError:
-        pass  # macOS refuses a group of only zombies, and the owner may not signal the agent user's processes.
-    kill_agent_group(agent, child.pid)
+        pass  # macOS refuses a group of only zombies.
     child.wait()
 
 
 def exchange(
-    agent: AgentUser, argv: Sequence[str], *, env: Mapping[str, str], steps: Sequence[Step], reply_id: Callable[[dict], object],
+    argv: Sequence[str], *, steps: Sequence[Step], reply_id: Callable[[dict], object],
 ) -> list[dict]:
     """Send each step's messages, then skip lines until the reply whose id is the step's; return each step's reply."""
     deadline = monotonic() + DEADLINE_SECONDS
     try:
         child = subprocess.Popen(
-            agent_argv(agent, argv, dict(env)), cwd="/", env=GUARDIAN_ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            argv, cwd="/", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
     except OSError:
@@ -191,7 +183,7 @@ def exchange(
             child.stdin.close()  # EOF lets a healthy CLI exit within the grace.
         except BrokenPipeError:
             pass  # Unflushed bytes for a child that is gone.
-        _end_group(child, deadline, agent)
+        _end_group(child, deadline)
         child.stdout.close()
 
 
@@ -325,24 +317,24 @@ def _claude_reply_id(message: dict) -> object:
     return response.get("request_id") if message.get("type") == "control_response" and isinstance(response, dict) else None
 
 
-def probe_claude(agent: AgentUser, binary: Path, env: Mapping[str, str]) -> Reading:
+def probe_claude(binary: Path) -> Reading:
     def control(request_id: str, request: dict) -> Step:
         return [{"type": "control_request", "request_id": request_id, "request": request}], request_id
 
     initialize, usage = exchange(
-        agent, (str(binary), *CLAUDE_ARGS), env=env, reply_id=_claude_reply_id,
-        steps=(control("initialize", {"subtype": "initialize", "hooks": {}}),
+        (str(binary), *CLAUDE_ARGS), reply_id=_claude_reply_id,
+        steps=(control("initialize", {"subtype": "initialize"}),
                control("usage", {"subtype": "get_usage", "skip_behaviors": True})),
     )
     return claude_reading(initialize, usage)
 
 
-def probe_codex(agent: AgentUser, binary: Path, env: Mapping[str, str]) -> Reading:
+def probe_codex(binary: Path) -> Reading:
     initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
                   "params": {"clientInfo": {"name": "lattice", "version": "1"}}}
     read = [{"jsonrpc": "2.0", "method": "initialized"}, {"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read"}]
     _, reply = exchange(
-        agent, (str(binary), "app-server"), env=env, reply_id=lambda message: message.get("id"),
+        (str(binary), "app-server"), reply_id=lambda message: message.get("id"),
         steps=(([initialize], 1), (read, 2)),
     )
     return codex_reading(reply)
@@ -376,56 +368,10 @@ def antigravity_reading(message: object) -> Reading:
     return _reading("cli", windows, exhausted=False)
 
 
-def _executable(settings: dict, key: str) -> Path | Reading:
-    value = settings.get(key)
-    if value is None:
-        return Reading("not_set_up", detail=f"host.json has no {key}")
-    path = Path(value) if isinstance(value, str) else None
-    if path is None or not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
-        return Reading("error", detail=f"{key} is not an executable file")
-    return path
-
-
-def _agent(settings: dict) -> AgentUser | Reading:
-    """The agent user host.json names; the keys are the ones `HostConfig` validates, which this reads unvalidated."""
-    name, home, sudo = (settings.get(key) for key in ("agentUser", "agentHome", "sudoBin"))
-    if not (isinstance(name, str) and isinstance(home, str) and isinstance(sudo, str)):
-        return Reading("error", detail="host.json has no agentUser, agentHome and sudoBin")
-    return AgentUser(name, Path(home), Path(sudo))
-
-
-def _env(binary: Path, home: Path, user: str) -> dict[str, str]:
-    """Built from nothing: the agent's HOME and user, and a PATH of the binary's own folder and the system's."""
-    return {"HOME": str(home), "USER": user, "PATH": f"{binary.parent}:/usr/bin:/bin"}
-
-
-def _claude(settings: dict, agent: AgentUser) -> Reading:
-    binary = _executable(settings, "claudeBin")
-    if isinstance(binary, Reading):
-        return binary
-    config = settings.get("claudeConfigDir")
-    if not isinstance(config, str) or not Path(config).is_absolute():
-        return Reading("error", detail="claudeConfigDir is not an absolute path")
-    return probe_claude(agent, binary, {**_env(binary, agent.home, agent.name), "CLAUDE_CONFIG_DIR": config})
-
-
-def _codex(settings: dict, agent: AgentUser) -> Reading:
-    binary = _executable(settings, "codexBin")
-    if isinstance(binary, Reading):
-        return binary
-    return probe_codex(agent, binary, {**_env(binary, agent.home, agent.name), "CODEX_HOME": str(agent.home / ".codex")})
-
-
-def _antigravity(settings: dict, agent: AgentUser) -> Reading:
-    binary = _executable(settings, "antigravityBin")
-    if isinstance(binary, Reading):
-        return binary
-    # A built-in status command runs in an empty working directory, outside any project configuration.
-    env = {**_env(binary, agent.home / ANTIGRAVITY_PROFILE, agent.name), **ANTIGRAVITY_AUTH_ENV}
+def probe_antigravity(binary: Path) -> Reading:
     result = run_bounded(
-        agent_argv(agent, (str(binary), "--settings", CREDIT_SETTINGS, "--print", "/usage", "--output-format", "json"), env),
-        env=GUARDIAN_ENV, cwd="/", deadline_ms=DEADLINE_SECONDS * 1000, max_output_bytes=_TOTAL_CAP,
-        also_kill=lambda pgid: kill_agent_group(agent, pgid),
+        (str(binary), "--print", "/usage", "--output-format", "json"),
+        env=os.environ, cwd="/", deadline_ms=DEADLINE_SECONDS * 1000, max_output_bytes=_TOTAL_CAP,
     )
     if result.timed_out:
         raise ProbeFailure(NO_REPLY)
@@ -438,16 +384,14 @@ def _antigravity(settings: dict, agent: AgentUser) -> Reading:
     return antigravity_reading(message)
 
 
-def _ollama(settings: dict, _agent: AgentUser) -> Reading:
+def _ollama(settings: dict) -> Reading:
     url = settings.get("ollamaUrl")
-    if url is None:
-        return Reading("not_set_up", detail="host.json has no ollamaUrl")
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         return Reading("error", detail="ollamaUrl is not an http or https URL")
     try:
         with build_opener(ProxyHandler({})).open(f"{url.rstrip('/')}/api/tags", timeout=OLLAMA_TIMEOUT_SECONDS) as response:
             raw = response.read(_TOTAL_CAP + 1)
-    except (URLError, HTTPException, TimeoutError, OSError):
+    except (URLError, HTTPException, TimeoutError, OSError, ValueError):
         raise ProbeFailure(OLLAMA_UNREACHABLE) from None
     if len(raw) > _TOTAL_CAP:
         raise ProbeFailure(TOO_LARGE)
@@ -460,18 +404,33 @@ def _ollama(settings: dict, _agent: AgentUser) -> Reading:
     return Reading("connected", plan="local")
 
 
+_CLI_PROBES = {"claude": probe_claude, "codex": probe_codex, "antigravity": probe_antigravity}
+
+
+def _probe(settings: dict, name: str) -> Reading:
+    if name == "ollama":
+        return _ollama(settings)
+    key = name + "Bin"
+    value = settings.get(key)
+    if value is None:
+        return Reading("not_set_up", detail=f"host.json has no {key}")
+    path = Path(value) if isinstance(value, str) else None
+    if path is None or not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
+        return Reading("error", detail=f"{key} is not an executable file")
+    return _CLI_PROBES[name](path)
+
+
 def provider_cards(settings: dict) -> list[dict]:
-    """Read the host's configured providers concurrently, as the agent user. One failed probe only affects its own card."""
-    providers = {"claude": _claude, "codex": _codex}
+    """Read the owner's configured providers concurrently. A failed probe only affects its own card."""
+    providers = ["claude", "codex"]
     if settings.get("antigravityBin") is not None:
-        providers["antigravity"] = _antigravity
+        providers.append("antigravity")
     if settings.get("ollamaUrl") is not None:
-        providers["ollama"] = _ollama
-    agent = _agent(settings)
+        providers.append("ollama")
 
     def card(name: str) -> dict:
         try:
-            reading = agent if isinstance(agent, Reading) else providers[name](settings, agent)
+            reading = _probe(settings, name)
         except ProbeFailure as error:
             reading = Reading("error", detail=str(error))
         except (ProcessError, OSError, OverflowError):
