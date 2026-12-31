@@ -9,6 +9,7 @@ import plistlib
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from http_oracle import require
 
@@ -149,8 +150,11 @@ def upgrade(new_root, repository, tools, good):
     result = deploy(root, repository, tools)
     require(result.returncode == 0 and (root / "runs").is_dir(), "a legacy host must deploy with owner-private runs")
     require(json.loads((root / "host.json").read_bytes()) == legacy, "deploy rewrote host settings")
-    env = plist_for(root, None)["EnvironmentVariables"]
-    require(env["PATH"] == os.environ["PATH"] and env.keys() <= {"HOME", "PATH", "USER"}, "service lost PATH or copied unrelated environment")
+    profiles = {"CLAUDE_CONFIG_DIR": str(root / "claude"), "CODEX_HOME": str(root / "codex"), "GH_CONFIG_DIR": str(root / "gh")}
+    with patch.dict(os.environ, profiles | {"GH_TOKEN": "test-only"}):
+        env = plist_for(root, None)["EnvironmentVariables"]
+    require(profiles.items() <= env.items() and env["PATH"] == os.environ["PATH"], "service lost PATH or owner profiles")
+    require(env.keys() <= {"HOME", "PATH", "USER", *profiles}, "service copied unrelated environment")
 
 
 def main():

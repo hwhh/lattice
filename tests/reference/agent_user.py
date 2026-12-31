@@ -49,6 +49,13 @@ def prove_refused(scratch):
     done = root.worker()
     require_exit(done, 2, "read-only runs directory")
     require("runsDir" in done.stderr and not root.claims() and not Path(f"{world.claude}.argv-1").exists(), "bad run storage allowed a claim")
+    if sys.platform == "darwin":
+        root.runs.chmod(0o700)
+        subprocess.run(["/bin/chmod", "+a", "everyone deny add_subdirectory", root.runs], check=True)
+        require(root.runs.stat().st_mode & 0o777 == 0o700, "the ACL changed the directory mode")
+        done = root.worker()
+        require_exit(done, 2, "creation denied by ACL")
+        require("runsDir" in done.stderr and not root.claims(), "the worker claimed before checking run creation")
     print("PASS the worker refuses read-only run storage before claiming")
 
 

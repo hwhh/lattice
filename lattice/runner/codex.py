@@ -30,7 +30,7 @@ _ERROR_CHARS = 300
 _ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
 _EVENTS = ("thread.started", "turn.started", "error", *_ITEM_EVENTS, "turn.failed", "turn.completed")
 _ITEMS = frozenset((
-    "agent_message", "reasoning", "command_execution", "file_change", "mcp_tool_call", "collab_tool_call", "web_search", "todo_list", "error",
+    "agent_message", "reasoning", "command_execution", "file_change", "tool_call", "mcp_tool_call", "collab_tool_call", "web_search", "todo_list", "error",
 ))
 
 

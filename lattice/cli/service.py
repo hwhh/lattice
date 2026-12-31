@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 from lattice.cli.host import Refused, check_root, load_host, load_project, load_repos, root_lock
+from lattice.runner.policy import PROFILE_DIR_VARS
 
 LAUNCHCTL = "/bin/launchctl"  # by path: the CLI's own PATH may not hold it
 LABEL_PREFIX = "dev.lattice.worker."
@@ -42,8 +43,7 @@ def plist_for(root: Path, repo: str | None) -> dict:
     the worker serves every profile in the root."""
     logs = root / "state"
     environment = {"HOME": str(Path.home()), "PATH": os.environ.get("PATH", os.defpath)}
-    if "USER" in os.environ:
-        environment["USER"] = os.environ["USER"]
+    environment.update({key: os.environ[key] for key in ("USER", *PROFILE_DIR_VARS) if key in os.environ})
     return {
         "Label": label_for(root),
         "ProgramArguments": [sys.executable, "-I", "-m", "lattice", "--root", str(root), "worker", *(["--repo", repo] if repo is not None else []), "--service"],

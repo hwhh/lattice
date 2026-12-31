@@ -8,6 +8,7 @@ from functools import partial
 from math import inf
 from pathlib import Path
 import sys
+from tempfile import mkdtemp
 from time import monotonic
 from typing import Any, Literal, NamedTuple
 
@@ -862,6 +863,11 @@ def run_worker(
     service: bool,
 ) -> int:
     """STOP_EXIT of the tick that stopped it, FAILED_EXIT when a tick raised, RESTART_EXIT when a deploy replaced its environment."""
+    # A read-only volume or ACL can deny run creation even with mode 0700.
+    try:
+        Path(mkdtemp(dir=host.runsDir)).rmdir()
+    except OSError:
+        raise Refused("host.json: runsDir: cannot create and remove a run directory") from None
     controller = _controller(root, host)
     health: dict[str, Any] = {}
     repos = root / "repos"
