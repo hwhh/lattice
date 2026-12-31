@@ -39,7 +39,7 @@ function askBody(projectId: string, description: string, submissionId: string, s
   };
 }
 
-async function postAsk(body: ReturnType<typeof askBody>, owner?: string) {
+async function postAsk(body: ReturnType<typeof askBody> & { sourceAnswerId?: string }, owner?: string) {
   const headers = owner ? { "X-Lattice-Submission-Owner": owner } : undefined;
   const { issue } = await request<{ issue: IssueDetail["issue"] }>("/issues", { method: "POST", headers, body });
   if (!issue?.id) throw new Error("Couldn’t confirm delivery.");
@@ -48,8 +48,8 @@ async function postAsk(body: ReturnType<typeof askBody>, owner?: string) {
 
 export const useFollowup = () =>
   useApiMutation(
-    ({ projectId, text, submissionId }: { projectId: string; text: string; submissionId: string }) =>
-      postAsk(askBody(projectId, text, submissionId)),
+    ({ projectId, text, submissionId, sourceAnswerId }: { projectId: string; text: string; submissionId: string; sourceAnswerId: string }) =>
+      postAsk({ ...askBody(projectId, text, submissionId), sourceAnswerId }),
     undefined,
     true,
   );

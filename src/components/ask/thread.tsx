@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Markdown } from "@/components/ai-elements/markdown";
-import { answerRun, AskAnswer } from "@/components/ask/answer";
+import { answerRun, AskAnswer, FollowupRow } from "@/components/ask/answer";
 import { ChangeCard } from "@/components/ask/change-card";
 import { Checklist } from "@/components/ask/checklist";
 import { Composer } from "@/components/ask/composer";
@@ -181,8 +181,9 @@ function Message({ comment, owed, trace }: Pick<View, "owed" | "trace"> & { comm
     <Bubble><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{comment.body}</p></Bubble>
     {comment.replyOwed && owed && <p role="status" className="mt-1.5 text-right text-[13px] text-muted-foreground">{owed}</p>}
   </div>;
-  if (comment.replyTo) return <div title={when}>
+  if (comment.replyTo || comment.followup) return <div title={when}>
     <Markdown className="[&>p]:max-w-[60ch]">{comment.body}</Markdown>
+    {comment.followup && <FollowupRow newRef={comment.followup} />}
     {comment.change && <ChangeCard change={comment.change} title={trace.leaves.find((leaf) => leaf.identifier === comment.change!.part)?.title} />}
   </div>;
   return <div title={when} className="text-sm text-muted-foreground">
@@ -270,7 +271,7 @@ function Row({ row, ...view }: View & { row: ThreadRow }) {
     case "message": return <Message comment={row.comment} {...view} />;
     case "question": return <Question park={row.park} {...view} />;
     case "answered": return <Answered items={row.decision.items} by={row.decision.answeredBy === "owner" ? "You" : "Lattice"} />;
-    case "answer": return <AskAnswer trace={trace} owner={view.owner} />;
+    case "answer": return <AskAnswer trace={trace} owner={view.owner} started={row.started} />;
     case "checklist": return view.card && <Checklist card={view.card} />;
     case "fold": return <FoldLine label={row.label} open={view.fold.open} onToggle={view.fold.toggle} />;
     case "end": return <Tldr trace={trace} />;

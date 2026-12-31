@@ -13,7 +13,6 @@ from lattice.worker.scope import Scope
 
 from .design import ENGINE
 from .outcome import Attempt, Retry
-from .prompts import criteria
 from .results import Evidence, VerifyResult
 
 
@@ -21,7 +20,14 @@ def discoveries_ok(claim: VerifyResult) -> bool:
     return len(claim.discovered) <= 3 and all(item.kind == "follow-up" for item in claim.discovered)
 
 
-def _required(scope: Scope) -> set[tuple[str, str, str | None]]:
+def criteria(scope: Scope) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = [{"id": f"d{number}", "text": text} for number, text in enumerate(scope.done_when, 1)]
+    for criterion, case, bad in scope.cases:
+        rows[int(criterion[1:]) - 1].setdefault("adverse", []).append({"case": case, "bad_input": bad})
+    return rows
+
+
+def required_evidence(scope: Scope, *, before: bool = False, design: bool = False) -> set[tuple[str, str, str | None]]:
     named = {criterion for criterion, _, _ in scope.cases}
     needed: set[tuple[str, str, str | None]] = {(key, "adverse", case) for key, case, _ in scope.cases}
     for index in range(1, len(scope.done_when) + 1):
@@ -29,16 +35,16 @@ def _required(scope: Scope) -> set[tuple[str, str, str | None]]:
         needed.add((key, "ordinary", None))
         if key not in named:
             needed.add((key, "adverse", None))
+    if before:
+        needed.add((BEFORE, "supplemental", None))
+    if design:
+        needed.add(("design", "supplemental", None))
     return needed
 
 
 def unproven(claim: VerifyResult, scope: Scope, head: str, base: str, design: bool, commands: Mapping[str, bool]) -> str | None:
     """An adverse test must assert the expected refusal and itself succeed. Supplemental rows may be narrative."""
-    required = _required(scope)
-    if head != base:
-        required.add((BEFORE, "supplemental", None))
-    if design:
-        required.add(("design", "supplemental", None))
+    required = required_evidence(scope, before=head != base, design=design)
     checks = (("head", claim.head == head),
               ("evidence criteria", bool(scope.done_when) and {(r.criterion, r.scenario, r.case) for r in claim.evidence} == required),
               ("gate", claim.gate.exit == 0 and claim.gate.tree_clean_before and claim.gate.tree_clean_after),
@@ -76,7 +82,7 @@ def refused(reason: str, claim: VerifyResult, scope: Scope, commands: Mapping[st
     rows = [reconciled(row, commands).model_dump(exclude={"command"}, exclude_none=True)
             for row in claim.evidence if row.scenario != "supplemental"]
     seen = {(r["criterion"], r["scenario"], r.get("case")) for r in rows}
-    for key, scenario, case in sorted(_required(scope) - seen):
+    for key, scenario, case in sorted(required_evidence(scope) - seen):
         rows.append({"criterion": key, "scenario": scenario, "case": case, "outcome": "untested"})
     record = {"unproven": reason, "evidence": rows, "doneWhen": list(scope.done_when)}
     return Retry(f"verify result not proven: {reason}", record=record if result_size(record) <= MAX_RESULT_BYTES else None)

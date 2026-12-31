@@ -203,7 +203,7 @@ def accounted(output: dict, prompt: str) -> dict:
     told = next((line.removeprefix(lead) for line in prompt.splitlines() if line.startswith(lead)), None)
     if not isinstance(plan, dict) or "chunks" not in plan or "request" in plan or told is None:
         return output
-    ask = re.split(r"\n\n(?:Reading to plan for|The build of this ticket failed)", json.loads(told)["ask"])[0]
+    ask = re.split(r"\n\n(?:Reading to plan for|Prior conversation and pictures|The build of this ticket failed)", json.loads(told)["ask"])[0]
     try:
         part = json.loads(ask)
     except ValueError:

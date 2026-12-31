@@ -1,6 +1,6 @@
 """Issue comments and the replies owed to them, PM notification queue, and SWE-team backlog triage mutations."""
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime, timedelta
 import json
 import sqlite3
@@ -11,6 +11,7 @@ from lattice.domain.graph import RESOLVED_STATUSES, WorkGraph
 from lattice.domain.scrub import scrub
 
 from .board import history_by_issue, parked_at
+from .continuation import continue_answer, previous
 from .errors import DomainError, conflict, invalid_request
 from .events import ISSUES_TOPIC, emit, iso_timestamp, sqlite_text
 from .input_text import TRIM
@@ -30,7 +31,7 @@ MAX_CHANGE_CHARS = 1000
 NOT_CHANGED = "Nothing was changed: that change can't be made to this work now, so file a new ask for it."
 TOO_LATE = "Nothing was changed: this work is already merging or merged, so it is too late; file a new ask for the change."
 # The comment `c` is an owner message that has no reply yet.
-_OWED = "c.reply_tries IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = c.id)"
+_OWED = "c.author_role = 'owner' AND c.kind = 'comment' AND c.reply_tries IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_comments r WHERE r.reply_to = c.id)"
 
 
 def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
@@ -38,7 +39,8 @@ def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
     issue = get_issue(db, issue_id_or_ref)
     held = _held(*load_graph(db), issue["id"])
     rows = db.execute(
-        f"""SELECT id, issue_id, author_role, author, kind, body, notify_pm, pm_reviewed_at, created_at, reply_to, {_OWED}, change
+        f"""SELECT id, issue_id, author_role, author, kind, body, notify_pm, pm_reviewed_at, created_at, reply_to, {_OWED}, change,
+                   (SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON i.project_id = p.id WHERE i.id = c.followup_id)
             FROM issue_comments c WHERE issue_id = ? ORDER BY created_at ASC, rowid ASC""",
         (issue["id"],),
     ).fetchall()
@@ -46,15 +48,15 @@ def list_comments(db: sqlite3.Connection, issue_id_or_ref: str) -> list[dict]:
         {
             "id": cid, "issueId": iid, "authorRole": role, "author": author, "kind": kind, "body": body,
             "notifyPm": bool(notify), "pmReviewedAt": reviewed, "createdAt": created,
-            "replyTo": reply_to, "replyOwed": bool(owed) and not held, "change": json.loads(change) if change else None,
+            "replyTo": reply_to, "replyOwed": bool(owed) and not held, "change": json.loads(change) if change else None, "followup": followup,
         }
-        for cid, iid, role, author, kind, body, notify, reviewed, created, reply_to, owed, change in rows
+        for cid, iid, role, author, kind, body, notify, reviewed, created, reply_to, owed, change, followup in rows
     ]
 
 
 def insert_comment(
     tx: Context, ref: str, *, author_role: str, author: str, body: str, kind: str = "comment", notify_pm: bool = True,
-    reply_to: str | None = None, change: dict | None = None,
+    reply_to: str | None = None, change: dict | None = None, followup: dict | None = None,
 ) -> dict:
     """Store and emit one comment, its body scrubbed. The owner's plain comment is a message: it is owed one reply."""
     if author_role not in AUTHOR_ROLES:
@@ -73,15 +75,15 @@ def insert_comment(
     held = _held(*load_graph(tx.db), issue["id"])
     owed = (author_role, kind) == ("owner", "comment")
     tx.db.execute(
-        """INSERT INTO issue_comments (id, issue_id, author_role, author, kind, body, notify_pm, created_at, reply_tries, reply_to, change)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        """INSERT INTO issue_comments (id, issue_id, author_role, author, kind, body, notify_pm, created_at, reply_tries, reply_to, change, followup_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (comment_id, issue["id"], author_role, clean_author, kind, clean_body, 1 if notify_pm else 0, now, 0 if owed else None, reply_to,
-         json.dumps(change) if change else None),
+         json.dumps(change) if change else None, followup["id"] if followup else None),
     )
     record = {
         "id": comment_id, "issueId": issue["id"], "identifier": issue["identifier"], "authorRole": author_role,
         "author": clean_author, "kind": kind, "body": clean_body, "notifyPm": notify_pm, "pmReviewedAt": None,
-        "createdAt": now, "replyTo": reply_to, "replyOwed": owed and not held, "change": change,
+        "createdAt": now, "replyTo": reply_to, "replyOwed": owed and not held, "change": change, "followup": followup["identifier"] if followup else None,
     }
     emit(tx, ISSUES_TOPIC, issue["id"], "issue.commented", {"comment": record})
     return record
@@ -126,9 +128,8 @@ def count_reply_try(ctx: Context, message_id: str, by: Literal[1, -1]) -> None:
         f"UPDATE issue_comments AS c SET reply_tries = MAX(0, reply_tries + ?) WHERE id = ? AND {_OWED}", (by, message_id)))
 
 
-def _ask_and_parts(db: sqlite3.Connection, issue_id: str) -> dict[str, str]:
+def _ask_and_parts(graph: WorkGraph, issue_id: str) -> dict[str, str]:
     """The ids of the ask itself and of everything under it, by identifier."""
-    graph, _ = load_graph(db)
     return {graph.label(id_): id_ for id_ in (issue_id, *graph.descendants(issue_id))}
 
 
@@ -136,9 +137,9 @@ def changeable(tx: Context, ref: str) -> dict[str, list[str]]:
     """What a change on this ask may name, the ask itself while it is not split, else its unmerged parts: each by identifier, with
     every ask that contains it, the outermost first."""
     graph, _ = load_graph(tx.db)
-    found = _ask_and_parts(tx.db, get_issue(tx.db, ref)["id"])
+    found = _ask_and_parts(graph, get_issue(tx.db, ref)["id"])
     return {name: [graph.label(ask) for ask in reversed(graph.ancestors(id_))]
-            for name, id_ in found.items() if redirectable(tx, get_issue(tx.db, id_))}
+            for name, id_ in found.items() if redirectable(tx, issue := get_issue(tx.db, id_)) and not current_park(tx, issue)}
 
 
 def owes_reply(db: sqlite3.Connection, issue_id: str, since: str) -> bool:
@@ -152,33 +153,118 @@ def owes_reply(db: sqlite3.Connection, issue_id: str, since: str) -> bool:
     return any(not _held(graph, issues, owed) for owed, in rows)
 
 
-def _applied(tx: Context, issue_id: str, change: Mapping[str, str]) -> tuple[dict | None, str]:
-    """Make the change a reply carries, in the reply's own transaction: redirect the part it names with its direction, and return the change as
-    it is stored, its direction scrubbed and `appliedAt` set. When it names no part of this ask, its direction is not 1 to 1000 characters, or
-    `redirect` refuses, nothing of it is written and the sentence that ends the reply says so."""
-    direction = scrub(sqlite_text(change["direction"])).strip(TRIM)
-    part = _ask_and_parts(tx.db, issue_id).get(change["part"])
-    if not 1 <= len(direction) <= MAX_CHANGE_CHARS or "\0" in direction or part is None:
+def refusal(tx: Context, issue_id: str, name: str) -> str:
+    graph, _ = load_graph(tx.db)
+    part = _ask_and_parts(graph, issue_id).get(name)
+    if part and current_park(tx, get_issue(tx.db, part)):
+        return "Nothing changed. Please answer the open question using its controls."
+    return TOO_LATE if part and too_late(tx.db, part) else NOT_CHANGED
+
+
+_OWNER_DECISION = """type IN ('job.answered', 'issue.updated') AND json_extract(payload, '$.actor') = 'owner'
+                     AND (type = 'job.answered' OR EXISTS (
+                         SELECT 1 FROM json_each(payload, '$.changes') WHERE value IN ('stage', 'title', 'description')))"""
+
+
+def _current_direction(tx: Context, graph: WorkGraph, part: str) -> tuple[str | None, tuple[str, ...]]:
+    """The current PM receipt, if any, and the words that would repeat the last direction. Its thread may no longer contain the part."""
+    # Reopening a deleted project can reuse a label. Its old receipts predate this part's creation.
+    row = tx.db.execute(
+        f"""SELECT type, payload, key, seq FROM outbox WHERE key = ? AND (type = 'issue.created' OR ({_OWNER_DECISION}))
+            UNION ALL
+            SELECT type, payload, key, seq FROM outbox
+            WHERE type = 'issue.commented' AND json_extract(payload, '$.comment.authorRole') = 'pm'
+              AND json_extract(payload, '$.comment.change.appliedAt') IS NOT NULL
+              AND json_extract(payload, '$.comment.change.part') = ?
+            ORDER BY seq DESC LIMIT 1""",
+        (part, graph.label(part)),
+    ).fetchone()
+    if not row or row[0] == "issue.created":
+        return None, ()
+    event, data, source = row[0], json.loads(row[1]), row[2]
+    if event == "issue.commented":
+        # Before version 36 the PM could paraphrase the owner's message. Neither text grants a new action.
+        receipt = data["comment"]
+        original = tx.db.execute(
+            """SELECT json_extract(payload, '$.comment.body') FROM outbox
+               WHERE key = ? AND type = 'issue.commented' AND json_extract(payload, '$.comment.authorRole') = 'owner'
+                 AND json_extract(payload, '$.comment.id') = ?""",
+            (source, receipt["replyTo"]),
+        ).fetchone()
+        direction = receipt["change"]["direction"]
+        return receipt["id"], (direction, scrub(original[0]).strip(TRIM)) if original else (direction,)
+    if event == "issue.updated" and set(data["changes"]) == {"stage", "status"} and data["issue"]["stage"] == "plan":
+        # Direct owner redirects have always stored their direction on the released claim.
+        claim = tx.db.execute(
+            """SELECT json_extract(result, '$.redirect') FROM claims
+               WHERE issue_id = ? AND state = 'released' AND kind = 'owner'
+                 AND CASE WHEN json_valid(result) THEN json_type(result, '$.redirect') = 'text' END
+               ORDER BY rowid DESC LIMIT 1""",
+            (part,),
+        ).fetchone()
+        if claim:
+            return None, (claim[0],)
+    return None, ()
+
+
+def reply_history(tx: Context, issue_id: str, message_id: str) -> list[dict]:
+    comments = previous(tx, issue_id, message_id)
+    graph, _ = load_graph(tx.db)
+    parts = _ask_and_parts(graph, issue_id)
+    current = {}
+    for receipt, comment in comments:
+        change = comment["change"]
+        if change and change["appliedAt"]:
+            part = parts.get(change["part"])
+            if part and part not in current:
+                current[part], _ = _current_direction(tx, graph, part)
+            change["superseded"] = current.get(part) != receipt
+    return [comment for _, comment in comments]
+
+
+def _superseded(tx: Context, issue_id: str, message_id: str, part: str) -> bool:
+    # Outbox order survives clock ties and a held reply. Direct redirects update the stage as owner,
+    # while an earlier chat message settled after this one was posted is applied by the dispatcher.
+    return tx.db.execute(
+        f"""SELECT 1 FROM outbox
+           WHERE key = ? AND seq > (SELECT seq FROM outbox WHERE key = ? AND type = 'issue.commented'
+                                    AND json_extract(payload, '$.comment.id') = ?)
+             AND {_OWNER_DECISION}
+           LIMIT 1""",
+        (part, issue_id, message_id),
+    ).fetchone() is not None
+
+
+def _applied(tx: Context, issue_id: str, message_id: str, name: str, body: str) -> tuple[dict | None, str]:
+    """Only the message itself may redirect a part. A new park since the session started still belongs to the owner."""
+    direction = scrub(body).strip(TRIM)
+    graph, _ = load_graph(tx.db)
+    part = _ask_and_parts(graph, issue_id).get(name)
+    if not 1 <= len(direction) <= MAX_CHANGE_CHARS or part is None:
         return None, NOT_CHANGED
-    tx.db.execute("SAVEPOINT change")
+    if current_park(tx, get_issue(tx.db, part)):
+        return None, refusal(tx, issue_id, name)
+    if _superseded(tx, issue_id, message_id, part):
+        return None, "I left this part unchanged because you gave a newer direction or answer."
+    _, repeats = _current_direction(tx, graph, part)
+    if direction in repeats:
+        return None, "That was already the latest direction for this part. I made no further change."
     try:
         redirect(tx, part, None, direction)
     except DomainError:
-        tx.db.execute("ROLLBACK TO change")
-        tx.db.execute("RELEASE change")
-        return None, TOO_LATE if too_late(tx.db, part) else NOT_CHANGED
-    tx.db.execute("RELEASE change")
-    return {"part": change["part"], "direction": direction, "appliedAt": iso_timestamp(tx.now())}, ""
+        return None, refusal(tx, issue_id, name)
+    return {"part": name, "direction": direction, "appliedAt": iso_timestamp(tx.now())}, ""
 
 
 def reply_to_message(
-    ctx: Context, message_id: str, body: str, *, author_role: str, change: Mapping[str, str] | None = None,
+    ctx: Context, message_id: str, body: str, *, author_role: str, part: str | None = None, answer_id: str | None = None,
+    admitted: Callable[[], bool] | None = None,
 ) -> dict | None:
     """Write the message's one reply and make the change it carries (see `_applied`); None when it is already answered or gone, or its ask is
     held (paused, or stopped). Save a terminal system reply for a possible resume without posting it while held."""
     def mutate(tx: Context) -> dict | None:
         row = tx.db.execute(
-            f"SELECT c.issue_id FROM issue_comments c WHERE c.id = ? AND {_OWED}", (message_id,),
+            f"SELECT c.issue_id, c.body FROM issue_comments c WHERE c.id = ? AND {_OWED}", (message_id,),
         ).fetchone()
         if row is None:
             return None
@@ -186,11 +272,17 @@ def reply_to_message(
         if author_role == "system":
             pending = scrub(sqlite_text(body)) if held else None
             tx.db.execute("UPDATE issue_comments SET pending_reply = ? WHERE id = ?", (pending, message_id))
-        if held:
+        # The worker can stop admitting while the decision runs or this write waits for the lock.
+        if held or ((part is not None or answer_id is not None) and admitted is not None and not admitted()):
             return None
-        applied, note = _applied(tx, row[0], change) if change else (None, "")
-        text = f"{body} {note}" if note else body
-        return insert_comment(tx, row[0], author_role=author_role, author="lattice", body=text, notify_pm=False, reply_to=message_id, change=applied)
+        text, applied, followup = body, None, None
+        if author_role == "pm" and answer_id is not None and part is None:
+            followup, text = continue_answer(tx, get_issue(tx.db, row[0]), message_id, row[1], answer_id)
+        elif author_role == "pm" and part is not None and answer_id is None:
+            applied, note = _applied(tx, row[0], message_id, part, row[1])
+            text = note or body
+        return insert_comment(tx, row[0], author_role=author_role, author="lattice", body=text, notify_pm=False,
+                              reply_to=message_id, change=applied, followup=followup)
 
     return write(ctx, mutate)
 

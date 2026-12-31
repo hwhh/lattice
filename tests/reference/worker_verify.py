@@ -84,6 +84,14 @@ def row(criterion, command):
             "scenario": "supplemental" if criterion in ("before", "design") else "ordinary"}
 
 
+def evidence_keys(prompt):
+    rows = next((json.loads(line)["evidence"] for line in prompt.splitlines() if line.startswith('{"evidence":')), [])
+    keys = [(item["criterion"], item["scenario"], item.get("case")) for item in rows]
+    if ("before", "supplemental", None) in keys:
+        require(keys.count(("before", "supplemental", None)) == 2, "the comparison needs both input and reach")
+    return set(keys)
+
+
 def scenarios(item):
     return [item, {**item, "scenario": "adverse", "check": "bad input"}] if item["scenario"] == "ordinary" else [item]
 

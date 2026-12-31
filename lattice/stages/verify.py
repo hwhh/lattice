@@ -27,11 +27,11 @@ from lattice.worker.scope import Scope, parent_scope, with_cases
 
 from .anchors import MAX_ANCHORS, bounded_drops, plain, refusal
 from .design import ENGINE, Design, DesignCheckError, check_engine, design_check
-from .evidence import binding, current, discoveries_ok, reconciled, recorded, refused, unproven
+from .evidence import binding, criteria, current, discoveries_ok, reconciled, recorded, refused, unproven
 from .guarded import GuardedStage
 from .handoff import landed, latest, to_verify
 from .outcome import INFRA_STREAK, Advance, Attempt, Closed, Done, Outcome, Park, Repair, Retry
-from .prompts import MemberCheck, criteria, members_verify_prompt, verify_prompt
+from .prompts import MemberCheck, members_verify_prompt, verify_prompt
 from .request import whole
 from .results import Finding, Place, VerifyResult, admitted, branch_park, on_branch, park, placed, places_of, rebuilt, stuck, summarized
 

@@ -125,6 +125,11 @@ GitHub token shapes are hidden when it is stored, but any other secret an agent 
 residual risk. A question ask shows its answer with its sources. The "..." menu edits the words, adds a picture or
 cancels the ask.
 
+To act on a completed answer or audit, send a message such as “Fix the findings in severity order.” The team checks
+that the message asks for implementation, then links a new reviewed plan and its progress in the original conversation.
+The answer, citations and pictures travel with it. Questions stay in chat. Use the question controls for owner decisions
+and **Publish** for changes that need to reach the project's base branch.
+
 The UI fetches relative `/api/*` paths, which only the Python API serves. `pnpm build` exports it to `out/`, and
 `python -m lattice.api ... --ui-dir "$PWD/out"` serves it with the API and the chosen sign-in on one origin. a page
 request without a session is redirected to sign-in, and a 401 from `/api/*` sends the UI there too (see

@@ -1,9 +1,7 @@
 """Project issue detail and accepted answers from the shared workspace."""
 
-import json
-from typing import Never
-
 from .comments import list_comments
+from .continuation import stage_answers
 from .park import current_park, parse_park_record
 from .projects import get_project
 from .rows import get_issue, load_graph
@@ -18,40 +16,6 @@ def _park(ctx: Context, issue: dict) -> dict:
         if record and "answers" not in record:
             park["parkQuestions"] = record["questions"]
     return park
-
-
-def _invalid_json_constant(_: str) -> Never:
-    raise ValueError("Invalid JSON in completed answer result")
-
-
-def stage_answers(ctx: Context, issue_id: str) -> list[dict] | None:
-    """The answers of the issue's newest completed answer run."""
-    # The legacy stable descending timestamp sort starts with runs in ascending rowid order.
-    row = ctx.db.execute(
-        """SELECT result FROM claims WHERE issue_id = ? AND stage = 'answer' AND state = 'completed'
-           ORDER BY claimed_at DESC, rowid ASC LIMIT 1""",
-        (issue_id,),
-    ).fetchone()
-    if not row or not row[0]:
-        return None
-    result = json.loads(row[0], parse_constant=_invalid_json_constant)
-    if not isinstance(result, dict) or result.get("verdict") != "answered":
-        return None
-    items = result.get("answers")
-    if not isinstance(items, list) or not items:
-        return None
-
-    answers = []
-    for item in items:
-        if not isinstance(item, dict):
-            return None
-        answer, evidence = item.get("answer"), item.get("evidence", [])
-        if not isinstance(answer, str) or not answer:
-            return None
-        if not isinstance(evidence, list) or any(not isinstance(cite, str) or not cite for cite in evidence):
-            return None
-        answers.append({"answer": answer, "evidence": evidence})
-    return answers
 
 
 def get_issue_detail(ctx: Context, ref: str) -> dict:

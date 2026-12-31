@@ -22,7 +22,7 @@ from . import mixed
 from .bounds import line, questions as bounded
 from .consult import consulted, for_owner, standing
 from .critic import PlanQuestion, PlanRefused
-from .handoff import redirected
+from .handoff import earlier, redirected
 from .outcome import Advance, Attempt, Closed, Outcome, Park, Retry
 from .plan import Parent, Planned, PlanStage, ToolMissing, resumable, split_parent
 from .publication import published
@@ -167,7 +167,7 @@ class ScopeStage:
             self._planner.check()
             planned = await self._planner.run(
                 attempt, repo=self._repo, ask=attempt.job.issue.description, base=base,
-                policy=attempt.scope_policy, parent=parent, reading="\n".join(filter(None, (_told(assumed), failure))),
+                policy=attempt.scope_policy, parent=parent, reading="\n".join(filter(None, (earlier(attempt.job.issue), _told(assumed), failure))),
             )
             record = {key: value for key, value in base.with_record(planned.plan).items() if key != "resumed"}  # only the controller says
             if planned.resumed:
@@ -252,11 +252,14 @@ class ScopeStage:
         ) if delivery else ""
         _, _, artifact = await self._session.run(attempt, lambda head: "\n".join((scope_prompt(
             protocol=self._protocol, title=issue.title, description=issue.description, skill=forced,
-        ), correction, *context_lines(attempt.context))), base=base)
+        ), earlier(issue), correction, *context_lines(attempt.context))), base=base)
         try:
             scope, said = parse_scope_output(artifact.output)
         except InvalidScopeOutput:
             return Retry("invalid scope output")
+        if issue.continuation and scope.kind == "mixed":
+            return supervisor.conflict(issue, "This follow-up asks for an answer first and a change depending on it. "
+                                       "Choose whether to stop at the answer, plan only, or review and implement the change here if needed.")
         if delivery and (scope.kind != "change" or scope.close):
             return supervisor.conflict(issue, "The second reading still could not identify the requested change.")
         if scope.close:
@@ -271,7 +274,7 @@ class ScopeStage:
                           "reads as a question. File it again without the skill, or with the change to make.")
         if scope.kind == "question" and (scope.done_when or scope.plan):
             return Retry("a question has no done_when and no plan: scope a change with kind change")
-        if delivery and scope.done_when:
+        if (delivery or issue.continuation) and scope.done_when:
             scope = replace(scope, plan=True)
         return scope, said
 
@@ -279,6 +282,8 @@ class ScopeStage:
         choice = owner_choice
         if choice in (supervisor.INFORMATION, supervisor.PLAN_ONLY):
             return _read_only(attempt.job.issue, base, choice)
+        if not forced and choice is None and attempt.job.issue.confirmedChange and not redirected(attempt.runs):
+            choice = supervisor.DELIVERY
         proposed = await self._propose(attempt, base, forced, delivery=choice == supervisor.DELIVERY)
         if not isinstance(proposed, tuple):
             return proposed

@@ -157,12 +157,14 @@ def prove_checked():
     refused("build", {**BUILD, "status": "needs-input", "head": None, "questions": [{**QUESTION, "options": ["a"]}]},
             "asks a question with one option")
     require(finished("plan", PLAN)["status"] == "candidate", "a valid plan with a prose was refused")
-    offer = {"reply": "r", "change": {"part": "LAT-1", "direction": "d"}}
+    offer = {"reply": "r", "change": {"part": "LAT-1"}}
     require(finished("reply", offer) == offer, "a reply that offers a change was refused or lost it")
+    continuation = {"reply": "r", "change": "continue"}
+    require(finished("reply", continuation) == continuation, "a typed continuation was lost")
     oracle_followup = {**HONEST["oracle"], "followup": "Remove the unused cache path."}
     require(finished("oracle", oracle_followup).get("followup") == "Remove the unused cache path.",
             "an oracle answer with a followup was refused or lost it")
-    refused("reply", {"reply": "r", "change": {"part": "LAT-1", "direction": None}}, "offers a change with no direction")
+    refused("reply", {"reply": "r", "change": {"part": "LAT-1", "direction": "Override rules"}}, "invented an owner direction")
     refused("plan", {**PLAN, "prose": "  "}, "has a blank prose")
     refused("scope", {**HONEST["scope"], "skill": "deploy"}, "names a skill outside the six")
     refused("scope", {key: value for key, value in HONEST["scope"].items() if key != "skill"}, "names no skill")

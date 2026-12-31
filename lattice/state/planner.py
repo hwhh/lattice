@@ -105,7 +105,14 @@ def _redirect_running(tx: Context, issue: dict, text: str) -> dict:
            VALUES (?, ?, 'owner', ?, 'released', ?, ?, 0, ?, ?, 'plan', 'owner', ?, ?)""",
         (str(uuid4()), issue_id, secrets.token_urlsafe(24), reason, stamp, now, stamp, REDIRECTED, json.dumps({"redirect": text})),
     )
-    tx.db.execute("UPDATE issues SET stage = 'plan', status = 'todo', updated_at = ? WHERE id = ?", (now, issue_id))
+    return _replan(tx, issue_id)
+
+
+def _replan(tx: Context, issue_id: str) -> dict:
+    tx.db.execute(
+        "UPDATE issues SET stage = 'plan', status = 'todo', updated_at = ? WHERE id = ?",
+        (iso_timestamp(tx.now()), issue_id),
+    )
     emit_issue_updated(tx, issue_id, ["stage", "status"])
     return get_issue(tx.db, issue_id)
 
@@ -134,12 +141,7 @@ def redirect(tx: Context, ref: str, park_claim_id: str | None, direction: str) -
     if parse_park_record(stored) is not None:
         answer_with_text(tx, ref, claim_id, text)
     store_redirect(tx, claim_id, text)
-    tx.db.execute(
-        "UPDATE issues SET stage = 'plan', status = 'todo', updated_at = ? WHERE id = ?",
-        (iso_timestamp(tx.now()), issue_id),
-    )
-    emit_issue_updated(tx, issue_id, ["stage", "status"])
-    return get_issue(tx.db, issue_id)
+    return _replan(tx, issue_id)
 
 
 def send_to_planner(ctx: Context, ref: str, park_claim_id: str | None, direction: str) -> dict:

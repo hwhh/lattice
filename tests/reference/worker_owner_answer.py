@@ -22,6 +22,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from http_oracle import require
+from sqlite_migration import CURRENT, historical
 from support.plan_world import CONTRACT, chunk, plan, review, sub_plan
 from support.project_http import claim_cases, install_wheel, run_installed
 from support.published import PLAN, publish, rows, two
@@ -39,10 +40,11 @@ from lattice.worker.scope import parent_scope
 from lattice.state import wake
 from lattice.state.database import open_db
 from lattice.state.executors import write_quota_cache
-from lattice.state.result_json import MAX_RESULT_BYTES
+from lattice.team.supervisor import DELIVERY, INFORMATION
 from lattice.state.comments import NOT_CHANGED, TOO_LATE, apply_triage, notify_backlog_overlap
 from lattice.state.dependencies import add_dependency
 from lattice.state.issues import create_issue, delete_issue, update_issue
+from lattice.state.projects import create_project, delete_project
 from lattice.state.dropped import NOTE
 from lattice.localqueue.queue import LOCAL_AGENT
 from lattice.worker.wire import Fenced
@@ -421,28 +423,27 @@ def pause_stages(root):
         db.execute("UPDATE stages SET paused = 1")
 
 
-def offering(part, direction):
-    return {**REPLYING, "output": {"reply": f"Changing {part} now.", "change": {"part": part, "direction": direction}}}
+def offering(part):
+    return {**REPLYING, "output": {"reply": f"Changing {part} now.", "change": {"part": part}}}
 
 
 def replied(world, root, ask, *sessions):
-    """The real worker's replies to one message on `ask` for each session, as the API lists them. A reply whose change was not made ends
-    with the sentence that says so."""
-    # In order, not by prompt: what a script's `match` entries took stays taken in the next script.
-    scripted(world, *({key: value for key, value in session.items() if key != "match"} for session in sessions))
-    for _ in sessions:
-        require_exit(root.run("comment", ask, "Do it another way."), 0, "comment")
+    """Send the actual owner's direction. A PM reply names a part but supplies no direction."""
+    queue = local_queue(root)
+    available = queue.changeable(ask)
+    entries = []
+    for session in sessions:
+        entries.append({key: value for key, value in session.items() if key != "match"})
+        if session["output"].get("change", {}).get("part") in available:
+            entries.append(deciding(session.get("intent", DELIVERY), 0.95))
+        require_exit(root.run("comment", ask, session.get("message", "Do it another way.")), 0, "comment")
+    scripted(world, *entries)
     require_exit(root.worker(), 0, "the replies")
-    found = [comment for comment in local_queue(root).comments(ask) if comment["replyTo"]][-len(sessions):]
-    for session, comment in zip(sessions, found, strict=True):
-        reply = session["output"]["reply"]
-        endings = {f"{reply} {NOT_CHANGED}", f"{reply} {TOO_LATE}"} if session["output"].get("change") and comment["change"] is None else {reply}
-        require(comment["body"] in endings, f"the message got {comment}")
-    return found
+    return [comment for comment in queue.comments(ask) if comment["replyTo"]][-len(sessions):]
 
 
 def offered(world, root, ask, *changes):
-    return replied(world, root, ask, *(offering(*change) for change in changes))
+    return replied(world, root, ask, *({**offering(part), "message": message} for part, message in changes))
 
 
 def work(root):
@@ -486,6 +487,89 @@ def prove_wait_awake(root, queue, claimed):
     wake._LIBC = libc
 
 
+def duplicate_redirect(world, root, queue):
+    first = queue.comment("LAT-1", "Export CSV.")
+    queue.comment("LAT-1", "Export CSV.")
+    card = queue.reply(first["id"], "Changing LAT-1 now.", author_role="pm", part="LAT-1")
+    require(card["change"]["appliedAt"] and card["body"] == "Changing LAT-1 now." and rows(root, REDIRECTS) == [(1, "Export CSV.")]
+            and issue_row(root, 1)[:2] == ("plan", "todo"), f"the change was not made in the reply's write: {card} {rows(root, REDIRECTS)}")
+    waits = merging(root, queue, "waits")
+    before = work(root)
+    scripted(world, {key: value for key, value in offering("LAT-1").items() if key != "match"}, deciding(DELIVERY, 0.95))
+    require_exit(root.worker(), 0, "duplicate redirect")
+    require(not queue.comments("LAT-1")[-1]["change"] and work(root) == before,
+            f"a duplicate redirect stopped the intervening claim: {rows(root, REDIRECTS)}")
+    require(json.dumps({"part": "LAT-1", "direction": "Export CSV.", "state": "made"}) in Path(f"{world.claude}.prompt-0").read_text(),
+            "the next reply's prompt does not say the change was made")
+    return waits
+
+
+def prove_upgraded_redirect(scratch):
+    """A schema-35 PM could paraphrase an instruction. Both the owner's words and the direction actually applied are repeats."""
+    world, root = world_and_root(scratch, "upgraded", kind=None)
+    old = world.scratch / "prior.sqlite"
+    historical(old, 35)
+    original, direction = "Export CSV.", "Export the report as CSV."
+    stamp = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    change = {"part": "LAT-1", "direction": direction, "appliedAt": stamp}
+    with closing(sqlite3.connect(old)) as db, db:
+        db.executescript("""
+            INSERT INTO projects (id,key,name,color,issue_seq,created_at,updated_at) VALUES ('p','LAT','lattice','#000',1,'now','now');
+            INSERT INTO issues (id,project_id,number,title,status,stage,origin,created_at,updated_at)
+              VALUES ('i','p',1,'Export the report','in_progress','build','ordinary','now','now');
+            UPDATE stages SET paused = 1;
+        """)
+        db.execute("""INSERT INTO claims (id,issue_id,agent,token,state,claimed_at,lease_seconds,lease_expires_at,ended_at,stage,kind,code,result) VALUES
+            ('redirect','i','owner','r','released',?,0,?,?,'plan','owner','redirected',?),
+            ('live','i','worker','w','active',?,900,strftime('%Y-%m-%dT%H:%M:%fZ','now','+15 minutes'),NULL,'build',NULL,NULL,NULL)""",
+            (stamp, stamp, stamp, json.dumps({"redirect": direction}), stamp))
+        db.execute("""INSERT INTO issue_comments (id,issue_id,author_role,author,body,created_at,reply_tries,reply_to,change) VALUES
+            ('m','i','owner','owner',?,?,1,NULL,NULL), ('r','i','pm','lattice','Changing it.',?,NULL,'m',?)""",
+            (original, stamp, stamp, json.dumps(change)))
+        for kind, event in (
+            ("issue.commented", {"actor": "owner", "comment": {"id": "m", "authorRole": "owner", "body": original}}),
+            ("issue.updated", {"actor": "dispatcher", "changes": ["stage", "status"]}),
+            ("issue.commented", {"actor": "dispatcher", "comment": {"id": "r", "authorRole": "pm", "replyTo": "m", "change": change}}),
+        ):
+            db.execute("INSERT INTO outbox (topic,key,type,payload,created_at) VALUES ('lattice.issues','i',?,?,?)", (kind, json.dumps(event), stamp))
+    old.replace(root.path / "db/lattice.sqlite")
+    before = rows(root, "SELECT * FROM claims")
+    repeats = offered(world, root, "LAT-1", ("LAT-1", original), ("LAT-1", direction))
+    require(rows(root, "PRAGMA user_version") == [(CURRENT,)] and not any(reply["change"] for reply in repeats)
+            and rows(root, "SELECT * FROM claims") == before, f"a duplicate revoked active work across the upgrade: {repeats}")
+    require(json.dumps({"part": "LAT-1", "direction": direction, "state": "made"}) in planner_prompt(world, 0),
+            "the PM lost the actual direction applied before the upgrade")
+    print("PASS repeating a pre-upgrade message or its paraphrased direction preserves the active claim")
+    owner(root, delete_project, "LAT", lambda _: None)
+    owner(root, create_project, {"key": "LAT", "name": "lattice"})
+    owner(root, create_issue, {"projectId": "LAT", "title": "Another report", "stage": "plan"})
+    queue = local_queue(root)
+    message = queue.comment("LAT-1", direction)
+    reply = queue.reply(message["id"], "Changing it.", author_role="pm", part="LAT-1")
+    require(reply["change"], "a new part inherited an old direction when its project key was reused")
+    print("PASS a recreated project can reuse a part label without inheriting a previous direction")
+
+
+def prove_renewed_redirect(scratch):
+    world, root = world_and_root(scratch, "renewed")
+    queue = local_queue(root)
+    first = queue.comment("LAT-1", "Export CSV.")
+    queue.reply(first["id"], "Changing it.", author_role="pm", part="LAT-1")
+    claim = asyncio.run(queue.claim("plan", LOCAL_AGENT, 90, "format", repo="lattice"))
+    asyncio.run(queue.release(claim.job.issue.id, claim.claim.token, {"kind": "owner", "code": "needs-input", "reason": "Choose",
+        "questions": [{"q": "Which format?", "options": ["PDF", "CSV"], "recommendation": "PDF", "blocking": True}]}))
+    require_exit(root.run("answer", "LAT-1", "Export PDF."), 0, "answer")
+    for decision in ("answer", "edit"):
+        if decision == "edit":
+            owner(root, update_issue, "LAT-1", {"description": "Export PDF."})
+        waits = merging(root, queue, decision)
+        (renewed,) = offered(world, root, "LAT-1", ("LAT-1", "Export CSV."))
+        require(renewed["change"] and renewed["change"]["direction"] == "Export CSV." and fenced(queue, waits),
+                f"a renewed direction after an owner {decision} was dropped: {renewed}")
+        require('"state": "made"' not in planner_prompt(world, 0), f"the PM still saw a current redirect after the {decision}")
+    print("PASS an owner answer or edit supersedes the earlier redirect in the PM prompt and allows the owner to renew it")
+
+
 def prove_change_made(scratch):
     """A reply's change is made in the reply's own write, and a reply with none writes nothing (north_star_v2 drops the changes that do not
     fit). A merge claim that waits is stopped by a change; once it is marked landing, or after a marked one expired, a change is too late and the reply says so. Landing
@@ -496,13 +580,10 @@ def prove_change_made(scratch):
     before = work(root)
     (plain,) = replied(world, root, "LAT-1", {**REPLYING, "output": {"reply": "Glad it helps."}})
     require(plain["change"] is None and work(root) == before, f"a thank-you holds {plain}, or moved the work")
-    (card,) = offered(world, root, "LAT-1", ("LAT-1", "Export CSV."))
-    require(card["change"]["appliedAt"] and card["body"] == "Changing LAT-1 now." and rows(root, REDIRECTS) == [(1, "Export CSV.")]
-            and issue_row(root, 1)[:2] == ("plan", "todo"), f"the change was not made in the reply's write: {card} {rows(root, REDIRECTS)}")
-    replied(world, root, "LAT-1", REPLYING)
-    require(json.dumps({"part": "LAT-1", "direction": "Export CSV.", "state": "made"}) in Path(f"{world.claude}.prompt-0").read_text(),
-            "the next reply's prompt does not say the change was made")
-    waits = merging(root, queue, "waits")
+    waits = duplicate_redirect(world, root, queue)
+    before = work(root)
+    (invented,) = replied(world, root, "LAT-1", {**offering("LAT-1"), "message": "Did they say 'Export PDF'?", "intent": INFORMATION})
+    require(not invented["change"] and work(root) == before, "an invented redirect stopped a live merge claim")
     (stops,) = offered(world, root, "LAT-1", ("LAT-1", "Export PDF."))
     require(stops["change"]["appliedAt"] and root.claims()[-2][0] == "revoked" and rows(root, REDIRECTS)[-1] == (1, "Export PDF.")
             and issue_row(root, 1)[:2] == ("plan", "todo"), f"a change did not stop the waiting merge: {root.claims()}")
@@ -537,8 +618,8 @@ def prove_change_made(scratch):
         db.execute("UPDATE stages SET paused = 0")
     settled(root, queue, 1, "verify", {"pr": 1, "head": "a" * 40}, "merge")  # verified again, as after a rework
     pause_stages(root)
-    (again,) = offered(world, root, "LAT-1", ("LAT-1", "Export INI."))
-    require(again["change"] and again["change"]["appliedAt"] and rows(root, REDIRECTS)[-1] == (1, "Export INI."),
+    (again,) = offered(world, root, "LAT-1", ("LAT-1", "Export CSV."))
+    require(again["change"] and again["change"]["appliedAt"] and rows(root, REDIRECTS)[-1] == (1, "Export CSV."),
             f"a mark from before the latest verify still refused the change: {again}")
     print("PASS a reply's change is made in its own write and a reply with none writes nothing; a change stops a waiting merge, whose claim is then "
           "fenced; after the landing mark, after a marked claim expired or was released as a retry, a change is too late and the reply says so, "
@@ -551,7 +632,8 @@ def prove_change_bound(scratch):
     world, root = published_case(scratch, "change-bound")
     group = {"goal": "Contract", "done_when": ["Every export covers twelve months"], "out_of_scope": [], "chunks": []}
     children = [{"key": key, "title": key, "description": f"{key}.", "stage": "build"} for key in ("pdf", "csv")]
-    settled(root, local_queue(root), 3, "plan", {"plan": f"```json plan\n{json.dumps(group)}\n```"}, "close", {"children": children, "edges": []})
+    queue = local_queue(root)
+    settled(root, queue, 3, "plan", {"plan": f"```json plan\n{json.dumps(group)}\n```"}, "close", {"children": children, "edges": []})
     pause_stages(root)
     (card,) = offered(world, root, "LAT-1", ("LAT-5", "Cover one month."))
     require(card["change"] and card["change"]["part"] == "LAT-5", f"a nested part was not offered: {card}")
@@ -560,6 +642,22 @@ def prove_change_bound(scratch):
     bound = [(sorted(held["binds"]), held["lines"]) for held in facts["must_hold"]]
     require(bound == [(["LAT-2", "LAT-4", "LAT-5"], PLAN["done_when"]), (["LAT-4", "LAT-5"], group["done_when"])], f"the lines that bind the parts are {bound}")
     print("PASS on the top ask's page the prompt holds the lines of the split part between it and a part it may change, bound to that part and not to another")
+    owner(root, update_issue, "LAT-3", {"parentId": None})
+    owner(root, delete_issue, "LAT-1")
+    original = "Report one month only."
+    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+        # Recreate the surviving history of a schema-35 PM paraphrase.
+        db.execute("""UPDATE outbox SET payload = json_set(payload, '$.comment.body', ?)
+                      WHERE type = 'issue.commented' AND json_extract(payload, '$.comment.id') = ?""", (original, card["replyTo"]))
+        db.execute("UPDATE stages SET paused = 0")
+    claim = asyncio.run(queue.claim("plan", LOCAL_AGENT, 90, "detached", repo="lattice"))
+    require(claim.job and claim.job.issue.identifier == "LAT-5", "the detached part did not start planning")
+    before = work(root)
+    for message in (original, "Cover one month."):
+        duplicate = queue.comment("LAT-5", message)
+        reply = queue.reply(duplicate["id"], "Changing it.", author_role="pm", part="LAT-5")
+        require(not reply["change"] and work(root) == before, "deleting a former ancestor let a duplicate revoke the part's claim")
+    print("PASS the owner's words and the applied direction still protect active work after deleting the former ancestor")
 
 
 
@@ -580,12 +678,17 @@ def prove_change_part(scratch):
     require(issue_row(root, 2)[:2] == ("plan", "todo") and rows(root, others) == untouched and rows(root, REDIRECTS) == [(2, "Return CSV.")],
             f"the change on one part changed another, or the ask: {rows(root, REDIRECTS)}")
     require(all(json.dumps(line) in Path(f"{world.claude}.prompt-0").read_text() for line in lines), "the prompt lacks a done-when line of the split ask")
-    require(json.dumps({"part": "LAT-2", "direction": "Return CSV.", "state": "made"}) in Path(f"{world.claude}.prompt-1").read_text(),
+    require("Start over." not in planner_prompt(world, 0) and
+            json.dumps({"part": "LAT-2", "direction": "Return CSV.", "state": "made"}) in planner_prompt(world, 2),
             "the prompt does not say an earlier change was made")
     (own,) = offered(world, root, "LAT-2", ("LAT-2", "Return JSON."))
     require(own["change"] and own["change"]["part"] == "LAT-2", f"on the part's own page the reply holds {own}")
     require(all(json.dumps(line) in Path(f"{world.claude}.prompt-0").read_text() for line in lines),
             "on a part's page the prompt lacks a done-when line of the ask it is part of")
+    (renewed,) = offered(world, root, "LAT-1", ("LAT-2", "Return CSV."))
+    require(json.dumps({"part": "LAT-2", "direction": "Return CSV.", "state": "superseded"}) in planner_prompt(world, 0)
+            and renewed["change"] and rows(root, REDIRECTS)[-1] == (2, "Return CSV."),
+            "the parent thread did not respect the part's later direction and then renew its own")
     with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE stages SET paused = 0")
     # Merged with its live check queued: still open and not parked, so only its merge says it cannot be planned again.
@@ -600,39 +703,28 @@ def prove_change_part(scratch):
 
 
 def prove_change_parked(scratch):
-    """On an ask parked on a question, the change a reply carries answers the question once with its direction and plans the ask again
-    with it."""
+    """The PM cannot answer a park. A direct owner redirect still can."""
     world, root = world_and_root(scratch, "change-parked")
     scripted(world, scoping(), planning(asking("x" * 600)))
     require(root.worker().stdout == "park LAT-1 plan\nidle\n", f"the question did not park: {root.claims()}")
     held = "SELECT id, result FROM claims WHERE kind = 'owner'"
     ((parked, record),) = rows(root, held)
     pause_stages(root)
-    # A park so full that the answer fits beside it and the direction then does not: `redirect` answers it, then raises.
-    first = json.loads(record)["questions"][:1]
-    full = json.dumps({"questions": first, "blocked": "p" * (MAX_RESULT_BYTES - len(json.dumps({"questions": first})) - 1600)})
-    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
-        db.execute("UPDATE claims SET result = ? WHERE id = ?", (full, parked))
     before = work(root)
-    (refused_card,) = offered(world, root, "LAT-1", ("LAT-1", "z" * 1000))
-    require(refused_card["change"] is None and refused_card["body"].endswith(NOT_CHANGED) and work(root) == before,
-            f"a redirect that raised after answering the park left its answer, or the reply was lost: {refused_card}")
-    with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
-        db.execute("UPDATE claims SET result = ? WHERE id = ?", (record, parked))
-    (card,) = offered(world, root, "LAT-1", ("LAT-1", ANSWER))
+    (refused,) = offered(world, root, "LAT-1", ("LAT-1", ANSWER))
+    require(not refused["change"] and "question" in refused["body"] and work(root) == before, "the PM answered a park")
+    require_exit(root.run("redirect", "LAT-1", ANSWER), 0, "direct redirect on a park")
     ((same, answered),) = rows(root, held)
     answered = json.loads(answered)
-    require(card["change"]["appliedAt"] and same == parked and answered["redirect"] == ANSWER and issue_row(root, 1)[:2] == ("plan", "todo")
-            and answered["answers"] == [{"index": index, "answer": ANSWER} for index in range(len(answered["questions"]))],
-            f"the reply's change stored {answered}")
+    require(same == parked and answered["redirect"] == ANSWER and issue_row(root, 1)[:2] == ("plan", "todo")
+            and answered["answers"] == [{"index": index, "answer": ANSWER} for index in range(len(json.loads(record)["questions"]))],
+            "a direct owner redirect did not answer the original questions")
     with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("UPDATE stages SET paused = 0")
     scripted(world, scoping(), planning(asking("y" * 600)))
     require(root.ticks(1) == ["park LAT-1 plan"], f"the ask was not planned again: {root.claims()}")
     direction_in(Path(f"{world.claude}.prompt-0").read_text(), ANSWER)
-    print("PASS on an ask parked on a question the reply's change answers it once with the direction and plans the ask again with it; a redirect "
-          "that answered the park and then raised left the park and the ask as they were, and the reply said nothing was changed")
-
+    print("PASS a PM redirect leaves an owner park untouched, while the owner's direct redirect answers and replans")
 
 
 def answers(root, lat, count):
@@ -723,7 +815,7 @@ def prove_stale_decisions():
 def installed(scratch):
     require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
     claim_cases((prove_permission_stop, prove_question_park, prove_build_park, prove_dropped, prove_dropped_split,
-                 prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_change_made, prove_change_bound, prove_change_part, prove_change_parked,
+                 prove_dropped_subtree, prove_groom_refused, prove_message_on_a_question, prove_change_made, prove_upgraded_redirect, prove_renewed_redirect, prove_change_bound, prove_change_part, prove_change_parked,
                  prove_redirect_split_child,
                  lambda scratch: prove_partial_override(), lambda scratch: prove_stale_decisions()), scratch)
 

@@ -23,7 +23,7 @@ from support.worker_world import git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, blocked, case
 from worker_plan import child, planning
 from worker_scope import SCOPE
-from worker_verify import BLOCKER, OPUS, near_limit, report, row, scenarios
+from worker_verify import BLOCKER, OPUS, evidence_keys, near_limit, report, row, scenarios
 from worker_verify_unproven import trace
 
 from lattice.cli import worker as cli_worker
@@ -277,6 +277,12 @@ def prove_integration(scratch):
                 "done LAT-4 merge", "done LAT-1 verify"]
     require(result.stdout.splitlines()[:len(expected)] == expected, f"integration: {result.stdout!r} {root.claims()}")
     require(any("evidence criteria" in str(reason) for *_, reason in root.claims()), "the missing integration row was accepted")
+    part = {("d1", "ordinary", None), ("d1", "adverse", None), ("d2", "ordinary", None), ("d2", "adverse", "api"),
+            ("d3", "ordinary", None), ("d3", "adverse", None), ("before", "supplemental", None)}
+    live = {("d1", "ordinary", None), ("d1", "adverse", None), ("d2", "ordinary", None), ("d2", "adverse", None)}
+    for index, expected in ((6, part), (7, part), (12, live)):
+        keys = evidence_keys(Path(f"{world.claude}.prompt-{index}").read_text())
+        require(keys == expected, f"integration: verifier {index} was asked for {keys}, expected {expected}")
     require(int(Path(f"{world.claude}.taken").read_text()) == len(sessions) + 1, "unexpected check-only session")
     root.require_clean("integration")
     require_shared(world, root)

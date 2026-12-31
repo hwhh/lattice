@@ -17,6 +17,7 @@ from lattice.domain.merged import is_merge
 from lattice.worker.skills import SKILL_NAMES
 
 from .budget import ask_members, ask_spend, awaiting_budget
+from .continuation import quoted_context
 from .deliveries import publications
 from .errors import DomainError, conflict, invalid_request
 from .discovery import repair_source
@@ -246,6 +247,19 @@ def _workflow(db: sqlite3.Connection, graph: WorkGraph, issues: dict[str, sqlite
             "recent": recent[:4], "parts": len(parts), "done": sum(issues[part]["status"] == "done" for part in parts)}
 
 
+def _continuation(tx: Context, issue: dict) -> dict:
+    """The quoted answer pertains to the original request alone. Editing the ask supersedes it."""
+    if issue["stage"] not in ("plan", "answer"):
+        return {}
+    quoted = quoted_context(tx, issue)
+    if not quoted:
+        return {}
+    # Only an authorized PM reply confirms delivery. A card can be edited into a question.
+    confirmed = tx.db.execute("SELECT 1 FROM issue_comments WHERE followup_id = ? AND reply_to IS NOT NULL AND author_role = 'pm'",
+                              (issue["id"],)).fetchone()
+    return {"continuation": quoted, "confirmedChange": bool(confirmed)}
+
+
 def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str, str]) -> dict:
     issue_id = claim["issue_id"]
     graph, issues = load_graph(tx.db)
@@ -261,6 +275,7 @@ def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str,
     projected = {key: issue[key] for key in (
         "id", "identifier", "title", "description", "projectId", "origin", "discoveryDepth", "stage",
     )}
+    projected.update(_continuation(tx, issue))
     if "skill" in (settings := issue.get("executionSettings") or {}):
         projected["skill"] = settings["skill"]
     if inherited := _inherited_skill(tx.db, issue):

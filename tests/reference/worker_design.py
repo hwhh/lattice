@@ -19,7 +19,7 @@ from support.project_http import install_wheel
 from support.worker_world import git, require_exit
 from worker_build import BUNDLE, COMMIT, OPENED, case as build_case
 from worker_scope import SCOPE, query
-from worker_verify import case, completed, finding, report, require_ticks, row
+from worker_verify import case, completed, evidence_keys, finding, report, require_ticks, row
 
 from lattice.cli import worker as cli_worker
 from lattice.worker.ladder import criteria_signature
@@ -93,6 +93,8 @@ def prove_flagged(scratch):
     require("id `design`" in prompt and '"file": "src/promo.css"' in prompt and '"rule": "side-tab"' in prompt and '"line": 2' in prompt,
             "flagged: the verify prompt lacks the design finding")
     require(json.dumps([{"id": "d1", "text": SCOPE["done_when"][0]}]) in prompt, "flagged: the criteria changed")
+    expected = {("d1", "ordinary", None), ("d1", "adverse", None), ("design", "supplemental", None), ("before", "supplemental", None)}
+    require(evidence_keys(prompt) == evidence_keys(verify_prompt(world, 3)) == expected, "flagged: wrong evidence requested on verify or retry")
     # k7: a finding the ask requires is answered in the `design` row citing the ask; the verifier is never told to ask the owner.
     require("your `design` evidence row cites the ask's words that require it" in prompt and "report `needs-input`" not in prompt,
             "flagged: the verify prompt still sends a required style to the owner")
