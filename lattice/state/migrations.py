@@ -433,4 +433,6 @@ MIGRATIONS: tuple[str | Callable[[sqlite3.Connection], None], ...] = (
     PRIMARY KEY (owner, submission_id)
   ) WITHOUT ROWID;
   """,
+    # Version 35: a terminal system reply deferred by an owner pause survives worker restarts.
+    "ALTER TABLE issue_comments ADD COLUMN pending_reply TEXT;",
 )

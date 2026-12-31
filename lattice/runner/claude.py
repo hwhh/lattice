@@ -139,10 +139,12 @@ def _usage_limit(event: dict) -> OracleUsageLimit | None:
 def _api_error(event: dict, text: str, synthetic: str | None, code: str | None) -> OracleProtocolError | None:
     """The API's own error, which the CLI ends a session with as a `success` that is an error, or in place of an answer as `synthetic`,
     the text of a message it wrote itself, with its `code` for the error. Any other text is the model's, whatever it says."""
+    status = event.get("api_error_status")
     failed = event.get("is_error") is True and event.get("subtype") == "success"
     if not failed and (event.get("structured_output") is not None or not text or text != synthetic):
+        if event.get("is_error") is True and type(status) is int:
+            return OracleProtocolError(f"Oracle CLI reported API status {status}", whose=cli_error("", status))
         return None
-    status = event.get("api_error_status")
     named = f" (status {status})" if type(status) is int and str(status) not in text else ""
     return OracleProtocolError((text or "Oracle CLI reported a failed result (success)") + named, whose=cli_error(text, status, code))
 
@@ -449,12 +451,7 @@ class OracleStream(LineStream):
             self.model, given, written, cache_read, cache_written,  # ty: ignore[invalid-argument-type]
             turns if before is None or before.turns is None or turns is None else before.turns + turns, _count(event.get("duration_api_ms")), ok,
         )
-        # A completed turn can report earlier denied tools and still deliver the requested result.
-        denials = event.get("permission_denials")
-        if event.get("terminal_reason") == "permission_denied" or (
-            event.get("subtype") == "error_during_execution" and event.get("is_error") is True
-            and isinstance(denials, list) and any(as_object(item).get("tool_name") for item in denials)
-        ):
+        if event.get("terminal_reason") == "permission_denied":
             raise OraclePermissionDenied(PROVIDER)
         if event.get("subtype") == "error_max_turns":
             raise OracleTurnLimit("Oracle CLI stopped at its turn limit")
@@ -463,6 +460,12 @@ class OracleStream(LineStream):
             raise OracleSessionFailed("Oracle CLI did not produce schema-valid output", said=text)
         if (failure := _api_error(event, text, self._synthetic, self._code)) is not None:
             raise failure
+        # The list covers the entire turn. Infer a refusal only when nothing else explains its failure.
+        denials = event.get("permission_denials")
+        if (event.get("subtype") == "error_during_execution" and event.get("is_error") is True
+                and event.get("terminal_reason") is None and self._limit is None
+                and isinstance(denials, list) and any(as_object(item).get("tool_name") for item in denials)):
+            raise OraclePermissionDenied(PROVIDER)
         if not ok:
             # The subtype is the CLI's own short kind of failure.
             subtype = event.get("subtype")

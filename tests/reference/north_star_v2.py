@@ -430,7 +430,9 @@ def prove_reply_cooldown(scratch: Path) -> None:
     require_exit(root.run("resume"), 0, "resume")
 
     lost = replying("", api_error="API Error: Connection error.")
-    reply_script(world, lost, replying("After a blip."), *[lost] * 6)
+    outage = replying("", raw=[{"type": "result", "subtype": "error_during_execution", "is_error": True, "api_error_status": 503,
+                             "permission_denials": [{"tool_name": "Read"}]}], die=True)
+    reply_script(world, outage, replying("After a blip."), *[lost] * 6)
     asyncio.run(post_messages(root, ask, "third", "fourth"))
     ended_with(quick_worker(root, "--until-idle", cooldown=60), 4, "a lost connection under --until-idle")
     require(replies(root)[2:] == [("third", "pm", "After a blip.")] and tries(root)[3] == ("fourth", 0), f"the replies are {replies(root)}, the tries {tries(root)}")
@@ -521,7 +523,9 @@ def prove_ask_that_always_errors(scratch: Path) -> None:
 def prove_reply_holds(scratch: Path) -> None:
     """A usage limit and a pause spend no try and leave the reply owed."""
     world, root, ask = quiet_root(scratch, "reply-holds")
-    reply_script(world, replying("The first."), replying("", usage_limit=True))
+    limited = {"type": "result", "subtype": "error_during_execution", "is_error": True, "api_error_status": 429,
+               "terminal_reason": "blocking_limit", "permission_denials": [{"tool_name": "Read"}]}
+    reply_script(world, replying("The first."), replying("", raw=[limited], die=True))
     asyncio.run(post_messages(root, ask, *(f"message {number} of twelve" for number in range(1, 13))))
     ended_with(quick_worker(root, "--until-idle"), 4, "a usage-limited reply")
     require(replies(root) == [("message 1 of twelve", "pm", "The first.")] and tries(root)[1] == ("message 2 of twelve", 0),
