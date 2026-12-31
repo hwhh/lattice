@@ -170,9 +170,9 @@ def _current_direction(tx: Context, graph: WorkGraph, part: str) -> tuple[str | 
     """The current PM receipt, if any, and the words that would repeat the last direction. Its thread may no longer contain the part."""
     # Reopening a deleted project can reuse a label. Its old receipts predate this part's creation.
     row = tx.db.execute(
-        f"""SELECT type, payload, seq FROM outbox WHERE key = ? AND (type = 'issue.created' OR ({_OWNER_DECISION}))
+        f"""SELECT type, payload, key, seq FROM outbox WHERE key = ? AND (type = 'issue.created' OR ({_OWNER_DECISION}))
             UNION ALL
-            SELECT type, payload, seq FROM outbox
+            SELECT type, payload, key, seq FROM outbox
             WHERE type = 'issue.commented' AND json_extract(payload, '$.comment.authorRole') = 'pm'
               AND json_extract(payload, '$.comment.change.appliedAt') IS NOT NULL
               AND json_extract(payload, '$.comment.change.part') = ?
@@ -181,12 +181,15 @@ def _current_direction(tx: Context, graph: WorkGraph, part: str) -> tuple[str | 
     ).fetchone()
     if not row or row[0] == "issue.created":
         return None, ()
-    event, data = row[0], json.loads(row[1])
+    event, data, source = row[0], json.loads(row[1]), row[2]
     if event == "issue.commented":
         # Before version 36 the PM could paraphrase the owner's message. Neither text grants a new action.
         receipt = data["comment"]
         original = tx.db.execute(
-            "SELECT body FROM issue_comments WHERE id = ? AND author_role = 'owner'", (receipt["replyTo"],),
+            """SELECT json_extract(payload, '$.comment.body') FROM outbox
+               WHERE key = ? AND type = 'issue.commented' AND json_extract(payload, '$.comment.authorRole') = 'owner'
+                 AND json_extract(payload, '$.comment.id') = ?""",
+            (source, receipt["replyTo"]),
         ).fetchone()
         direction = receipt["change"]["direction"]
         return receipt["id"], (direction, scrub(original[0]).strip(TRIM)) if original else (direction,)

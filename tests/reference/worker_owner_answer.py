@@ -643,15 +643,21 @@ def prove_change_bound(scratch):
     require(bound == [(["LAT-2", "LAT-4", "LAT-5"], PLAN["done_when"]), (["LAT-4", "LAT-5"], group["done_when"])], f"the lines that bind the parts are {bound}")
     print("PASS on the top ask's page the prompt holds the lines of the split part between it and a part it may change, bound to that part and not to another")
     owner(root, update_issue, "LAT-3", {"parentId": None})
+    owner(root, delete_issue, "LAT-1")
+    original = "Report one month only."
     with closing(open_db(root.path / "db/lattice.sqlite")) as db, db:
+        # Recreate the surviving history of a schema-35 PM paraphrase.
+        db.execute("""UPDATE outbox SET payload = json_set(payload, '$.comment.body', ?)
+                      WHERE type = 'issue.commented' AND json_extract(payload, '$.comment.id') = ?""", (original, card["replyTo"]))
         db.execute("UPDATE stages SET paused = 0")
     claim = asyncio.run(queue.claim("plan", LOCAL_AGENT, 90, "detached", repo="lattice"))
     require(claim.job and claim.job.issue.identifier == "LAT-5", "the detached part did not start planning")
     before = work(root)
-    duplicate = queue.comment("LAT-5", "Cover one month.")
-    reply = queue.reply(duplicate["id"], "Changing it.", author_role="pm", part="LAT-5")
-    require(not reply["change"] and work(root) == before, "detaching an ancestor let a duplicate revoke the part's claim")
-    print("PASS a direction on a former ancestor still protects the active claim from a duplicate on the part")
+    for message in (original, "Cover one month."):
+        duplicate = queue.comment("LAT-5", message)
+        reply = queue.reply(duplicate["id"], "Changing it.", author_role="pm", part="LAT-5")
+        require(not reply["change"] and work(root) == before, "deleting a former ancestor let a duplicate revoke the part's claim")
+    print("PASS the owner's words and the applied direction still protect active work after deleting the former ancestor")
 
 
 
