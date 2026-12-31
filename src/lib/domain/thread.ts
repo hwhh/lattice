@@ -76,8 +76,8 @@ export function threadRows(trace: Pick<Trace, "story" | "decisions" | "parks" | 
   // A question ask ends with its answer, so being done as well says nothing new.
   const events = story.filter((event) => !answered(event) && !open.has(runOf(event) ?? "") && !(answer && event.kind === "done" && !event.part) && !(hides && shown(event, plan)));
   const parked = parks.map((park) => ({ acts: parkWord(park) !== "Waiting", row: { key: `question:${park.claimId}`, at: asked(park.claimId) ?? now, kind: "question", park } satisfies ThreadRow }));
-  // A direct recommendation records its link on the answer card. Chat links stay with their replies.
-  const recommendation = answer && comments.findLast((comment) => comment.followup && !comment.replyTo);
+  // A direct recommendation records its link on the answer card. Chat and retry links stay with their messages.
+  const recommendation = answer && comments.findLast((comment) => comment.followup && comment.author === "recommendation");
   const rows = foldWaits([
     ...events.map((event) => eventRow(event, answer, recommendation?.followup ?? undefined)),
     ...decisions.map((decision): ThreadRow => ({ key: `answered:${decision.identifier}:${decision.stage}:${decision.answeredAt}`, at: decision.answeredAt, kind: "answered", decision })),

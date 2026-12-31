@@ -19,9 +19,9 @@ def _recommendation(tx: Context, fields: CreateIssueInput, answer_id: str) -> di
     issue, note = continue_answer(tx, source, None, fields["description"].strip(), answer_id)
     if issue is None:
         raise conflict("followup_blocked", note)
-    if not tx.db.execute("SELECT 1 FROM issue_comments WHERE issue_id = ? AND followup_id = ? AND reply_to IS NULL",
+    if not tx.db.execute("SELECT 1 FROM issue_comments WHERE issue_id = ? AND followup_id = ? AND author = 'recommendation'",
                          (source["id"], issue["id"])).fetchone():
-        insert_comment(tx, source["id"], author_role="system", author="lattice", body=f"Started follow-up {issue['identifier']}.",
+        insert_comment(tx, source["id"], author_role="system", author="recommendation", body=f"Started follow-up {issue['identifier']}.",
                        notify_pm=False, followup=issue)
     return issue
 

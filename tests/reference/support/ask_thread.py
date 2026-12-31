@@ -1152,7 +1152,11 @@ def continued(tab, world, proxy, shoot):
     until(tab, f"{row}?.innerText.includes('1 of 2')", True, "follow-up progress did not recover")
     seed.call("PATCH", f"/api/issues/{target['id']}", body={"status": "canceled"})
     until(tab, f"{row}?.innerText.includes('Canceled')", True, "a stopped continuation still showed progress")
-    print("PASS linked work advances in the answered chat, survives phone reload, 503 and cancellation")
+    retry = seed.call("POST", f"/api/issues/{target['id']}/retry", body={})["issue"]
+    opened(tab, source, "Invoice totals omit refunds")
+    retried = row.replace(target["identifier"], retry["identifier"])
+    until(tab, f"{retried}?.innerText.includes('Plan')", True, "a retry without a recommendation lost its link on reload")
+    print("PASS linked work advances in the answered chat, survives phone reload, 503, cancellation and retry")
 
 
 def prior_context(seed, issue):

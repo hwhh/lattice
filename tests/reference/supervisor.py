@@ -20,7 +20,7 @@ from support.project_http import install_wheel, run_installed
 from support.published import BUILD, VERIFY
 from support.worker_world import Root, require_exit
 from worker_build import asking_about, decided_state
-from worker_owner_answer import owner, pause_stages
+from worker_owner_answer import merging, owner, pause_stages, settled
 from worker_plan import DECIDE, building, deciding, local_queue, planning, prompt, scripted, taken
 from worker_scope import SCOPE, SCOPE_MODEL, query
 from worker_verify import report, row
@@ -389,23 +389,60 @@ def prove_no_authority(world):
     print("PASS non-owner, quotes, low confidence and permission denial refused. Concurrent settlement once. Ambiguous scope stopped at planning")
 
 
-def prove_park_race(world):
-    root = Root(world, "park-race", "ask", ASK)
+def prove_retry(world):
+    root = Root(world, "retry-audits", "ask", "Audit exports.")
     queue = local_queue(root)
-    claim = asyncio.run(queue.claim("plan", LOCAL_AGENT, 90, "park-race", repo="lattice"))
-    pause_stages(root)
-    queue.comment("LAT-1", "Add tests.")
-    reply_script(world, replying("Adding tests.", {"part": "LAT-1"}, hold=True), {"match": "ownerMessage", **deciding(DELIVERY, 0.99)})
-    worker = quick_worker(root, "--until-idle")
-    wait_for(launched(world, 0, "held", "-0").exists, "reply never held")
-    asyncio.run(queue.release(claim.job.issue.id, claim.claim.token, {"kind": "owner", "code": "needs-input", "reason": "Choose",
-        "questions": [{"q": "Which platform?", "options": ["Mac", "Linux"], "recommendation": "Mac", "blocking": True}]}))
-    launched(world, 0, "release", "-0").touch()
-    ended_with(worker, 0, "park while replying")
-    reply = queue.comments("LAT-1")[-1]
-    require(not reply["change"] and "question" in reply["body"] and queue.trace("LAT-1")["parkClaimId"] == claim.claim.id
-            and query(root, "SELECT json_extract(result, '$.answers') FROM claims") == [(None,)], "the PM answered an intervening owner park")
-    print("PASS intervening owner question stayed unanswered while the PM session ran")
+    for number in (1, 3):
+        if number == 3:
+            require_exit(root.run("ask", "--repo", "lattice", "Audit imports."), 0, "second audit")
+        source = f"LAT-{number}"
+        settled(root, queue, number, "answer", {"verdict": "answered", "answers": [{"answer": f"Missing file {number}.", "evidence": [f"app.py:{number}"]}]})
+        message = queue.comment(source, FIX)
+        reply = queue.reply(message["id"], "Proposed.", author_role="pm", answer_id=queue.trace(source)["latestRunId"])
+        owner(root, update_issue, reply["followup"], {"status": "canceled"})
+
+    require([queue.try_again(ref, "") for ref in ("LAT-2", "LAT-4", "LAT-2")] == ["LAT-5", "LAT-6", "LAT-5"],
+            "retry conflated two audits or duplicated the same one")
+    recommendation(root, 409, description="Another change.")
+    for number in (1, 3):
+        source = f"LAT-{number}"
+        retry = queue.comments(source)[-1]["followup"]
+        claim = asyncio.run(queue.claim("plan", LOCAL_AGENT, 90, source, repo="lattice"))
+        issue = claim.job.issue
+        require(retry == issue.identifier and not issue.confirmedChange and json.loads(issue.continuation)["answers"] ==
+                [{"answer": f"Missing file {number}.", "evidence": [f"app.py:{number}"]}], "retry lost its link, mixed the quotes or granted authority")
+        owner(root, update_issue, retry, {"status": "canceled"})
+    print("PASS retries with identical owner words keep separate cited findings and links, without inheriting authorization")
+
+
+def prove_park_race(world):
+    for action in ("park", "answer", "redirect"):
+        root = Root(world, f"{action}-race", "ask", ASK)
+        queue = local_queue(root)
+        claim = asyncio.run(queue.claim("plan", LOCAL_AGENT, 90, "park-race", repo="lattice"))
+        pause_stages(root)
+        queue.comment("LAT-1", "Export CSV.")
+        reply_script(world, replying("Proposed.", {"part": "LAT-1"}, hold=action == "park"),
+                     {"match": "ownerMessage", **deciding(DELIVERY, 0.99), "hold": action != "park"})
+        worker = quick_worker(root, "--until-idle")
+        at = 0 if action == "park" else 1
+        wait_for(launched(world, at, "held", "-0").exists, "reply never held")
+        if action != "redirect":
+            asyncio.run(queue.release(claim.job.issue.id, claim.claim.token, {"kind": "owner", "code": "needs-input", "reason": "Choose",
+                "questions": [{"q": "Which format?", "options": ["PDF", "CSV"], "recommendation": "PDF", "blocking": True}]}))
+        if action != "park":
+            require_exit(root.run(action, "LAT-1", "Export PDF."), 0, action)
+            fresh = merging(root, queue, "fresh")
+        launched(world, at, "release", "-0").touch()
+        ended_with(worker, 0, f"{action} while replying")
+        reply = queue.comments("LAT-1")[-1]
+        require(not reply["change"], f"the PM overrode an intervening {action}")
+        if action == "park":
+            require("question" in reply["body"] and queue.trace("LAT-1")["parkClaimId"] == claim.claim.id
+                    and query(root, "SELECT json_extract(result, '$.answers') FROM claims") == [(None,)], "the PM answered an intervening owner park")
+        else:
+            require(queue.show("LAT-1")["claim"]["id"] == fresh.claim.id, f"the older message revoked work after the owner's {action}")
+    print("PASS an intervening owner question stays unanswered, and a direct answer or redirect keeps the new claim")
 
 
 if __name__ == "__main__":
@@ -413,7 +450,7 @@ if __name__ == "__main__":
         require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
         world = session_world(Path(sys.argv[2]) / "world")
         for proof in (prove_delivery, prove_plan_only, prove_owner, prove_edit, prove_resume, prove_refusal,
-                      prove_continue, prove_no_authority, prove_park_race):
+                      prove_continue, prove_no_authority, prove_retry, prove_park_race):
             proof(world)
         prove_recommendation(session_world(Path(sys.argv[2]) / "recommendation"))
     else:

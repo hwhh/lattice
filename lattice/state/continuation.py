@@ -6,11 +6,12 @@ from typing import Never
 from lattice.domain.graph import RESOLVED_STATUSES
 from lattice.domain.scrub import one_line, scrub_all
 
+from .attachments import copy_pictures
+from .deliveries import created
 from .events import sqlite_text
 from .issues import insert_issue
 from .publish import publish_card
 from .rows import get_issue
-from .try_again import copy_pictures
 from .workflow import Context
 
 MAX_CONTEXT = 50_000  # the planner's ordinary ask budget
@@ -65,6 +66,17 @@ def previous(tx: Context, issue_id: str, message_id: str | None) -> list[dict]:
     return [{"authorRole": role, "body": body, "change": json.loads(change) if change else None} for role, body, change in reversed(rows)]
 
 
+def quoted_context(tx: Context, issue: dict) -> str | None:
+    """Editing the ask supersedes the original quote, including when trying it again."""
+    quoted, = tx.db.execute("SELECT continuation_context FROM issues WHERE id = ?", (issue["id"],)).fetchone()
+    if not quoted:
+        return None
+    original = created(tx.db, issue["id"])
+    if any(issue[key] != original.get(key) for key in ("title", "description")):
+        return None
+    return quoted
+
+
 def _related(tx: Context, source: dict) -> list[dict]:
     """Earlier changes filed alongside this answer, including a mixed ask's original change."""
     ids = tx.db.execute(
@@ -76,20 +88,13 @@ def _related(tx: Context, source: dict) -> list[dict]:
     return [get_issue(tx.db, row[0]) for row in ids]
 
 
-def continue_answer(tx: Context, source: dict, message_id: str | None, body: str, claim_id: str) -> tuple[dict | None, str]:
-    """Check the same accepted answer again under the reply's writer lock. Never copy a previous delivery's branch."""
-    key = source["id"]
+def prior_work(tx: Context, source: dict, body: str) -> tuple[dict | None, str]:
+    """Reuse the same open request or refuse conflicting work, including for a retry."""
     if source["status"] != "done" or source["parentId"] or source["publishFor"]:
         return None, "I didn't start work. Only a completed answer can start a follow-up here."
     card = publish_card(tx, source, "")
     if card and any(repo["state"] != "published" for repo in card["repos"]):
         return None, UNPUBLISHED
-    current = tx.db.execute(
-        "SELECT id, stage FROM claims WHERE issue_id = ? AND state = 'completed' ORDER BY rowid DESC LIMIT 1", (key,),
-    ).fetchone()
-    answers = stage_answers(tx, key)
-    if not current or current[0] != claim_id or current[1] != "answer" or not answers or not all(item["evidence"] for item in answers):
-        return None, "I couldn't confirm a completed, cited answer for this message. No work started."
     for earlier in _related(tx, source):
         if earlier["status"] not in RESOLVED_STATUSES:
             if earlier["description"] == body:
@@ -98,6 +103,21 @@ def continue_answer(tx: Context, source: dict, message_id: str | None, body: str
         card = publish_card(tx, earlier, "")
         if card and any(repo["state"] != "published" for repo in card["repos"]):
             return None, f"Earlier work in {earlier['identifier']} is on a separate branch. Use Publish there before building on it."
+    return None, ""
+
+
+def continue_answer(tx: Context, source: dict, message_id: str | None, body: str, claim_id: str) -> tuple[dict | None, str]:
+    """Check the same accepted answer again under the reply's writer lock. Never copy a previous delivery's branch."""
+    key = source["id"]
+    current = tx.db.execute(
+        "SELECT id, stage FROM claims WHERE issue_id = ? AND state = 'completed' ORDER BY rowid DESC LIMIT 1", (key,),
+    ).fetchone()
+    answers = stage_answers(tx, key)
+    if not current or current[0] != claim_id or current[1] != "answer" or not answers or not all(item["evidence"] for item in answers):
+        return None, "I couldn't confirm a completed, cited answer for this message. No work started."
+    existing, note = prior_work(tx, source, body)
+    if note:
+        return existing, note
     quoted = sqlite_text(json.dumps(scrub_all({
         "source": source["identifier"], "title": source["title"], "goal": source["description"],
         "answers": answers, "earlierMessages": previous(tx, key, message_id),

@@ -72,6 +72,15 @@ def insert_attachment(tx: Context, issue_id: str, fields: dict) -> dict:
     ).fetchone())
 
 
+def copy_pictures(tx: Context, source: str, target: str) -> None:
+    rows = tx.db.execute("SELECT name, content_type, size, data FROM attachments WHERE issue_id = ? ORDER BY created_at, rowid", (source,)).fetchall()
+    now = iso_timestamp(tx.now())
+    tx.db.executemany(
+        "INSERT INTO attachments (id, issue_id, name, content_type, size, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [(str(uuid4()), target, *row, now) for row in rows],
+    )
+
+
 def list_attachments(ctx: Context, ref: str) -> list[dict]:
     issue = get_issue(ctx.db, ref)
     rows = ctx.db.execute("SELECT id, issue_id, name, content_type, size, created_at FROM attachments WHERE issue_id = ? ORDER BY created_at, rowid", (issue["id"],))

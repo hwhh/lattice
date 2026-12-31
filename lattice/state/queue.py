@@ -17,7 +17,8 @@ from lattice.domain.merged import is_merge
 from lattice.worker.skills import SKILL_NAMES
 
 from .budget import ask_members, ask_spend, awaiting_budget
-from .deliveries import created, publications
+from .continuation import quoted_context
+from .deliveries import publications
 from .errors import DomainError, conflict, invalid_request
 from .discovery import repair_source
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp
@@ -250,11 +251,8 @@ def _continuation(tx: Context, issue: dict) -> dict:
     """The quoted answer pertains to the original request alone. Editing the ask supersedes it."""
     if issue["stage"] not in ("plan", "answer"):
         return {}
-    quoted, = tx.db.execute("SELECT continuation_context FROM issues WHERE id = ?", (issue["id"],)).fetchone()
+    quoted = quoted_context(tx, issue)
     if not quoted:
-        return {}
-    original = created(tx.db, issue["id"])
-    if any(issue[key] != original.get(key) for key in ("title", "description")):
         return {}
     # Only an authorized PM reply confirms delivery. A card can be edited into a question.
     confirmed = tx.db.execute("SELECT 1 FROM issue_comments WHERE followup_id = ? AND reply_to IS NOT NULL AND author_role = 'pm'",

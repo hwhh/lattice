@@ -161,7 +161,22 @@ def refusal(tx: Context, issue_id: str, name: str) -> str:
     return TOO_LATE if part and too_late(tx.db, part) else NOT_CHANGED
 
 
-def _applied(tx: Context, issue_id: str, name: str, body: str) -> tuple[dict | None, str]:
+def _superseded(tx: Context, issue_id: str, message_id: str, part: str) -> bool:
+    # Outbox order survives clock ties and a held reply. Direct redirects update the stage as owner,
+    # while an earlier chat message settled after this one was posted is applied by the dispatcher.
+    return tx.db.execute(
+        """SELECT 1 FROM outbox
+           WHERE key = ? AND seq > (SELECT seq FROM outbox WHERE key = ? AND type = 'issue.commented'
+                                    AND json_extract(payload, '$.comment.id') = ?)
+             AND type IN ('job.answered', 'issue.updated') AND json_extract(payload, '$.actor') = 'owner'
+             AND (type = 'job.answered' OR EXISTS (
+                 SELECT 1 FROM json_each(payload, '$.changes') WHERE value IN ('stage', 'title', 'description')))
+           LIMIT 1""",
+        (part, issue_id, message_id),
+    ).fetchone() is not None
+
+
+def _applied(tx: Context, issue_id: str, message_id: str, name: str, body: str) -> tuple[dict | None, str]:
     """Only the message itself may redirect a part. A new park since the session started still belongs to the owner."""
     direction = scrub(body).strip(TRIM)
     part = _ask_and_parts(tx.db, issue_id).get(name)
@@ -169,6 +184,8 @@ def _applied(tx: Context, issue_id: str, name: str, body: str) -> tuple[dict | N
         return None, NOT_CHANGED
     if current_park(tx, get_issue(tx.db, part)):
         return None, refusal(tx, issue_id, name)
+    if _superseded(tx, issue_id, message_id, part):
+        return None, "I left this part unchanged because you gave a newer direction or answer."
     # The part's latest direction can come from a different thread or a direct owner redirect.
     latest = tx.db.execute(
         """SELECT json_extract(result, '$.redirect') FROM claims
@@ -209,7 +226,7 @@ def reply_to_message(
         if author_role == "pm" and answer_id is not None and part is None:
             followup, text = continue_answer(tx, get_issue(tx.db, row[0]), message_id, row[1], answer_id)
         elif author_role == "pm" and part is not None and answer_id is None:
-            applied, note = _applied(tx, row[0], part, row[1])
+            applied, note = _applied(tx, row[0], message_id, part, row[1])
             text = note or body
         return insert_comment(tx, row[0], author_role=author_role, author="lattice", body=text, notify_pm=False,
                               reply_to=message_id, change=applied, followup=followup)
