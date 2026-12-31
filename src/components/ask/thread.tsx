@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Markdown } from "@/components/ai-elements/markdown";
-import { answerRun, AskAnswer } from "@/components/ask/answer";
+import { answerRun, AskAnswer, FollowupRow } from "@/components/ask/answer";
 import { ChangeCard } from "@/components/ask/change-card";
 import { Checklist } from "@/components/ask/checklist";
 import { Composer } from "@/components/ask/composer";
@@ -183,6 +183,7 @@ function Message({ comment, owed, trace }: Pick<View, "owed" | "trace"> & { comm
   </div>;
   if (comment.replyTo) return <div title={when}>
     <Markdown className="[&>p]:max-w-[60ch]">{comment.body}</Markdown>
+    {comment.followup && <FollowupRow newRef={comment.followup} />}
     {comment.change && <ChangeCard change={comment.change} title={trace.leaves.find((leaf) => leaf.identifier === comment.change!.part)?.title} />}
   </div>;
   return <div title={when} className="text-sm text-muted-foreground">

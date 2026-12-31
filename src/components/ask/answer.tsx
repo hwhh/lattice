@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { questionAnswers, type QuestionAnswer } from "@/lib/answers";
 import { inlineError, useRuns, useTrace, type Trace } from "@/lib/api";
-import { STATUS_LABELS } from "@/lib/domain/model";
+import { isResolvedStatus, STATUS_LABELS } from "@/lib/domain/model";
+import { partView } from "@/lib/domain/route";
 import { entersSubmit } from "@/lib/enter-submits";
 import { store, useStored } from "@/lib/stored";
 import { useFollowup } from "@/lib/submission";
@@ -23,13 +24,22 @@ const quiet = "text-[15px] text-muted-foreground";
 
 const Chip = ({ n }: { n: number }) => <span className="inline-block h-[18px] min-w-[18px] rounded-full bg-muted px-1.5 text-center align-[2px] text-[11px] leading-[18px] font-semibold">{n}</span>;
 
-/** The ask a follow-up was filed as: its link and its status. Until its trace loads, or when it fails to, just the link. */
-function FollowupRow({ newRef }: { newRef: string }) {
-  const issue = useTrace(newRef).data?.issue;
-  return <p role="status" className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm">
+function progress(trace: Trace) {
+  if (isResolvedStatus(trace.issue.status)) return STATUS_LABELS[trace.issue.status];
+  const parts = trace.leaves;
+  const current = parts.find((part) => part.state === "needs-you") ?? parts.find((part) => part.state === "running") ?? trace.leaf;
+  const line = partView(trace, current, trace.liveness === "live", new Map()).line;
+  return parts.length ? `${parts.filter((part) => part.state === "done").length} of ${parts.length} parts done · ${line}` : line;
+}
+
+/** Leave the link usable while the trace is loading or unavailable. */
+export function FollowupRow({ newRef }: { newRef: string }) {
+  const query = useTrace(newRef);
+  const state = query.isError ? "Progress unavailable" : query.data ? progress(query.data) : "Checking progress…";
+  return <p role="status" className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm [overflow-wrap:anywhere]">
     <span className="text-muted-foreground">Started in</span>
-    <Link href={issueHref(newRef)} className="font-medium underline underline-offset-4 [overflow-wrap:anywhere]">{issue?.title ?? "a new ask"}</Link>
-    {issue && <span className="text-muted-foreground">{STATUS_LABELS[issue.status]}</span>}
+    <Link href={issueHref(newRef)} className="font-medium underline underline-offset-4">{query.data?.issue.title ?? newRef}</Link>
+    <span className="text-muted-foreground">{state}</span>
   </p>;
 }
 

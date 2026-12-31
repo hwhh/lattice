@@ -435,4 +435,10 @@ MIGRATIONS: tuple[str | Callable[[sqlite3.Connection], None], ...] = (
   """,
     # Version 35: a terminal system reply deferred by an owner pause survives worker restarts.
     "ALTER TABLE issue_comments ADD COLUMN pending_reply TEXT;",
+    # Version 36: a reply can point at a new ask. Keep its quoted evidence separate from the owner's editable request.
+    """
+  ALTER TABLE issue_comments ADD COLUMN followup_id TEXT REFERENCES issues(id) ON DELETE SET NULL;
+  CREATE INDEX issue_comments_followup ON issue_comments(followup_id) WHERE followup_id IS NOT NULL;
+  ALTER TABLE issues ADD COLUMN continuation_context TEXT;
+  """,
 )

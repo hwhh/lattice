@@ -85,8 +85,8 @@ class World:
     def say(self, ask, text):
         return self.seed.call("POST", f"/api/issues/{ask['id']}/comments", 201, {"body": text, "notifyPm": True})["comment"]
 
-    def reply(self, message, text, change=None):
-        require(self.queue.reply(message["id"], text, author_role="pm", change=change) is not None, "the reply was refused")
+    def reply(self, message, text, part=None):
+        require(self.queue.reply(message["id"], text, author_role="pm", part=part) is not None, "the reply was refused")
 
     def sent(self, ask):
         return [comment["body"] for comment in self.seed.call("GET", f"/api/issues/{ask['id']}")["comments"] if comment["authorRole"] == "owner"]
@@ -1080,8 +1080,8 @@ CHANGES = f"[...{THREAD}.querySelectorAll('section[aria-label=\"Change\"]')].map
 CARD_BUTTONS = f"{THREAD}.querySelectorAll('section[aria-label=\"Change\"] button').length"
 
 
-def offer(world, ask, message, text, part, direction):
-    world.reply(world.say(ask, message), text, {"part": part["identifier"], "direction": direction})
+def offer(world, ask, text, part, direction):
+    world.reply(world.say(ask, direction), text, part["identifier"])
 
 
 def changed(tab, world, shoot):
@@ -1091,7 +1091,7 @@ def changed(tab, world, shoot):
     folder = seed.project("LANTERN", "Lantern")
     split = seed.ask(folder, "Report tax per region", "plan")
     part = seed.publish(split, {"a": ("Compute the totals", "build"), "b": ("Send the email", "build")}, [("b", "a")])["a"]
-    offer(world, split, "Compute them weekly.", "The totals will now be computed once a week.", part, "Compute the totals once a week.")
+    offer(world, split, "The totals will now be computed once a week.", part, "Compute the totals once a week.")
     opened(tab, split, "Compute the totals once a week.")
     until(tab, CHANGES, [["Compute the totals", "Compute the totals once a week.", "Changed"]], "a part's card does not name the part")
     seed.call("PATCH", f"/api/issues/{split['id']}", 200, {"status": "canceled"})  # so its part, back at plan, is not the next ask's plan claim
@@ -1102,7 +1102,7 @@ def changed(tab, world, shoot):
     opened(tab, ask, "The export is being built now.")
     require(tab.evaluate(CHANGES) == [], f"a plain reply has a card: {tab.evaluate(CHANGES)}")
     direction = "Export the invoices as CSV instead of JSON, with a header row. An account with no invoices downloads the header row only."
-    offer(world, ask, "Can it be CSV instead? Our customers open these in Excel.", "The export will now be CSV with a header row, planned again from here.", ask, direction)
+    offer(world, ask, "The export will now be CSV with a header row, planned again from here.", ask, direction)
     until(tab, CHANGES, [[direction, "Changed"]], "the reply's change did not arrive as one card that reads Changed")
     require(tab.evaluate(CARD_BUTTONS) == 0, "a change card has a button")
     issue = seed.call("GET", f"/api/issues/{ask['id']}")["issue"]
@@ -1118,6 +1118,41 @@ def changed(tab, world, shoot):
     opened(tab, ask, direction)
     until(tab, CHANGES, [[direction]], "a change stored before changes were made at once reads more than its direction")
     require(tab.evaluate(CARD_BUTTONS) == 0, "a change never made has a button")
+
+
+def continued(tab, world, proxy, shoot):
+    """A completed audit stays put while the new ask advances. The link survives a reload and trace failures."""
+    seed = world.seed
+    source = seed.ask(seed.project("REEF", "Invoices"), "Audit the invoice exports", "answer")
+    seed.finish(source, "answer", {"verdict": "answered", "answers": [
+        {"answer": "1. **High** — Invoice totals omit refunds.\n2. **Medium** — CSV downloads omit the tax column.",
+         "evidence": ["src/invoices.py:12", "src/export.py:43"]}]})
+    size(tab, 1440, 900)
+    opened(tab, source, "Invoice totals omit refunds")
+    message = world.say(source, "Fix both findings in severity order.")
+    claim = world.queue.trace(source["identifier"])["latestRunId"]
+    reply = world.queue.reply(message["id"], "Proposed", author_role="pm", answer_id=claim)
+    target = seed.call("GET", f"/api/issues/{reply['followup']}")["issue"]
+    row = f"""{THREAD}.querySelector('[data-row=message] [role=status] a[href="/issues/{target["identifier"]}"]')?.parentElement"""
+    until(tab, f"{row}?.innerText.includes('Plan')", True, "the follow-up did not link to its own planning state")
+    parts = seed.publish(target, {"refund": ("Count refunds", "build"), "csv": ("Include tax in CSV", "build")}, [("csv", "refund")])
+    seed.ship(parts["refund"], 44)
+    seed.claim(parts["csv"], "build")
+    until(tab, f"{row}?.innerText.includes('1 of 2')", True, "the linked change did not advance in the open conversation")
+    settled(tab)
+    shoot(tab, "continuation-1440")
+    size(tab, 375, 812)
+    opened(tab, source, "1 of 2")
+    require(tab.evaluate("document.documentElement.scrollWidth") <= 375, "follow-up progress overflowed the phone")
+    shoot(tab, "continuation-375")
+    proxy.options.failing = ("GET", re.compile(f"/issues/{target['identifier']}/trace$"))
+    opened(tab, source, "Progress unavailable")
+    require(tab.evaluate(f"!!{row}"), "the link disappeared on a 503")
+    proxy.options.failing = None
+    until(tab, f"{row}?.innerText.includes('1 of 2')", True, "follow-up progress did not recover")
+    seed.call("PATCH", f"/api/issues/{target['id']}", body={"status": "canceled"})
+    until(tab, f"{row}?.innerText.includes('Canceled')", True, "a stopped continuation still showed progress")
+    print("PASS linked work advances in the answered chat, survives phone reload, 503 and cancellation")
 
 
 def recommended_followup(tab, world, proxy, shoot):
@@ -1736,6 +1771,7 @@ def proof(scratch, binary, shoot=lambda tab, name: None):
                 many(tab, world, shoot)
                 folding(tab, world, proxy, shoot)
                 changed(tab, world, shoot)
+                continued(tab, world, proxy, shoot)
                 recommended_followup(tab, world, proxy, shoot)
                 markdown_and_mermaid(tab, world, shoot)
                 kept(tab, chrome, world, proxy, shoot)

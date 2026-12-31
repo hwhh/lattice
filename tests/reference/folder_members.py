@@ -444,13 +444,13 @@ def prove_old_asks(scratch):
     sessions(world, alpha, alpha_check, beta, beta_check, PARENT, PM)
     require("done LAT-1 verify" in root.worker().stdout.splitlines(), f"the ask did not finish: {root.claims()}")
     rebind(root)
-    offered = {**REPLYING, "output": {"reply": "Changing LAT-2 now.", "change": {"part": "LAT-2", "direction": "Do it another way."}}}
+    offered = {**REPLYING, "output": {"reply": "Changing LAT-2 now.", "change": {"part": "LAT-2"}}}
     sessions(world, REPLYING, offered)
     for text in ("What changed?", "Do it another way."):
         require_exit(root.run("comment", "LAT-1", text), 0, "comment")
     require_exit(root.worker(), 0, "the replies")
     said = [body for body, in query(root, "SELECT body FROM issue_comments WHERE reply_to IS NOT NULL ORDER BY rowid")]
-    require(said[0] == "It added two files." and said[1].startswith("Changing LAT-2 now.") and said[1].endswith((NOT_CHANGED, TOO_LATE)), f"the replies were {said}")
+    require(said[0] == "It added two files." and said[1] in (NOT_CHANGED, TOO_LATE), f"the replies were {said}")
     require(query(root, "SELECT status FROM issues WHERE number <= 3") == [("done",)] * 3, "the finished ask was reopened")
 
     ask = root.run("change", "--repo", "lattice", "Add more").stdout.strip()

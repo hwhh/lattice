@@ -17,7 +17,7 @@ from lattice.domain.merged import is_merge
 from lattice.worker.skills import SKILL_NAMES
 
 from .budget import ask_members, ask_spend, awaiting_budget
-from .deliveries import publications
+from .deliveries import created, publications
 from .errors import DomainError, conflict, invalid_request
 from .discovery import repair_source
 from .events import ISSUES_TOPIC, QUEUE_TOPIC, emit, iso_timestamp
@@ -246,6 +246,17 @@ def _workflow(db: sqlite3.Connection, graph: WorkGraph, issues: dict[str, sqlite
             "recent": recent[:4], "parts": len(parts), "done": sum(issues[part]["status"] == "done" for part in parts)}
 
 
+def _continuation(tx: Context, issue: dict) -> str | None:
+    """The quoted answer pertains to the original request alone. Editing the ask supersedes it."""
+    if issue["stage"] != "plan":
+        return None
+    quoted, = tx.db.execute("SELECT continuation_context FROM issues WHERE id = ?", (issue["id"],)).fetchone()
+    if not quoted:
+        return None
+    original = created(tx.db, issue["id"])
+    return quoted if all(issue[key] == original.get(key) for key in ("title", "description")) else None
+
+
 def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str, str]) -> dict:
     issue_id = claim["issue_id"]
     graph, issues = load_graph(tx.db)
@@ -261,6 +272,8 @@ def _claim_response(tx: Context, claim: sqlite3.Row, project_repos: Mapping[str,
     projected = {key: issue[key] for key in (
         "id", "identifier", "title", "description", "projectId", "origin", "discoveryDepth", "stage",
     )}
+    if quoted := _continuation(tx, issue):
+        projected["continuation"] = quoted
     if "skill" in (settings := issue.get("executionSettings") or {}):
         projected["skill"] = settings["skill"]
     if inherited := _inherited_skill(tx.db, issue):

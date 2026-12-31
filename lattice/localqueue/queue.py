@@ -18,7 +18,7 @@ from lattice.state.board import history_by_issue, parked_at, paused_stages, resu
 from lattice.state.budget import AskSpend, ask_spend
 from lattice.state.comments import (
     add_comment, apply_triage, backlog_due_for_pm, changeable, claim_backlog_for_pm, count_reply_try, list_comments, notify_backlog_overlap,
-    owed_message, reply_to_message,
+    owed_message, refusal, reply_to_message,
 )
 from lattice.state.database import open_db
 from lattice.state.discovery import repair_of
@@ -29,7 +29,7 @@ from lattice.state.entries import assemble_brief, record_entry
 from lattice.state.entry_inputs import entry_input, role_kinds
 from lattice.state.errors import DomainError
 from lattice.state.executors import list_executors, set_executor_tier
-from lattice.state.issue_detail import stage_answers
+from lattice.state.continuation import previous, stage_answers
 from lattice.state.issue_runs import list_runs
 from lattice.state.landing import begin_landing
 from lattice.state.planner import send_to_planner
@@ -422,9 +422,8 @@ class LocalQueue:
         """What the issue's page shows of its progress, leases not refreshed."""
         return self._run(lambda ctx: get_trace(ctx, identifier, refresh_leases=False))
 
-    def answers(self, identifier: str) -> list[str]:
-        """What a question ask was answered, empty when it was not."""
-        return self._run(lambda ctx: [item["answer"] for item in stage_answers(ctx, get_issue(ctx.db, identifier)["id"]) or ()])
+    def reply_context(self, issue_id: str, message_id: str) -> tuple[list[dict], list[dict]]:
+        return self._run(lambda ctx: (stage_answers(ctx, issue_id) or [], previous(ctx, issue_id, message_id)))
 
     def owed_message(self, projects: Collection[str]) -> dict | None:
         return self._run(lambda ctx: owed_message(ctx.db, projects))
@@ -436,8 +435,11 @@ class LocalQueue:
         """The work a reply on this ask may offer to change, each with the asks that contain it."""
         return self._run(lambda ctx: changeable(ctx, identifier))
 
-    def reply(self, message_id: str, body: str, *, author_role: str, change: Mapping[str, str] | None = None) -> dict | None:
-        return self._run(lambda ctx: reply_to_message(ctx, message_id, body, author_role=author_role, change=change))
+    def refusal(self, issue_id: str, part: str) -> str:
+        return self._run(lambda ctx: refusal(ctx, issue_id, part))
+
+    def reply(self, message_id: str, body: str, *, author_role: str, part: str | None = None, answer_id: str | None = None) -> dict | None:
+        return self._run(lambda ctx: reply_to_message(ctx, message_id, body, author_role=author_role, part=part, answer_id=answer_id))
 
     def backlog_due(self, project: str | None = None, limit: int = 8) -> list[dict]:
         return self._run(lambda ctx: backlog_due_for_pm(ctx.db, ctx.now(), project_key=project, limit=limit))

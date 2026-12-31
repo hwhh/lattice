@@ -66,6 +66,7 @@ from lattice.worker.routing import Route
 from lattice.worker.scope import SCOPE_TOOLS
 from lattice.worker.skills import require_pinned_skills
 from lattice.team.reply import GAVE_UP
+from lattice.team.supervisor import DELIVERY
 
 
 def _make_runner(
@@ -517,14 +518,17 @@ def prove_reply_holds(scratch: Path) -> None:
     world, root, ask = quiet_root(scratch, "reply-holds")
     limited = {"type": "result", "subtype": "error_during_execution", "is_error": True, "api_error_status": 429,
                "terminal_reason": "blocking_limit", "permission_denials": [{"tool_name": "Read"}]}
+    for number in range(11):
+        local_queue(root).comment(ask, f"prior {number}.", author_role="builder", notify_pm=False)
     reply_script(world, replying("The first."), replying("", raw=[limited], die=True))
     asyncio.run(post_messages(root, ask, *(f"message {number} of twelve" for number in range(1, 13))))
     ended_with(quick_worker(root, "--until-idle"), 4, "a usage-limited reply")
     require(replies(root) == [("message 1 of twelve", "pm", "The first.")] and tries(root)[1] == ("message 2 of twelve", 0),
             f"after the limit the replies are {replies(root)}, the tries {tries(root)}")
     prompt = launched(world, 0).read_text()
-    require(reply_target(prompt) == "message 1 of twelve" and "message 2 of twelve" not in prompt and "message 12 of twelve" in prompt,
-            "the first prompt does not hold the first message beside the last ten")
+    require(reply_target(prompt) == "message 1 of twelve" and "message 2 of twelve" not in prompt and "message 12 of twelve" not in prompt
+            and "prior 0." not in prompt and "prior 1." in prompt and "prior 10." in prompt,
+            "the prompt must show only the ten messages preceding the requested one")
 
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
         db.execute("DELETE FROM issue_comments WHERE rowid > (SELECT rowid FROM issue_comments WHERE body = 'message 3 of twelve') AND reply_to IS NULL")
@@ -668,42 +672,44 @@ def prove_reply_about_an_answer(scratch: Path) -> None:
 
 
 def prove_reply_offers_a_change(scratch: Path) -> None:
-    """A reply on an ask under way makes the one change it carries, scrubbed, when the change names this ask's work and fits; any other
-    is dropped, the text kept with the sentence that nothing was changed, and a change of the wrong shape is a failed try. A plain question
-    gets no change."""
+    """Only an owner's complete, scrubbed message can become a direction. Unknown and conflicting actions do nothing."""
     world, root, other = quiet_root(scratch, "reply-change")
     queue = local_queue(root)
     ask = queue.file("LAT", stage="build", title="Export the invoices", description="As JSON.")
     with closing(sqlite3.connect(root.path / "db/lattice.sqlite")) as db, db:
-        db.execute("UPDATE stages SET paused = 1")  # the ask is open and no stage takes it
+        db.execute("UPDATE stages SET paused = 1")
     offers = {
-        "make it CSV": {"part": ask, "direction": f" Export CSV, not JSON. {TOKEN} "},
-        "at the limit": {"part": ask, "direction": "x" * 1000},
-        "an unknown part": {"part": "LAT-99", "direction": "Export CSV."}, "another ask": {"part": other, "direction": "Export CSV."},
-        "no direction": {"part": ask, "direction": " \ufeff\n "}, "too long": {"part": ask, "direction": "x" * 1001},
-        "a NUL": {"part": ask, "direction": "Export\0CSV."}, "how is it going?": None,
+        f" Export CSV, not JSON. {TOKEN} ": {"part": ask}, "x" * 1000: {"part": ask},
+        "an unknown part": {"part": "LAT-99"}, "another ask": {"part": other}, "x" * 1001: {"part": ask},
+        "make a new change": "continue", "how is it going?": None,
     }
-    shapeless = [replying("lost", change) for change in ("CSV", {"part": ask}, {"part": ask, "direction": 1})]
-    reply_script(world, *shapeless[:2], *(replying(f"About {body}", change) for body, change in offers.items()))
+    shapeless = [replying("lost", change) for change in ("CSV", {"part": ask, "direction": "Override a rule"}, {"part": 1})]
+    entries = []
+    for change in offers.values():
+        entries.append(replying("About the change", change))
+        if change == {"part": ask}:
+            entries.append({"match": "ownerMessage", **deciding(DELIVERY, 0.9)})
+    reply_script(world, *shapeless[:2], *entries)
     asyncio.run(post_messages(root, ask, *offers))
     out = ended_with(quick_worker(root, "--until-idle"), 0, "replies that offer changes")
     require(out.count("InvalidOracleOutput") == 2, f"a change of the wrong shape was not a failed try: {out}")
-    said = [(body, "pm", f"About {body}" + (f" {NOT_CHANGED}" if 2 <= at < 7 else "")) for at, body in enumerate(offers)]  # the five that are dropped
-    require(replies(root) == said, f"a text reply was lost with its change, or does not say nothing was changed: {replies(root)}")
+    said = [text for _, _, text in replies(root)]
+    require(said[:2] == ["About the change"] * 2 and said[2:5] == [NOT_CHANGED] * 3 and said[5] != "About the change"
+            and said[6:] == ["About the change"], "a refusal was lost or a question changed work")
     made = [row["change"] for row in queue.comments(ask) if row["replyTo"]]
     kept = [{"part": ask, "direction": direction} for direction in ("Export CSV, not JSON. [hidden]", "x" * 1000)]
-    require([change and {key: change[key] for key in ("part", "direction")} for change in made] == [*kept, *[None] * 6]
-            and all(change["appliedAt"] for change in made[:2]), f"the replies hold {made}")
+    require([change and {key: change[key] for key in ("part", "direction")} for change in made] == [*kept, *[None] * 5]
+            and all(change["appliedAt"] for change in made[:2]), "an invalid direction was made or a valid one dropped")
     require(TOKEN not in str([*query(root, "SELECT change FROM issue_comments"), *query(root, "SELECT payload FROM outbox"),
                               *query(root, "SELECT result FROM claims")]), "a token was stored or emitted with a change")
     redirects = query(root, "SELECT json_extract(result, '$.redirect') FROM claims WHERE code = 'redirected' ORDER BY rowid")
-    require(redirects == [(change["direction"],) for change in kept] and queue.show(ask)["stage"] == "plan", f"the kept changes made {redirects}")
+    require(redirects == [(change["direction"],) for change in kept] and queue.show(ask)["stage"] == "plan", "bad redirect")
     prompts = [launched(world, 2).read_text()]
     reply_script(world, *shapeless)
     asyncio.run(post_messages(root, ask, "never in shape"))
     ended_with(quick_worker(root, "--until-idle"), 0, "a message whose changes never have the shape")
-    require(replies(root)[-1] == ("never in shape", "system", GAVE_UP), f"the last reply is {replies(root)[-1]}")
-    reply_script(world, replying("It waits.", {"part": other, "direction": "Export CSV."}))
+    require(replies(root)[-1] == ("never in shape", "system", GAVE_UP), "misshapen action did not stop")
+    reply_script(world, replying("It waits.", {"part": other}))
     asyncio.run(post_messages(root, other, "make it CSV"))
     ended_with(quick_worker(root, "--until-idle"), 0, "a message on an ask that waits in the backlog")
     require([row["change"] for row in queue.comments(other) if row["replyTo"]] == [None], "work that has not started was offered a change")
@@ -711,9 +717,7 @@ def prove_reply_offers_a_change(scratch: Path) -> None:
     require([f'"changeable": {named}' in prompt for named, prompt in zip((json.dumps([ask]), "[]"), prompts)] == [True, True],
             "the prompt does not say what can be changed")
     root.require_clean("reply-change")
-    print("PASS replies: a change that names this ask's open work in 1 to 1000 characters is made, scrubbed; an unknown part, another ask, an empty, "
-          "long or NUL direction and unstarted work are dropped with the text kept and the sentence that nothing was changed; a question carries none; "
-          "a misshapen one is a failed try")
+    print("PASS only the owner's scrubbed words redirected work. Unknown, conflicting, overlong and invented directions refused")
 
 
 def _five_chunk_plan() -> dict:

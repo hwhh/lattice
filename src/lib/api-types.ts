@@ -174,6 +174,8 @@ export interface IssueComment {
   replyOwed: boolean;
   /** The one change a reply carries, made as it was stored; null when it carries none. */
   change: ReplyChange | null;
+  /** A separate ask started from an answered conversation. */
+  followup?: string | null;
 }
 
 /** What changed, in the part it names (the ask itself when it is not split), and when; null on a reply from before changes were made at once. */

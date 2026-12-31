@@ -1,6 +1,8 @@
 """Run the installed worker from ask to reviewed dependencies, read-only answer, or an owner stop.
 Only the external sessions are scripted. This proves routing and limits, not a model's judgement."""
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -8,19 +10,24 @@ import shutil
 import sys
 from tempfile import TemporaryDirectory
 
+from folder_delivery import PM as NO_PROPOSALS, branch_of, names_at, sessions
 from folder_projects import session_world
 from http_oracle import require
-from parent_verify import AUDIT as MILESTONE, PM, block, shared_with
-from support.plan_world import PAGE, independent_api, review
+from north_star_v2 import ended_with, launched, post_messages, quick_worker, reply_script, replying, wait_for
+from parent_verify import AUDIT as MILESTONE, PM, api_block, block, edit, parent, shared_with
+from support.plan_world import PAGE, chunk, independent_api, plan, review
 from support.project_http import install_wheel, run_installed
 from support.published import BUILD, VERIFY
 from support.worker_world import Root, require_exit
 from worker_build import asking_about, decided_state
-from worker_owner_answer import owner
-from worker_plan import DECIDE, building, deciding, planning, prompt, scripted, taken
+from worker_owner_answer import owner, pause_stages
+from worker_plan import DECIDE, building, deciding, local_queue, planning, prompt, scripted, taken
 from worker_scope import SCOPE, SCOPE_MODEL, query
+from worker_verify import report, row
 
 from lattice.cli import worker as cli_worker
+from lattice.localqueue.queue import LOCAL_AGENT
+from lattice.state.attachments import add_attachment
 from lattice.state.errors import DomainError
 from lattice.state.issues import update_issue
 from lattice.state.park import answer_park
@@ -219,11 +226,115 @@ def prove_refusal(world):
     print("PASS terminal permission refusal stops the claim without correction, another provider, or build")
 
 
+FIX = "Fix the reported issues in severity order."
+START = {key: value for key, value in replying("Proposed.", "continue").items() if key != "match"}
+
+
+def answered(world, name):
+    root = Root(world, name, "ask", "Audit the missing exports.")
+    owner(root, update_issue, root.identifier, {"executionSettings": {"skill": "audit"}})
+    owner(root, add_attachment, root.identifier, {"name": "layout.png", "contentType": "image/png", "data": b"\x89PNG\r\n\x1a\nlayout"})
+    report = answering(world)
+    report["output"]["answers"][0]["answer"] = "P0 missing contract.txt." + (" Details." * 1900) + " P1 missing api.txt."
+    scripted(world, report)
+    require(root.worker().stdout.splitlines() == ["advance LAT-1 plan", "done LAT-1 answer", "idle"] and taken(world) == 1,
+            f"the forced audit did not finish: {root.claims()}")
+    return root
+
+
+def prove_continue(world):
+    root = answered(world, "continue")
+    queue = local_queue(root)
+    pause_stages(root)
+    queue.comment("LAT-1", "Keep the exports local.", author_role="builder")
+    first, duplicate, later = asyncio.run(post_messages(root, "LAT-1", FIX, FIX, "Is it live yet?"))
+    require({r.status_code for r in (first, duplicate, later)} == {201}, "the chat POST failed")
+    scripted(world, START, deciding(DELIVERY, 0.99), START, deciding(DELIVERY, 0.99), {**START, "output": {"reply": "Still planning."}})
+    require_exit(root.worker(), 0, "start from chat")
+    require(taken(world) == 5 and "Is it live yet?" not in prompt(world, 0) and decided_state(world, 1) == {"ownerMessage": FIX},
+            "a later message, PM or report could authorize work, or an ordinary reply required a decision")
+    require([row["followup"] for row in queue.comments("LAT-1") if row["replyTo"]] == ["LAT-2", "LAT-2", None],
+            "duplicate posts did not link to the same follow-up")
+    require(queue.reply(first.json()["comment"]["id"], "again", author_role="pm", answer_id=queue.trace("LAT-1")["latestRunId"]) is None,
+            "replay wrote another reply")
+    require(query(root, "SELECT status, stage, parent_id, description FROM issues ORDER BY number") ==
+            [("done", None, None, "Audit the missing exports."), ("todo", "plan", None, FIX)]
+            and query(root, "SELECT count(*) FROM attachments") == [(2,)] and not query(root, "SELECT * FROM discovery_reports"),
+            "continuation moved the source, lost a picture, mixed evidence into the request or took a discovery ordinal")
+    edit(root, "UPDATE stages SET paused = 0")
+    candidate = plan(chunk("api", ["api.txt"], ["contract"]), chunk("contract", ["contract.txt"]))
+    candidate["plan"]["criteria"][0]["runtime"] = True  # include the contract integration check
+    candidate["plan"]["done_when"] = ["Both exports exist"]
+    combined = parent("verified")
+    combined["output"] = report("verified", [row(f"d{n}", check) for n, check in enumerate(combined["commands"], 1)])
+    sessions(world, CHANGE, planning(candidate), planning(review("pass")), *block("contract.txt"), *api_block(), combined, MILESTONE, NO_PROPOSALS)
+    result = root.worker()
+    require_exit(result, 0, "continue to verification")
+    require("done LAT-2 verify" in result.stdout and result.stdout.index("done LAT-4 merge") < result.stdout.index("advance LAT-3 build"),
+            f"the reviewed change did not finish in dependency order: {result.stdout} {root.claims()}")
+    require(all(all(word in prompt(world, at) for word in (FIX, "Audit the missing exports.", "P0 missing", "P1 missing", "Keep the exports local.",
+                f"lattice/state/database.py:15@{world.head}")) and "Is it live yet?" not in prompt(world, at) for at in range(3)),
+            "scope, planner or critic lost the goal, prior messages, late findings or evidence")
+    require({"contract.txt", "api.txt"} <= names_at(world, world.folder, branch_of(root, "LAT-2"))
+            and not (world.folder / "api.txt").exists(), "missing files on the follow-up branch, or an automatic publication")
+    queue.comment("LAT-2", "Extend the new api.txt.")
+    scripted(world, START)
+    require_exit(root.worker(), 0, "unpublished work")
+    blocked = queue.comments("LAT-2")[-1]
+    require(not blocked["followup"] and "Publish" in blocked["body"] and query(root, "SELECT count(*) FROM issues") == [(4,)],
+            "missing prior branch silently assumed or published")
+    root.require_clean("continue")
+    print("PASS installed audit → duplicate chat posts → one reviewed plan → dependency-ordered delivery and combined verification. Unpublished extension held")
+
+
+def prove_no_authority(world):
+    root = answered(world, "discussion")
+    queue = local_queue(root)
+    other = queue.comment("LAT-1", FIX, author_role="builder")
+    answer = queue.trace("LAT-1")["latestRunId"]
+    require(queue.reply(other["id"], "start", author_role="pm", answer_id=answer) is None, "a non-owner started work")
+    asyncio.run(post_messages(root, "LAT-1", "Did they say 'fix everything'?", "Maybe do it", "Publish it."))
+    denial = {"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "permission_denied"}
+    scripted(world, START, deciding(INFORMATION, 0.99), START, deciding(DELIVERY, 0.6), START, {**DECIDE, "raw": [denial], "die": True})
+    require_exit(root.worker(), 0, "refused continuation")
+    replies = [c for c in queue.comments("LAT-1") if c["replyTo"]]
+    require(len(replies) == 3 and all(not c["followup"] for c in replies) and replies[-1]["authorRole"] == "system"
+            and query(root, "SELECT count(*) FROM issues") == [(1,)], "a quote, uncertainty or refusal authorized work")
+    message = queue.comment("LAT-1", FIX)
+    with ThreadPoolExecutor(2) as pool:
+        written = list(pool.map(lambda _: queue.reply(message["id"], "start", author_role="pm", answer_id=answer), range(2)))
+    require(sum(c is not None for c in written) == 1 and query(root, "SELECT count(*) FROM issues") == [(2,)], "double settlement")
+    scripted(world, AUDIT)
+    require(root.worker().stdout.splitlines() == ["park LAT-2 plan", "idle"] and taken(world) == 1, "a second audit silently ended a change")
+    root.require_clean("discussion")
+    print("PASS non-owner, quotes, low confidence and permission denial refused. Concurrent settlement once. Ambiguous scope stopped at planning")
+
+
+def prove_park_race(world):
+    root = Root(world, "park-race", "ask", ASK)
+    queue = local_queue(root)
+    claim = asyncio.run(queue.claim("plan", LOCAL_AGENT, 90, "park-race", repo="lattice"))
+    pause_stages(root)
+    queue.comment("LAT-1", "Add tests.")
+    reply_script(world, replying("Adding tests.", {"part": "LAT-1"}, hold=True), {"match": "ownerMessage", **deciding(DELIVERY, 0.99)})
+    worker = quick_worker(root, "--until-idle")
+    wait_for(launched(world, 0, "held", "-0").exists, "reply never held")
+    asyncio.run(queue.release(claim.job.issue.id, claim.claim.token, {"kind": "owner", "code": "needs-input", "reason": "Choose",
+        "questions": [{"q": "Which platform?", "options": ["Mac", "Linux"], "recommendation": "Mac", "blocking": True}]}))
+    launched(world, 0, "release", "-0").touch()
+    ended_with(worker, 0, "park while replying")
+    reply = queue.comments("LAT-1")[-1]
+    require(not reply["change"] and "question" in reply["body"] and queue.trace("LAT-1")["parkClaimId"] == claim.claim.id
+            and query(root, "SELECT json_extract(result, '$.answers') FROM claims") == [(None,)], "the PM answered an intervening owner park")
+    print("PASS intervening owner question stayed unanswered while the PM session ran")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--installed":
         require(Path(cli_worker.__file__).is_relative_to(sys.prefix), "not the installed wheel")
         world = session_world(Path(sys.argv[2]) / "world")
-        for proof in (prove_delivery, prove_plan_only, prove_owner, prove_edit, prove_resume, prove_refusal):
+        for proof in (prove_delivery, prove_plan_only, prove_owner, prove_edit, prove_resume, prove_refusal,
+                      prove_continue, prove_no_authority, prove_park_race):
             proof(world)
     else:
         with TemporaryDirectory(prefix="lattice-supervisor-") as directory:

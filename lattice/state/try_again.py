@@ -34,7 +34,7 @@ def _open_twin(tx: Context, project_id: str, description: str) -> dict | None:
     return get_issue(tx.db, row[0]) if row else None
 
 
-def _copy_pictures(tx: Context, source: str, target: str) -> None:
+def copy_pictures(tx: Context, source: str, target: str) -> None:
     rows = tx.db.execute("SELECT name, content_type, size, data FROM attachments WHERE issue_id = ? ORDER BY created_at, rowid", (source,)).fetchall()
     now = iso_timestamp(tx.now())
     tx.db.executemany(
@@ -56,7 +56,7 @@ def _retry(tx: Context, ref: str, text: str) -> dict:
         return twin
     issue = insert_issue(tx, {"projectId": earlier["projectId"], "title": earlier["title"], "description": description, "stage": "plan"},
                          filed_by="owner")
-    _copy_pictures(tx, earlier["id"], issue["id"])
+    copy_pictures(tx, earlier["id"], issue["id"])
     return issue
 
 
